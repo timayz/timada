@@ -10,8 +10,8 @@ use evento::{Executor, WriteError};
 use timada_core::{Claim, Claimant, LEASE_SECS, MailOutcome, MailRecord, new_nonce};
 
 use crate::aggregator::{
-    AttemptFailed, CodeIssued, Consumed, MailClaimed, MailDeferred, MailFailed, MailSent,
-    MailUndeliverable,
+    AttemptFailed, CodeIssued, Consumed, LanguageAsked, MailClaimed, MailDeferred, MailFailed,
+    MailSent, MailUndeliverable,
 };
 use crate::error::IdentityError;
 use crate::value_object::{
@@ -49,6 +49,8 @@ pub struct CodeMail {
     /// The normalized address.
     pub email: String,
     pub purpose: ChallengePurpose,
+    /// The primary subtag of the language the code was asked in, when known.
+    pub language: Option<String>,
     pub code: String,
 }
 
@@ -57,6 +59,7 @@ impl std::fmt::Debug for CodeMail {
         f.debug_struct("CodeMail")
             .field("email", &self.email)
             .field("purpose", &self.purpose)
+            .field("language", &self.language)
             .field("code", &"******")
             .finish()
     }
@@ -64,7 +67,9 @@ impl std::fmt::Debug for CodeMail {
 
 #[evento::command]
 impl<E: Executor> super::Command<E> {
-    /// Issues a fresh code for `email`, replacing any earlier one. A code for
+    /// Issues a fresh code for `email`, replacing any earlier one; `language`
+    /// is the person's (a tag or a whole `Accept-Language` value), for the
+    /// mail. A code for
     /// signing in or resetting a password needs a registered address; one for
     /// registering needs a free one. Another code within
     /// [`CODE_RESEND_AFTER_SECS`] of a live one is refused, unless that one
@@ -76,6 +81,7 @@ impl<E: Executor> super::Command<E> {
         &self,
         email: &str,
         purpose: ChallengePurpose,
+        language: Option<&str>,
         now: u64,
         routing_key: Option<String>,
     ) -> Result<IssuedCode, IdentityError> {
@@ -101,6 +107,9 @@ impl<E: Executor> super::Command<E> {
             issued_at: now,
             expires_at: now + CODE_TTL_SECS,
         };
+        let language = language
+            .and_then(timada_core::primary_language)
+            .map(|language| LanguageAsked { language });
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -112,24 +121,19 @@ impl<E: Executor> super::Command<E> {
             {
                 return Err(IdentityError::CodeRecentlySent);
             }
-            let written = match existing {
-                Some(existing) => {
-                    existing
-                        .write()?
-                        .routing_key_opt(routing_key.clone())
-                        .event(&issued)
-                        .commit(&self.executor)
-                        .await
-                }
+            let mut writer = match existing {
+                Some(existing) => existing.write()?,
                 None => {
-                    evento::append(&challenge_id)
-                        .original_version(0)
-                        .routing_key_opt(routing_key.clone())
-                        .event(&issued)
-                        .commit(&self.executor)
-                        .await
+                    let mut writer = evento::append(&challenge_id);
+                    writer.original_version(0);
+                    writer
                 }
             };
+            writer.routing_key_opt(routing_key.clone()).event(&issued);
+            if let Some(language) = &language {
+                writer.event(language);
+            }
+            let written = writer.commit(&self.executor).await;
             match written {
                 Ok(_) => return Ok(IssuedCode { email, code }),
                 // The previous code's mail recorded, or another request
@@ -252,6 +256,7 @@ impl<E: Executor> super::Command<E> {
         CodeMail {
             email: challenge.email.clone(),
             purpose: challenge.purpose,
+            language: challenge.language.clone(),
             code: self.codes.derive_code("", &challenge.id, &challenge.nonce),
         }
     }
