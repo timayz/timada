@@ -358,7 +358,12 @@ async fn register_owner(
 ) -> Result<()> {
     let now = crate::auth::now();
     let issued = identity
-        .issue_email_code(email, timada_identity::ChallengePurpose::Register, now)
+        .issue_email_code(
+            email,
+            timada_identity::ChallengePurpose::Register,
+            None,
+            now,
+        )
         .await?;
     identity
         .register_with_password(

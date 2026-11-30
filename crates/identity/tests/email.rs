@@ -34,7 +34,7 @@ async fn registering_proves_the_address_and_signs_in() {
     let cmd = command().await;
     let hash = hash_password(PASSWORD).await.unwrap();
     let issued = cmd
-        .issue_email_code(" Alice@Example.COM ", ChallengePurpose::Register, NOW)
+        .issue_email_code(" Alice@Example.COM ", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     assert_eq!(issued.email, "alice@example.com", "normalized");
@@ -85,7 +85,12 @@ async fn registering_proves_the_address_and_signs_in() {
     assert!(matches!(err, IdentityError::InvalidCode), "{err}");
     // The address is taken, for a new code too.
     let err = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW + 100)
+        .issue_email_code(
+            "alice@example.com",
+            ChallengePurpose::Register,
+            None,
+            NOW + 100,
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, IdentityError::AlreadyRegistered), "{err}");
@@ -96,7 +101,7 @@ async fn codes_expire_and_wrong_guesses_are_capped() {
     let cmd = command().await;
     let hash = hash_password(PASSWORD).await.unwrap();
     let issued = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW)
+        .issue_email_code("alice@example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     let wrong = if issued.code == "000000" {
@@ -131,7 +136,12 @@ async fn codes_expire_and_wrong_guesses_are_capped() {
     assert!(matches!(err, IdentityError::TooManyAttempts), "{err}");
     // And a new one cannot be rushed.
     let err = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW + 30)
+        .issue_email_code(
+            "alice@example.com",
+            ChallengePurpose::Register,
+            None,
+            NOW + 30,
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, IdentityError::CodeRecentlySent), "{err}");
@@ -140,6 +150,7 @@ async fn codes_expire_and_wrong_guesses_are_capped() {
         .issue_email_code(
             "alice@example.com",
             ChallengePurpose::Register,
+            None,
             NOW + CODE_RESEND_AFTER_SECS,
         )
         .await
@@ -152,7 +163,7 @@ async fn codes_expire_and_wrong_guesses_are_capped() {
     assert!(matches!(err, IdentityError::CodeExpired), "{err}");
     // An expired code does not throttle the next one; the old code is gone.
     let fresh = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, late)
+        .issue_email_code("alice@example.com", ChallengePurpose::Register, None, late)
         .await
         .unwrap();
     let err = cmd
@@ -177,7 +188,7 @@ async fn codes_expire_and_wrong_guesses_are_capped() {
         .unwrap_err();
     assert!(matches!(err, IdentityError::InvalidCode), "{err}");
     let err = cmd
-        .issue_email_code("not an address", ChallengePurpose::Register, NOW)
+        .issue_email_code("not an address", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap_err();
     assert!(matches!(err, IdentityError::InvalidEmail), "{err}");
@@ -191,7 +202,7 @@ async fn a_code_only_serves_its_purpose() {
 
     // Signing in right after registering is not throttled: that code is burnt.
     let issued = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::SignIn, NOW + 1)
+        .issue_email_code("alice@example.com", ChallengePurpose::SignIn, None, NOW + 1)
         .await
         .unwrap();
     let err = cmd
@@ -225,7 +236,7 @@ async fn a_code_only_serves_its_purpose() {
 
     for purpose in [ChallengePurpose::SignIn, ChallengePurpose::ResetPassword] {
         let err = cmd
-            .issue_email_code("nobody@example.com", purpose, NOW)
+            .issue_email_code("nobody@example.com", purpose, None, NOW)
             .await
             .unwrap_err();
         assert!(matches!(err, IdentityError::NotRegistered), "{err}");
@@ -258,7 +269,7 @@ async fn passwords_are_checked_then_the_code_signs_in() {
     }
 
     let issued = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::SignIn, NOW + 1)
+        .issue_email_code("alice@example.com", ChallengePurpose::SignIn, None, NOW + 1)
         .await
         .unwrap();
     let outcome = cmd
@@ -284,6 +295,7 @@ async fn passwords_are_checked_then_the_code_signs_in() {
         .issue_email_code(
             "alice@example.com",
             ChallengePurpose::SignIn,
+            None,
             NOW + 1 + CODE_RESEND_AFTER_SECS,
         )
         .await
@@ -308,6 +320,7 @@ async fn a_reset_replaces_the_password() {
         .issue_email_code(
             "alice@example.com",
             ChallengePurpose::ResetPassword,
+            None,
             NOW + 1,
         )
         .await
@@ -358,6 +371,7 @@ async fn a_reset_ends_every_session_in_the_same_write() {
         .issue_email_code(
             "alice@example.com",
             ChallengePurpose::ResetPassword,
+            None,
             NOW + 1,
         )
         .await
@@ -414,6 +428,7 @@ async fn a_session_a_reset_ended_cannot_spare_itself() {
         .issue_email_code(
             "alice@example.com",
             ChallengePurpose::ResetPassword,
+            None,
             NOW + 1,
         )
         .await
@@ -528,7 +543,7 @@ async fn two_registrations_for_one_address_make_one_user() {
     let cmd = command().await;
     let hash = hash_password(PASSWORD).await.unwrap();
     let issued = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW)
+        .issue_email_code("alice@example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     // The same code submitted twice at once: one burns it, the other sees it
@@ -607,13 +622,13 @@ async fn a_provider_user_adds_an_address_once() {
 
     // A taken address gets no code.
     let err = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW)
+        .issue_email_code("alice@example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap_err();
     assert!(matches!(err, IdentityError::AlreadyRegistered), "{err}");
 
     let issued = cmd
-        .issue_email_code("Bob@Example.com", ChallengePurpose::Register, NOW)
+        .issue_email_code("Bob@Example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     // The browser must still be signed in as the user the flow was for.
@@ -680,13 +695,18 @@ async fn a_provider_user_adds_an_address_once() {
         .unwrap_err();
     assert!(matches!(err, IdentityError::InvalidState), "{err}");
     let err = cmd
-        .issue_email_code("bob@example.com", ChallengePurpose::Register, NOW + 100)
+        .issue_email_code(
+            "bob@example.com",
+            ChallengePurpose::Register,
+            None,
+            NOW + 100,
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, IdentityError::AlreadyRegistered), "{err}");
     // A sign-in code is not proof of a free address.
     let issued = cmd
-        .issue_email_code("bob@example.com", ChallengePurpose::SignIn, NOW + 100)
+        .issue_email_code("bob@example.com", ChallengePurpose::SignIn, None, NOW + 100)
         .await
         .unwrap();
     let carol = register_via_oauth2(&cmd, "google", "carol").await;
@@ -721,7 +741,7 @@ async fn a_code_checks_only_under_the_key_it_was_issued_with() {
     );
     let hash = hash_password(PASSWORD).await.unwrap();
     let issued = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW)
+        .issue_email_code("alice@example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     let challenge = cmd
@@ -772,7 +792,7 @@ async fn a_codes_mail_is_taken_by_one_node_and_recorded_once() {
     let node_a = timada_identity::Command::new(executor.clone(), codes());
     let node_b = timada_identity::Command::new(executor.clone(), codes());
     let issued = node_a
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW)
+        .issue_email_code("alice@example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     let challenge = node_a
@@ -893,13 +913,66 @@ async fn a_codes_mail_is_taken_by_one_node_and_recorded_once() {
         .unwrap();
 }
 
+/// The language a code is asked in reaches the node that mails it, as its
+/// primary subtag; the next code, asked in none, is mailed in none.
+#[tokio::test]
+async fn a_codes_mail_knows_the_language_it_was_asked_in() {
+    let cmd = command().await;
+    let claimant = |now| Claimant {
+        node: "node-a",
+        now,
+    };
+    cmd.issue_email_code(
+        "alice@example.com",
+        ChallengePurpose::Register,
+        Some("fr-CA,fr;q=0.9,en;q=0.8"),
+        NOW,
+    )
+    .await
+    .unwrap();
+    let challenge = cmd
+        .load_email_challenge("alice@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(challenge.language.as_deref(), Some("fr"));
+    let mail = cmd
+        .claim_code_mail(&challenge.id, challenge.issued_version, claimant(NOW))
+        .await
+        .unwrap()
+        .expect("the send is free");
+    assert_eq!(mail.language.as_deref(), Some("fr"));
+
+    let later = NOW + timada_identity::CODE_RESEND_AFTER_SECS;
+    cmd.issue_email_code(
+        "alice@example.com",
+        ChallengePurpose::Register,
+        Some("*"),
+        later,
+    )
+    .await
+    .unwrap();
+    let challenge = cmd
+        .load_email_challenge("alice@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(challenge.language, None);
+    let mail = cmd
+        .claim_code_mail(&challenge.id, challenge.issued_version, claimant(later))
+        .await
+        .unwrap()
+        .expect("the send is free");
+    assert_eq!(mail.language, None);
+}
+
 #[tokio::test]
 async fn a_code_typed_while_its_mail_is_recorded_is_checked_on_the_fresh_stream() {
     let store = executor().await;
     let cmd = timada_identity::Command::new(store.clone(), codes());
     let hash = hash_password(PASSWORD).await.unwrap();
     let issued = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW)
+        .issue_email_code("alice@example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     let challenge = cmd
@@ -941,7 +1014,7 @@ async fn a_code_typed_while_its_mail_is_recorded_is_checked_on_the_fresh_stream(
 
     // A wrong guess typed the same way counts, once.
     let issued = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::SignIn, NOW + 2)
+        .issue_email_code("alice@example.com", ChallengePurpose::SignIn, None, NOW + 2)
         .await
         .unwrap();
     let challenge = cmd
@@ -996,7 +1069,7 @@ async fn a_code_asked_while_the_last_ones_mail_is_recorded_is_issued() {
     let cmd = timada_identity::Command::new(store.clone(), codes());
     let hash = hash_password(PASSWORD).await.unwrap();
     let issued = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW)
+        .issue_email_code("alice@example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     let challenge = cmd
@@ -1027,7 +1100,7 @@ async fn a_code_asked_while_the_last_ones_mail_is_recorded_is_issued() {
     let asking = {
         let cmd = refusing_command(staged.clone());
         tokio::spawn(async move {
-            cmd.issue_email_code("alice@example.com", ChallengePurpose::SignIn, NOW + 2)
+            cmd.issue_email_code("alice@example.com", ChallengePurpose::SignIn, None, NOW + 2)
                 .await
         })
     };
@@ -1063,13 +1136,13 @@ async fn two_first_codes_at_once_mail_one() {
     let held = {
         let cmd = refusing_command(staged.clone());
         tokio::spawn(async move {
-            cmd.issue_email_code("alice@example.com", ChallengePurpose::Register, NOW)
+            cmd.issue_email_code("alice@example.com", ChallengePurpose::Register, None, NOW)
                 .await
         })
     };
     staged.parked().await;
     let issued = refusing_command(staged)
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW)
+        .issue_email_code("alice@example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     let err = held.await.unwrap().unwrap_err();
@@ -1085,7 +1158,7 @@ async fn two_first_codes_at_once_mail_one() {
 #[tokio::test]
 async fn an_undeliverable_code_frees_the_resend_window_and_a_stale_event_mails_nothing() {
     let cmd = command().await;
-    cmd.issue_email_code("alice@example.com", ChallengePurpose::Register, NOW)
+    cmd.issue_email_code("alice@example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     let first = cmd
@@ -1106,8 +1179,13 @@ async fn an_undeliverable_code_frees_the_resend_window_and_a_stale_event_mails_n
     .expect("taken");
     // Within the minute, another code is refused.
     assert!(matches!(
-        cmd.issue_email_code("alice@example.com", ChallengePurpose::Register, NOW + 10)
-            .await,
+        cmd.issue_email_code(
+            "alice@example.com",
+            ChallengePurpose::Register,
+            None,
+            NOW + 10
+        )
+        .await,
         Err(IdentityError::CodeRecentlySent)
     ));
     cmd.record_code_mail_undeliverable(&first.id, first.issued_version, "550 no such user")
@@ -1126,7 +1204,12 @@ async fn an_undeliverable_code_frees_the_resend_window_and_a_stale_event_mails_n
     );
     // Refused for good: the person may try again at once.
     let second = cmd
-        .issue_email_code("alice@example.com", ChallengePurpose::Register, NOW + 10)
+        .issue_email_code(
+            "alice@example.com",
+            ChallengePurpose::Register,
+            None,
+            NOW + 10,
+        )
         .await
         .unwrap();
     let state = cmd
