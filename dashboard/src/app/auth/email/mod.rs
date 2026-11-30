@@ -60,7 +60,7 @@ pub async fn start_challenge(
         return Ok(Err(error_code(&IdentityError::AlreadyRegistered)));
     }
     match identity(cx)
-        .issue_email_code(email, kind.purpose(), now())
+        .issue_email_code(email, kind.purpose(), None, now())
         .await
     {
         Ok(_) => Ok(Ok(Started::Sending)),

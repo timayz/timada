@@ -533,7 +533,7 @@ pub(crate) mod tests {
         let identity = identity(&store);
         let now = crate::auth::now();
         let issued = identity
-            .issue_email_code("alice@example.com", ChallengePurpose::Register, now)
+            .issue_email_code("alice@example.com", ChallengePurpose::Register, None, now)
             .await
             .unwrap();
         let transport = MemoryTransport::new();
@@ -567,7 +567,7 @@ pub(crate) mod tests {
         let identity = identity(&store);
         let now = crate::auth::now();
         identity
-            .issue_email_code("alice@example.com", ChallengePurpose::Register, now)
+            .issue_email_code("alice@example.com", ChallengePurpose::Register, None, now)
             .await
             .unwrap();
         let refusing = room(
@@ -591,7 +591,12 @@ pub(crate) mod tests {
         }
         // The resend window is open: a corrected mailbox gets a code at once.
         identity
-            .issue_email_code("alice@example.com", ChallengePurpose::Register, now + 1)
+            .issue_email_code(
+                "alice@example.com",
+                ChallengePurpose::Register,
+                None,
+                now + 1,
+            )
             .await
             .unwrap();
     }
@@ -606,7 +611,7 @@ pub(crate) mod tests {
         let identity = identity(&store);
         let now = crate::auth::now();
         identity
-            .issue_email_code("alice@example.com", ChallengePurpose::Register, now)
+            .issue_email_code("alice@example.com", ChallengePurpose::Register, None, now)
             .await
             .unwrap();
         let down = room(
@@ -703,7 +708,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         identity(&store)
-            .issue_email_code("alice@example.com", ChallengePurpose::Register, now)
+            .issue_email_code("alice@example.com", ChallengePurpose::Register, None, now)
             .await
             .unwrap();
         let transport = MemoryTransport::new();

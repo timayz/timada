@@ -215,6 +215,7 @@ event timada-identity/EmailAccount::Released unit
 event timada-identity/EmailChallenge::AttemptFailed unit
 event timada-identity/EmailChallenge::CodeIssued { purpose: ChallengePurpose, email: String, nonce: Vec<u8>, issued_at: u64, expires_at: u64 }
 event timada-identity/EmailChallenge::Consumed unit
+event timada-identity/EmailChallenge::LanguageAsked { language: String }
 event timada-identity/EmailChallenge::MailClaimed { by: String, until: u64 }
 event timada-identity/EmailChallenge::MailDeferred { retry_at: u64, attempts: u32, reason: String }
 event timada-identity/EmailChallenge::MailFailed { reason: String, attempts: u32 }

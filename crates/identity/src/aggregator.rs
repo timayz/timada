@@ -150,7 +150,8 @@ pub enum EmailAccount {
 /// the one that checks the guess. The mail is sent by a subscription, which
 /// records how it went on the stream (`MailClaimed`, `MailSent`,
 /// `MailUndeliverable`, `MailDeferred`, `MailFailed`; see
-/// [`timada_core::Sending`]).
+/// [`timada_core::Sending`]). A code asked in a known language is followed,
+/// in the same write, by `LanguageAsked`.
 #[evento::aggregate(name = "timada-identity/EmailChallenge")]
 pub enum EmailChallenge {
     /// `email` is the normalized address the code goes to.
@@ -160,6 +161,12 @@ pub enum EmailChallenge {
         nonce: Vec<u8>,
         issued_at: u64,
         expires_at: u64,
+    },
+    /// The latest code was asked in `language`, the primary subtag of the
+    /// person's language (`fr`), to mail them in it. Written with the
+    /// `CodeIssued` it follows, when the language is known.
+    LanguageAsked {
+        language: String,
     },
     AttemptFailed,
     Consumed,

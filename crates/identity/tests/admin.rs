@@ -199,7 +199,7 @@ async fn root_takes_no_other_way_to_sign_in() {
     );
 
     let issued = cmd
-        .issue_email_code("other@example.com", ChallengePurpose::Register, NOW)
+        .issue_email_code("other@example.com", ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     let err = cmd

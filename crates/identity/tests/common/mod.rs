@@ -142,7 +142,7 @@ pub fn add_passkey(
 /// address with the code the domain issued, and returns the user id.
 pub async fn register_via_email<E: Executor>(cmd: &Command<E>, email: &str) -> String {
     let issued = cmd
-        .issue_email_code(email, ChallengePurpose::Register, NOW)
+        .issue_email_code(email, ChallengePurpose::Register, None, NOW)
         .await
         .unwrap();
     cmd.register_with_password(

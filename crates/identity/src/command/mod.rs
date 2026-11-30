@@ -59,11 +59,11 @@ use timada_core::{CodeVerifier, Sending};
 
 use crate::aggregator::{
     AdminGranted, AdminRevoked, AttemptFailed, Claimed, CodeIssued, Consumed, Created, Deleted,
-    EmailAdded, EmailRegistered, Ended, Linked, MailClaimed, MailDeferred, MailFailed, MailSent,
-    MailUndeliverable, OAuth2AccountLinked, OAuth2AccountUnlinked, PasskeyAdded, PasskeyRemoved,
-    PasskeyRenamed, PasswordChanged, ProfileUpdated, Refreshed, Registered, Released, Removed,
-    RootEstablished, SessionsRevoked, SignedIn, SignedInWithPassword, SignedOut, Started, Unlinked,
-    Updated,
+    EmailAdded, EmailRegistered, Ended, LanguageAsked, Linked, MailClaimed, MailDeferred,
+    MailFailed, MailSent, MailUndeliverable, OAuth2AccountLinked, OAuth2AccountUnlinked,
+    PasskeyAdded, PasskeyRemoved, PasskeyRenamed, PasswordChanged, ProfileUpdated, Refreshed,
+    Registered, Released, Removed, RootEstablished, SessionsRevoked, SignedIn,
+    SignedInWithPassword, SignedOut, Started, Unlinked, Updated,
 };
 use crate::error::IdentityError;
 use crate::value_object::{
@@ -680,6 +680,9 @@ pub struct EmailChallengeState {
     /// What the current code derives from under the host's key; see
     /// `CodeIssued`.
     pub nonce: Vec<u8>,
+    /// The primary subtag of the language the current code was asked in,
+    /// to mail it in it, when known.
+    pub language: Option<String>,
     /// The stream version of the current `CodeIssued`: what the mail
     /// subscription compares its event with, so an older code's event,
     /// replayed, mails nothing.
@@ -708,6 +711,7 @@ impl EmailChallengeState {
 pub fn email_challenge_projection<E: Executor>() -> Projection<E, EmailChallengeState> {
     Projection::new::<crate::aggregator::EmailChallenge>()
         .handler(on_code_issued())
+        .handler(on_language_asked())
         .handler(on_attempt_failed())
         .handler(on_consumed())
         .handler(on_mail_claimed())
@@ -727,12 +731,22 @@ async fn on_code_issued(
     state.purpose = event.data.purpose;
     state.email = event.data.email.to_owned();
     state.nonce = event.data.nonce.to_owned();
+    state.language = None;
     state.issued_version = event.version;
     state.issued_at = event.data.issued_at;
     state.expires_at = event.data.expires_at;
     state.failed_attempts = 0;
     state.consumed = false;
     state.mail = Sending::Pending;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_language_asked(
+    event: Event<LanguageAsked>,
+    state: &mut EmailChallengeState,
+) -> anyhow::Result<()> {
+    state.language = Some(event.data.language.to_owned());
     Ok(())
 }
 
