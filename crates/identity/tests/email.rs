@@ -7,7 +7,7 @@ use timada_identity::aggregator::EmailChallenge;
 use timada_identity::{
     AddEmail, CODE_RESEND_AFTER_SECS, CODE_TTL_SECS, ChallengePurpose, ChangePassword,
     IdentityError, RegisterWithPassword, ResetPassword, SignInKind, SignInWithPassword,
-    hash_password,
+    SignInWithPasswordOnly, hash_password,
 };
 
 fn registration(email: &str, code: &str, hash: &str) -> RegisterWithPassword {
@@ -1272,5 +1272,62 @@ async fn an_undeliverable_code_frees_the_resend_window_and_a_stale_event_mails_n
         .await
         .unwrap()
         .is_none()
+    );
+}
+
+fn password_only(email: &str, password: &str, session: Option<&str>) -> SignInWithPasswordOnly {
+    SignInWithPasswordOnly {
+        email: email.to_owned(),
+        password: password.to_owned(),
+        session_user_id: session.map(str::to_owned),
+        context: context(),
+    }
+}
+
+#[tokio::test]
+async fn the_password_alone_signs_in_where_the_host_asks_no_code() {
+    let cmd = command().await;
+    let alice = register_via_email(&cmd, "alice@example.com").await;
+    let bob = register_via_oauth2(&cmd, "google", "bob").await;
+
+    let outcome = cmd
+        .sign_in_with_password_only(password_only(" Alice@Example.COM ", PASSWORD, Some(&bob)))
+        .await
+        .unwrap();
+    assert_eq!(outcome.user_id, alice);
+    assert_eq!(outcome.label, "alice@example.com");
+    assert_eq!(outcome.switched_from.as_deref(), Some(bob.as_str()));
+    let user = cmd.load_user(&alice).await.unwrap().unwrap();
+    assert_eq!(user.sign_ins.len(), 2, "registering, then this");
+    assert_eq!(user.last_sign_in().unwrap().method, SignInKind::Password);
+    assert!(
+        cmd.load_email_challenge("alice@example.com")
+            .await
+            .unwrap()
+            .unwrap()
+            .consumed,
+        "no code was issued: the last is the registration's"
+    );
+    let same = cmd
+        .sign_in_with_password_only(password_only("alice@example.com", PASSWORD, Some(&alice)))
+        .await
+        .unwrap();
+    assert_eq!(same.switched_from, None);
+
+    for (email, password) in [
+        ("alice@example.com", "wrong password"),
+        ("nobody@example.com", PASSWORD),
+        ("not an address", PASSWORD),
+    ] {
+        let err = cmd
+            .sign_in_with_password_only(password_only(email, password, None))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, IdentityError::InvalidCredentials), "{err}");
+    }
+    assert_eq!(
+        cmd.load_user(&alice).await.unwrap().unwrap().sign_ins.len(),
+        3,
+        "a refused pair records nothing"
     );
 }
