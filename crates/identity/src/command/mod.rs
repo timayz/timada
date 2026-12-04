@@ -27,6 +27,7 @@ mod root;
 mod sign_in;
 mod sign_in_passkey;
 mod sign_in_with_password;
+mod sign_in_with_password_only;
 mod start_session;
 mod unlink_oauth2;
 mod update_profile;
@@ -47,6 +48,7 @@ pub use resolve_session::*;
 pub use root::*;
 pub use sign_in_passkey::*;
 pub use sign_in_with_password::*;
+pub use sign_in_with_password_only::*;
 
 pub(crate) use admin::free_indexes;
 pub(crate) use oauth2_index::free_oauth2_index;
