@@ -26,7 +26,9 @@ services:
   # Access web UI at: http://localhost:1080
   # SMTP server runs on: localhost:1025
   maildev:
-    image: maildev/maildev:latest
+    # A version, not `latest`: 3.0.0 moved the API the tests read from
+    # /email to /api/email.
+    image: maildev/maildev:3.0.0
     container_name: timada-maildev
     ports:
       - "1080:1080" # Web UI
@@ -37,20 +39,7 @@ services:
     networks:
       - timada-network
     restart: unless-stopped
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "wget",
-          "--quiet",
-          "--tries=1",
-          "--spider",
-          "http://localhost:1080",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+    # The image checks its own health.
 
   # Dex - OpenID Connect provider for `make e2e` and local OIDC sign-in
   # (user admin@example.com / password). Issuer: http://localhost:5556/dex

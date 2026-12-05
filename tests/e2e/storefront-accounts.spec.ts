@@ -1223,7 +1223,7 @@ test("a buyer is mailed a link to review a fulfilled order, which opens it on an
     );
     let link = "";
     await expect(async () => {
-      const all = (await (await request.get(`${MAILDEV}/email`)).json()) as {
+      const all = (await (await request.get(`${MAILDEV}/api/email`)).json()) as {
         to: { address: string }[];
         subject: string;
         from: { name: string }[];
