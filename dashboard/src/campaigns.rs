@@ -35,14 +35,15 @@ use timada_google::{
     CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS, CAMPAIGN_KINDS, CAMPAIGN_NAME, CAMPAIGN_PHONE,
     CAMPAIGN_SHOPPING, CAMPAIGN_START, CAMPAIGN_TABLET, CampaignPlan, CampaignState,
     ConnectionState, CreatedCampaign, DEFAULT_BID, DEFAULT_PHONE, DEFAULT_TABLET, GOOGLE_ACTOR,
-    MAX_ADS_NAME_LEN, MAX_CAMPAIGN_AD_GROUPS, MAX_CAMPAIGN_COUNTRIES, MAX_HEADLINE_LEN,
-    START_PAUSED, ad_group_line, geo_target_of, plan_of,
+    GoogleError, MAX_ADS_NAME_LEN, MAX_CAMPAIGN_AD_GROUPS, MAX_CAMPAIGN_COUNTRIES,
+    MAX_HEADLINE_LEN, START_PAUSED, ad_group_line, geo_target_of, plan_of,
 };
-use timada_proposals::ProposalState;
+use timada_proposals::{KIND_ADS_CAMPAIGN, MAX_REASON_LEN, ProposalState, waiting_about};
 
 use crate::cluster::Executor;
 use crate::db::Db;
 use crate::google::{CampaignContext, FoundCampaign, Google, GoogleFault};
+use crate::proposals::Draft;
 
 /// The cursor identity of the subscription, in the store.
 pub const SUBSCRIPTION: &str = "timada-dashboard/ads-campaigns";
@@ -411,6 +412,119 @@ pub async fn ready(
     }
     ready.checks = checks;
     Ok(ready)
+}
+
+/// Why a campaign was not prepared.
+#[derive(Debug)]
+pub enum NotDrafted {
+    /// The shop is not ready for it: what is missing, a sentence a check.
+    NotReady(Vec<String>),
+    /// One is prepared already and waits for an answer: its proposal.
+    Waits(String),
+    /// The settings do not make a campaign.
+    Settings(GoogleError),
+}
+
+impl NotDrafted {
+    /// A stable code for a page to carry in a URL.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotReady(_) => "campaign_not_ready",
+            Self::Waits(_) => "campaign_waits",
+            Self::Settings(err) => err.code().unwrap_or("google_invalid_campaign"),
+        }
+    }
+}
+
+impl std::fmt::Display for NotDrafted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotReady(missing) => {
+                write!(
+                    f,
+                    "the shop is not ready for this campaign. {}",
+                    missing.join(" ")
+                )
+            }
+            Self::Waits(id) => write!(
+                f,
+                "this campaign is prepared already and waits for an answer (proposal {id})"
+            ),
+            Self::Settings(err) => err.fmt(f),
+        }
+    }
+}
+
+/// The first campaign of `kind` as a proposal to prepare, with the
+/// settings `values` (each field of the kind with what was typed): what
+/// the campaigns page and an agent both prepare. Refused, with what is
+/// missing, while the shop is not ready, and while one waits already: a
+/// second would be approved into the first's place. `why` is said first
+/// in the proposal's reason, in place of the usual sentence.
+pub async fn draft(
+    store: &Executor,
+    db: &Db,
+    tenant: &timada_tenancy::TenantState,
+    kind: &str,
+    values: Vec<(String, String)>,
+    why: Option<&str>,
+) -> anyhow::Result<Result<Draft, NotDrafted>> {
+    let tenant_id = tenant.id.as_str();
+    let ready = ready(store, db, tenant, kind).await?;
+    if !ready.is_ready() {
+        let missing = ready
+            .checks
+            .into_iter()
+            .filter(|check| !check.met)
+            .map(|check| check.missing)
+            .collect();
+        return Ok(Err(NotDrafted::NotReady(missing)));
+    }
+    if let Some(id) = waiting_about(db, tenant_id, KIND_ADS_CAMPAIGN, kind).await? {
+        return Ok(Err(NotDrafted::Waits(id)));
+    }
+    let mut reason = match (why, kind) {
+        (Some(why), _) => why.trim().to_owned(),
+        (None, CAMPAIGN_SHOPPING) => "The shop's first campaign: Standard Shopping with manual bids, one ad group a category through the feed's label.".to_owned(),
+        (None, _) => "A Search campaign on the shop's own name.".to_owned(),
+    };
+    if kind == CAMPAIGN_SHOPPING {
+        // Only the shop's own categories that may be advertised: a line
+        // typed by hand is not taken on trust.
+        let categories = timada_catalog::categories_of_tenant(db, tenant_id).await?;
+        let (allowed, left_out) = ad_groups_of(&categories);
+        let plan = match plan_of(
+            kind,
+            values
+                .iter()
+                .map(|(field, value)| (field.as_str(), value.as_str())),
+        ) {
+            Ok(plan) => plan,
+            Err(err) => return Ok(Err(NotDrafted::Settings(err))),
+        };
+        if plan
+            .ad_groups
+            .iter()
+            .any(|group| !allowed.iter().any(|(id, _)| *id == group.category_id))
+        {
+            return Ok(Err(NotDrafted::Settings(GoogleError::InvalidAdGroups)));
+        }
+        reason.push_str(&format!(" {} ad groups.", plan.ad_groups.len()));
+        if !left_out.is_empty() {
+            reason.push_str(&format!(
+                " Kept out of ads, so left out: {}.",
+                left_out.join(", ")
+            ));
+        }
+    }
+    Ok(Ok(Draft {
+        kind: KIND_ADS_CAMPAIGN.to_owned(),
+        subject_id: kind.to_owned(),
+        values,
+        reason: reason.chars().take(MAX_REASON_LEN).collect(),
+        source: SOURCE.to_owned(),
+        valid_until: None,
+    }))
 }
 
 /// How creating an approved campaign went.
