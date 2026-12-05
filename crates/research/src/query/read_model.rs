@@ -643,7 +643,9 @@ async fn replace_keywords(db: &Db, fetch: &Fetch<'_>) -> anyhow::Result<()> {
                     let position = chunk_at * ROWS_PER_INSERT + at;
                     // The page reads a volume's rows by `id` downwards: the
                     // place counted from the end keeps them in the order the
-                    // source gave them.
+                    // source gave them. Between two fetches the event's id
+                    // decides: the later one's rows first, either's when
+                    // both were recorded in one millisecond.
                     let id = format!(
                         "{}{:04}",
                         fetch.event_id,
