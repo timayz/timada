@@ -16,17 +16,17 @@ import { createTenant, uniqueTenant } from "./tenants";
 //   TIMADA__AUTH__SIGNUP=invitation E2E_SHARDS=1 scripts/e2e.sh \
 //     tests/e2e/signup-invitations.spec.ts
 
-type MailDevMessage = { subject: string; html?: string; text?: string; date: string };
+type MailDevMessage = { subject: string; html?: string; text?: string; time: string };
 
 /// The link in the newest invitation to create an account mailed to `email`.
 async function accountInviteLink(request: APIRequestContext, email: string): Promise<string> {
   let link = "";
   await expect(async () => {
-    const response = await request.get(`${MAILDEV}/email`, { params: { "to.address": email } });
+    const response = await request.get(`${MAILDEV}/api/email`, { params: { "to.address": email } });
     expect(response.ok()).toBe(true);
     const messages = ((await response.json()) as MailDevMessage[])
       .filter((m) => m.subject === "You are invited to create your Timada account")
-      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      .sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
     expect(messages.length, `no invitation mailed to ${email} yet`).toBeGreaterThan(0);
     const last = messages[messages.length - 1];
     const match = (last.html ?? last.text ?? "").match(/https?:\/\/[^\s"<]+\/auth\/invitation\/[A-Za-z0-9_-]+/);
