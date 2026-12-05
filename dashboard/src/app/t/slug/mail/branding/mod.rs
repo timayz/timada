@@ -113,7 +113,7 @@ pub async fn save(cx: &Cx, mut multipart: Multipart) -> Result<SeeOther> {
         ))),
         Err(err) => {
             if let Some(id) = &stored {
-                media.remove_image(&tenant.id, id).await;
+                media.discard(&tenant.id, id).await;
             }
             if err.is_user_facing() {
                 refuse(error_code(&err))

@@ -108,9 +108,7 @@ impl Images for MediaImages {
 
     fn discard<'a>(&'a self, image: &'a StoredImage) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            self.media
-                .remove_image(&self.tenant_id, &image.image_id)
-                .await;
+            self.media.discard(&self.tenant_id, &image.image_id).await;
         })
     }
 }

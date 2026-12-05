@@ -2,38 +2,53 @@
 //!
 //! The event store records what a picture is (`timada_core::Picture`: its
 //! upload's dimensions and its two renditions, each with its size and the
-//! digest of its bytes); the bytes live on disk under `media.dir`, one
-//! directory per tenant and one per rendition below it, named after the
-//! picture's id: `<tenant>/400/<id>.webp` for listings and
-//! `<tenant>/1200/<id>.webp` for the page. They are served from `/media/...`
-//! by topcoat's directory route, with no authentication: an id is an
-//! unguessable ULID, and a shopper's browser has no session on this node.
+//! digest of its bytes); the bytes are files in the storage the
+//! configuration names: this node's disk and the other nodes' (`media.dir`,
+//! [`Media::on_disk`]), or a bucket of an S3-compatible service every node
+//! reads and writes (`[media.bucket]`, [`Media::shared`], [`bucket`]). They
+//! are written, read, listed and removed through `object_store`, under the
+//! same names wherever they are kept: one directory per tenant and one per
+//! rendition below it, named after the picture's id,
+//! `<tenant>/400/<id>.webp` for listings and `<tenant>/1200/<id>.webp` for
+//! the page. So a library moves from a disk to a bucket by a copy of the
+//! directory. They are served from `/media/...` ([`media_route`]), with no
+//! authentication: an id is an unguessable ULID, and a shopper's browser
+//! has no session on this node.
 //!
 //! The upload itself is not kept. Whoever takes one decodes it, bounds it to
 //! each rendition's size and encodes it as WebP ([`Media::render`]), so what
-//! every node stores is a few tens of kilobytes per picture whatever the
-//! merchant uploaded, and what a listing sends a browser is the small one.
+//! is stored is a few tens of kilobytes per picture whatever the merchant
+//! uploaded, and what a listing sends a browser is the small one.
 //!
 //! Storing before committing and deleting after means a failure leaves an
 //! unreferenced file rather than a product pointing at nothing.
 //!
-//! With several nodes every node keeps every picture, so one that goes down
-//! takes none with it. An upload copies the renditions to the other nodes
-//! and is only recorded once a majority of nodes hold them, the same
-//! majority a commit needs: a picture the catalog knows survives whatever
-//! the events survive. This node and each peer sync the files to the disk,
-//! names and all, before they answer ([`crate::disk`]), as the store syncs
-//! each write, so that holds through a power cut across the cluster too; a
-//! copy a node fetches has its bytes on the disk before its name, so no file
-//! is ever served empty. Each node also follows the catalog's stream
-//! ([`subscription`], [`read_model`]): it records every picture's files in
-//! a read model and on its own list of files to fetch, which the
-//! [`Fetcher`] works off the cursor, taking from a peer what the node lacks
-//! (a node that was down during an upload, or a new one) and checking each
-//! copy against the size and digest the event recorded; and it deletes the
-//! files of the pictures taken off a product. A miss on `/media` for a file
-//! the store knows fetches it the same way before answering
-//! ([`MediaCache`]).
+//! On the disk, a file is written in full under another name and synced
+//! before it takes its own, and its name is synced after it: a reader never
+//! sees half of one, and a power cut may take a file back but never leave
+//! its name over an empty file, which would be served as a picture a cache
+//! keeps for a year. With several nodes every node keeps every picture, so
+//! one that goes down takes none with it. An upload copies the renditions
+//! to the other nodes and is only recorded once a majority of nodes hold
+//! them, the same majority a commit needs: a picture the catalog knows
+//! survives whatever the events survive. Each node also follows the
+//! catalog's stream ([`subscription`], [`read_model`]): it records every
+//! picture's files in a read model and on its own list of files to fetch,
+//! which the [`Fetcher`] works off the cursor, taking from a peer what the
+//! node lacks (a node that was down during an upload, or a new one) and
+//! checking each copy against the size and digest the event recorded; and
+//! it deletes the files of the pictures taken off a product. A miss on
+//! `/media` for a file the store knows fetches it the same way before
+//! answering.
+//!
+//! In a bucket every node reads and writes the one copy: a file the bucket
+//! took is held by all of them, so nothing is copied to a peer, no majority
+//! is waited for, no node has a list of files to fetch, and the nodes' port
+//! answers nothing about pictures. Each node still follows the streams into
+//! its read model, and asks for the deletion of the files of a picture
+//! taken off; all but the first find nothing left. What one node deletes is
+//! gone for all of them, so only what the store says is deleted there
+//! ([`Media::discard`]).
 //!
 //! A shop's mail logo is kept the same way too. Its uploads are recorded in the
 //! platform's stream rather than a tenant's, so [`logo_subscription`] follows
@@ -46,16 +61,22 @@
 //! So are the pictures of the shop's pages (`timada_pages`): a picture taken
 //! off a page, or a page deleted, takes its files with it.
 //!
-//! Every file name is checked before it touches the disk ([`Media::path_of`]):
-//! the ids come from events, so a name is never trusted to stay inside the
-//! tenant's directory.
+//! Every file name is checked before it touches the storage
+//! ([`Media::path_of`]): the ids come from events and from addresses, so a
+//! name is never trusted to stay inside the tenant's directory.
 
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
+use anyhow::Context as _;
 use bytes::Bytes;
+use httpdate::HttpDate;
 use image::{DynamicImage, GenericImageView, ImageDecoder, ImageReader, imageops::FilterType};
+use object_store::local::LocalFileSystem;
+use object_store::path::Path as FilePath;
+use object_store::{ObjectStore, ObjectStoreExt};
 use sha2::{Digest, Sha256};
 use timada_catalog::MAX_IMAGE_BYTES;
 use timada_core::{
@@ -63,19 +84,22 @@ use timada_core::{
 };
 use tokio::sync::Semaphore;
 
-use topcoat::context::Cx;
+use topcoat::context::{Cx, context};
 use topcoat::router::{
-    Body, HeaderValue, IntoPath, Layer, LayerFuture, Next, Path as RoutePath,
-    PathBuf as RoutePathBuf, StatusCode,
-    header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE},
+    Body, HeaderValue, Method, RouteFuture, StatusCode,
+    header::{
+        CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, IF_MODIFIED_SINCE, IF_NONE_MATCH,
+        LAST_MODIFIED,
+    },
+    request::{headers, method, original_uri},
     response::Response,
 };
 
 use crate::config::MediaConfig;
 use crate::db::Db;
-use crate::disk::{self, Durability};
 use crate::peers::{Peers, is_id};
 
+mod bucket;
 pub mod fetcher;
 pub mod quota;
 pub mod read_model;
@@ -112,10 +136,13 @@ const LISTING_QUALITY: f32 = 80.0;
 
 /// Where the files are and the address they are served from.
 pub struct Media {
-    dir: PathBuf,
+    files: Arc<dyn ObjectStore>,
     public_url: String,
-    /// The other nodes, when there are any.
+    /// The other nodes, when there are any and each keeps the files on a
+    /// disk of its own.
     peers: Option<Arc<Peers>>,
+    /// Whether every node reads and writes the same files.
+    shared: bool,
     renders: Semaphore,
     /// How many pictures are being asked of the peers at once.
     fetches: Semaphore,
@@ -186,20 +213,68 @@ pub enum Fetch {
     Unreachable(String),
 }
 
+/// One rendition as the storage holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub bytes: Bytes,
+    /// When the storage took the file.
+    pub stored_at: SystemTime,
+}
+
 impl Media {
-    pub fn new(config: &MediaConfig, peers: Option<Arc<Peers>>) -> Self {
+    /// The pictures of this node, as its configuration says: in the bucket
+    /// of `[media.bucket]` when there is one, which the nodes share and
+    /// `peers` have no part in. Otherwise in `media.dir`, and on the disks
+    /// of `peers`.
+    pub fn open(config: &MediaConfig, peers: Option<Arc<Peers>>) -> anyhow::Result<Self> {
+        match &config.bucket {
+            Some(bucket) => Ok(Self::shared(bucket::open(bucket)?, &config.public_url)),
+            None => Self::on_disk(&config.dir, &config.public_url, peers),
+        }
+    }
+
+    /// The pictures on this node's disk, under `dir`, created when it is
+    /// missing, and on the disks of `peers`.
+    pub fn on_disk(
+        dir: impl AsRef<Path>,
+        public_url: &str,
+        peers: Option<Arc<Peers>>,
+    ) -> anyhow::Result<Self> {
+        let dir = dir.as_ref();
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("cannot create {} (media.dir)", dir.display()))?;
+        let files = LocalFileSystem::new_with_prefix(dir)
+            .with_context(|| format!("cannot keep the pictures in {}", dir.display()))?
+            .with_fsync(true);
+        Ok(Self::over(Arc::new(files), public_url, peers, false))
+    }
+
+    /// The pictures in `files`, which every node reads and writes: a
+    /// bucket.
+    pub fn shared(files: Arc<dyn ObjectStore>, public_url: &str) -> Self {
+        Self::over(files, public_url, None, true)
+    }
+
+    fn over(
+        files: Arc<dyn ObjectStore>,
+        public_url: &str,
+        peers: Option<Arc<Peers>>,
+        shared: bool,
+    ) -> Self {
         Self {
-            dir: config.dir.clone(),
-            public_url: config.public_url.clone(),
+            files,
+            public_url: public_url.to_owned(),
             peers,
+            shared,
             renders: Semaphore::new(RENDERS_AT_ONCE),
             fetches: Semaphore::new(FETCHES_AT_ONCE),
         }
     }
 
-    /// The directory the files are served from.
-    pub fn dir(&self) -> &Path {
-        &self.dir
+    /// Whether every node reads and writes the same files (a bucket), so
+    /// none copies a picture to another or fetches one from it.
+    pub fn is_shared(&self) -> bool {
+        self.shared
     }
 
     /// Where a tenant's pictures are loaded from, with no trailing slash:
@@ -215,21 +290,20 @@ impl Media {
 
     /// Where a rendition's file is, once its names are checked: the tenant
     /// and the picture are ids ([`is_id`]: one directory entry each, nothing
-    /// above). Everything that touches the disk goes through here, because
-    /// the names come from events.
+    /// above). Everything that touches the storage goes through here,
+    /// because the names come from events and from addresses.
     pub fn path_of(
         &self,
         tenant_id: &str,
         rendition: Rendition,
         image_id: &str,
-    ) -> anyhow::Result<PathBuf> {
+    ) -> anyhow::Result<FilePath> {
         anyhow::ensure!(is_id(tenant_id), "{tenant_id:?} is not a tenant id");
         anyhow::ensure!(is_id(image_id), "{image_id:?} is not a picture id");
-        Ok(self
-            .dir
-            .join(tenant_id)
-            .join(rendition.dir())
-            .join(format!("{image_id}.{RENDITION_EXT}")))
+        Ok(FilePath::from(format!(
+            "{tenant_id}/{}",
+            Picture::file(image_id, rendition)
+        )))
     }
 
     /// The rendition and picture a copy's address names (`<dir>/<id>.webp`
@@ -276,12 +350,12 @@ impl Media {
         Ok(tokio::task::spawn_blocking(move || render(&bytes)).await?)
     }
 
-    /// Writes a rendered upload to this node's disk and copies it to a
-    /// majority of the cluster, like the event that will record it: a node
-    /// going down takes no picture with it. Fails, with the files deleted
-    /// again, when this node cannot write or too few nodes took the copies;
-    /// the picture must then not be recorded. What it returns is what the
-    /// event records.
+    /// Writes a rendered upload: to the bucket the nodes share, or to this
+    /// node's disk and, in copies, to a majority of the cluster, like the
+    /// event that will record it, so a node going down takes no picture
+    /// with it. Fails, with the files deleted again, when the storage did
+    /// not take them or too few nodes took the copies; the picture must
+    /// then not be recorded. What it returns is what the event records.
     pub async fn keep(
         &self,
         tenant_id: &str,
@@ -290,9 +364,8 @@ impl Media {
     ) -> anyhow::Result<Picture> {
         let kept = async {
             for rendition in Rendition::ALL {
-                let bytes = rendered.bytes(rendition);
-                self.store(tenant_id, rendition, image_id, bytes, Durability::Synced)
-                    .await?;
+                let bytes = rendered.bytes(rendition).clone();
+                self.store(tenant_id, rendition, image_id, bytes).await?;
             }
             self.replicate(tenant_id, image_id, &rendered).await
         }
@@ -304,38 +377,50 @@ impl Media {
         Ok(rendered.picture)
     }
 
-    /// Writes one rendition. The bytes are on the disk before the file takes
-    /// its name ([`disk::write_partial`]), so neither a reader nor a power
-    /// cut ever finds a half-written or empty one; with
-    /// [`Durability::Synced`] the name is too when this returns.
+    /// Writes one rendition, whole from the moment it has its name and
+    /// there for good when this returns: on the disk its bytes are synced
+    /// before the file takes its name, and its name after.
     pub async fn store(
         &self,
         tenant_id: &str,
         rendition: Rendition,
         image_id: &str,
-        bytes: &[u8],
-        durability: Durability,
+        bytes: Bytes,
     ) -> anyhow::Result<()> {
         let path = self.path_of(tenant_id, rendition, image_id)?;
-        let bytes = bytes.to_vec();
-        tokio::task::spawn_blocking(move || {
-            let partial = disk::write_partial(&path, &bytes)?;
-            std::fs::rename(&partial, &path).inspect_err(|_| {
-                let _ = std::fs::remove_file(&partial);
-            })?;
-            let dir = path.parent().expect("a rendition directory");
-            match durability {
-                Durability::Synced => disk::sync_dir(dir),
-                Durability::Cached => Ok(()),
-            }
-        })
-        .await??;
+        self.files
+            .put(&path, bytes.into())
+            .await
+            .with_context(|| format!("cannot write {path}"))?;
         Ok(())
+    }
+
+    /// One rendition as the storage holds it; `None` when it holds no such
+    /// file.
+    pub async fn read(
+        &self,
+        tenant_id: &str,
+        rendition: Rendition,
+        image_id: &str,
+    ) -> anyhow::Result<Option<Held>> {
+        let path = self.path_of(tenant_id, rendition, image_id)?;
+        let found = match self.files.get(&path).await {
+            Ok(found) => found,
+            Err(object_store::Error::NotFound { .. }) => return Ok(None),
+            Err(err) => return Err(anyhow::anyhow!("cannot read {path}: {err}")),
+        };
+        let stored_at = SystemTime::from(found.meta.last_modified);
+        let bytes = found
+            .bytes()
+            .await
+            .with_context(|| format!("cannot read {path}"))?;
+        Ok(Some(Held { bytes, stored_at }))
     }
 
     /// Copies a picture's renditions to the other nodes, returning once a
     /// majority of the cluster (this node included) holds both. The copies
-    /// to the remaining nodes carry on in the background.
+    /// to the remaining nodes carry on in the background. Nothing to copy
+    /// for a node alone, or into a bucket.
     async fn replicate(
         &self,
         tenant_id: &str,
@@ -363,6 +448,9 @@ impl Media {
     /// size and has the digest recorded. A bounded number run at once. The
     /// error is this node's own (a name that is not ours, a disk that will
     /// not take the file); what the peers said is the [`Fetch`].
+    ///
+    /// Nothing is asked of a bucket: what it took before the event that
+    /// names it is held by every node.
     pub async fn fetch_rendition(
         &self,
         tenant_id: &str,
@@ -371,12 +459,14 @@ impl Media {
         recorded: &RenditionFile,
     ) -> anyhow::Result<Fetch> {
         let path = self.path_of(tenant_id, rendition, image_id)?;
-        let file = Picture::file(image_id, rendition);
-        if tokio::fs::metadata(&path)
-            .await
-            .is_ok_and(|meta| meta.len() == recorded.size)
-        {
+        if self.shared {
             return Ok(Fetch::Held);
+        }
+        let file = Picture::file(image_id, rendition);
+        match self.files.head(&path).await {
+            Ok(meta) if meta.size == recorded.size => return Ok(Fetch::Held),
+            Ok(_) | Err(object_store::Error::NotFound { .. }) => {}
+            Err(err) => return Err(anyhow::anyhow!("cannot look at {path}: {err}")),
         }
         let Some(peers) = &self.peers else {
             // Alone, there is nobody to ask: the file is gone for good.
@@ -423,8 +513,7 @@ impl Media {
                 tracing::warn!(peer = %url, tenant = %tenant_id, %file, %err, "peer's copy is not the picture recorded");
                 continue;
             }
-            self.store(tenant_id, rendition, image_id, &bytes, Durability::Cached)
-                .await?;
+            self.store(tenant_id, rendition, image_id, bytes).await?;
             tracing::info!(peer = %url, tenant = %tenant_id, %file, "fetched a picture from a peer");
             return Ok(Fetch::Fetched);
         }
@@ -443,18 +532,15 @@ impl Media {
         tenant_id: &str,
         dir: &str,
         file: &str,
-    ) -> anyhow::Result<Option<Vec<u8>>> {
+    ) -> anyhow::Result<Option<Bytes>> {
         let Ok((rendition, image_id)) = Self::parse_file(dir, file) else {
             return Ok(None);
         };
-        let Ok(path) = self.path_of(tenant_id, rendition, &image_id) else {
+        if !is_id(tenant_id) {
             return Ok(None);
-        };
-        match tokio::fs::read(&path).await {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(anyhow::anyhow!("cannot read {}: {err}", path.display())),
         }
+        let held = self.read(tenant_id, rendition, &image_id).await?;
+        Ok(held.map(|held| held.bytes))
     }
 
     /// Takes a copy a peer sends, at `<dir>/<file>` below the tenant: checks
@@ -466,26 +552,27 @@ impl Media {
         tenant_id: &str,
         dir: &str,
         file: &str,
-        bytes: &[u8],
+        bytes: Bytes,
     ) -> anyhow::Result<bool> {
         let Ok((rendition, image_id)) = Self::parse_file(dir, file) else {
             return Ok(false);
         };
-        let valid = self.path_of(tenant_id, rendition, &image_id).is_ok()
-            && bytes.len() as u64 <= MAX_RENDITION_BYTES
-            && is_rendition(bytes);
+        let valid =
+            is_id(tenant_id) && bytes.len() as u64 <= MAX_RENDITION_BYTES && is_rendition(&bytes);
         if !valid {
             return Ok(false);
         }
-        self.store(tenant_id, rendition, &image_id, bytes, Durability::Synced)
-            .await?;
+        self.store(tenant_id, rendition, &image_id, bytes).await?;
         Ok(true)
     }
 
-    /// Deletes every rendition of a picture. A failure is logged and
-    /// otherwise ignored: the product has already stopped pointing at it,
-    /// and a file nobody references is a waste of disk, not a fault. A name
-    /// that is not a picture of ours is logged and touches nothing.
+    /// Deletes every rendition of a picture nothing records: from this
+    /// node's disk, or from the bucket the nodes share, where each of them
+    /// asks for it and all but the first find nothing to delete. A failure
+    /// is logged and otherwise ignored: the product has already stopped
+    /// pointing at it, and a file nobody references is a waste of room, not
+    /// a fault. A name that is not a picture of ours is logged and touches
+    /// nothing.
     pub async fn remove_image(&self, tenant_id: &str, image_id: &str) {
         for rendition in Rendition::ALL {
             let path = match self.path_of(tenant_id, rendition, image_id) {
@@ -495,12 +582,26 @@ impl Media {
                     return;
                 }
             };
-            if let Err(err) = tokio::fs::remove_file(&path).await
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(path = %path.display(), %err, "cannot delete a picture");
+            match self.files.delete(&path).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
+                Err(err) => tracing::warn!(%path, %err, "cannot delete a picture"),
             }
         }
+    }
+
+    /// Gives up a picture stored for an event whose write came back as an
+    /// error. On this node's disk its files go now: had the write been
+    /// taken after all, the nodes that took the copies still hold them, and
+    /// this one fetches them again. In a bucket there is one copy, and the
+    /// error of a write is not always the proof that nothing was written:
+    /// the files stay until the comparison with the store finds them
+    /// recorded by nothing, a day later ([`reconcile`]).
+    pub async fn discard(&self, tenant_id: &str, image_id: &str) {
+        if self.shared {
+            tracing::debug!(tenant = %tenant_id, image = %image_id, "a picture not recorded is left in the bucket for the comparison with the store");
+            return;
+        }
+        self.remove_image(tenant_id, image_id).await;
     }
 }
 
@@ -629,109 +730,121 @@ const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 /// from the others), and a miss kept for a year would hide it once it lands.
 const NO_STORE: &str = "no-store";
 
-/// The `Cache-Control` of an answer under `/media`, by its status.
-fn cache_control(status: StatusCode) -> &'static str {
-    if status.is_success() {
-        IMMUTABLE
-    } else {
-        NO_STORE
+/// The tenant, rendition and picture a request path below `/media` names,
+/// when it names one: `/media/<tenant>/<400|1200>/<id>.webp`.
+fn parse_path(path: &str) -> Option<(String, Rendition, String)> {
+    let rest = path.strip_prefix(MEDIA_PATH)?.strip_prefix('/')?;
+    let mut parts = rest.split('/');
+    let (tenant_id, dir, file) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || !is_id(tenant_id) {
+        return None;
     }
+    let (rendition, image_id) = Media::parse_file(dir, file).ok()?;
+    Some((tenant_id.to_owned(), rendition, image_id))
 }
 
-/// Sets that header on everything under `/media`, and answers a miss for a
-/// file the store knows by fetching it from a peer first: a node that has
-/// not got a picture yet (down during the upload, or still catching up)
-/// serves it all the same, and keeps it. A miss for a file the store does
-/// not know is a 404 at once, with no peer asked: an address nobody was
-/// given costs the peers nothing.
-pub struct MediaCache {
-    path: RoutePathBuf,
-    media: Arc<Media>,
-    db: Db,
-}
-
-impl MediaCache {
-    pub fn new(media: Arc<Media>, db: Db) -> Self {
-        Self {
-            path: MEDIA_PATH.into_path().into_owned(),
-            media,
-            db,
+impl Media {
+    /// The file a request under `/media` asks for, from the storage; `None`
+    /// when it stays a miss. On a disk, a miss for a file the store knows
+    /// fetches it from a peer first: a node that has not got a picture yet
+    /// (down during the upload, or still catching up) serves it all the
+    /// same, and keeps it. A miss for a file the store does not know asks no
+    /// peer: an address nobody was given costs the peers nothing. A bucket
+    /// has what it has.
+    pub async fn serve(&self, db: &Db, path: &str) -> anyhow::Result<Option<Held>> {
+        let Some((tenant_id, rendition, image_id)) = parse_path(path) else {
+            return Ok(None);
+        };
+        if let Some(held) = self.read(&tenant_id, rendition, &image_id).await? {
+            return Ok(Some(held));
         }
-    }
-
-    /// The tenant, rendition and picture a request path below `/media`
-    /// names, when it names one: `/media/<tenant>/<400|1200>/<id>.webp`.
-    fn parse_path(path: &str) -> Option<(String, Rendition, String)> {
-        let rest = path.strip_prefix(MEDIA_PATH)?.strip_prefix('/')?;
-        let mut parts = rest.split('/');
-        let (tenant_id, dir, file) = (parts.next()?, parts.next()?, parts.next()?);
-        if parts.next().is_some() || !is_id(tenant_id) {
-            return None;
+        if self.shared || self.peers.is_none() {
+            return Ok(None);
         }
-        let (rendition, image_id) = Media::parse_file(dir, file).ok()?;
-        Some((tenant_id.to_owned(), rendition, image_id))
-    }
-
-    /// The file for a miss, fetched from a peer when the store knows it and
-    /// a peer has it; `None` when it stays a miss.
-    async fn fetch_missing(&self, path: &str) -> Option<Bytes> {
-        let (tenant_id, rendition, image_id) = Self::parse_path(path)?;
-        let recorded = match read_model::recorded(&self.db, &tenant_id, &image_id, rendition).await
-        {
-            Ok(recorded) => recorded?,
+        let recorded = match read_model::recorded(db, &tenant_id, &image_id, rendition).await {
+            Ok(Some(recorded)) => recorded,
+            Ok(None) => return Ok(None),
             Err(err) => {
                 tracing::warn!(%path, error = %format!("{err:#}"), "cannot look a missing picture up");
-                return None;
+                return Ok(None);
             }
         };
         match self
-            .media
             .fetch_rendition(&tenant_id, &image_id, rendition, &recorded)
             .await
         {
             Ok(Fetch::Held | Fetch::Fetched) => {}
-            Ok(Fetch::Gone) => return None,
+            Ok(Fetch::Gone) => return Ok(None),
             Ok(Fetch::Unreachable(reason)) => {
                 tracing::debug!(%path, %reason, "a missing picture could not be fetched for the request");
-                return None;
+                return Ok(None);
             }
             Err(err) => {
                 tracing::warn!(%path, error = %format!("{err:#}"), "a missing picture could not be fetched for the request");
-                return None;
+                return Ok(None);
             }
         }
-        let file = self.media.path_of(&tenant_id, rendition, &image_id).ok()?;
-        tokio::fs::read(&file).await.ok().map(Bytes::from)
+        self.read(&tenant_id, rendition, &image_id).await
     }
 }
 
-impl Layer for MediaCache {
-    fn path(&self) -> Option<&RoutePath> {
-        Some(&self.path)
+/// Whether the request holds the file already: `If-None-Match: *` (no
+/// picture has an entity tag), or else an `If-Modified-Since` no earlier
+/// than the second the storage took the file.
+fn is_not_modified(cx: &Cx, stored_at: HttpDate) -> bool {
+    let headers = headers(cx);
+    match headers.get(IF_NONE_MATCH) {
+        Some(value) => value.as_bytes() == b"*",
+        None => headers
+            .get(IF_MODIFIED_SINCE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<HttpDate>().ok())
+            .is_some_and(|since| stored_at <= since),
     }
+}
 
-    fn handle<'cx>(&'cx self, cx: &'cx Cx, body: Body, next: Next<'cx>) -> LayerFuture<'cx> {
-        Box::pin(async move {
-            let path = topcoat::router::request::original_uri(cx).path().to_owned();
-            let mut response: Response = next.run(cx, body).await?;
-            if response.status() == StatusCode::NOT_FOUND
-                && let Some(bytes) = self.fetch_missing(&path).await
-            {
-                response = Response::new(Body::from(bytes.clone()));
-                let headers = response.headers_mut();
-                headers.insert(CONTENT_TYPE, HeaderValue::from_static(RENDITION_MIME));
-                headers.insert(
-                    CONTENT_LENGTH,
-                    HeaderValue::from_str(&bytes.len().to_string()).expect("digits"),
-                );
-            }
-            let cache = cache_control(response.status());
+/// `GET /media/<tenant>/<400|1200>/<id>.webp`: one rendition of a picture,
+/// from the storage the configuration names. A picture is kept for a year
+/// by whatever asks; a miss is not kept at all, so a cache in front never
+/// hides a picture this node takes later.
+pub fn media_route(cx: &Cx, _body: Body) -> RouteFuture<'_> {
+    Box::pin(async move {
+        let media = context::<Arc<Media>>(cx);
+        let db = context::<Db>(cx);
+        let held = media
+            .serve(db, original_uri(cx).path())
+            .await
+            .map_err(topcoat::Error::from_anyhow)?;
+        let Some(held) = held else {
+            let mut response = Response::new(Body::from("not found"));
+            *response.status_mut() = StatusCode::NOT_FOUND;
             response
                 .headers_mut()
-                .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
-            Ok(response)
-        })
-    }
+                .insert(CACHE_CONTROL, HeaderValue::from_static(NO_STORE));
+            return Ok(response);
+        };
+        let stored_at = HttpDate::from(held.stored_at.min(SystemTime::now()));
+        let not_modified = is_not_modified(cx, stored_at);
+        let body = if not_modified || method(cx) == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from(held.bytes.clone())
+        };
+        let mut response = Response::new(body);
+        let headers = response.headers_mut();
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE));
+        headers.insert(
+            LAST_MODIFIED,
+            HeaderValue::from_str(&stored_at.to_string()).expect("a date"),
+        );
+        if not_modified {
+            *response.status_mut() = StatusCode::NOT_MODIFIED;
+            return Ok(response);
+        }
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(RENDITION_MIME));
+        headers.insert(CONTENT_LENGTH, HeaderValue::from(held.bytes.len() as u64));
+        Ok(response)
+    })
 }
 
 #[cfg(test)]
@@ -754,6 +867,23 @@ pub(crate) mod test_support {
     }
 
     impl Media {
+        /// The pictures in a bucket of this process's memory, served from
+        /// `public_url`.
+        pub fn in_memory(public_url: &str) -> Self {
+            Self::shared(Arc::new(object_store::memory::InMemory::new()), public_url)
+        }
+
+        /// The bytes of one rendition as the storage holds it, if it does.
+        pub async fn held(
+            &self,
+            tenant_id: &str,
+            rendition: Rendition,
+            image_id: &str,
+        ) -> Option<Bytes> {
+            let held = self.read(tenant_id, rendition, image_id).await.unwrap();
+            held.map(|held| held.bytes)
+        }
+
         /// Every rendition of a picture, fetched or held; an error for one
         /// that could not be had, for whatever reason.
         pub async fn fetch(
@@ -778,9 +908,12 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::path::PathBuf;
+
+    use futures_util::TryStreamExt;
+
     use super::test_support::{png, rendered};
     use super::*;
-    use crate::disk::test_support::Syncs;
 
     const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xFF\xFF\xFF";
 
@@ -794,7 +927,7 @@ pub(crate) mod tests {
         use super::read_model::Source;
 
         assert_eq!(
-            MediaCache::parse_path("/media/t1/400/i1.webp"),
+            parse_path("/media/t1/400/i1.webp"),
             Some(("t1".to_owned(), Rendition::Listing, "i1".to_owned()))
         );
         for path in [
@@ -805,7 +938,7 @@ pub(crate) mod tests {
             "/media/t1/400/i1.webp/x",
             "/other/t1/400/i1.webp",
         ] {
-            assert_eq!(MediaCache::parse_path(path), None, "{path}");
+            assert_eq!(parse_path(path), None, "{path}");
         }
 
         let upload = rendered(&png(900, 600, [7, 7, 7, 255]));
@@ -820,48 +953,123 @@ pub(crate) mod tests {
         })
         .await;
         let (_store, fetcher) = fetcher_with(vec![has_it], 3).await;
-        let cache = MediaCache::new(fetcher.media.clone(), fetcher.db.clone());
+        let (media, db) = (&fetcher.media, &fetcher.db);
         // Unknown to the store: no peer asked, a miss.
-        assert!(
-            cache
-                .fetch_missing("/media/acme/400/i1.webp")
-                .await
-                .is_none()
-        );
+        let miss = media.serve(db, "/media/acme/400/i1.webp").await.unwrap();
+        assert_eq!(miss, None);
+        // Nor is one asked for what is no picture's address.
+        assert_eq!(media.serve(db, "/media/acme/i1.webp").await.unwrap(), None);
         fetcher
             .record("acme", "i1", &upload.picture, Source::Product, "mat", 1)
             .await
             .unwrap();
-        let served = cache
-            .fetch_missing("/media/acme/400/i1.webp")
+        let served = media
+            .serve(db, "/media/acme/400/i1.webp")
             .await
+            .unwrap()
             .expect("fetched");
-        assert_eq!(served, upload.listing);
-        assert!(
-            fetcher
-                .media
-                .path_of("acme", Rendition::Listing, "i1")
-                .unwrap()
-                .is_file(),
+        assert_eq!(served.bytes, upload.listing);
+        assert!(served.stored_at <= SystemTime::now());
+        assert_eq!(
+            media.held("acme", Rendition::Listing, "i1").await,
+            Some(upload.listing.clone()),
             "kept"
         );
-        assert!(
-            !fetcher
-                .media
-                .path_of("acme", Rendition::Page, "i1")
-                .unwrap()
-                .exists(),
+        assert_eq!(
+            media.held("acme", Rendition::Page, "i1").await,
+            None,
             "only what was asked for"
         );
+        // Held now: served as it is, at the date it was stored.
+        let again = media.serve(db, "/media/acme/400/i1.webp").await.unwrap();
+        assert_eq!(again, Some(served));
     }
 
-    /// A picture served is kept for a year; a miss is not kept at all, so a
-    /// cache in front never hides a picture this node copies later.
-    #[test]
-    fn a_miss_is_never_cached() {
-        assert_eq!(cache_control(StatusCode::OK), IMMUTABLE);
-        assert_eq!(cache_control(StatusCode::NOT_FOUND), NO_STORE);
-        assert_eq!(cache_control(StatusCode::INTERNAL_SERVER_ERROR), NO_STORE);
+    /// One request to a node's `/media`, and what came back.
+    async fn ask(
+        router: &topcoat::router::Router,
+        method: Method,
+        path: &str,
+        header: Option<(topcoat::router::HeaderName, &str)>,
+    ) -> (StatusCode, topcoat::router::HeaderMap, Bytes) {
+        let mut request = topcoat::router::request::Request::new(Body::empty());
+        *request.method_mut() = method;
+        *request.uri_mut() = path.parse().unwrap();
+        if let Some((name, value)) = header {
+            let value = HeaderValue::from_str(value).unwrap();
+            request.headers_mut().insert(name, value);
+        }
+        let (parts, body) = router.handle(request).await.into_parts();
+        let body = topcoat::router::to_bytes(body, usize::MAX).await.unwrap();
+        (parts.status, parts.headers, body)
+    }
+
+    /// A picture one node put in the bucket is served by another, which
+    /// holds no file of its own, with what a browser and a cache go by: the
+    /// kind, the length, the date it was stored, and leave to keep it for
+    /// good; a request that has it is told so, and a miss is kept by nobody.
+    #[tokio::test]
+    async fn a_node_serves_from_the_bucket_what_another_put_there() {
+        use topcoat::router::{RouteFn, Router};
+
+        let bucket = Arc::new(object_store::memory::InMemory::new());
+        let url = "https://shop.example/media";
+        let took_the_upload = Media::shared(bucket.clone(), url);
+        let upload = rendered(&png(900, 600, [7, 7, 7, 255]));
+        took_the_upload
+            .keep("acme", "i1", upload.clone())
+            .await
+            .unwrap();
+
+        let store = evento::Turso::in_memory_concurrent().await.unwrap();
+        crate::db::migrate_store_read_models(&store).await.unwrap();
+        let router = Router::builder()
+            .route(RouteFn::new(Method::GET, MEDIA_ROUTE, media_route))
+            .with(Arc::new(Media::shared(bucket, url)))
+            .with(Db::from(store))
+            .build();
+
+        let path = "/media/acme/1200/i1.webp";
+        let (status, headers, body) = ask(&router, Method::GET, path, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, upload.page);
+        assert_eq!(headers[CONTENT_TYPE], "image/webp");
+        assert_eq!(headers[CONTENT_LENGTH], upload.page.len().to_string());
+        assert_eq!(headers[CACHE_CONTROL], IMMUTABLE);
+        let stored_at = headers[LAST_MODIFIED].to_str().unwrap().to_owned();
+        assert!(stored_at.parse::<HttpDate>().is_ok(), "{stored_at}");
+
+        let (status, headers, body) = ask(&router, Method::HEAD, path, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.is_empty());
+        assert_eq!(headers[CONTENT_LENGTH], upload.page.len().to_string());
+
+        // Whoever has the file is told so, and may go on keeping it.
+        for has_it in [
+            (IF_MODIFIED_SINCE, stored_at.as_str()),
+            (IF_NONE_MATCH, "*"),
+        ] {
+            let (status, headers, body) = ask(&router, Method::GET, path, Some(has_it)).await;
+            assert_eq!(status, StatusCode::NOT_MODIFIED);
+            assert!(body.is_empty());
+            assert_eq!(headers[CACHE_CONTROL], IMMUTABLE);
+            assert_eq!(headers[LAST_MODIFIED], stored_at.as_str());
+        }
+        let long_ago = (IF_MODIFIED_SINCE, "Thu, 01 Jan 2015 00:00:00 GMT");
+        let (status, _, body) = ask(&router, Method::GET, path, Some(long_ago)).await;
+        assert_eq!((status, body), (StatusCode::OK, upload.page.clone()));
+
+        // A miss, and what is no picture's address, are kept by nobody.
+        for miss in [
+            "/media/acme/1200/i2.webp",
+            "/media/acme/800/i1.webp",
+            "/media/acme/1200/..%2Fi1.webp",
+            "/media/acme",
+        ] {
+            let (status, headers, _) = ask(&router, Method::GET, miss, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{miss}");
+            assert_eq!(headers[CACHE_CONTROL], NO_STORE, "{miss}");
+        }
     }
 
     #[test]
@@ -939,15 +1147,7 @@ pub(crate) mod tests {
 
     #[test]
     fn builds_the_addresses_a_storefront_is_given() {
-        let media = Media::new(
-            &MediaConfig {
-                dir: "data/media".into(),
-                public_url: "https://shop.example/media".into(),
-                tenant_quota_bytes: 0,
-                reconcile_check_secs: 86_400,
-            },
-            None,
-        );
+        let media = Media::in_memory("https://shop.example/media");
         assert_eq!(media.tenant_url("t-1"), "https://shop.example/media/t-1");
         assert_eq!(
             media.url("t-1", "img-1", Rendition::Listing),
@@ -959,32 +1159,49 @@ pub(crate) mod tests {
         );
     }
 
-    /// A media store in a fresh directory, with these peers.
-    pub(crate) fn media(peers: Vec<String>, nodes: usize) -> Media {
+    /// A media store on a disk, in a fresh directory, with these peers, and
+    /// the directory.
+    pub(crate) fn media_in(peers: Option<Peers>) -> (Media, PathBuf) {
         let dir = std::env::temp_dir().join(format!("timada-media-{}", ulid::Ulid::generate()));
-        Media {
-            dir,
-            public_url: "https://shop.example/media".into(),
-            peers: Some(Arc::new(Peers::for_test(peers, nodes))),
-            renders: Semaphore::new(RENDERS_AT_ONCE),
-            fetches: Semaphore::new(FETCHES_AT_ONCE),
-        }
+        let media =
+            Media::on_disk(&dir, "https://shop.example/media", peers.map(Arc::new)).unwrap();
+        (media, dir)
     }
 
-    /// A media store in a fresh directory, copying to and fetching from
-    /// `peers`.
+    /// A media store on a disk, in a fresh directory, with these peers.
+    pub(crate) fn media(peers: Vec<String>, nodes: usize) -> Media {
+        media_in(Some(Peers::for_test(peers, nodes))).0
+    }
+
+    /// A media store on a disk, in a fresh directory, copying to and
+    /// fetching from `peers`.
     pub(crate) fn media_over(peers: Peers) -> Media {
-        Media {
-            peers: Some(Arc::new(peers)),
-            ..media(vec![], 1)
-        }
+        media_in(Some(peers)).0
     }
 
-    pub(crate) fn alone(media: Media) -> Media {
+    /// A node alone, on a disk, in a fresh directory.
+    pub(crate) fn alone() -> Media {
+        media_in(None).0
+    }
+
+    /// The same files, as a node with nobody to ask.
+    fn without_peers(media: Media) -> Media {
         Media {
             peers: None,
             ..media
         }
+    }
+
+    /// The names of every file a storage holds, in order.
+    async fn names(files: &dyn ObjectStore) -> Vec<String> {
+        let mut names: Vec<String> = files
+            .list(None)
+            .map_ok(|file| file.location.to_string())
+            .try_collect()
+            .await
+            .unwrap();
+        names.sort();
+        names
     }
 
     #[tokio::test]
@@ -994,47 +1211,124 @@ pub(crate) mod tests {
         let picture = three.keep("t1", "i1", upload.clone()).await.expect("kept");
         assert_eq!(picture, upload.picture);
         for rendition in Rendition::ALL {
-            let path = three.path_of("t1", rendition, "i1").unwrap();
-            assert_eq!(
-                tokio::fs::read(&path).await.unwrap().len() as u64,
-                picture.rendition(rendition).size
-            );
+            let held = three.held("t1", rendition, "i1").await.unwrap();
+            assert_eq!(held.len() as u64, picture.rendition(rendition).size);
         }
 
         // Short of a majority, nothing is kept here either.
         let short = media(vec![peer(401, b"").await, down().await], 3);
         assert!(short.keep("t1", "i1", upload.clone()).await.is_err());
-        assert!(
-            !short.dir.join("t1").exists()
-                || !short.path_of("t1", Rendition::Page, "i1").unwrap().exists()
-        );
+        assert_eq!(names(short.files.as_ref()).await, [] as [&str; 0]);
 
-        let single = alone(media(vec![], 1));
+        let single = alone();
         assert!(single.keep("t1", "i1", upload).await.is_ok());
     }
 
-    /// An upload's files are on the disk, names and all, before the upload
-    /// is recorded, and so is the copy a peer takes of one.
+    /// On a disk the files are where they always were, under the names a
+    /// bucket gives them, and nothing else is left beside them.
     #[tokio::test]
-    async fn a_picture_counted_on_is_synced_name_and_all() {
+    async fn a_disk_holds_the_files_under_the_names_of_a_bucket() {
         let upload = rendered(&png(900, 600, [10, 200, 10, 255]));
-        let media = media(vec![peer(204, b"").await], 3);
-        // The directories a first picture creates, out of the way.
-        media.keep("t1", "i0", upload.clone()).await.unwrap();
-        let mut syncs = Syncs::below(&media.dir);
-
+        let (media, dir) = media_in(None);
         media.keep("t1", "i1", upload.clone()).await.unwrap();
         assert_eq!(
-            syncs.take(),
-            ["t1/1200/", "t1/1200/i1.webp", "t1/400/", "t1/400/i1.webp"]
+            std::fs::read(dir.join("t1/400/i1.webp")).unwrap(),
+            upload.listing
         );
-        assert!(
-            media
-                .accept("t1", "400", "i2.webp", &upload.listing)
-                .await
-                .unwrap()
+        assert_eq!(
+            std::fs::read(dir.join("t1/1200/i1.webp")).unwrap(),
+            upload.page
         );
-        assert_eq!(syncs.take(), ["t1/400/", "t1/400/i2.webp"]);
+        assert_eq!(
+            names(media.files.as_ref()).await,
+            ["t1/1200/i1.webp", "t1/400/i1.webp"]
+        );
+        for size in ["400", "1200"] {
+            let entries = std::fs::read_dir(dir.join("t1").join(size)).unwrap();
+            assert_eq!(entries.count(), 1, "nothing left of the write in {size}");
+        }
+        // A directory that is there already, with its files, is taken as it
+        // is: what a copy of another node's brings.
+        let again = Media::on_disk(&dir, "https://shop.example/media", None).unwrap();
+        assert_eq!(
+            again.held("t1", Rendition::Page, "i1").await,
+            Some(upload.page)
+        );
+    }
+
+    /// A bucket holds the one copy every node reads: kept, read and removed
+    /// under the names a disk gives the files, with no peer asked for
+    /// anything.
+    #[tokio::test]
+    async fn the_nodes_of_a_bucket_keep_read_and_remove_the_same_files() {
+        let bucket = Arc::new(object_store::memory::InMemory::new());
+        let url = "https://shop.example/media";
+        let (one, other) = (
+            Media::shared(bucket.clone(), url),
+            Media::shared(bucket.clone(), url),
+        );
+        assert!(one.is_shared() && !alone().is_shared());
+        let upload = rendered(&png(900, 600, [10, 200, 10, 255]));
+
+        let picture = one.keep("t1", "i1", upload.clone()).await.unwrap();
+        assert_eq!(
+            names(bucket.as_ref()).await,
+            ["t1/1200/i1.webp", "t1/400/i1.webp"]
+        );
+        for (rendition, file) in picture.files() {
+            let held = other.held("t1", rendition, "i1").await.unwrap();
+            assert_eq!(&held, upload.bytes(rendition));
+            // Nobody is asked for what the bucket holds for all.
+            let fetch = other.fetch_rendition("t1", "i1", rendition, file).await;
+            assert_eq!(fetch.unwrap(), Fetch::Held);
+        }
+
+        // A picture whose write came back as an error stays: one node's
+        // deletion would be every node's.
+        other.discard("t1", "i1").await;
+        assert_eq!(names(bucket.as_ref()).await.len(), 2);
+        // Every node deletes the files nothing records: once is enough.
+        other.remove_image("t1", "i1").await;
+        one.remove_image("t1", "i1").await;
+        assert_eq!(one.held("t1", Rendition::Page, "i1").await, None);
+        assert_eq!(names(bucket.as_ref()).await, [] as [&str; 0]);
+
+        // On a disk, the same picture goes at once.
+        let disk = alone();
+        disk.keep("t1", "i1", upload).await.unwrap();
+        disk.discard("t1", "i1").await;
+        assert_eq!(names(disk.files.as_ref()).await, [] as [&str; 0]);
+    }
+
+    /// A bucket that cannot be reached takes no upload: the error comes
+    /// back within the time a request gets, and nothing is to be recorded.
+    #[tokio::test]
+    async fn a_bucket_out_of_reach_refuses_the_upload() {
+        // An address nothing listens on.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let config = MediaConfig {
+            dir: "unused".into(),
+            bucket: Some(crate::config::BucketConfig {
+                name: "pictures".into(),
+                endpoint: Some(endpoint),
+                region: "us-east-1".into(),
+                access_key_id: "timada".into(),
+                secret_access_key: "the key of the bucket".into(),
+            }),
+            public_url: "https://shop.example/media".into(),
+            tenant_quota_bytes: 0,
+            reconcile_check_secs: 86_400,
+        };
+        let media = Media::open(&config, None).unwrap();
+        assert!(media.is_shared());
+        assert!(!Path::new("unused").exists(), "media.dir is not used");
+        let upload = rendered(&png(20, 20, [1, 2, 3, 255]));
+        let started = std::time::Instant::now();
+        let err = media.keep("t1", "i1", upload).await.unwrap_err();
+        assert!(format!("{err:#}").contains("cannot write"), "{err:#}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
     }
 
     /// A node lacking a picture takes it from the first peer whose copy is
@@ -1053,26 +1347,17 @@ pub(crate) mod tests {
         })
         .await;
         let media = media(vec![down().await, peer(404, b"").await, has_it], 4);
-        let mut syncs = Syncs::below(&media.dir);
         media
             .fetch("t1", "i1", &upload.picture)
             .await
             .expect("fetched");
-        // The bytes, not the names (those synced are the directories
-        // created, each into the one above it).
-        assert_eq!(
-            syncs.take(),
-            ["/", "t1/", "t1/", "t1/1200/i1.webp", "t1/400/i1.webp"]
-        );
         for (rendition, file) in upload.picture.files() {
-            let stored = tokio::fs::read(media.path_of("t1", rendition, "i1").unwrap())
-                .await
-                .unwrap();
-            assert_eq!(stored, upload.bytes(rendition).to_vec());
+            let stored = media.held("t1", rendition, "i1").await.unwrap();
+            assert_eq!(&stored, upload.bytes(rendition));
             assert_eq!(stored.len() as u64, file.size);
         }
         // Held now: nothing is asked of the peers.
-        alone(media)
+        without_peers(media)
             .fetch("t1", "i1", &upload.picture)
             .await
             .expect("already here");
@@ -1088,15 +1373,15 @@ pub(crate) mod tests {
         };
         let swapped = super::tests::media(vec![swapped], 3);
         assert!(swapped.fetch("t1", "i2", &upload.picture).await.is_err());
-        assert!(!swapped.dir.join("t1").exists());
+        assert_eq!(names(swapped.files.as_ref()).await, [] as [&str; 0]);
     }
 
     #[tokio::test]
     async fn a_copy_needs_a_name_inside_the_directory() {
         let upload = rendered(&png(20, 20, [1, 2, 3, 255]));
-        let webp = upload.listing.to_vec();
-        let media = super::tests::media(vec![], 3);
-        for (tenant, dir, file) in [
+        let webp = upload.listing.clone();
+        let (media, dir) = media_in(Some(Peers::for_test(vec![], 3)));
+        for (tenant, size, file) in [
             ("..", "400", "i1.webp"),
             ("t1", "..", "i1.webp"),
             ("t1", "400", "../i1.webp"),
@@ -1106,32 +1391,40 @@ pub(crate) mod tests {
             ("t/1", "400", "i1.webp"),
         ] {
             assert!(
-                !media.accept(tenant, dir, file, &webp).await.unwrap(),
-                "{tenant}/{dir}/{file}"
+                !media
+                    .accept(tenant, size, file, webp.clone())
+                    .await
+                    .unwrap(),
+                "{tenant}/{size}/{file}"
+            );
+            assert_eq!(
+                media.copy_of(tenant, size, file).await.unwrap(),
+                None,
+                "{tenant}/{size}/{file}"
             );
         }
         // The bytes must be a rendition: WebP, and no heavier than one gets.
+        let not_webp = Bytes::from(png(2, 2, [0; 4]));
         assert!(
             !media
-                .accept("t1", "400", "i1.webp", &png(2, 2, [0; 4]))
+                .accept("t1", "400", "i1.webp", not_webp)
                 .await
                 .unwrap()
         );
+        let heavy = Bytes::from(vec![0; MAX_RENDITION_BYTES as usize + 1]);
+        assert!(!media.accept("t1", "400", "i1.webp", heavy).await.unwrap());
         assert!(
-            !media
-                .accept(
-                    "t1",
-                    "400",
-                    "i1.webp",
-                    &vec![0; MAX_RENDITION_BYTES as usize + 1]
-                )
+            media
+                .accept("t1", "400", "i1.webp", webp.clone())
                 .await
                 .unwrap()
         );
-        assert!(media.accept("t1", "400", "i1.webp", &webp).await.unwrap());
-        assert!(media.dir.join("t1/400/i1.webp").is_file());
+        assert!(dir.join("t1/400/i1.webp").is_file());
+        let copy = media.copy_of("t1", "400", "i1.webp").await.unwrap();
+        assert_eq!(copy, Some(webp));
         media.remove_image("t1", "i1").await;
-        assert!(!media.dir.join("t1/400/i1.webp").exists());
+        assert!(!dir.join("t1/400/i1.webp").exists());
+        assert_eq!(media.copy_of("t1", "400", "i1.webp").await.unwrap(), None);
     }
 
     /// The names come from events: none of them, whatever it says, gets a
@@ -1139,7 +1432,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_name_from_the_store_cannot_leave_the_tenant_directory() {
         let upload = rendered(&png(20, 20, [1, 2, 3, 255]));
-        let media = media(vec![peer(200, b"").await], 3);
+        let (media, dir) = media_in(Some(Peers::for_test(vec![peer(200, b"").await], 3)));
         let bad_names = [
             ("..", "i1"),
             ("t1", "../../etc/passwd"),
@@ -1156,16 +1449,14 @@ pub(crate) mod tests {
             );
             assert!(
                 media
-                    .store(
-                        tenant,
-                        Rendition::Page,
-                        image,
-                        &upload.page,
-                        Durability::Cached
-                    )
+                    .store(tenant, Rendition::Page, image, upload.page.clone())
                     .await
                     .is_err(),
                 "stored {tenant}/{image}"
+            );
+            assert!(
+                media.read(tenant, Rendition::Page, image).await.is_err(),
+                "read {tenant}/{image}"
             );
             assert!(
                 media.fetch(tenant, image, &upload.picture).await.is_err(),
@@ -1173,33 +1464,29 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(
-            media.path_of("t1", Rendition::Listing, "i1").unwrap(),
-            media.dir.join("t1/400/i1.webp")
+            media
+                .path_of("t1", Rendition::Listing, "i1")
+                .unwrap()
+                .to_string(),
+            "t1/400/i1.webp"
         );
 
         // A file above the tenant's directory survives every way of asking
         // for its deletion.
-        tokio::fs::create_dir_all(media.dir.join("t1/400"))
-            .await
-            .unwrap();
-        let above = media.dir.join("i1.webp");
-        tokio::fs::write(&above, &upload.listing).await.unwrap();
+        std::fs::create_dir_all(dir.join("t1/400")).unwrap();
+        let above = dir.join("i1.webp");
+        std::fs::write(&above, &upload.listing).unwrap();
         media.remove_image("t1", "..").await;
         media.remove_image("t1", "../i1").await;
         media.remove_image("..", "i1").await;
         assert!(above.is_file());
         // While a picture of ours goes.
         media
-            .store(
-                "t1",
-                Rendition::Listing,
-                "i1",
-                &upload.listing,
-                Durability::Cached,
-            )
+            .store("t1", Rendition::Listing, "i1", upload.listing.clone())
             .await
             .unwrap();
+        assert!(dir.join("t1/400/i1.webp").is_file());
         media.remove_image("t1", "i1").await;
-        assert!(!media.dir.join("t1/400/i1.webp").exists());
+        assert!(!dir.join("t1/400/i1.webp").exists());
     }
 }

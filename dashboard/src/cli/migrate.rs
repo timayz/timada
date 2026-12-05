@@ -25,10 +25,15 @@ pub async fn reset(config: Config) -> Result<()> {
     }
     db::remove_store(path)?;
     crate::cluster::clear_rejoin_mark(path)?;
-    let media = &config.media.dir;
-    if media.is_dir() {
-        tracing::warn!(dir = %media.display(), "removing the uploaded pictures");
-        std::fs::remove_dir_all(media)?;
+    match config.media.disk_dir() {
+        Some(media) if media.is_dir() => {
+            tracing::warn!(dir = %media.display(), "removing the uploaded pictures");
+            std::fs::remove_dir_all(media)?;
+        }
+        Some(_) => {}
+        // Not this node's alone to empty: the store's own comparison deletes
+        // the files nothing records any more, a day later.
+        None => tracing::warn!("the uploaded pictures are in a bucket: left as they are"),
     }
     let keys = &config.data_keys.dir;
     if keys.is_dir() {

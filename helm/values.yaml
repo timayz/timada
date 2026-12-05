@@ -128,6 +128,9 @@ clusterCa:
 # and, for the shops to connect their Google accounts (docs/google.md),
 #   TIMADA__GOOGLE__CLIENT_ID
 #   TIMADA__GOOGLE__CLIENT_SECRET
+# and, with `config.media.bucket`, the key the bucket is reached with,
+#   TIMADA__MEDIA__BUCKET__ACCESS_KEY_ID
+#   TIMADA__MEDIA__BUCKET__SECRET_ACCESS_KEY
 extraSecretEnv: {}
 
 database:
@@ -195,9 +198,27 @@ config:
   mail:
     from: "Timada <no-reply@timada.app>"
 
+  # The pictures of the shops. Each node keeps every one of them on its
+  # volume, under `dir`, and the nodes copy them to one another: fine for
+  # thousands of pictures, where a million weighs 100 to 200 GB on every
+  # node. With `bucket`, they are in a bucket of an S3-compatible service
+  # every node reads and writes instead: the volume holds the store and the
+  # personal-data keys alone, `dir` is not used, and no node copies a
+  # picture to another. The nodes answer /media either way. The key of the
+  # bucket goes in `extraSecretEnv`, above. A release that kept its pictures
+  # on the volumes moves by a copy of one node's /var/lib/timada/media to
+  # the bucket, where the files keep their names, before `bucket` is set.
   media:
     dir: "/var/lib/timada/media"
     public_url: "https://timada.app/media"
+    # bucket:
+    #   name: "timada-pictures"
+    #   # https://host[:port], or http:// on a network that is the cluster's
+    #   # own. Left out: Amazon S3.
+    #   endpoint: "https://s3.example.com"
+    #   # What requests are signed for. Most services that are not Amazon's
+    #   # take any.
+    #   region: "us-east-1"
 
   data_keys:
     dir: "/var/lib/timada/shopper-keys"
@@ -222,8 +243,9 @@ config:
 
 persistence:
   size: 15Gi
-  # StorageClass for the data volume (the store, the pictures and the
-  # personal-data keys). Longhorn by default; set to a local-disk class (e.g.
+  # StorageClass for the data volume (the store, the personal-data keys and,
+  # without `config.media.bucket`, the pictures: size it for them, or for
+  # the store alone). Longhorn by default; set to a local-disk class (e.g.
   # "local-path") for lower fsync latency: every write to the store is synced.
   # With `zones`, a class whose volumes live in one zone must make them where
   # the pod was placed (`volumeBindingMode: WaitForFirstConsumer`): made
