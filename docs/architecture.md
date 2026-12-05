@@ -861,16 +861,22 @@ kept either: the node that takes it decodes it (JPEG, PNG, WebP or GIF, at most 
 and 25 million pixels, turned the way its EXIF orientation says) and renders two WebP
 files from it, a listing rendition of at most 400 px on its longest side and a page
 rendition of at most 1200 px, never enlarging (`timada_core::Picture`,
-`dashboard/src/media.rs`). The event records the upload's dimensions and, for each
+`dashboard/src/media/mod.rs`). The event records the upload's dimensions and, for each
 rendition, its dimensions, its size and the SHA-256 of its bytes. So a shop's pictures
 weigh a few tens of kilobytes each whatever the merchant uploaded, a listing sends a
 browser the small one, and a product page sends the large one with a `srcset` a phone
 takes the small one from (`timada_storefront::product_image`, `large: true`). The files
-land in `media.dir/<tenant>/400/<image id>.webp` and `.../1200/<image id>.webp` and
-are served at `/media/...` by a directory route with `Cache-Control: immutable`, since
-a new picture is a new id and an address never changes what it holds. There is no
-authentication on it: an id is an unguessable ULID, and a shopper's browser has no
-session on this node. A page's body names a picture by `<image id>.webp`;
+are named `<tenant>/400/<image id>.webp` and `<tenant>/1200/<image id>.webp`, in the
+storage the configuration names: every node's disk (`media.dir`, the default), or a
+bucket of an S3-compatible service the nodes share (`[media.bucket]`). Both are
+written, read, listed and removed through the `object_store` crate, under the same
+names, so a library moves from a disk to a bucket by a copy of one node's directory
+(`aws s3 sync`, `rclone`, `mc mirror`) before the section is set. They are served at
+`/media/...` from that storage (`media::media_route`), with `Content-Type`,
+`Content-Length`, `Last-Modified` (and a 304 to a request that has the file) and
+`Cache-Control: immutable`, since a new picture is a new id and an address never
+changes what it holds; a miss is `no-store`. There is no authentication on it: an id
+is an unguessable ULID, and a shopper's browser has no session on this node. A page's body names a picture by `<image id>.webp`;
 `timada_pages::render_markdown` serves the page rendition for it.
 
 An upload renders (off the async threads, two at a time), stores the files, and then
@@ -879,17 +885,17 @@ So a failure leaves files nobody references rather than a product pointing at no
 `media.public_url` is the address a shopper loads a picture from, shown on each
 tenant's API keys page for its storefront to be configured with.
 
-With several nodes, every node keeps every picture, so a node going down takes none
+What follows is the disk; the bucket is after it. With several nodes, every node keeps every picture, so a node going down takes none
 with it and `media.public_url` can point at any of them or at a balancer in front.
 The node taking an upload stores the renditions, copies each to the other nodes
 (`PUT /cluster/media/<tenant>/<400|1200>/<file>` on their `cluster.web_peers` address;
 a copy is taken only if it is WebP and no
 heavier than a rendition gets) and commits only once a majority of the cluster holds
 both, the same majority the commit itself needs; short of that the upload is refused
-and the copies are left unreferenced. Each node of that majority syncs the files to its
-disk, names and all, before it answers, so a power cut across the cluster keeps the
-picture with the event; a copy a node fetches has its bytes synced before its name, so
-no node serves an empty file after a power cut.
+and the copies are left unreferenced. Every file is written in full under another
+name and synced before it takes its own, and its name is synced after it
+(`LocalFileSystem::with_fsync`), so a power cut across the cluster keeps the picture
+with the event, and no node serves an empty file after one.
 Copies to the slower nodes carry on after the
 commit. Each node also runs the `media` read model (`timada-dashboard/media` for the
 catalog, the pages and the reviews, `timada-dashboard/mail-logos` for the tenants):
@@ -907,6 +913,25 @@ no stream read. A miss on `/media` for a file the store knows fetches it from a 
 before answering, so a node that has not got a picture yet serves it all the same; a
 miss for a file the store does not know is a 404 at once, no peer asked.
 
+With `[media.bucket]` (name, endpoint, region and a key; `dashboard/src/media/bucket.rs`)
+every node reads and writes the one bucket instead. That is for the libraries a volume
+a node no longer suits: a million pictures weigh 100 to 200 GB, which every node of
+the disk way holds whole and a new node takes from another. An upload is in the
+bucket before its event, and a bucket that does not answer (two retries, 20 s at most)
+refuses it with nothing recorded. Nothing is copied to a peer and no majority is
+waited for; no node has a `media_wanted` list, the fetcher is not started, and
+`/cluster/media` answers 404. Each node still fills `media_files` from the streams,
+which the quota and the comparison below read, and asks for the deletion of the files
+of a picture taken off: the first to get there deletes them, the others find nothing
+left. Since one node's deletion is every node's, a picture stored for an event whose
+write came back as an error is not deleted on the spot there (`Media::discard`): the
+error of a write is not always the proof that nothing was written, so its files wait
+for the comparison with the store. The pictures are not served from the bucket itself:
+the nodes answer `/media`, behind the cache, and `media.public_url` stays what the
+storefronts are given. `snapshot` leaves a bucket out, saved or put back, and `reset`
+leaves it as it is. Only S3-compatible services are covered; nothing here is tested
+against the other clouds `object_store` knows.
+
 A tenant's pictures may take `media.tenant_quota_bytes` (5 GiB by default; 0 is no
 quota) unless the platform set a quota apart for it on its admin page
 (`MediaQuotaSet` on the tenant, in MiB on the form); what it uses is the sum of its
@@ -914,11 +939,17 @@ rows in `media_files` (`dashboard/src/media/quota.rs`), shown on its API keys pa
 An upload, a review's photos or an import's picture that would go past it is refused
 (`storage_full`, `review_storage_full`; an import leaves the picture out). The check
 reads the read model as it stands, so two uploads landing together may overshoot by a
-picture. Once a day (`media.reconcile_check_secs`) each node walks `media.dir`
+picture. Once a day (`media.reconcile_check_secs`) each node lists its files
 (`dashboard/src/media/reconcile.rs`): a file the store does not know is deleted once a
 day old (an upload whose commit failed, a node that died between storing and
 recording), a file held at another size than recorded is deleted and wanted again, and
-a file the store knows and the disk lacks is wanted; the run is logged.
+a file the store knows and the disk lacks is wanted; the run is logged. A bucket is
+listed the same way, by one node a tenant (each takes its part of them,
+`Share::owns`), and only by a node whose `media` read model trails the store by less
+than an hour: a node still catching up does not know yet the pictures it would take
+for orphans, and there what it deletes is gone for all. A file the bucket lacks or
+holds at another size has no other copy to be taken from: it is logged as an error and
+left as it is.
 
 In production put a cache in front of `media.public_url` (a CDN, or the proxy's own
 cache): a picture is served with `Cache-Control: public, max-age=31536000, immutable`,
@@ -927,7 +958,8 @@ the cache serve what it holds when a node is down (`stale-if-error`, or the prox
 equivalent), so a storefront kept up by its own copy of the catalog keeps its pictures
 too (#454 covers the HTML; the pictures are the dashboard's). A node rebuilt on a new
 machine should still get `data/media` copied from a peer (`rsync`) before its first
-`serve`; the fetcher and the misses cover what the copy lacks.
+`serve`; the fetcher and the misses cover what the copy lacks. With a bucket there is
+nothing to copy.
 
 ## Reviews
 

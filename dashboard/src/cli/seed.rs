@@ -150,7 +150,7 @@ pub async fn seed(config: Config, args: SeedArgs) -> Result<()> {
     let store_db = db::Db::from(store);
     let peers =
         crate::peers::Peers::from_cluster(config.cluster.as_ref(), tls.as_ref())?.map(Arc::new);
-    let media = Arc::new(Media::new(&config.media, peers));
+    let media = Arc::new(Media::open(&config.media, peers)?);
 
     cluster.until_confirmed(PEERS_WAIT).await?;
 

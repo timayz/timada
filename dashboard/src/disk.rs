@@ -1,5 +1,6 @@
-//! Writing the files a node keeps beside the store: the pictures
-//! ([`crate::media`]) and the personal-data keys ([`crate::key_vault`]).
+//! Writing the files a node keeps beside the store: the personal-data keys
+//! ([`crate::key_vault`]). The pictures ([`crate::media`]) are written the
+//! same way where they are on the disk, by the storage they go through.
 //!
 //! A file is written in full under a temporary name, then takes its own, so
 //! a reader never sees half of one. What is written sits in the kernel's
@@ -8,8 +9,7 @@
 //! the journal's next commit, which the store's own syncs bring within
 //! milliseconds, while the bytes wait for the cache to be written back. A
 //! power cut in between leaves the name over an empty file, which the key
-//! vault would read as the key's tombstone, and `/media` would serve as a
-//! picture a cache keeps for a year. So every file is synced to the disk
+//! vault would read as the key's tombstone. So every file is synced to the disk
 //! before it takes its name ([`write_partial`]): a power cut may take a file
 //! back, never leave it empty.
 //!
@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Durability {
     /// The bytes and the name: what a majority of the cluster counts on
-    /// before an event names the file (an upload, a key put, and the copies
-    /// the peers take of them), and a key's tombstone.
+    /// before an event names the file (a key put, and the copies the peers
+    /// take of it), and a key's tombstone.
     Synced,
     /// The bytes, the name following within seconds: a copy a node takes
     /// for itself (a fetch, the copy as it joins), which a power cut may

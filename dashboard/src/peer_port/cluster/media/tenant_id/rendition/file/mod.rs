@@ -1,5 +1,6 @@
 //! One rendition of a picture: a peer stores it and copies it here before
-//! recording it, and a peer that lacks it fetches it from here.
+//! recording it, and a peer that lacks it fetches it from here. The nodes
+//! that share a bucket copy nothing to each other, and answer 404 to both.
 
 use std::sync::Arc;
 
@@ -28,11 +29,14 @@ module_param!(pub file);
 #[route(PUT)]
 pub async fn put(cx: &Cx, bytes: Bytes) -> Result<StatusCode> {
     let media = context::<Arc<Media>>(cx);
+    if media.is_shared() {
+        return Ok(StatusCode::NOT_FOUND);
+    }
     let tenant_id = tenant_id(cx);
     let rendition = rendition(cx);
     let file = file(cx);
     let stored = media
-        .accept(tenant_id, rendition, file, &bytes)
+        .accept(tenant_id, rendition, file, bytes)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
     Ok(if stored {
@@ -47,6 +51,9 @@ pub async fn put(cx: &Cx, bytes: Bytes) -> Result<StatusCode> {
 #[route(GET)]
 pub async fn get(cx: &Cx) -> Result<Response> {
     let media = context::<Arc<Media>>(cx);
+    if media.is_shared() {
+        return StatusCode::NOT_FOUND.into_response(cx);
+    }
     let copy = media
         .copy_of(tenant_id(cx), rendition(cx), file(cx))
         .await

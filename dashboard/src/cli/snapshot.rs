@@ -14,7 +14,9 @@
 //! `save` also runs while the server serves (#593): it then asks the server
 //! for the store ([`crate::store_copy`]), which copies its files while it
 //! keeps them fit to be copied and the writes go on, and copies the keys and
-//! the pictures after it. A key and a picture are on the disk
+//! the pictures after it. Pictures kept in a bucket the nodes share
+//! (`[media.bucket]`) are no part of a snapshot, saved or put back: the
+//! bucket is kept by whoever runs it. A key and a picture are on the disk
 //! before the event that names them, so the copy holds every one its store
 //! names, but for those removed while it was taken: a picture deleted
 //! meanwhile is missing where the kept store still shows it, and an account
@@ -90,7 +92,9 @@ pub enum SnapshotAction {
 /// What a snapshot holds, where this node keeps it.
 struct Paths {
     store: PathBuf,
-    media: PathBuf,
+    /// `None` when the pictures are in a bucket the nodes share: no part
+    /// of a node, and of no snapshot of one.
+    media: Option<PathBuf>,
     data_keys: PathBuf,
 }
 
@@ -98,7 +102,7 @@ impl Paths {
     fn of(config: &Config) -> Result<Self> {
         Ok(Self {
             store: config.database.path.clone(),
-            media: config.media.dir.clone(),
+            media: config.media.disk_dir().map(Path::to_owned),
             data_keys: config.data_keys.dir.clone(),
         })
     }
@@ -295,7 +299,12 @@ async fn save(
         }
         None => copy_store(&paths.store, &partial.join(STORE))?,
     }
-    copy_dir(&paths.media, &partial.join(MEDIA))?;
+    match &paths.media {
+        Some(media) => copy_dir(media, &partial.join(MEDIA))?,
+        None => tracing::warn!(
+            "the pictures are in a bucket: not kept with the snapshot, which names them as the bucket holds them now"
+        ),
+    }
     copy_dir(&paths.data_keys, &partial.join(DATA_KEYS))?;
     for file in also {
         let name = file_name(file)?;
@@ -338,7 +347,12 @@ async fn restore(paths: &Paths, dir: &Path, also: &[PathBuf], put_back: PutBack)
     }
     put_store(&dir.join(STORE), &paths.store)?;
     let _ = std::fs::remove_file(joining_marker(&paths.store));
-    replace_dir(&dir.join(MEDIA), &paths.media)?;
+    match &paths.media {
+        Some(media) => replace_dir(&dir.join(MEDIA), media)?,
+        None => tracing::warn!(
+            "the pictures are in a bucket: left as they are, whatever the store put back names"
+        ),
+    }
     replace_dir(&dir.join(DATA_KEYS), &paths.data_keys)?;
     for file in also {
         let kept = dir.join(ALSO).join(file_name(file)?);
@@ -510,7 +524,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let paths = Paths {
             store: root.join("data/store.db"),
-            media: root.join("data/media"),
+            media: Some(root.join("data/media")),
             data_keys: root.join("data/keys"),
         };
         std::fs::create_dir_all(root.join("data/media/t1")).unwrap();
@@ -646,7 +660,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let paths = Paths {
             store: root.join("data/store.db"),
-            media: root.join("data/media"),
+            media: Some(root.join("data/media")),
             data_keys: root.join("data/keys"),
         };
         std::fs::create_dir_all(root.join("data/media/t1")).unwrap();
@@ -751,7 +765,7 @@ mod tests {
         // written before the copy and nothing written after it, and writes.
         let other = Paths {
             store: root.join("other/store.db"),
-            media: root.join("other/media"),
+            media: Some(root.join("other/media")),
             data_keys: root.join("other/keys"),
         };
         restore(&other, &kept, &[], PutBack::AsItWas).await.unwrap();
@@ -779,7 +793,7 @@ mod tests {
         assert_eq!(put_back, PutBack::NewCluster);
         let third = Paths {
             store: root.join("third/store.db"),
-            media: root.join("third/media"),
+            media: Some(root.join("third/media")),
             data_keys: root.join("third/keys"),
         };
         restore(&third, &kept, &[], put_back).await.unwrap();

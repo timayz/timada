@@ -29,8 +29,7 @@ use topcoat::{
     icon::icon,
     router::{
         Body, BodyLimit, LayerFn, LayerFuture, Method, Next, RouteFn, Router,
-        RouterBuilderDirectoryExt, RouterBuilderDiscoverExt, TrustedProxies, href, module_router,
-        page, query_params,
+        RouterBuilderDiscoverExt, TrustedProxies, href, module_router, page, query_params,
     },
     runtime::RuntimeLayer,
     session::SessionLifetime,
@@ -50,7 +49,7 @@ use crate::config::Config;
 use crate::db::Db;
 use crate::key_vault::KeyVault;
 use crate::mail::PlatformMailer;
-use crate::media::{MEDIA_ROUTE, Media, MediaCache};
+use crate::media::{MEDIA_ROUTE, Media, media_route};
 use crate::rate_limit::RateLimiter;
 use crate::store_api::StoreConnections;
 use crate::ui::chrome::initials;
@@ -183,10 +182,10 @@ pub fn router(services: Services) -> Router {
             "/ready",
             crate::readiness::ready_route,
         ))
-        // Product pictures: public, unauthenticated, cached forever. An id is
-        // an unguessable ULID and the file at an address never changes.
-        .serve_dir(MEDIA_ROUTE, media.dir().to_path_buf())
-        .layer(MediaCache::new(media.clone(), db.clone()))
+        // Product pictures, from the storage the configuration names:
+        // public, unauthenticated, cached forever. An id is an unguessable
+        // ULID and the file at an address never changes.
+        .route(RouteFn::new(Method::GET, MEDIA_ROUTE, media_route))
         .layer(body_limit("/t", UPLOAD_LIMIT))
         .layer(body_limit("/store/reviews", REVIEW_LIMIT))
         // Absolute URLs (the OIDC redirect URI) follow the public address.

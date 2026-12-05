@@ -30,6 +30,12 @@
 //! alone, and the subscription catching up afterwards fills it again with
 //! every file the store knows, most of which the disk already holds (one
 //! `stat` each).
+//!
+//! The nodes that share a bucket have no such list: what the bucket took is
+//! held by all of them, so nothing is written to the table
+//! ([`Fetcher::record`]) and the fetcher is not started. It is still what
+//! follows the pictures into the read model, and deletes the files of those
+//! taken off.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -444,7 +450,6 @@ pub(crate) mod tests {
     use super::super::read_model::Source;
     use super::super::test_support::{png, rendered};
     use super::*;
-    use crate::disk::Durability;
     use crate::peers::test_support::{answering, down, peer};
     use timada_core::Picture;
 
@@ -463,14 +468,22 @@ pub(crate) mod tests {
 
     /// A single node: nothing to fetch from.
     pub(crate) async fn fetcher_alone() -> (evento::Turso, Arc<Fetcher>) {
+        fetcher_over(super::super::tests::alone()).await
+    }
+
+    /// A fetcher over these pictures.
+    pub(crate) async fn fetcher_over(media: Media) -> (evento::Turso, Arc<Fetcher>) {
         let store = evento::Turso::in_memory_concurrent().await.unwrap();
         crate::db::migrate_store_read_models(&store).await.unwrap();
-        let media = Arc::new(super::super::tests::alone(super::super::tests::media(
-            vec![],
-            1,
-        )));
-        let fetcher = Fetcher::new(media, Db::from(store.clone()));
+        let fetcher = Fetcher::new(Arc::new(media), Db::from(store.clone()));
         (store, fetcher)
+    }
+
+    /// A node of those that share a bucket.
+    pub(crate) async fn fetcher_sharing(
+        bucket: Arc<object_store::memory::InMemory>,
+    ) -> (evento::Turso, Arc<Fetcher>) {
+        fetcher_over(Media::shared(bucket, "https://shop.example/media")).await
     }
 
     pub(crate) async fn wanted(db: &Db) -> Vec<Wanted> {
@@ -529,15 +542,12 @@ pub(crate) mod tests {
             "fetched or gone: no row stays"
         );
         for (rendition, file) in upload.picture.files() {
-            let path = fetcher.media.path_of("acme", rendition, "i1").unwrap();
-            assert_eq!(std::fs::metadata(&path).unwrap().len(), file.size);
+            let held = fetcher.media.held("acme", rendition, "i1").await.unwrap();
+            assert_eq!(held.len() as u64, file.size);
         }
-        assert!(
-            !fetcher
-                .media
-                .path_of("acme", Rendition::Page, "lost")
-                .unwrap()
-                .exists()
+        assert_eq!(
+            fetcher.media.held("acme", Rendition::Page, "lost").await,
+            None
         );
 
         // A peer down: the rows wait, longer each time, then are given up on.
@@ -589,24 +599,15 @@ pub(crate) mod tests {
         let (_store, fetcher) = fetcher_alone().await;
         fetcher
             .media
-            .store(
-                "acme",
-                Rendition::Page,
-                "i1",
-                &upload.page,
-                Durability::Cached,
-            )
+            .store("acme", Rendition::Page, "i1", upload.page.clone())
             .await
             .unwrap();
         want_picture(&fetcher, "i1", &upload.picture, 5).await;
         assert_eq!(fetcher.beat(5).await.unwrap(), 0);
         assert!(wanted(&fetcher.db).await.is_empty());
-        assert!(
-            fetcher
-                .media
-                .path_of("acme", Rendition::Page, "i1")
-                .unwrap()
-                .exists()
+        assert_eq!(
+            fetcher.media.held("acme", Rendition::Page, "i1").await,
+            Some(upload.page)
         );
     }
 
@@ -642,8 +643,8 @@ pub(crate) mod tests {
             assert_eq!(fetcher.take(row, 1_000).await, Taken::Forgotten);
         }
         for rendition in Rendition::ALL {
-            let path = fetcher.media.path_of("acme", rendition, "i1").unwrap();
-            assert!(!path.exists(), "{} was brought back", path.display());
+            let held = fetcher.media.held("acme", rendition, "i1").await;
+            assert_eq!(held, None, "{rendition:?} was brought back");
         }
         assert!(wanted(&fetcher.db).await.is_empty());
     }

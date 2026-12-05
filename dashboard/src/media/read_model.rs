@@ -9,7 +9,7 @@
 //! digest, and what references it), and one into `media_wanted`, this
 //! node's own list of files to fetch, which the [`Fetcher`] works off the
 //! subscription's cursor. For each picture taken off they delete the rows
-//! and this node's files. Nothing here asks a peer or fails for one: a
+//! and the files (this node's own, or the bucket's). Nothing here asks a peer or fails for one: a
 //! picture nobody holds any more costs a log line in the fetcher, never the
 //! cursor of every tenant's pictures (#468).
 //!
@@ -182,7 +182,8 @@ async fn pictures_of(
 impl Fetcher {
     /// Records a picture: its files in the read model and on this node's
     /// wanted list, in one transaction, then wakes the fetcher. Safe to
-    /// repeat: a replayed event writes the same rows.
+    /// repeat: a replayed event writes the same rows. The nodes that share
+    /// a bucket want nothing: the read model alone is written.
     pub(crate) async fn record(
         &self,
         tenant_id: &str,
@@ -192,11 +193,14 @@ impl Fetcher {
         source_id: &str,
         now: u64,
     ) -> Result<()> {
-        let env = (tenant_id, image_id, picture, source, source_id, now as i64);
+        let wanted = !self.media.is_shared();
+        let env = (
+            tenant_id, image_id, picture, source, source_id, now as i64, wanted,
+        );
         self.db
             .write(
                 &env,
-                |tx, (tenant_id, image_id, picture, source, source_id, now)| {
+                |tx, (tenant_id, image_id, picture, source, source_id, now, wanted)| {
                     Box::pin(async move {
                         for (rendition, file) in picture.files() {
                             execute(
@@ -219,19 +223,27 @@ impl Fetcher {
                             ),
                         )
                         .await?;
-                            super::fetcher::want(tx, tenant_id, image_id, rendition, file, *now)
+                            if *wanted {
+                                super::fetcher::want(
+                                    tx, tenant_id, image_id, rendition, file, *now,
+                                )
                                 .await?;
+                            }
                         }
                         Ok(())
                     })
                 },
             )
             .await?;
-        self.wake();
+        if wanted {
+            self.wake();
+        }
         Ok(())
     }
 
-    /// Forgets a picture: its rows in both tables, then this node's files.
+    /// Forgets a picture: its rows in both tables, then its files, on this
+    /// node's disk or in the bucket the nodes share (where the first node
+    /// to get here deletes them, and the others find nothing left).
     pub(crate) async fn forget(&self, tenant_id: &str, image_id: &str) -> Result<()> {
         self.db
             .write(&(tenant_id, image_id), |tx, (tenant_id, image_id)| {
@@ -522,7 +534,6 @@ mod tests {
     use super::super::fetcher::tests::{fetcher_alone, wanted};
     use super::super::test_support::{png, rendered};
     use super::*;
-    use crate::disk::Durability;
     use timada_tenancy::MailLogo;
 
     fn picture() -> Picture {
@@ -588,8 +599,7 @@ mod tests {
                 "acme",
                 Rendition::Listing,
                 "i1",
-                &rendered(&png(900, 600, [1, 2, 3, 255])).listing,
-                Durability::Cached,
+                rendered(&png(900, 600, [1, 2, 3, 255])).listing,
             )
             .await
             .unwrap();
@@ -612,12 +622,9 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.image_id == "i2"));
         assert_eq!(wanted(&fetcher.db).await.len(), 2);
-        assert!(
-            !fetcher
-                .media
-                .path_of("acme", Rendition::Listing, "i1")
-                .unwrap()
-                .exists()
+        assert_eq!(
+            fetcher.media.held("acme", Rendition::Listing, "i1").await,
+            None
         );
 
         // A deleted product takes the rest, by what references them: no
@@ -638,6 +645,69 @@ mod tests {
             .unwrap();
         assert!(known(&fetcher.db, "acme").await.unwrap().is_empty());
         assert!(wanted(&fetcher.db).await.is_empty());
+    }
+
+    /// The nodes that share a bucket each follow the pictures into their
+    /// own read model, with no file to fetch; the files of a picture taken
+    /// off go from the bucket with the first node that handles it, and the
+    /// others find nothing left.
+    #[tokio::test]
+    async fn the_nodes_of_a_bucket_record_without_wanting_and_delete_once() {
+        use super::super::fetcher::tests::fetcher_sharing;
+
+        let bucket = Arc::new(object_store::memory::InMemory::new());
+        let (one_store, one) = fetcher_sharing(bucket.clone()).await;
+        let (other_store, other) = fetcher_sharing(bucket.clone()).await;
+        let upload = rendered(&png(900, 600, [1, 2, 3, 255]));
+        // Stored by the node that took the upload, before its event.
+        let picture = one.media.keep("acme", "i1", upload.clone()).await.unwrap();
+        let added = ImageAdded {
+            image_id: "i1".to_owned(),
+            picture,
+            alt: String::new(),
+            added_by: "alice".to_owned(),
+        };
+        let removed = ImageRemoved {
+            image_id: "i1".to_owned(),
+            removed_by: "alice".to_owned(),
+        };
+        for (store, fetcher) in [(&one_store, &one), (&other_store, &other)] {
+            evento::append("mat")
+                .original_version(0)
+                .event(&added)
+                .tenant("acme")
+                .commit(store)
+                .await
+                .unwrap();
+            subscription::<evento::Turso>(fetcher.clone())
+                .ephemeral()
+                .run_once(store)
+                .await
+                .unwrap();
+            assert_eq!(known(&fetcher.db, "acme").await.unwrap().len(), 2);
+            assert!(wanted(&fetcher.db).await.is_empty(), "nothing to fetch");
+            // Served by the node that did not take the upload.
+            let served = fetcher.media.held("acme", Rendition::Page, "i1").await;
+            assert_eq!(served, Some(upload.page.clone()));
+        }
+        for (store, fetcher) in [(&one_store, &one), (&other_store, &other)] {
+            evento::append("mat")
+                .original_version(1)
+                .event(&removed)
+                .tenant("acme")
+                .commit(store)
+                .await
+                .unwrap();
+            subscription::<evento::Turso>(fetcher.clone())
+                .ephemeral()
+                .run_once(store)
+                .await
+                .unwrap();
+            assert!(known(&fetcher.db, "acme").await.unwrap().is_empty());
+            for rendition in Rendition::ALL {
+                assert_eq!(fetcher.media.held("acme", rendition, "i1").await, None);
+            }
+        }
     }
 
     /// A logo set replaces the one before; cleared, none is known.

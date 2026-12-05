@@ -1188,15 +1188,7 @@ mod tests {
     }
 
     fn media() -> Arc<crate::media::Media> {
-        Arc::new(crate::media::Media::new(
-            &crate::config::MediaConfig {
-                dir: std::env::temp_dir(),
-                public_url: "https://media.example".to_owned(),
-                tenant_quota_bytes: 0,
-                reconcile_check_secs: 86_400,
-            },
-            None,
-        ))
+        Arc::new(crate::media::Media::in_memory("https://media.example"))
     }
 
     /// What one look lets a node alone send, for an hour.

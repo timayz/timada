@@ -310,20 +310,88 @@ pub struct DataKeysConfig {
 /// kept and the address shoppers load them from.
 #[derive(Debug, Deserialize, Clone)]
 pub struct MediaConfig {
-    /// Directory holding one sub-directory per tenant. Created on demand.
+    /// Directory holding one sub-directory per tenant, every node keeping
+    /// its own copy of each picture. Created when missing. Not used with
+    /// `bucket`.
     pub dir: PathBuf,
+    /// The bucket every node keeps the pictures in, in place of `dir`.
+    /// Absent: each node keeps them on its disk.
+    #[serde(default)]
+    pub bucket: Option<BucketConfig>,
     /// The address this node's `/media` is reached at from the outside, or a
     /// cache in front of it. A storefront is told to load pictures from here,
     /// so it has to work from a shopper's browser, not only from the server.
     pub public_url: String,
-    /// How much disk a tenant's pictures may take, in bytes, unless the
+    /// How much room a tenant's pictures may take, in bytes, unless the
     /// platform set it apart for that tenant; 0 is no quota.
     #[serde(default = "default_tenant_quota_bytes")]
     pub tenant_quota_bytes: u64,
-    /// How often, in seconds, this node compares its picture files with what
-    /// the store knows: orphans deleted, missing or wrong files fetched.
+    /// How often, in seconds, this node compares the picture files with what
+    /// the store knows: orphans deleted, and on a disk the missing or wrong
+    /// files fetched.
     #[serde(default = "default_reconcile_check_secs")]
     pub reconcile_check_secs: u64,
+}
+
+/// A bucket of an S3-compatible service.
+#[derive(Deserialize, Clone)]
+pub struct BucketConfig {
+    pub name: String,
+    /// Where the service answers: `https://host[:port]`, or `http://` on a
+    /// network that is the nodes' own. Absent: Amazon S3, in `region`.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// The region requests are signed for. Most services that are not
+    /// Amazon's take any.
+    #[serde(default = "default_region")]
+    pub region: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+}
+
+/// The key is left out: a configuration printed in a log gives nobody the
+/// pictures.
+impl std::fmt::Debug for BucketConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BucketConfig")
+            .field("name", &self.name)
+            .field("endpoint", &self.endpoint)
+            .field("region", &self.region)
+            .field("access_key_id", &self.access_key_id)
+            .finish_non_exhaustive()
+    }
+}
+
+fn default_region() -> String {
+    "us-east-1".to_owned()
+}
+
+impl BucketConfig {
+    /// A bucket is named, and reached with a key.
+    fn validate(&self) -> Result<(), ConfigError> {
+        let empty = [
+            ("name", self.name.as_str()),
+            ("region", self.region.as_str()),
+            ("access_key_id", self.access_key_id.as_str()),
+            ("secret_access_key", self.secret_access_key.as_str()),
+        ]
+        .into_iter()
+        .find(|(_, value)| value.trim().is_empty());
+        if let Some((key, _)) = empty {
+            return Err(ConfigError::Message(format!(
+                "media.bucket.{key} must not be empty"
+            )));
+        }
+        if let Some(endpoint) = &self.endpoint
+            && !endpoint.starts_with("https://")
+            && !endpoint.starts_with("http://")
+        {
+            return Err(ConfigError::Message(format!(
+                "media.bucket.endpoint: '{endpoint}' must start with https:// or http://"
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// 5 GiB: tens of thousands of pictures in their two renditions.
@@ -342,6 +410,12 @@ impl MediaConfig {
         (self.tenant_quota_bytes > 0).then_some(self.tenant_quota_bytes)
     }
 
+    /// The directory this node keeps the pictures in; `None` when they are
+    /// in a bucket.
+    pub fn disk_dir(&self) -> Option<&std::path::Path> {
+        self.bucket.is_none().then_some(self.dir.as_path())
+    }
+
     fn validate(&mut self) -> Result<(), ConfigError> {
         let url = self.public_url.trim_end_matches('/');
         if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -351,6 +425,9 @@ impl MediaConfig {
             )));
         }
         self.public_url = url.to_owned();
+        if let Some(bucket) = &self.bucket {
+            bucket.validate()?;
+        }
         Ok(())
     }
 }
@@ -1772,6 +1849,60 @@ mod tests {
                 .validate()
                 .is_ok()
         );
+    }
+
+    /// The pictures are on the disk unless a bucket is named, which needs a
+    /// key to be reached with; the key is in no log.
+    #[test]
+    fn a_bucket_is_named_and_reached_with_a_key() {
+        let media = |bucket: &str| -> Result<MediaConfig, ConfigError> {
+            let toml = format!(
+                "dir = \"data/media\"\npublic_url = \"https://shop.example/media/\"\n{bucket}"
+            );
+            let mut media: MediaConfig = config::Config::builder()
+                .add_source(File::from_str(&toml, config::FileFormat::Toml))
+                .build()?
+                .try_deserialize()?;
+            media.validate()?;
+            Ok(media)
+        };
+        let on_disk = media("").unwrap();
+        assert!(on_disk.bucket.is_none());
+        assert_eq!(on_disk.disk_dir(), Some(std::path::Path::new("data/media")));
+        assert_eq!(on_disk.public_url, "https://shop.example/media");
+
+        let key = "access_key_id = \"timada\"\nsecret_access_key = \"the key of the bucket\"\n";
+        let shared = media(&format!(
+            "[bucket]\nname = \"pictures\"\nendpoint = \"http://s3:9000\"\n{key}"
+        ))
+        .unwrap();
+        assert_eq!(shared.disk_dir(), None);
+        let bucket = shared.bucket.as_ref().unwrap();
+        assert_eq!(bucket.endpoint.as_deref(), Some("http://s3:9000"));
+        assert_eq!(bucket.region, "us-east-1");
+        let printed = format!("{shared:?}");
+        assert!(printed.contains("pictures"), "{printed}");
+        assert!(!printed.contains("the key of the bucket"), "{printed}");
+        // Without an endpoint: Amazon's.
+        assert!(media(&format!("[bucket]\nname = \"pictures\"\n{key}")).is_ok());
+
+        let err = media(&format!(
+            "[bucket]\nname = \"pictures\"\nendpoint = \"s3:9000\"\n{key}"
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("media.bucket.endpoint"), "{err}");
+        let err = media(&format!("[bucket]\nname = \" \"\n{key}")).unwrap_err();
+        assert!(err.to_string().contains("media.bucket.name"), "{err}");
+        let err = media(
+            "[bucket]\nname = \"pictures\"\naccess_key_id = \"timada\"\nsecret_access_key = \"\"\n",
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("media.bucket.secret_access_key"),
+            "{err}"
+        );
+        // A key is required: nothing is read from the machine the node runs on.
+        assert!(media("[bucket]\nname = \"pictures\"\n").is_err());
     }
 
     #[test]

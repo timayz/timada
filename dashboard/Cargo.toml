@@ -12,6 +12,9 @@ imagesize.workspace = true
 image.workspace = true
 webp.workspace = true
 bytes.workspace = true
+object_store.workspace = true
+futures-util.workspace = true
+httpdate.workspace = true
 http-body.workspace = true
 # Opens the store, full-text indexes included.
 evento = { workspace = true, features = ["turso-fts"] }

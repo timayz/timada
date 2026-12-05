@@ -130,8 +130,17 @@ smtp_url = "smtp://localhost:1025"
 # key = "at least 32 characters, the same on every node"
 
 [media]
-# Directory holding the pictures merchants upload for their products, one
-# sub-directory per tenant. Created on demand.
+# The pictures merchants upload are two WebP files each,
+# <tenant>/400/<id>.webp and <tenant>/1200/<id>.webp, kept in one of two
+# places: on every node's disk, or in a bucket the nodes share ([media.bucket]
+# below).
+#
+# On the disk, this is the directory this node keeps them in, one
+# sub-directory per tenant, created when missing. Every node holds its own
+# copy of every picture: an upload is copied to the other nodes and recorded
+# once most of them hold it, and a node takes from the others what it lacks.
+# That suits thousands of pictures: a million weighs 100 to 200 GB, on every
+# node, and a new node has to take all of it from another.
 dir = "data/media"
 # The address this node's /media is reached at from the outside, or of a cache
 # in front of it. Shoppers' browsers load the product pictures from here, so it
@@ -140,14 +149,36 @@ dir = "data/media"
 # production (see docs/architecture.md, "Product pictures"): the files never
 # change, so it may keep them for as long as it likes.
 public_url = "https://timada.localhost/media"
-# How much disk one tenant's pictures may take, in bytes, in their two
-# renditions (a few tens of kilobytes per picture). The platform can set it
-# apart for a tenant on its admin page. 0 is no quota.
+# How much room one tenant's pictures may take, in bytes, in their two
+# renditions (a few tens of kilobytes per picture), on a disk or in a bucket.
+# The platform can set it apart for a tenant on its admin page. 0 is no quota.
 tenant_quota_bytes = 5368709120
-# How often, in seconds, this node compares its picture files with what the
-# store knows: files nobody references any more are deleted, files missing or
-# damaged are fetched from the other nodes again.
+# How often, in seconds, the picture files are compared with what the store
+# knows: files nobody references any more are deleted once a day old. On the
+# disk each node compares its own, and fetches from the other nodes the files
+# missing or damaged. In a bucket each node compares its part of the shops,
+# and what is missing or damaged is reported in its log: there is no other
+# copy to take it from.
 reconcile_check_secs = 86400
+
+# With this section the pictures are in a bucket of an S3-compatible service
+# instead, which every node reads and writes: `dir` is not used, and nothing
+# is copied between the nodes. The nodes still answer /media, from the bucket,
+# so `public_url` and the cache in front of it stay as they are. The files
+# have the names they have on the disk, so a library moves to a bucket by a
+# copy of one node's directory, before the section is set
+# (`aws s3 sync data/media s3://<name>`, `rclone`, `mc mirror`). A bucket that
+# does not answer refuses the uploads made meanwhile, and nothing is recorded
+# of them. The bucket is backed up by whoever runs it: `snapshot` leaves it
+# out.
+#
+# [media.bucket]
+# name = "timada-pictures"
+# endpoint = "https://s3.example.com"  # http:// on a network of the nodes' own;
+#                                      # without it, Amazon S3
+# region = "us-east-1"                 # what requests are signed for
+# access_key_id = "…"                  # TIMADA__MEDIA__BUCKET__ACCESS_KEY_ID
+# secret_access_key = "…"              # TIMADA__MEDIA__BUCKET__SECRET_ACCESS_KEY
 
 [data_keys]
 # Directory holding the keys personal data is encrypted with: one per shopper

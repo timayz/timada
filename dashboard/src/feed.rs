@@ -435,15 +435,7 @@ mod tests {
     const TENANT: &str = "tenant-1";
 
     fn media() -> Arc<Media> {
-        Arc::new(Media::new(
-            &crate::config::MediaConfig {
-                dir: std::env::temp_dir(),
-                public_url: "https://media.example".to_owned(),
-                tenant_quota_bytes: 0,
-                reconcile_check_secs: 86_400,
-            },
-            None,
-        ))
+        Arc::new(Media::in_memory("https://media.example"))
     }
 
     fn shop() -> FeedShop {

@@ -58,7 +58,8 @@ Three workflows, as in the other timayz services:
   user 10001, with `/var/lib/timada` as the place for its data.
 
 `helm/` deploys that image: a StatefulSet with one volume a node for the store, the
-pictures and the personal-data keys, the configuration from `values.yaml` (`config`,
+personal-data keys and the pictures (or the pictures in a bucket the nodes share,
+`config.media.bucket`), the configuration from `values.yaml` (`config`,
 written as the server's file) and the secrets as `TIMADA__…` variables
 (`extraSecretEnv`). `replicas` is one node by default. With three, the chart writes the
 `[cluster]` section itself: each pod is named to the others through a headless Service
