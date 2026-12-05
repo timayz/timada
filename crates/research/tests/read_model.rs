@@ -80,7 +80,10 @@ async fn keywords_read_back_per_study_the_most_searched_first() {
         "griffoir",
         vec![
             row("griffoir", Some(12_100)),
-            row("griffoir carton", Some(880)),
+            // No volume of the other seed's: between two fetches, rows of
+            // one volume read by the events' ids, which two events of one
+            // millisecond get in either order.
+            row("griffoir carton", Some(720)),
             // Nobody knows how often it is searched: last, not first.
             row("griffoir diy", None),
         ],
