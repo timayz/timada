@@ -204,3 +204,71 @@ test("an assistant prepares a batch for many products, and the owner answers it 
     await expect(page.getByLabel("Search engines' title")).toHaveValue("Casque moto léger", { timeout: 1000 });
   }).toPass({ timeout: 15_000 });
 });
+
+// A discount an assistant proposes is created only once the owner approves
+// it, through the command the discounts page uses.
+test("an assistant proposes a discount code, and the owner approves it into the shop", async ({ page }) => {
+  await registerWithEmail(page, uniqueEmail("promo"));
+  const shop = uniqueTenant("Promo");
+  await createTenant(page, shop.name);
+
+  await page.goto("/auth/agent-keys");
+  const form = page.locator("[data-agent-key-form]");
+  await expect(async () => {
+    await page.reload();
+    await expect(form).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+  await form.getByLabel("Label").fill("Claude");
+  const grants = form.locator("[data-agent-key-shop]").filter({ hasText: shop.name });
+  await grants.getByRole("checkbox", { name: /^discounts:read/ }).check();
+  await grants.getByRole("checkbox", { name: /^proposals:prepare/ }).check();
+  await form.getByRole("button", { name: "Make the key" }).click();
+  const token = (await page.locator("[data-agent-key-token]").textContent())?.trim() ?? "";
+
+  const call = async (name: string, args: unknown) => {
+    const answer = await page.request.post("/mcp", {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    });
+    const result = (await answer.json()).result;
+    return { refused: result.isError as boolean, text: result.content[0].text as string };
+  };
+  // Neither a percentage nor an amount is no discount.
+  const empty = await call("propose_discount", { shop: shop.slug, code: "noel10", reason: "x" });
+  expect(empty.refused).toBe(true);
+  expect(empty.text).toContain("give either a percentage or an amount off");
+  const prepared = await call("propose_discount", {
+    shop: shop.slug,
+    code: "noel10",
+    percent: "10",
+    ends: "2030-12-24",
+    reason: "A code for the newsletter.",
+  });
+  expect(prepared.refused).toBe(false);
+  expect((await call("list_discounts", { shop: shop.slug })).text).toBe('{"discounts":[]}');
+
+  // It waits, as a new code, with what it would take off and until when.
+  await expect(async () => {
+    await page.goto(`/t/${shop.slug}/proposals`);
+    await expect(page.locator("[data-proposal-status=waiting]")).toHaveCount(1, { timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(page.locator("[data-proposal]")).toContainText("New discount code");
+  await page.locator("[data-proposal]").getByRole("link", { name: "NOEL10" }).click();
+  await expect(page.getByLabel("Percentage off")).toHaveValue("10");
+  await expect(page.getByLabel("Last day")).toHaveValue("2030-12-24");
+  // The owner makes it fifteen, and says yes.
+  await page.getByLabel("Percentage off").fill("15");
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.locator("[data-proposal-status]").first()).toHaveAttribute("data-proposal-status", /approved|applied/);
+
+  // The shop holds the code, at what the owner left it.
+  await expect(async () => {
+    await page.goto(`/t/${shop.slug}/discounts`);
+    await expect(page.locator("main")).toContainText("NOEL10", { timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(page.locator("main")).toContainText("15 %");
+  const held = JSON.parse((await call("list_discounts", { shop: shop.slug })).text).discounts;
+  expect(held).toHaveLength(1);
+  expect(held[0].percent).toBe("15");
+  expect(held[0].ends).toBe("2030-12-24");
+});

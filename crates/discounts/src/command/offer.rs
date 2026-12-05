@@ -318,32 +318,16 @@ impl<E: Executor> super::Command<E> {
             .unwrap_or_default())
     }
 
-    /// The offers stream holding `offer_id`, or `OfferNotFound`.
-    async fn require_offer(&self, offer_id: &str) -> Result<(OffersState, Offer), DiscountError> {
-        let state = self
-            .load_offers()
-            .await?
-            .ok_or(DiscountError::OfferNotFound)?;
-        let offer = state
-            .offer(offer_id)
-            .cloned()
-            .ok_or(DiscountError::OfferNotFound)?;
-        Ok((state, offer))
-    }
-}
-
-#[evento::command]
-impl<E: Executor> super::Command<E> {
-    /// Creates an active offer and returns its id. The product must exist
-    /// (published or not), the variant be one it sells exactly when it sells
-    /// variants, and the price be below what that costs now, in its
-    /// currency.
-    pub async fn create_offer(
+    /// What creating the offer `offer_id` for `cmd` would record, once
+    /// what it prices was checked: the product exists, the variant is one
+    /// it sells exactly when it sells variants, the price is below what
+    /// that costs now, in its currency.
+    async fn offer_created(
         &self,
         actor: &str,
+        offer_id: &str,
         cmd: CreateOffer,
-        routing_key: Option<String>,
-    ) -> Result<String, DiscountError> {
+    ) -> Result<OfferCreated, DiscountError> {
         let product = product_projection()
             .load(&cmd.product_id)
             .tenant(&self.tenant)
@@ -406,6 +390,46 @@ impl<E: Executor> super::Command<E> {
             return Err(DiscountError::InvalidWindow);
         }
 
+        Ok(OfferCreated {
+            offer_id: offer_id.to_owned(),
+            product_id: product.id.clone(),
+            variant_id,
+            price_cents: cmd.price_cents,
+            currency,
+            title,
+            requires_product_id,
+            min_subtotal_cents: cmd.min_subtotal_cents,
+            starts_at: cmd.starts_at,
+            ends_at: cmd.ends_at,
+            created_by: actor.to_owned(),
+        })
+    }
+
+    /// Whether the shop would take the offer `cmd` describes, were it
+    /// created now: what [`create_offer`](Self::create_offer) checks,
+    /// without writing anything. A shop that holds its twenty offers
+    /// already is refused too.
+    pub async fn check_offer(&self, cmd: CreateOffer) -> Result<(), DiscountError> {
+        self.offer_created("", "", cmd).await?;
+        if self
+            .load_offers()
+            .await?
+            .is_some_and(|state| state.offers.len() >= MAX_OFFERS)
+        {
+            return Err(DiscountError::TooManyOffers);
+        }
+        Ok(())
+    }
+
+    /// Creates the offer `offer_id` once what it prices was checked.
+    async fn create_offer_as(
+        &self,
+        actor: &str,
+        offer_id: String,
+        cmd: CreateOffer,
+        routing_key: Option<String>,
+    ) -> Result<String, DiscountError> {
+        let created = self.offer_created(actor, &offer_id, cmd).await?;
         let state = self.load_offers().await?;
         if state
             .as_ref()
@@ -421,22 +445,60 @@ impl<E: Executor> super::Command<E> {
                 write
             }
         };
-        let offer_id = Ulid::generate().to_string();
-        write.routing_key_opt(routing_key).event(&OfferCreated {
-            offer_id: offer_id.clone(),
-            product_id: product.id.clone(),
-            variant_id,
-            price_cents: cmd.price_cents,
-            currency,
-            title,
-            requires_product_id,
-            min_subtotal_cents: cmd.min_subtotal_cents,
-            starts_at: cmd.starts_at,
-            ends_at: cmd.ends_at,
-            created_by: actor.to_owned(),
-        });
+        write.routing_key_opt(routing_key).event(&created);
         write.tenant(&self.tenant).commit(&self.executor).await?;
         Ok(offer_id)
+    }
+
+    /// The offers stream holding `offer_id`, or `OfferNotFound`.
+    async fn require_offer(&self, offer_id: &str) -> Result<(OffersState, Offer), DiscountError> {
+        let state = self
+            .load_offers()
+            .await?
+            .ok_or(DiscountError::OfferNotFound)?;
+        let offer = state
+            .offer(offer_id)
+            .cloned()
+            .ok_or(DiscountError::OfferNotFound)?;
+        Ok((state, offer))
+    }
+}
+
+#[evento::command]
+impl<E: Executor> super::Command<E> {
+    /// Creates an active offer and returns its id. The product must exist
+    /// (published or not), the variant be one it sells exactly when it sells
+    /// variants, and the price be below what that costs now, in its
+    /// currency.
+    pub async fn create_offer(
+        &self,
+        actor: &str,
+        cmd: CreateOffer,
+        routing_key: Option<String>,
+    ) -> Result<String, DiscountError> {
+        self.create_offer_as(actor, Ulid::generate().to_string(), cmd, routing_key)
+            .await
+    }
+
+    /// Creates an offer under an id of the caller's (one derived from what
+    /// it is for), so asking again gives the same offer: created already,
+    /// its id is returned and nothing is written.
+    pub async fn create_offer_with_id(
+        &self,
+        actor: &str,
+        offer_id: &str,
+        cmd: CreateOffer,
+        routing_key: Option<String>,
+    ) -> Result<String, DiscountError> {
+        if self
+            .load_offers()
+            .await?
+            .is_some_and(|state| state.offer(offer_id).is_some())
+        {
+            return Ok(offer_id.to_owned());
+        }
+        self.create_offer_as(actor, offer_id.to_owned(), cmd, routing_key)
+            .await
     }
 
     /// Stops offering it; already inactive is a no-op. A checkout already
