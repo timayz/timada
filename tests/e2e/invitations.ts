@@ -3,18 +3,18 @@ import { MAILDEV } from "./email";
 
 // Invitation links are read back from MailDev like the sign-in codes.
 
-type MailDevMessage = { to: { address: string }[]; html?: string; text?: string; date: string };
+type MailDevMessage = { to: { address: string }[]; html?: string; text?: string; time: string };
 
 /// The invitation link in the newest message to `email`, once more than
 /// `previous` messages have arrived.
 export async function inviteLink(request: APIRequestContext, email: string, previous = 0): Promise<string> {
   let link = "";
   await expect(async () => {
-    const response = await request.get(`${MAILDEV}/email`);
+    const response = await request.get(`${MAILDEV}/api/email`);
     expect(response.ok()).toBe(true);
     const messages = ((await response.json()) as MailDevMessage[])
       .filter((m) => m.to.some((t) => t.address.toLowerCase() === email.toLowerCase()))
-      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      .sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
     expect(messages.length).toBeGreaterThan(previous);
     const last = messages[messages.length - 1];
     const match = (last.html ?? last.text ?? "").match(/https?:\/\/[^\s"<]+\/invitations\/[A-Za-z0-9_-]+/);

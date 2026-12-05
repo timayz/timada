@@ -19,17 +19,18 @@ type MailDevMessage = {
   subject: string;
   text?: string;
   html?: string;
-  date: string;
+  // The mail's date, to the second.
+  time: string;
 };
 
 async function messagesTo(request: APIRequestContext, email: string): Promise<MailDevMessage[]> {
   // MailDev picks the recipient's messages itself (an exact match: the suite's
   // addresses are lower case). The whole list is megabytes once the container
   // has been up for a few runs, every one of them parsed here at every poll.
-  const response = await request.get(`${MAILDEV}/email`, { params: { "to.address": email } });
+  const response = await request.get(`${MAILDEV}/api/email`, { params: { "to.address": email } });
   expect(response.ok(), `the development mailbox at ${MAILDEV} must be up (make up)`).toBe(true);
   const mine = (await response.json()) as MailDevMessage[];
-  return mine.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  return mine.sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
 }
 
 /// How many messages `email` received so far; pass it to `latestCode` so a

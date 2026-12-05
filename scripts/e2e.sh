@@ -46,7 +46,7 @@ esac
 export E2E_SHARDS="$shards"
 
 maildev="${MAILDEV_URL:-http://localhost:1080}"
-if ! curl -sf -o /dev/null "$maildev/email"; then
+if ! curl -sf -o /dev/null "$maildev/api/email"; then
   echo "the development mailbox is not reachable at $maildev: run 'make up' first" >&2
   exit 1
 fi
