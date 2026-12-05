@@ -124,3 +124,83 @@ test("a user makes an agent key, an assistant reads and prepares through it, and
   await expect(key).toHaveAttribute("data-agent-key-state", "withdrawn");
   expect((await ask(token, { jsonrpc: "2.0", id: 3, method: "ping" })).status()).toBe(401);
 });
+
+// Many products in one call: one proposal a product, read and answered
+// together as a batch, with the assistant's reason said once.
+test("an assistant prepares a batch for many products, and the owner answers it together", async ({ page }) => {
+  await registerWithEmail(page, uniqueEmail("batch"));
+  const shop = uniqueTenant("Batch");
+  await createTenant(page, shop.name);
+  const products: string[] = [];
+  for (const name of ["Gants", "Casque"]) {
+    await page.goto(`/t/${shop.slug}/products`);
+    await page.getByLabel("Name").fill(name);
+    await page.getByRole("button", { name: "Create product" }).click();
+    await expect(page.getByRole("status")).toContainText("Product created.");
+    products.push(new URL(page.url()).pathname.split("/").at(-1)!);
+  }
+
+  await page.goto("/auth/agent-keys");
+  const form = page.locator("[data-agent-key-form]");
+  await expect(async () => {
+    await page.reload();
+    await expect(form).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+  await form.getByLabel("Label").fill("Claude");
+  const grants = form.locator("[data-agent-key-shop]").filter({ hasText: shop.name });
+  await grants.getByRole("checkbox", { name: /^products:read/ }).check();
+  await grants.getByRole("checkbox", { name: /^proposals:prepare/ }).check();
+  await form.getByRole("button", { name: "Make the key" }).click();
+  const token = (await page.locator("[data-agent-key-token]").textContent())?.trim() ?? "";
+
+  const answer = await page.request.post("/mcp", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "propose_product_changes",
+        arguments: {
+          shop: shop.slug,
+          reason: "Titles for the launch keywords.",
+          changes: [
+            { product_id: products[0], meta_title: "Gants moto été" },
+            { product_id: products[1], meta_title: "Casque moto léger" },
+            { product_id: "nope", meta_title: "Rien" },
+          ],
+        },
+      },
+    },
+  });
+  const said = JSON.parse((await answer.json()).result.content[0].text);
+  expect(said.prepared).toHaveLength(2);
+  expect(said.left_out).toHaveLength(1);
+
+  // The list names the batch, with how many of it wait.
+  const batch = page.locator(`[data-proposal-batch-row="${said.batch_id}"]`);
+  await expect(async () => {
+    await page.goto(`/t/${shop.slug}/proposals`);
+    await expect(batch.locator("[data-proposal-batch-waiting]")).toHaveAttribute("data-proposal-batch-waiting", "2", { timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(batch).toContainText("Titles for the launch keywords.");
+  await expect(page.getByRole("link", { name: "Part of a batch" })).toHaveCount(2);
+
+  // Read alone: the reason once, its rows, and one answer for all.
+  await batch.getByRole("link", { name: "Read the batch" }).click();
+  await expect(page.locator("[data-proposal-batch-reason]")).toHaveText("Titles for the launch keywords.");
+  await expect(page.locator("[data-proposal]")).toHaveCount(2);
+  await page.getByRole("button", { name: "Approve all shown" }).click();
+  await expect(page.getByRole("status")).toContainText("2 approved");
+  await expect(page).toHaveURL(new RegExp(`batch=${said.batch_id}`));
+  await expect(async () => {
+    await page.reload();
+    await expect(page.locator("[data-proposals-empty]")).toHaveText("Nothing of this batch waits any more.", { timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+
+  // Each product took its own.
+  await expect(async () => {
+    await page.goto(`/t/${shop.slug}/products/${products[1]}`);
+    await expect(page.getByLabel("Search engines' title")).toHaveValue("Casque moto léger", { timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+});

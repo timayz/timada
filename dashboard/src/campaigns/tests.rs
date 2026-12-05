@@ -203,6 +203,7 @@ impl Rig {
             reason: "The shop's first campaign.".to_owned(),
             source: SOURCE.to_owned(),
             valid_until: None,
+            ..Draft::default()
         }
     }
 
@@ -525,6 +526,7 @@ async fn a_campaign_on_the_shops_name_is_a_search_campaign_with_one_ad() {
         reason: "A Search campaign on the shop's own name.".to_owned(),
         source: SOURCE.to_owned(),
         valid_until: None,
+        ..Draft::default()
     };
     let id = rig.approved(draft, &[]).await;
     rig.settle(&id).await;
@@ -585,6 +587,7 @@ async fn a_winners_campaign_outranks_the_first_and_shows_the_products_named() {
         reason: "Two products that sell well.".to_owned(),
         source: "tuning round".to_owned(),
         valid_until: None,
+        ..Draft::default()
     };
     let id = rig.approved(draft, &[]).await;
     rig.settle(&id).await;

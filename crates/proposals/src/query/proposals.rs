@@ -3,7 +3,7 @@
 use timada_core::db::{Db, FromRow, Json};
 use timada_core::page::{Cursor, Page, PageFrom, Side, read_page};
 
-use crate::aggregator::Change;
+use crate::aggregator::{Change, Fact};
 use crate::value_object::ProposalStatus;
 
 /// One row of `proposals`.
@@ -33,6 +33,12 @@ pub struct ProposalRow {
     /// Unix seconds: when it was prepared while it waits, when it ended
     /// after.
     pub listed_at: i64,
+    /// The batch it was prepared in; empty for one prepared alone.
+    pub batch_id: String,
+    /// What a person should see before approving it.
+    pub warnings: Json<Vec<String>>,
+    /// What it says beside its changes.
+    pub facts: Json<Vec<Fact>>,
 }
 
 impl ProposalRow {
@@ -49,7 +55,7 @@ impl ProposalRow {
 /// The columns of [`ProposalRow`].
 const COLUMNS: &str = "SELECT tenant_id, id, kind, subject_id, subject_name, source,
     prepared_by, reason, changes, edited, status, valid_until, prepared_at,
-    answered_by, note, listed_at";
+    answered_by, note, listed_at, batch_id, warnings, facts";
 
 /// A page of a tenant's proposals on either side of `(?2, ?3)`
 /// (`listed_at`, `id`), `?4` rows at most: the ones that wait, or the ones
@@ -140,6 +146,61 @@ pub async fn waiting_about(
         .fetch_optional(WAITING_ABOUT, (tenant_id, kind, subject_id))
         .await?;
     Ok(row.map(|(id,)| id))
+}
+
+/// The waiting rows of one batch, in the order they were prepared.
+pub(super) const WAITING_IN_BATCH: &str = "SELECT tenant_id, id, kind, subject_id,
+    subject_name, source, prepared_by, reason, changes, edited, status, valid_until,
+    prepared_at, answered_by, note, listed_at, batch_id, warnings, facts
+    FROM proposals INDEXED BY proposals_batch
+    WHERE tenant_id = ?1 AND waiting = 1 AND batch_id = ?2 ORDER BY id LIMIT ?3";
+
+/// The tenant's proposals of the batch `batch_id` that still wait, in the
+/// order they were prepared: what a person reads and answers together.
+pub async fn waiting_in_batch(
+    db: &Db,
+    tenant_id: &str,
+    batch_id: &str,
+) -> anyhow::Result<Vec<ProposalRow>> {
+    if batch_id.is_empty() {
+        return Ok(Vec::new());
+    }
+    db.fetch_all(
+        WAITING_IN_BATCH,
+        (tenant_id, batch_id, crate::MAX_BATCH as i64),
+    )
+    .await
+}
+
+/// A batch with something that waits.
+#[derive(Debug, Clone, FromRow, PartialEq, Eq)]
+pub struct BatchRow {
+    pub batch_id: String,
+    /// How many of its proposals still wait.
+    pub waiting: i64,
+    /// What prepared it, and why: said once for all of them.
+    pub source: String,
+    pub reason: String,
+    pub prepared_by: String,
+    /// Unix seconds.
+    pub prepared_at: i64,
+}
+
+pub(super) const WAITING_BATCHES: &str = "SELECT batch_id, COUNT(*) AS waiting,
+    MAX(source) AS source, MAX(reason) AS reason, MAX(prepared_by) AS prepared_by,
+    MIN(prepared_at) AS prepared_at
+    FROM proposals INDEXED BY proposals_batch
+    WHERE tenant_id = ?1 AND waiting = 1 AND batch_id > ''
+    GROUP BY batch_id ORDER BY batch_id DESC LIMIT ?2";
+
+/// The tenant's batches that hold something waiting, the latest first,
+/// `limit` at most.
+pub async fn waiting_batches(
+    db: &Db,
+    tenant_id: &str,
+    limit: i64,
+) -> anyhow::Result<Vec<BatchRow>> {
+    db.fetch_all(WAITING_BATCHES, (tenant_id, limit)).await
 }
 
 pub(super) const COUNT_WAITING: &str = "SELECT COUNT(*) FROM proposals
