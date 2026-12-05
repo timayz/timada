@@ -245,3 +245,24 @@ pub mod product_link {
         },
     }
 }
+
+/// The category an item's import is to be filed in: one stream per item,
+/// with the deterministic id [`import_filing_id`](crate::import_filing_id).
+/// An import asked for with a category says so here first; the node that
+/// imports the item files the draft there, then says it did. A category
+/// wanted for an import that failed stands for the next import of the item.
+pub mod filing {
+    #[evento::aggregate(name = "timada-aliexpress/ImportFiling")]
+    pub enum ImportFiling {
+        /// The draft the item's import makes goes in `category_id`.
+        Wanted {
+            category_id: String,
+            wanted_by: String,
+        },
+        /// The draft `product_id` was filed there.
+        Filed {
+            product_id: String,
+            filed_by: String,
+        },
+    }
+}

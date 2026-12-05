@@ -100,6 +100,13 @@ shop; one whose import failed, or that was unlinked, can be imported again. So c
 whose product was archived: archiving unlinks it (a read that finds the product
 archived or gone does too), and an import asked for anyway unlinks it first.
 
+An import can also come from a [proposal](proposals.md#imports): an agent names the
+products and a category (`propose_import`, see [the MCP server](mcp.md)), and a member
+who holds `aliexpress:manage` approves each. The category is kept for the item on a
+stream of its own (`timada-aliexpress/ImportFiling`: `Wanted`, then `Filed` once the
+draft is in it), so the import itself is the one above and the draft it makes is filed
+there. A category wanted for an import that failed stands for the item's next import.
+
 ## Keeping in step
 
 A read of AliExpress is one call per product for its combinations

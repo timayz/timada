@@ -212,6 +212,10 @@ pub fn subject_url(cx: &Cx, slug: &str, kind: &str, subject_id: &str) -> Option<
             href!(product_id::index, slug: slug.to_owned(), product_id::product_id: subject_id.to_owned())
                 .resolve(cx),
         ),
+        // The item's own page at the supplier.
+        timada_proposals::KIND_IMPORT => Some(format!(
+            "https://www.aliexpress.com/item/{subject_id}.html"
+        )),
         timada_proposals::KIND_NEW_OFFER | timada_proposals::KIND_OFFER => {
             Some(href!(super::offers::index, slug: slug.to_owned()).resolve(cx))
         }
@@ -284,6 +288,12 @@ pub async fn refuse_one(
             None => Err(topcoat::Error::from_anyhow(err.into())),
         },
     }
+}
+
+/// Whether a fact is a picture a page may show: the one an import's
+/// proposal says, at a secure address.
+pub fn is_picture(label: &str, value: &str) -> bool {
+    label == crate::aliexpress::proposed::FACT_PICTURE && value.starts_with("https://")
 }
 
 /// The start of a value, for a list.
@@ -704,7 +714,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                                 attrs: attributes! { class="whitespace-normal align-top" },
                                                 change_list(changes: &row.changes)
                                                 for (label, value) in &row.facts {
-                                                    <p class="mt-2 text-sm text-muted-foreground" data-proposal-fact="">(label) ": " (value)</p>
+                                                    if is_picture(label, value) {
+                                                        <img class="mt-2 size-16 rounded-md object-cover" src=(value) alt="" loading="lazy" referrerpolicy="no-referrer" data-proposal-picture="">
+                                                    } else {
+                                                        <p class="mt-2 text-sm text-muted-foreground" data-proposal-fact="">(label) ": " (value)</p>
+                                                    }
                                                 }
                                                 for warning in &row.warnings {
                                                     <p class="mt-2 text-sm text-destructive" data-proposal-warning="">(warning)</p>

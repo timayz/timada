@@ -444,6 +444,9 @@ pub fn describe_error(code: &str) -> &'static str {
             "What this proposal is about changed since it was prepared: it ended as out of date and nothing was applied."
         }
         "proposal_none_selected" => "Tick the proposals to answer first.",
+        "proposal_import_category" => {
+            "The category is not one of the shop's: give the id of one that is."
+        }
         "proposal_offer_without_end" => {
             "An offer says its last day: a lower price that never ends is no offer."
         }

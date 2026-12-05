@@ -108,6 +108,7 @@ with the right to approve does.
 | `propose_category_change` | A category's name, description, text below the products, search engines' title and description | `proposals:prepare`, `products:read` |
 | `propose_category` | A new category, created as a draft once approved | `proposals:prepare`, `products:read` |
 | `propose_ads_exclusion` | A product kept out of ads; it stays in the shop | `proposals:prepare`, `orders:read` |
+| `propose_import` | AliExpress products, by number or address, imported as drafts into a category; ten a call at most | `proposals:prepare`, `products:read` |
 | `propose_offer` | A checkout offer to create (a product, a price, a last day), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_discount` | A discount code to create (a percentage or an amount, dates, limits), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_ads_bid` | In the first Shopping campaign: what a click of an ad group is paid at most, or a kind of device's adjustment | `proposals:prepare`, `orders:read` |
@@ -128,6 +129,22 @@ others are prepared all the same. A price at which a sale would lose
 money, where the product's cost is known, is prepared but marked
 (`marked`): a person approves it by itself, not with the rest of the
 batch. A single `propose_product_change` is marked the same way.
+
+`propose_import` reads each product from AliExpress when it prepares
+its proposal, as the shop's own import would: the proposal says its
+picture, what the supplier charges and for delivery, the price the shop's
+rule gives it, and what a sale would then leave. So:
+
+- one proposal a product, all in one batch; approving one asks
+  `aliexpress:manage`, as importing by hand does;
+- once approved it goes through the import that exists
+  ([AliExpress](aliexpress.md)): a draft, priced by the shop's rule, filed
+  in the category. Nothing an agent imports is published;
+- a product the shop sells already, one being imported, and one AliExpress
+  does not sell are named under `left_out`;
+- each read takes a call from the part of the day's calls the products'
+  sweep spends (see *Keeping in step* in [AliExpress](aliexpress.md)); when none is left the
+  product is left out with how long to wait, never queued.
 
 An offer or a discount an agent prepares is created, once approved,
 through the command its page uses, by a member who holds
@@ -164,9 +181,12 @@ page prepare, of the same kind about the same subject. So:
 The issue (#695) lists more than this first set; the server is made to
 grow a tool at a time (`TOOLS` and `call` in `tools.rs`).
 
-- The tools that spend money: a keyword fetch, a supplier search (#693), a
-  text draft (#694). They need the caps of the user and of the platform
-  held around an agent's calls.
-- An import from a supplier search, a study's hand checks.
+- The tools that spend money: a keyword fetch, a text draft (#694). They
+  need the caps of the user and of the platform held around an agent's
+  calls.
+- A search of the supplier (`search_supplier`): it waits for the search
+  itself (#693). Until then `propose_import` takes the products' numbers
+  or addresses.
+- A study's hand checks.
 - A call's arguments in the log: it keeps the tool, the shop and whether it
   was answered.

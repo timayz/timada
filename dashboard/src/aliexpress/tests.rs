@@ -30,6 +30,8 @@ use crate::payments::fake::FakeGateway;
 use crate::payments::{Payments, SuppliedGoods};
 use crate::seal::Sealer;
 
+mod proposed;
+
 const AE_PRODUCT: &str = "1005006123456789";
 const ALICE: &str = "alice";
 /// How often the sweep's timer runs, and how soon an order with every parcel

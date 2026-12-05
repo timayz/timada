@@ -31,8 +31,12 @@ pub const KIND_OFFER: &str = "offer";
 /// A discount that exists, to stop shoppers from using.
 pub const KIND_DISCOUNT: &str = "discount";
 
+/// A supplier's item to import as a draft: its subject is the item's
+/// number at the supplier, its one field the category the draft goes in.
+pub const KIND_IMPORT: &str = "import";
+
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 11] = [
+pub const KINDS: [&str; 12] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -44,6 +48,7 @@ pub const KINDS: [&str; 11] = [
     KIND_NEW_DISCOUNT,
     KIND_OFFER,
     KIND_DISCOUNT,
+    KIND_IMPORT,
 ];
 
 pub const FIELD_NAME: &str = "name";
@@ -106,7 +111,8 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
         | KIND_NEW_OFFER
         | KIND_NEW_DISCOUNT
         | KIND_OFFER
-        | KIND_DISCOUNT => {
+        | KIND_DISCOUNT
+        | KIND_IMPORT => {
             !field.is_empty()
                 && field.len() <= MAX_FIELD_LEN
                 && field
