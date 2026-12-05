@@ -249,7 +249,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let pictures = crate::media::fetcher::summary(db)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    let shared = context::<Arc<crate::media::Media>>(cx).is_shared();
     let pictures_label = match (pictures.wanted, pictures.given_up) {
+        // Nothing is ever wanted of a bucket.
+        _ if shared => "in the bucket the nodes share".to_owned(),
         (0, 0) => "all here".to_owned(),
         (wanted, 0) => format!("{wanted} to fetch from the other nodes"),
         (wanted, given_up) => {

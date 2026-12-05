@@ -96,7 +96,7 @@ pub async fn upload(cx: &Cx, mut multipart: Multipart) -> Result<SeeOther> {
                 )
                 .await;
             if added.is_err() {
-                media.remove_image(&tenant_id, &image_id).await;
+                media.discard(&tenant_id, &image_id).await;
             }
             added
         },

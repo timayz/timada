@@ -188,7 +188,7 @@ where
     };
     if recorded.is_err() {
         for id in &stored {
-            media.remove_image(tenant_id, id).await;
+            media.discard(tenant_id, id).await;
         }
     }
     recorded

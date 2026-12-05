@@ -175,6 +175,27 @@ impl Readiness {
         ))
     }
 
+    /// How far behind the store the read model `name` is on this node, in
+    /// seconds; `None` when it cannot be told (no such read model, no
+    /// worker of this node filling it, or a store that cannot be read).
+    pub async fn read_model_lag(&self, name: &str) -> Option<i64> {
+        let read_model = db::read_models().find(|read_model| read_model.name == Some(name))?;
+        let cursors: Vec<Cursor> = self
+            .read_model_workers
+            .lags()
+            .await
+            .ok()?
+            .into_iter()
+            .filter_map(|(key, lag)| {
+                Some(Cursor {
+                    key: key?,
+                    lag: lag.waiting().as_secs() as i64,
+                })
+            })
+            .collect();
+        lag_of(&cursors, read_model.subscriptions)
+    }
+
     /// This node's consensus engine, for the metrics.
     pub fn cluster(&self) -> &Cluster {
         &self.cluster

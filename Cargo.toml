@@ -49,6 +49,13 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 webp = "0.3"
 # A picture's bytes, shared by the copies sent to the other nodes.
 bytes = "1"
+# Where the files of the pictures are kept: this node's disk, or a bucket
+# of an S3-compatible service every node reads and writes.
+object_store = { version = "0.14", features = ["aws"] }
+# The listings the storage of the pictures gives, a page at a time.
+futures-util = "0.3"
+# The date a picture was stored, as `/media` says it (`Last-Modified`).
+httpdate = "1"
 # The trait a response body written page by page implements (the shopping
 # feed); the version hyper already brings.
 http-body = "1"

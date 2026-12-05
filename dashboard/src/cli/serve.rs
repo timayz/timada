@@ -42,9 +42,11 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
 
     let peers =
         crate::peers::Peers::from_cluster(config.cluster.as_ref(), tls.as_ref())?.map(Arc::new);
-    let media = Arc::new(crate::media::Media::new(&config.media, peers.clone()));
+    // The pictures, on this node's disk and the other nodes', or in the
+    // bucket all of them share.
+    let media = Arc::new(crate::media::Media::open(&config.media, peers.clone())?);
     // The pictures this node lacks are fetched off the subscriptions'
-    // cursors (#468).
+    // cursors (#468); in a bucket none is lacking.
     let fetcher = crate::media::Fetcher::new(media.clone(), db.clone());
     // How much disk a tenant's pictures may take.
     let quota = Arc::new(crate::media::Quota::new(
@@ -337,11 +339,8 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         cover.start()
     });
     let mailroom_sends = mailroom.start();
-    let picture_fetches = fetcher.clone().start();
-    // This node's picture files against the store, once a day.
-    let picture_reconcile = crate::media::Reconcile::new(media.clone(), fetcher.clone()).start(
-        std::time::Duration::from_secs(config.media.reconcile_check_secs.max(60)),
-    );
+    // Nothing to fetch for the nodes that share a bucket.
+    let picture_fetches = (!media.is_shared()).then(|| fetcher.clone().start());
     let checkout_answers = checkouts.clone().start();
     // The events the sagas gave up on stay on the cluster page a week.
     let dead_letters = crate::saga_fault::start_forgetting(
@@ -358,6 +357,28 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         connections.clone(),
         config.monitoring.ready_lag(),
     ));
+    // The picture files against the store, once a day: this node's own, or
+    // its part of the tenants' in the bucket the nodes share, while its read
+    // model of the pictures is up with the store.
+    let picture_reconcile = {
+        let live = cluster.clone();
+        let readiness = readiness.clone();
+        crate::media::Reconcile::new(media.clone(), fetcher.clone())
+            .sharing(
+                Arc::new(move || {
+                    let (index, of) =
+                        cluster::live_place(&live, cluster::LIVE_WITHIN, cluster::Among::All);
+                    timada_core::Share { index, of }
+                }),
+                Arc::new(move || {
+                    let readiness = readiness.clone();
+                    Box::pin(async move { readiness.read_model_lag("media").await })
+                }),
+            )
+            .start(std::time::Duration::from_secs(
+                config.media.reconcile_check_secs.max(60),
+            ))
+    };
     let metrics = match config.monitoring.metrics_listen {
         Some(listen) => {
             Some(crate::metrics::serve(listen, readiness.clone(), &config.database.path).await?)
@@ -623,7 +644,9 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         cover.shutdown().await;
     }
     mailroom_sends.abort();
-    picture_fetches.abort();
+    if let Some(picture_fetches) = &picture_fetches {
+        picture_fetches.abort();
+    }
     picture_reconcile.abort();
     checkout_answers.abort();
     dead_letters.abort();

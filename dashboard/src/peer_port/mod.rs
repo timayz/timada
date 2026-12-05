@@ -354,8 +354,8 @@ mod tests {
             .await
             .unwrap();
         for rendition in Rendition::ALL {
-            let kept = std::fs::read(a.path_of("acme", rendition, "i1").unwrap()).unwrap();
-            let copied = std::fs::read(b.path_of("acme", rendition, "i1").unwrap()).unwrap();
+            let kept = a.held("acme", rendition, "i1").await.unwrap();
+            let copied = b.held("acme", rendition, "i1").await.unwrap();
             assert_eq!(copied, kept, "{rendition:?}");
         }
 
@@ -363,10 +363,38 @@ mod tests {
         let c = crate::media::tests::media_over(peers(vec![b_url], 2, authority.node("127.0.0.1")));
         c.fetch("acme", "i1", &picture).await.unwrap();
         for rendition in Rendition::ALL {
-            let fetched = std::fs::read(c.path_of("acme", rendition, "i1").unwrap()).unwrap();
-            let held = std::fs::read(b.path_of("acme", rendition, "i1").unwrap()).unwrap();
+            let fetched = c.held("acme", rendition, "i1").await.unwrap();
+            let held = b.held("acme", rendition, "i1").await.unwrap();
             assert_eq!(fetched, held, "{rendition:?}");
         }
+        server.shutdown().await;
+    }
+
+    /// The nodes that share a bucket copy no picture to each other: their
+    /// port takes none and gives none, whoever asks.
+    #[tokio::test]
+    async fn the_nodes_of_a_bucket_answer_nothing_about_pictures() {
+        let authority = Authority::new();
+        let bucket = Arc::new(object_store::memory::InMemory::new());
+        let b = Arc::new(Media::shared(bucket.clone(), "https://shop.example/media"));
+        let upload = rendered(&png(900, 600, [7, 7, 7, 255]));
+        b.keep("acme", "i1", upload).await.unwrap();
+        let limits = Arc::new(RateLimiter::new(None));
+        let (server, b_url) = port(authority.node("127.0.0.1"), b.clone(), limits).await;
+        let node = authority.node("127.0.0.1");
+        let client = client(&authority, Some(&node));
+
+        let held = format!("{b_url}{}/acme/400/i1.webp", media::PEER_ROUTE);
+        let got = client.get(&held).send().await.unwrap();
+        assert_eq!(got.status(), reqwest::StatusCode::NOT_FOUND);
+        let new = format!("{b_url}{}/acme/400/i2.webp", media::PEER_ROUTE);
+        let listing = b.held("acme", Rendition::Listing, "i1").await.unwrap();
+        let put = client.put(&new).body(listing);
+        assert_eq!(
+            put.send().await.unwrap().status(),
+            reqwest::StatusCode::NOT_FOUND
+        );
+        assert_eq!(b.held("acme", Rendition::Listing, "i2").await, None);
         server.shutdown().await;
     }
 
