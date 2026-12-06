@@ -60,8 +60,9 @@ pub(crate) async fn settle_sale(
         execute(
             tx,
             "INSERT OR IGNORE INTO orders_sale_lines (tenant_id, order_id, line, placed_at,
-                currency, counted, product_id, name, quantity, amount_cents, profit_cents)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                currency, counted, product_id, name, quantity, amount_cents, profit_cents,
+                offer_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             (
                 tenant_id,
                 order.id.as_str(),
@@ -74,6 +75,7 @@ pub(crate) async fn settle_sale(
                 i64::from(line.quantity),
                 line.amount_cents() as i64,
                 profits.as_ref().map(|profits| profits[n]),
+                order.line_offers.get(n).and_then(Option::as_deref),
             ),
         )
         .await?;
