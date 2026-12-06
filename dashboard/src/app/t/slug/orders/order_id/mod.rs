@@ -4,7 +4,8 @@
 //! its AliExpress items were placed there.
 //!
 //! The page reads the read models (the order whole, its cart's refused
-//! returns, its mails, its review request, its AliExpress forward), which
+//! returns, its mails, its review request, its AliExpress forward) and the
+//! parcels as this node last recorded them, which
 //! trail an action by a moment: a browser test that acts on the order
 //! reload-polls what it asserts. The actions themselves load the order's
 //! own stream, as every command does.
@@ -185,6 +186,33 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         let mail = sent.iter().find(|mail| mail.mail == kind.key()).cloned();
         mails.push((kind.key(), term, mail));
     }
+    // Where its parcels are, as the shopper's order page tells it: read from
+    // this node's file, as the read models above are, news recorded a moment
+    // ago on another node showing at the next look.
+    let parcels = if order.status == OrderStatus::Fulfilled {
+        let reads = context::<crate::cluster::LocalReads>(cx);
+        timada_orders::Command::new(reads.0.clone(), access.tenant_id())
+            .load_shipment(&order.id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+            .map(|shipment| shipment.parcels)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    // Each parcel with news, under its number and when the news came.
+    let parcels: Vec<_> = parcels
+        .into_iter()
+        .filter(|parcel| !parcel.checkpoints.is_empty())
+        .map(|parcel| {
+            let title = format!("Parcel {}", parcel.number);
+            let told = format!(
+                "What its carrier said, latest first, as the shopper sees it on the order's page. Last news {}.",
+                format_time(parcel.updated_at)
+            );
+            (parcel, title, told)
+        })
+        .collect();
     let review_request = review_request_mailed_at(db, access.tenant_id(), &order.id)
         .await
         .map_err(topcoat::Error::from_anyhow)?
@@ -446,6 +474,23 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     )
                 )
             )
+
+            for (parcel, title, told) in &parcels {
+                section_card(
+                    title: Some(title),
+                    description: Some(told),
+                    attrs: attributes! { data-order-parcel=(&parcel.number) },
+                    <ol class="space-y-1 text-sm">
+                        for step in parcel.checkpoints.iter().rev() {
+                            <li>
+                                <time class="tabular-nums text-muted-foreground">(&step.at)</time>
+                                " · " (&step.description)
+                                if !step.place.is_empty() { " · " (&step.place) }
+                            </li>
+                        }
+                    </ol>
+                )
+            }
 
             section_card(
                 title: Some("Invoices"),
