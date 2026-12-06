@@ -11,14 +11,14 @@ use topcoat::{
     },
 };
 
-use super::{GRANT_PREFIX, agent_keys_url};
+use super::{GRANT_PREFIX, SPENDS, agent_keys_url};
 use crate::app::tenants::{error_code, tenancy};
 use crate::auth::cookies::{ApiKeyReveal, agent_key_reveal};
 use crate::auth::{now, require_user};
 use crate::config::Config;
 
-/// Makes a key from the form (`label`, and one `grant:{shop}:{permission}`
-/// field a ticked box) and hands its token to the keys page through a
+/// Makes a key from the form (`label`, one `grant:{shop}:{permission}`
+/// field a ticked box, and `spends` when it may spend) and hands its token to the keys page through a
 /// private cookie, so it is shown once and never sits in a URL.
 #[route(POST)]
 pub async fn mint(cx: &Cx, Form(form): Form<HashMap<String, String>>) -> Result<SeeOther> {
@@ -41,6 +41,8 @@ pub async fn mint(cx: &Cx, Form(form): Form<HashMap<String, String>>) -> Result<
     let cmd = MintAgentKey {
         label: form.get("label").cloned().unwrap_or_default(),
         shops: shops.into_iter().collect(),
+        // A box left unticked is not sent.
+        spends: form.contains_key(SPENDS),
     };
     match tenancy(cx).mint_agent_key(&user.id, cmd).await {
         Ok(minted) => {

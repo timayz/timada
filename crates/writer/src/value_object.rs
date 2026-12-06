@@ -34,6 +34,28 @@ pub const WRITER_ACTOR: &str = "timada-writer";
 /// What a draft's proposal says prepared it.
 pub const WRITER_SOURCE: &str = "writer";
 
+/// What the proposal of a draft asked for through `through` (an agent's
+/// key) says prepared it: the writer, and what asked. `through` empty is
+/// the writer alone.
+pub fn writer_source(through: &str) -> String {
+    match through.trim() {
+        "" => WRITER_SOURCE.to_owned(),
+        through => format!("{WRITER_SOURCE}, {through}"),
+    }
+}
+
+/// Whether a proposal that says `source` prepared it holds texts the
+/// writer drafted, whoever asked for them.
+pub fn is_writer_source(source: &str) -> bool {
+    source == WRITER_SOURCE
+        || source
+            .strip_prefix(WRITER_SOURCE)
+            .is_some_and(|rest| rest.starts_with(", "))
+}
+
+/// How long what asked for a draft may be named.
+pub const MAX_THROUGH_LEN: usize = 30;
+
 /// Where a draft stands.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum DraftStatus {

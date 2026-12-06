@@ -106,9 +106,36 @@ async fn on_fetch_requested<E: Executor>(
     if is_history(now, event.timestamp) {
         return Ok(());
     }
-    let studies = Command(store.0);
-    let study_id = event.aggregate_id.as_str();
-    let seed = event.data.seed.as_str();
+    fetch_seed(
+        &keywords,
+        &store.0,
+        &db,
+        spending,
+        event.aggregate_id.as_str(),
+        event.data.seed.as_str(),
+        &event.data.requested_by,
+        now,
+    )
+    .await
+}
+
+/// Fetches the keywords of `seed` for the study `study_id`, asked for by
+/// `requested_by`, unless another node took the fetch on: reused from a
+/// fetch made not long ago, or paid for within the day's caps, and
+/// recorded on the study either way. What the saga does for a request, and
+/// what an agent's call does at once to answer with what came of it.
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_seed(
+    keywords: &Keywords,
+    store: &Evento,
+    db: &Db,
+    spending: Spending,
+    study_id: &str,
+    seed: &str,
+    requested_by: &str,
+    now: u64,
+) -> anyhow::Result<()> {
+    let studies = Command(store.clone());
     let Some(study) = studies.load_study(study_id).await? else {
         return Ok(());
     };
@@ -116,7 +143,7 @@ async fn on_fetch_requested<E: Executor>(
         return Ok(());
     }
     if let Some((from_study, reusable)) =
-        reusable(&studies, &db, &study, seed, spending, now).await?
+        reusable(&studies, db, &study, seed, spending, now).await?
     {
         let found = reusable.rows.len();
         studies
@@ -136,7 +163,7 @@ async fn on_fetch_requested<E: Executor>(
         .hold_spend(
             RESEARCH_ACTOR,
             Call {
-                user_id: &event.data.requested_by,
+                user_id: requested_by,
                 study_id,
                 query: seed,
                 most_usd_micros: source.most_usd_micros(),
@@ -147,7 +174,7 @@ async fn on_fetch_requested<E: Executor>(
     let hold = match room {
         Room::Held(hold) => hold,
         Room::Refused { cap, frees_at } => {
-            tracing::info!(study = %study_id, %seed, user = %event.data.requested_by, ?cap, "keywords not fetched: the day's cap is reached");
+            tracing::info!(study = %study_id, %seed, user = %requested_by, ?cap, "keywords not fetched: the day's cap is reached");
             studies
                 .record_fetch_failure(RESEARCH_ACTOR, study_id, seed, &cap_reached(cap, frees_at))
                 .await?;
@@ -293,6 +320,55 @@ async fn on_results_requested<E: Executor>(
 }
 
 /// The rows a fetch of `seed` made within the reuse window gave, for the
+/// The cursor identity of the subscription that marks the sites of a
+/// suggestion its owner took, in the store.
+pub const CHECKS_SUBSCRIPTION: &str = "timada-dashboard/study-checks";
+
+/// Marks, for the owner who took a suggestion for a study's hand checks,
+/// the sites it named: the marks are the user's own stream, apart from the
+/// study's, so they follow the study's event. A saga: it follows the
+/// node's own work group; the studies live in the platform's tenant.
+pub fn checks_subscription<E: Executor>(store: Evento) -> SubscriptionBuilder<E> {
+    SubscriptionBuilder::new(CHECKS_SUBSCRIPTION)
+        .data(Store(store))
+        .handler(on_checks_taken())
+        .tenant("")
+        .retry(5)
+}
+
+#[evento::subscription]
+async fn on_checks_taken<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<timada_research::aggregator::ChecksTaken>,
+) -> anyhow::Result<()> {
+    let store: Store = context.extract();
+    mark_taken(&store.0, &event.data.taken_by, &event.data.sites).await
+}
+
+/// Marks `sites` for `user_id` as the suggestion they took says. A site
+/// marked that way already is left alone, so a pass made twice ends the
+/// same; a mark the user's stream has no room for is said and passed over.
+pub(crate) async fn mark_taken(
+    store: &Evento,
+    user_id: &str,
+    sites: &[timada_research::aggregator::SuggestedSite],
+) -> anyhow::Result<()> {
+    let studies = Command(store.clone());
+    for site in sites {
+        match studies
+            .mark_domain(user_id, &site.domain, site.specialist)
+            .await
+        {
+            Ok(()) => {}
+            Err(err) if err.is_user_facing() => {
+                tracing::info!(user = %user_id, domain = %site.domain, %err, "a suggested site was not marked");
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
 /// study's country and language, and the study that holds them. The index
 /// of the fetches is this node's read model, a moment behind: a fetch it
 /// does not know yet is paid for again.

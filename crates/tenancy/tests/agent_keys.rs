@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use timada_tenancy::{
-    AGENT_CALLS_SHOWN, AGENT_KEY_PREFIX, DefineRole, MAX_AGENT_KEYS, MintAgentKey,
+    AGENT_CALLS_SHOWN, AGENT_KEY_PREFIX, DefineRole, LoggedCall, MAX_AGENT_KEYS, MintAgentKey,
     PERMISSION_ORDERS_READ, PERMISSION_PRODUCTS_MANAGE, PERMISSION_PRODUCTS_READ,
     PERMISSION_PROPOSALS_PREPARE, TenancyError, agent_key_id, agent_key_user,
 };
@@ -22,6 +22,7 @@ fn key(label: &str, shops: &[(&str, &[&str])]) -> MintAgentKey {
                 )
             })
             .collect(),
+        spends: false,
     }
 }
 
@@ -69,6 +70,30 @@ async fn a_key_covers_what_its_user_chose_and_never_more_than_they_hold() {
     assert_eq!(agent_key_user(&minted.token), Some(bob.as_str()));
     assert_eq!(minted.key.id, agent_key_id(&minted.token));
     assert_eq!(minted.key.label, "Claude");
+    // A key spends nothing unless its user says it may.
+    assert!(!minted.key.spends);
+    let spending = cmd
+        .mint_agent_key(
+            &bob,
+            MintAgentKey {
+                spends: true,
+                ..key("Spender", &[(&acme.id, &[PERMISSION_PRODUCTS_READ])])
+            },
+        )
+        .await
+        .unwrap();
+    assert!(spending.key.spends);
+    assert!(
+        cmd.agent_key_of(&spending.token)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+            .spends
+    );
+    cmd.withdraw_agent_key(&bob, &spending.key.id)
+        .await
+        .unwrap();
     // The page shows the start of the secret, never the user's id.
     assert!(!minted.key.hint.contains(&bob), "{}", minted.key.hint);
     assert!(format!("{minted:?}").contains("******"));
@@ -135,9 +160,10 @@ async fn a_key_covers_what_its_user_chose_and_never_more_than_they_hold() {
     cmd.withdraw_agent_key(&bob, &minted.key.id).await.unwrap();
     cmd.withdraw_agent_key(&bob, &minted.key.id).await.unwrap();
     assert!(cmd.agent_key_of(&minted.token).await.unwrap().is_none());
+    // Withdrawn keys stay listed: this one, and the one that could spend.
     let keys = cmd.load_agent_keys(&bob).await.unwrap().unwrap();
-    assert_eq!(keys.keys.len(), 1);
-    assert!(!keys.keys[0].is_active());
+    assert_eq!(keys.keys.len(), 2);
+    assert!(keys.keys.iter().all(|key| !key.is_active()));
 }
 
 #[tokio::test]
@@ -176,12 +202,30 @@ async fn what_a_key_asked_for_is_logged_a_day_at_a_time() {
         .unwrap();
     let id = minted.key.id.as_str();
     assert_eq!(cmd.agent_key_last_day(id).await.unwrap(), None);
-    cmd.log_agent_call(id, "list_shops", "", true, NOW)
-        .await
-        .unwrap();
-    cmd.log_agent_call(id, "sales_report", &acme.id, false, NOW + 60)
-        .await
-        .unwrap();
+    cmd.log_agent_call(
+        id,
+        LoggedCall {
+            tool: "list_shops",
+            tenant_id: "",
+            ok: true,
+            cost_usd_micros: 0,
+        },
+        NOW,
+    )
+    .await
+    .unwrap();
+    cmd.log_agent_call(
+        id,
+        LoggedCall {
+            tool: "sales_report",
+            tenant_id: &acme.id,
+            ok: false,
+            cost_usd_micros: 0,
+        },
+        NOW + 60,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         cmd.agent_key_last_day(id).await.unwrap().as_deref(),
         Some("2026-11-25")
@@ -201,9 +245,39 @@ async fn what_a_key_asked_for_is_logged_a_day_at_a_time() {
         ("sales_report", acme.id.as_str(), false)
     );
     // The next day has its own log, and is the last day used.
-    cmd.log_agent_call(id, "list_shops", "", true, NOW + 86_400)
+    cmd.log_agent_call(
+        id,
+        LoggedCall {
+            tool: "fetch_keywords",
+            tenant_id: "",
+            ok: true,
+            cost_usd_micros: 12_480,
+        },
+        NOW + 86_400,
+    )
+    .await
+    .unwrap();
+    cmd.log_agent_call(
+        id,
+        LoggedCall {
+            tool: "draft_text",
+            tenant_id: &acme.id,
+            ok: true,
+            cost_usd_micros: 21_500,
+        },
+        NOW + 86_400 + 5,
+    )
+    .await
+    .unwrap();
+    // The day says what its calls cost, each and together.
+    let spent = cmd
+        .load_agent_calls(id, "2026-11-26")
         .await
+        .unwrap()
         .unwrap();
+    assert_eq!(spent.cost_usd_micros, 33_980);
+    assert_eq!(spent.last[0].cost_usd_micros, 12_480);
+    assert_eq!(day.cost_usd_micros, 0);
     assert_eq!(
         cmd.agent_key_last_day(id).await.unwrap().as_deref(),
         Some("2026-11-26")
@@ -214,7 +288,7 @@ async fn what_a_key_asked_for_is_logged_a_day_at_a_time() {
             .unwrap()
             .unwrap()
             .count,
-        1
+        2
     );
     assert!(
         cmd.load_agent_calls(id, "2026-11-27")
@@ -224,9 +298,18 @@ async fn what_a_key_asked_for_is_logged_a_day_at_a_time() {
     );
     // A long day keeps its count, and the last calls to show.
     for n in 0..AGENT_CALLS_SHOWN + 5 {
-        cmd.log_agent_call(id, &format!("tool_{n}"), "", true, NOW + 2 * 86_400)
-            .await
-            .unwrap();
+        cmd.log_agent_call(
+            id,
+            LoggedCall {
+                tool: &format!("tool_{n}"),
+                tenant_id: "",
+                ok: true,
+                cost_usd_micros: 0,
+            },
+            NOW + 2 * 86_400,
+        )
+        .await
+        .unwrap();
     }
     let long = cmd
         .load_agent_calls(id, "2026-11-27")
