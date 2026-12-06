@@ -444,6 +444,9 @@ pub fn describe_error(code: &str) -> &'static str {
             "What this proposal is about changed since it was prepared: it ended as out of date and nothing was applied."
         }
         "proposal_none_selected" => "Tick the proposals to answer first.",
+        "proposal_offer_without_end" => {
+            "An offer says its last day: a lower price that never ends is no offer."
+        }
         "writer_off" => "Text drafts are not set up on this platform.",
         "writer_on_its_way" => {
             "A draft is on its way for it already: it will wait under Proposals."

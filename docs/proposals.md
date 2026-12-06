@@ -13,9 +13,9 @@ proposal means, and how it is applied, in `dashboard/src/proposals/`.
 
 | Field | What it says |
 |---|---|
-| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, and for the ads issues `ads_bid`, `ads_exclusion`, `ads_negative_term` |
+| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount` |
 | subject | The product's or the category's id; for a category to create, the category above it (empty for the top level) |
-| changes | One to eight fields, each with the value it held when the proposal was prepared (`before`) and the value it would take (`after`) |
+| changes | The fields it changes (a product's texts and each variant's price at most), each with the value it held when the proposal was prepared (`before`) and the value it would take (`after`) |
 | reason | Why: the rule and the numbers it read, or the note of whoever prepared it |
 | source | What prepared it (`person`, `writer` for a [text draft](writer.md), `tuning round`, `agent {label}` for an [agent's key](mcp.md)). The waiting list is grouped by it |
 | prepared by | The member, or the name the rule or the agent acts under |
@@ -32,6 +32,9 @@ The fields a kind may change:
 | `ads_bid` | `max_cpc` of an ad group (`group:{id}`), or `adjustment` of a kind of device (`device:{device}`) |
 | `ads_exclusion` | `ads` of a product: `shown` or `kept out` |
 | `ads_negative_term` | `search` of a search: `shown` or `excluded`. The subject is the search as typed, the one subject with spaces in it |
+| `new_offer` | `variant`, `price`, `title`, `requires_product`, `min_subtotal`, `starts`, `ends` |
+| `new_discount` | `percent` or `amount` with `currency`, `starts`, `ends`, `max_uses`, `once_per_email` |
+| `offer`, `discount` | `state`: `active` to `inactive` |
 
 A value is kept as a person reads and types it: a text as it is, a price
 as `19.90` in the product's currency. It is normalized the way the command
@@ -76,6 +79,26 @@ is passed over, and a category to create goes by an id made of the
 proposal's, so two nodes that see the same approval, or one that stopped
 half-way, end on the same values.
 
+## Offers and discounts
+
+Four kinds are about a shop's checkout offers and discount codes,
+read and applied by `dashboard/src/promotions.rs`:
+
+| Kind | About | Once approved |
+|---|---|---|
+| `new_offer` | the product one unit of which is offered | the offer is created (`create_offer_with_id`) |
+| `new_discount` | the code | the discount is created (`create_discount_with_id`) |
+| `offer` | an offer that exists | it is no longer offered (`state`: `inactive`) |
+| `discount` | a discount that exists | shoppers can no longer use it |
+
+An offer or a discount is created under an id made of the proposal's, so
+an approval seen twice makes one. What the shop would refuse (a price not
+below the product's, a code taken, a window that ends before it starts)
+is refused when the proposal is prepared and again when it is approved,
+with what the member changed. An offer always says its last day. Days read
+`2026-12-24`, the last one included, as on the pages. Preparing asks
+`discounts:read`, approving `discounts:manage`.
+
 ## Batches and marks
 
 A call that prepares many proposals at once (an agent's
@@ -108,7 +131,7 @@ price that leaves something says how much ("What a sale of it leaves at
 Approving also asks for the permission the change itself needs
 (`products:manage` for the three catalog kinds, `ads:manage` for a
 campaign and for what a [tuning round](google.md#tuning-rounds-692)
-prepares): a proposal is not a way around it. A member who holds `proposals:approve` alone can read and
+prepares, `discounts:manage` for an offer or a discount): a proposal is not a way around it. A member who holds `proposals:approve` alone can read and
 refuse. Owners hold everything.
 
 ## Pages

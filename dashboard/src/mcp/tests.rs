@@ -1015,3 +1015,197 @@ async fn many_products_are_prepared_in_one_call_as_a_batch() {
     assert_eq!(changes["items"]["required"], json!(["product_id"]));
     assert_eq!(changes["items"]["properties"]["price"]["type"], "string");
 }
+
+#[tokio::test]
+async fn an_agent_proposes_an_offer_and_a_discount_and_reads_what_the_shop_holds() {
+    use timada_tenancy::PERMISSION_DISCOUNTS_READ;
+
+    let rig = Rig::new().await;
+    // A key that was not given the discounts reads none of them.
+    let (refused, why) = rig
+        .call("list_offers", json!({ "shop": "acme-moto" }))
+        .await;
+    assert!(refused);
+    assert_eq!(
+        why,
+        json!("The key does not cover discounts:read in « acme-moto ».")
+    );
+    let tenancy = timada_tenancy::Command(rig.store.clone());
+    tenancy
+        .define_role(
+            ALICE,
+            &rig.shop,
+            DefineRole {
+                role: "promoter".to_owned(),
+                label: "Promoter".to_owned(),
+                permissions: vec![
+                    PERMISSION_DISCOUNTS_READ.to_owned(),
+                    PERMISSION_PROPOSALS_PREPARE.to_owned(),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    tenancy
+        .change_member_role(ALICE, &rig.shop, BOB, "promoter")
+        .await
+        .unwrap();
+    let token = rig
+        .key(&[PERMISSION_DISCOUNTS_READ, PERMISSION_PROPOSALS_PREPARE])
+        .await;
+    let (refused, listed) = rig
+        .call_with(&token, "list_offers", json!({ "shop": "acme-moto" }))
+        .await;
+    assert!(!refused, "{listed}");
+    assert_eq!(listed, json!({ "offers": [], "at_most": 20 }));
+
+    // The gloves cost 10.00 and sell 19.90: at 9.00 the offer loses money.
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    catalog
+        .set_cost(ALICE, &rig.product, Some(1000))
+        .await
+        .unwrap();
+    let offer = |price: &str| {
+        json!({
+            "shop": "acme-moto", "product_id": rig.product, "price": price,
+            "title": "A second pair for less", "ends": "2030-12-24",
+            "reason": "Clicks and no sales: a second pair for less first.",
+        })
+    };
+    let (refused, why) = rig.call_with(&token, "propose_offer", offer("9.00")).await;
+    assert!(refused);
+    let why = why.as_str().unwrap().to_owned();
+    assert!(
+        why.starts_with("Not prepared: at 9.00 EUR a sale of it loses 1.00 EUR"),
+        "{why}"
+    );
+    assert!(why.ends_with("An offer does not sell below cost."), "{why}");
+    // An offer says its last day.
+    let (refused, why) = rig
+        .call_with(
+            &token,
+            "propose_offer",
+            json!({ "shop": "acme-moto", "product_id": rig.product, "price": "14.90", "reason": "x" }),
+        )
+        .await;
+    assert!(refused);
+    assert_eq!(
+        why,
+        json!("Not prepared: an offer says its last day. Give « ends ».")
+    );
+    let (refused, prepared) = rig.call_with(&token, "propose_offer", offer("14.90")).await;
+    assert!(!refused, "{prepared}");
+    // What it leaves on the product, since its cost is known.
+    assert_eq!(prepared["leaves"]["margin"], "4.90");
+    assert_eq!(prepared["leaves"]["currency"], "EUR");
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let waiting = proposals
+        .load_proposal(prepared["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.kind, timada_proposals::KIND_NEW_OFFER);
+    assert_eq!(waiting.subject_id, rig.product);
+    assert_eq!(waiting.source, "agent Ads");
+    assert_eq!(waiting.change("ends").unwrap().after, "2030-12-24");
+    assert_eq!(waiting.facts.len(), 1);
+    assert_eq!(waiting.facts[0].value, "4.90 EUR");
+    // Nothing is offered, and the product's price is as it was.
+    let discounts = timada_discounts::Command::new(rig.store.clone(), &rig.shop);
+    assert!(discounts.offers().await.unwrap().is_empty());
+    let product = catalog.load_product(&rig.product).await.unwrap().unwrap();
+    assert_eq!(product.price.unwrap().amount_cents, 1990);
+    assert_eq!(product.compare_at_cents, None);
+
+    // A code, and the one the shop holds already.
+    let (refused, prepared) = rig
+        .call_with(
+            &token,
+            "propose_discount",
+            json!({
+                "shop": "acme-moto", "code": "noel10", "percent": "10", "ends": "2030-12-24",
+                "max_uses": 200, "once_per_email": true, "reason": "A code for the newsletter.",
+            }),
+        )
+        .await;
+    assert!(!refused, "{prepared}");
+    let waiting = proposals
+        .load_proposal(prepared["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.kind, timada_proposals::KIND_NEW_DISCOUNT);
+    assert_eq!(waiting.subject_id, "NOEL10");
+    assert_eq!(waiting.change("max_uses").unwrap().after, "200");
+    assert_eq!(waiting.change("once_per_email").unwrap().after, "yes");
+    let held = discounts
+        .create_discount(
+            ALICE,
+            timada_discounts::CreateDiscount {
+                code: "ETE".to_owned(),
+                value: timada_discounts::DiscountValue::Percent(500),
+                starts_at: None,
+                ends_at: None,
+                max_uses: None,
+                once_per_email: false,
+            },
+        )
+        .await
+        .unwrap();
+    timada_discounts::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let (refused, why) = rig
+        .call_with(
+            &token,
+            "propose_discount",
+            json!({ "shop": "acme-moto", "code": "ete", "percent": "10", "reason": "x" }),
+        )
+        .await;
+    assert!(refused);
+    assert_eq!(why, json!("Not prepared: this code is already taken."));
+    let (refused, listed) = rig
+        .call_with(&token, "list_discounts", json!({ "shop": "acme-moto" }))
+        .await;
+    assert!(!refused, "{listed}");
+    assert_eq!(
+        listed["discounts"],
+        json!([{
+            "id": held.id, "code": "ETE", "percent": "5", "amount": null, "currency": null,
+            "starts": null, "ends": null, "max_uses": null, "once_per_email": false,
+            "status": "active", "orders_that_used_it": 0,
+        }])
+    );
+    // Stopping it is prepared too, alone.
+    let (refused, prepared) = rig
+        .call_with(
+            &token,
+            "propose_discount",
+            json!({ "shop": "acme-moto", "deactivate": held.id, "reason": "No order used it in ninety days." }),
+        )
+        .await;
+    assert!(!refused, "{prepared}");
+    let waiting = proposals
+        .load_proposal(prepared["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.kind, timada_proposals::KIND_DISCOUNT);
+    assert_eq!(waiting.subject_name, "ETE");
+    let answer = rig
+        .ask(
+            Some(&token),
+            json!({
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": { "name": "propose_discount", "arguments": { "shop": "acme-moto", "deactivate": held.id, "code": "X", "reason": "x" } },
+            }),
+        )
+        .await;
+    assert_eq!(answer.body.unwrap()["error"]["code"], -32602);
+    // Approving asks what creating a discount asks today.
+    assert_eq!(
+        crate::proposals::permissions_of(timada_proposals::KIND_NEW_OFFER),
+        Some(("discounts:read", "discounts:manage"))
+    );
+}

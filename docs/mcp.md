@@ -88,6 +88,8 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `merchant_center` | How many products Google accepts, looks at, refuses | `pages:read` |
 | `launch_path` | Every step of [the launch path](launch.md), with what was found | `orders:read` |
 | `checkpoints` | The target, the checkpoints read, the next one | `orders:read` |
+| `list_offers` | A shop's checkout offers, active or not, and how many single units sold at each one's price since it was created | `discounts:read` |
+| `list_discounts` | A shop's discount codes, active or not, and how many orders used each | `discounts:read` |
 | `list_studies` | The niche studies of the key's user | none |
 | `list_proposals` | What waits for a person on a shop | `proposals:prepare` |
 
@@ -106,6 +108,8 @@ with the right to approve does.
 | `propose_category_change` | A category's name, description, text below the products, search engines' title and description | `proposals:prepare`, `products:read` |
 | `propose_category` | A new category, created as a draft once approved | `proposals:prepare`, `products:read` |
 | `propose_ads_exclusion` | A product kept out of ads; it stays in the shop | `proposals:prepare`, `orders:read` |
+| `propose_offer` | A checkout offer to create (a product, a price, a last day), or one to stop | `proposals:prepare`, `discounts:read` |
+| `propose_discount` | A discount code to create (a percentage or an amount, dates, limits), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_ads_bid` | In the first Shopping campaign: what a click of an ad group is paid at most, or a kind of device's adjustment | `proposals:prepare`, `orders:read` |
 | `propose_ads_negative_term` | A search the first Shopping campaign no longer shows for, as typed | `proposals:prepare`, `orders:read` |
 | `propose_ads_campaign` | The first Shopping campaign, or the Search campaign on the shop's name: the settings given, the dashboard's own for the rest | `proposals:prepare`, `orders:read` |
@@ -124,6 +128,24 @@ others are prepared all the same. A price at which a sale would lose
 money, where the product's cost is known, is prepared but marked
 (`marked`): a person approves it by itself, not with the rest of the
 batch. A single `propose_product_change` is marked the same way.
+
+An offer or a discount an agent prepares is created, once approved,
+through the command its page uses, by a member who holds
+`discounts:manage`:
+
+- `propose_offer` says what the offer leaves on the product where its
+  cost is known (`leaves`), and prepares none that would sell below cost;
+- an offer always says its last day, which the person reads on the
+  proposal;
+- a proposal writes no crossed-out price: what a shop may show as a
+  reduction (the rules on announced price reductions, Merchant Center's on
+  prices that match the page) is the merchant's to decide;
+- a shop holds twenty offers at most: one more is refused when it is
+  prepared, and again when it is approved, since what waits holds no
+  place;
+- an order does not name the offer a unit was priced by, so `list_offers`
+  counts the single units of the product sold at exactly the offer's price
+  since it was created.
 
 The ads tools prepare what a [tuning round](google.md#tuning-rounds-692) and the campaigns
 page prepare, of the same kind about the same subject. So:
