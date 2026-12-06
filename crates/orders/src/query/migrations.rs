@@ -24,12 +24,16 @@ pub const MIGRATION_APP: &str = "orders";
 /// lines does: narrow rows a period is summed from, read off their
 /// `placed_at` indexes. `counted` is 0 once the order is cancelled;
 /// `profit_cents` is `NULL` for an order sold before the shop said what
-/// every one of its goods cost.
+/// every one of its goods cost. A line's `offer_id` is the checkout offer
+/// that priced it, `NULL` for a line at the shop's price:
+/// [`offer_take_counts`](crate::offer_take_counts) counts by it, off an
+/// index that holds those lines only, with whether each counts.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
-    &[Migration::up(
-        "0001_orders_and_carts",
-        "CREATE TABLE orders_orders (
+    &[
+        Migration::up(
+            "0001_orders_and_carts",
+            "CREATE TABLE orders_orders (
                 tenant_id TEXT NOT NULL,
                 id TEXT NOT NULL,
                 reference TEXT NOT NULL,
@@ -158,7 +162,16 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             );
         CREATE INDEX orders_export_schedules_due
                 ON orders_export_schedules (due_at, tenant_id, what);",
-    )],
+        ),
+        // The checkout offer that priced a line.
+        Migration::up(
+            "0002_sale_line_offers",
+            "ALTER TABLE orders_sale_lines ADD COLUMN offer_id TEXT;
+        CREATE INDEX orders_sale_lines_offer
+                ON orders_sale_lines (tenant_id, offer_id, counted)
+                WHERE offer_id IS NOT NULL;",
+        ),
+    ],
 );
 
 /// The tables the migration creates: what a node empties before copying its

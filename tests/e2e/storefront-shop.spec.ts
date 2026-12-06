@@ -2035,6 +2035,7 @@ test("a shopper adds the merchant's exclusive offer at the checkout and pays its
     await expect(row.locator("[data-offer-conditions]")).toContainText(
       "Cart holds Leather Collar",
     );
+    await expect(row.locator("[data-offer-orders]")).toHaveText("0");
     await expect(row.locator("[data-offer-status]")).toHaveAttribute(
       "data-offer-status",
       "active",
@@ -2097,8 +2098,16 @@ test("a shopper adds the merchant's exclusive offer at the checkout and pays its
     await confirmPayment(page, request, SHOP, stripe, webhookUrl);
     await expect(page.locator("[data-order-total]")).toHaveText("32,00€");
 
+    // The offers page counts the order that took it: the orders' read
+    // model is a moment behind the write.
+    await expect(async () => {
+      await page.goto(`/t/${slug}/offers`);
+      await expect(row.locator("[data-offer-orders]")).toHaveText("1", {
+        timeout: 1000,
+      });
+    }).toPass({ timeout: 15_000 });
+
     // Deactivated, the offer is no longer shown.
-    await page.goto(`/t/${slug}/offers`);
     await page
       .getByRole("button", { name: "Deactivate the offer on GPS Tracker" })
       .click();

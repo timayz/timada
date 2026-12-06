@@ -10,8 +10,8 @@ use super::PendingReturn;
 use crate::aggregator::{
     BillingAddressGiven, BillingAddressSet, BrowserGiven, BrowserSet, BuyerIdentified, CheckedOut,
     CheckoutClaimed, CheckoutRequested, Claimed, CostsKept, CostsReckoned, DiscountGranted,
-    Discounted, LanguageGiven, LanguageSet, NewsletterOptInSet, NewsletterOptedIn,
-    PaymentCancelled, PaymentRefused, PaymentRequested, PaymentReturnRefused,
+    Discounted, LanguageGiven, LanguageSet, NewsletterOptInSet, NewsletterOptedIn, OffersGranted,
+    OffersTaken, PaymentCancelled, PaymentRefused, PaymentRequested, PaymentReturnRefused,
     PaymentReturnRequested, PaymentReturned, Placed, Released, ShippingCharged, ShippingGranted,
     ShippingMethodChosen, SourceGiven, SourceSet, TimeZoneGiven, TimeZoneSet,
 };
@@ -600,6 +600,9 @@ pub struct PendingPayment {
     /// cost it; the order keeps it. Its VAT is the dashboard's to say,
     /// before it records the payment: the orders know no tax.
     pub costs: Option<OrderCosts>,
+    /// The checkout offer each of `lines` is priced by, in their order;
+    /// empty when none is. The order keeps it.
+    pub line_offers: Vec<Option<String>>,
 }
 
 /// What the checkout of a request holds, or may hold: the goods (one hold
@@ -676,6 +679,15 @@ impl<E: Executor> super::Command<E> {
         let costs = self
             .reckon_costs(&quote.lines, &currency, total_cents)
             .await?;
+        let line_offers = if quote.line_offers.iter().any(Option::is_some) {
+            quote
+                .line_offers
+                .into_iter()
+                .map(|offer| offer.map(|offer| offer.offer_id))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Some(PendingPayment {
             request: request.clone(),
             lines: quote.lines,
@@ -685,6 +697,7 @@ impl<E: Executor> super::Command<E> {
             shipping,
             supplier: None,
             costs,
+            line_offers,
         }))
     }
 
@@ -1056,6 +1069,13 @@ impl<E: Executor> super::Command<E> {
                     reckoned_by: actor.to_owned(),
                 });
             }
+            if !pending.line_offers.is_empty() {
+                write.event(&OffersGranted {
+                    request_id: request_id.clone(),
+                    offers: pending.line_offers.clone(),
+                    granted_by: actor.to_owned(),
+                });
+            }
             let written = write.tenant(&self.tenant).commit(&self.executor).await;
             match written {
                 Ok(_) => return Ok(()),
@@ -1423,6 +1443,12 @@ impl<E: Executor> super::Command<E> {
             write.event(&CostsKept {
                 costs: costs.clone(),
                 kept_by: actor.to_owned(),
+            });
+        }
+        if !snapshot.line_offers.is_empty() {
+            write.event(&OffersTaken {
+                offers: snapshot.line_offers.clone(),
+                taken_by: actor.to_owned(),
             });
         }
         let placed = write.tenant(&self.tenant).commit(&self.executor).await;

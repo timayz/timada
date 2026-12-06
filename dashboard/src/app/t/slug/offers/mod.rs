@@ -175,6 +175,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .await
         .map_err(topcoat::Error::from_anyhow)?;
     let (items, products, labels) = catalog_items(cx, &access).await?;
+    // How many orders took each offer, from the orders' read model.
+    let taken = timada_orders::offer_take_counts(context::<Db>(cx), access.tenant_id())
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
     let now = unix_now();
     let rows: Vec<(Offer, String, String, String, &'static str)> = offers
         .into_iter()
@@ -209,6 +213,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             table_head("Offer price")
                             table_head("Conditions")
                             table_head("When")
+                            table_head(attrs: attributes! { class="text-right" }, "Orders")
                             table_head("Status")
                             if can_manage {
                                 table_head(<span class="sr-only">"Actions"</span>)
@@ -217,7 +222,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     )
                     table_body(
                         if rows.is_empty() {
-                            empty_row(colspan: 6, text: "No offer yet.")
+                            empty_row(colspan: 7, text: "No offer yet.")
                         }
                         for (offer, item, conditions, window, status) in &rows {
                             table_row(
@@ -232,6 +237,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 table_cell(attrs: attributes! { class="tabular-nums" data-offer-price="" }, (format_money(offer.price_cents, &offer.currency)))
                                 table_cell(attrs: attributes! { class="whitespace-normal" data-offer-conditions="" }, (conditions))
                                 table_cell((window))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-offer-orders="" }, (taken.get(&offer.id).copied().unwrap_or(0)))
                                 table_cell(
                                     attrs: attributes! { data-offer-status=(if offer.active { "active" } else { "inactive" }) },
                                     status_badge(tone: offer_tone(offer.active, status), (*status))

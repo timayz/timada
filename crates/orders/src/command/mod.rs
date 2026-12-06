@@ -41,12 +41,13 @@ use crate::aggregator::{
     Fulfilled, HoldLapseReminded, InvoicingFailed, InvoicingRequested, ItemAdded, ItemRemoved,
     LanguageGiven, LanguageSet, MailClaimed, MailDeferred, MailFailed, MailSent, MailUndeliverable,
     MethodAdded, MethodChanged, MethodRemoved, NewsletterOptInSet, NewsletterOptedIn,
-    Owed as MailOwed, Paid, PaymentCancelled, PaymentRefused, PaymentReleased, PaymentRequested,
-    PaymentReturnRefused, PaymentReturnRequested, PaymentReturned, PaymentsDisabled,
-    PaymentsEnabled, Placed, QuantitySet, RefundRequested, Refunded, Released as ReferenceReleased,
-    SettledOutside, ShippingCharged, ShippingGranted, ShippingMethodChosen, SourceGiven, SourceSet,
-    StorefrontAddressCleared, StorefrontAddressSet, SupplierOrderRefused, SupplierOrderRuledOut,
-    SupplierOrderStarted, SupplierOrderUncertain, TimeZoneGiven, TimeZoneSet,
+    OffersGranted, OffersTaken, Owed as MailOwed, Paid, PaymentCancelled, PaymentRefused,
+    PaymentReleased, PaymentRequested, PaymentReturnRefused, PaymentReturnRequested,
+    PaymentReturned, PaymentsDisabled, PaymentsEnabled, Placed, QuantitySet, RefundRequested,
+    Refunded, Released as ReferenceReleased, SettledOutside, ShippingCharged, ShippingGranted,
+    ShippingMethodChosen, SourceGiven, SourceSet, StorefrontAddressCleared, StorefrontAddressSet,
+    SupplierOrderRefused, SupplierOrderRuledOut, SupplierOrderStarted, SupplierOrderUncertain,
+    TimeZoneGiven, TimeZoneSet,
 };
 use crate::value_object::{
     Browser, OrderCosts, OrderLine, OrderSource, Payment, ShippingAddress, order_id,
@@ -157,6 +158,10 @@ pub struct PaymentSnapshot {
     /// cost it. Not a storefront's business.
     #[serde(skip)]
     pub costs: Option<OrderCosts>,
+    /// The checkout offer each of `lines` is priced by, in their order;
+    /// empty when none is. The shop's business, not a storefront's.
+    #[serde(skip)]
+    pub line_offers: Vec<Option<String>>,
     /// Unix seconds the payment was opened at: what the checkout holds (the
     /// goods, the discount's use) was taken just before, so it has lapsed
     /// once the reservation's length has passed since.
@@ -480,6 +485,7 @@ pub fn cart_projection<E: Executor>() -> Projection<E, CartState> {
         .handler(on_shipping_method_chosen())
         .handler(on_shipping_granted())
         .handler(on_costs_reckoned())
+        .handler(on_offers_granted())
         .handler(on_language_given())
         .handler(on_time_zone_given())
         .handler(on_source_given())
@@ -634,6 +640,7 @@ async fn on_payment_requested(
             shipping: None,
             supplier: event.data.supplier.to_owned(),
             costs: None,
+            line_offers: Vec::new(),
             opened_at: event.timestamp,
         })));
     }
@@ -912,6 +919,23 @@ async fn on_costs_reckoned(
     Ok(())
 }
 
+#[evento::handler]
+async fn on_offers_granted(
+    event: Event<OffersGranted>,
+    cart: &mut CartState,
+) -> anyhow::Result<()> {
+    // Written right after the `PaymentRequested` it prices.
+    if let Some(request) = cart
+        .requests
+        .iter_mut()
+        .find(|r| r.request_id == event.data.request_id)
+        && let Some(PaymentAnswer::Requested(payment)) = &mut request.answer
+    {
+        payment.line_offers = event.data.offers.to_owned();
+    }
+    Ok(())
+}
+
 // =============================================================================
 // Order
 // =============================================================================
@@ -1061,6 +1085,10 @@ pub struct OrderState {
     /// goods cost it. The shop's business, told to no storefront.
     #[serde(skip)]
     pub costs: Option<OrderCosts>,
+    /// The checkout offer each of `lines` was priced by, in their order;
+    /// empty when none was. The shop's business, told to no storefront.
+    #[serde(skip)]
+    pub line_offers: Vec<Option<String>>,
     /// What the sale left the shop ([`profit_cents`](Self::profit_cents)),
     /// as the store API tells it to the storefront of a shop that sends an
     /// ad platform its profit as the value of a sale: the one fact of the
@@ -1360,6 +1388,7 @@ pub fn order_projection<E: Executor>() -> Projection<E, OrderState> {
         .handler(on_time_zone_set())
         .handler(on_source_set())
         .handler(on_costs_kept())
+        .handler(on_offers_taken())
         .handler(on_browser_set())
         .handler(on_hold_lapse_reminded())
         .handler(on_settled_outside())
@@ -1600,6 +1629,12 @@ async fn on_browser_set(event: Event<BrowserSet>, order: &mut OrderState) -> any
 #[evento::handler]
 async fn on_costs_kept(event: Event<CostsKept>, order: &mut OrderState) -> anyhow::Result<()> {
     order.costs = Some(event.data.costs.to_owned());
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_offers_taken(event: Event<OffersTaken>, order: &mut OrderState) -> anyhow::Result<()> {
+    order.line_offers = event.data.offers.to_owned();
     Ok(())
 }
 
