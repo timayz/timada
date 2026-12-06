@@ -23,6 +23,7 @@ pub const TRIGGER_GROUPS: [(&str, &[&str]); 3] = [
         &[
             catalog::ORDER_PLACED,
             catalog::ORDER_FULFILLED,
+            catalog::ORDER_DELIVERED,
             catalog::ORDER_CANCELLED,
             catalog::ORDER_REFUNDED,
             catalog::CHECKOUT_ABANDONED,
@@ -64,6 +65,7 @@ pub fn trigger_label(kind: &str) -> &'static str {
     match kind {
         catalog::ORDER_PLACED => "When an order is placed",
         catalog::ORDER_FULFILLED => "When an order is shipped",
+        catalog::ORDER_DELIVERED => "When an order is delivered",
         catalog::ORDER_CANCELLED => "When an order is cancelled",
         catalog::ORDER_REFUNDED => "When money goes back on an order",
         catalog::SHOPPER_REGISTERED => "When a customer makes an account",
@@ -80,6 +82,9 @@ pub fn trigger_description(kind: &str) -> &'static str {
     match kind {
         catalog::ORDER_PLACED => "A shopper paid for an order.",
         catalog::ORDER_FULFILLED => "The order was marked shipped.",
+        catalog::ORDER_DELIVERED => {
+            "The carrier says every parcel of the order is delivered. Only for the parcels timada follows (those AliExpress ships): an order shipped by hand never starts it."
+        }
         catalog::ORDER_CANCELLED => "The order was cancelled (and refunded).",
         catalog::ORDER_REFUNDED => {
             "Once per refund: a partial refund counts, and cancelling an order refunds it too."

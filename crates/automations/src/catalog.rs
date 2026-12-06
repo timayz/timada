@@ -60,6 +60,9 @@ impl Subject {
 pub const ORDER_PLACED: &str = "order.placed";
 /// An order was marked shipped (fulfilled).
 pub const ORDER_FULFILLED: &str = "order.fulfilled";
+/// Every parcel of an order its carrier is followed for is at its
+/// shopper's: once per order, when the last of the parcels known arrives.
+pub const ORDER_DELIVERED: &str = "order.delivered";
 pub const ORDER_CANCELLED: &str = "order.cancelled";
 /// Money went back on an order: once per refund, so a partial refund
 /// fires it as many times as there are refunds, and cancelling a paid order
@@ -94,6 +97,10 @@ pub const TRIGGERS: &[TriggerKind] = &[
     },
     TriggerKind {
         key: ORDER_FULFILLED,
+        subject: Subject::Order,
+    },
+    TriggerKind {
+        key: ORDER_DELIVERED,
         subject: Subject::Order,
     },
     TriggerKind {

@@ -535,7 +535,15 @@ legs are behind the parcel (announced, on its way, out for delivery, delivered):
 far as its furthest step says, so a parcel in trouble still shows where it had come
 to. The same cards make the page the shipping and parcel mails link to, which opens
 without signing in (see `docs/mail.md`). The dashboard answers the storefront over
-`GET /store/orders/{order_id}/parcels`. A parcel that moves is asked about again
+`GET /store/orders/{order_id}/parcels`. The merchant's orders page counts the
+parcels to look at and lists them (`?parcels=watch`, from `orders_parcels`): those not
+delivered that are in trouble (a failed delivery, a return, held or lost), past the
+last day their order was promised for, or without news for a week
+(`STUCK_AFTER_DAYS`), the longest silent first; one silent for ninety days leaves the
+list. A row keeps the status read when its parcel last had news, so a wording taught
+to the code later shows on the rows written from then on, and on all once the read
+models are rebuilt. Once every parcel the shipment knows is delivered, the automations
+listening to `order.delivered` start, once per order (see `docs/automations.md`). A parcel that moves is asked about again
 `[aliexpress] parcel_read_every_secs` (six hours) after the last time; one that stays
 still waits as long as it has been still, up to eight periods (two days): a parcel at
 customs for a week costs a call every two days, not four a day. The following ends

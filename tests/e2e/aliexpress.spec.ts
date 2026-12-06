@@ -1036,6 +1036,22 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(merchantSteps).toHaveCount(2);
     await expect(merchantSteps.first()).toContainText("Departed from origin country");
 
+    // The courier fails to hand the parcel over: the merchant's orders say
+    // a parcel needs a look, and the list of those says which and why.
+    aliexpress.failDelivery(auto.id);
+    const watched = page.locator('[data-watched-parcel="LP00123456FR"]');
+    await expect(async () => {
+      await page.goto(`/t/${slug}/orders?parcels=watch`);
+      await expect(watched).toHaveAttribute("data-parcel-status", "failed_attempt", { timeout: 1000 });
+    }).toPass({ timeout: 15_000 });
+    await expect(watched.locator('[data-parcel-why="trouble"]')).toHaveText("In trouble");
+    await expect(watched.locator('[data-parcel-why="late"]')).toHaveCount(0);
+    await watched.getByRole("link").click();
+    await expect(page).toHaveURL(new RegExp(`${second}$`));
+    await page.goto(`/t/${slug}/orders`);
+    await page.locator("[data-parcels-to-watch] a").click();
+    await expect(watched).toBeVisible();
+
     // The merchant turns on the mail of a delivered parcel, and the parcel
     // reaches its shopper: they are mailed so, once, with what the carrier
     // said (the shop mails in English alone), and the order's page says it.
@@ -1060,6 +1076,13 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     }).toPass({ timeout: 15_000 });
     await expect(page.locator('[data-order-parcel="LP00123456FR"]')).toHaveAttribute("data-parcel-status", "delivered");
     expect(await mailCountOf(request, shopper, "Delivered: your ")).toBe(deliveredMails + 1);
+    // Delivered, it needs no look any more.
+    await expect(async () => {
+      await page.goto(`/t/${slug}/orders?parcels=watch`);
+      await expect(page.locator("[data-parcels-watch]")).toContainText("No parcel needs a look.", { timeout: 1000 });
+    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders`);
+    await expect(page.locator("[data-parcels-to-watch]")).toHaveCount(0);
     // Its mail links to the same page, which now says the parcel is there
     // and no longer when it was expected.
     expect(unescapeSlashes(deliveredMail.html)).toContain(`href="${tracking}"`);

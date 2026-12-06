@@ -24,6 +24,7 @@ use timada_automations::{
     AUTOMATION_ACTOR, StartRun, catalog, listener_subscription, listeners_for, owe_start,
     record_checked_out, record_checkout, record_detected, run_id,
 };
+use timada_orders::ParcelStatus;
 
 /// An event older than this is history being replayed (a node catching up,
 /// or the first start of this subscription): it starts nothing.
@@ -48,6 +49,7 @@ pub fn subscription<E: Executor>(db: Db, store: Evento, place: ShareOf) -> Subsc
         .data(Place(place))
         .handler(on_order_placed())
         .handler(on_order_fulfilled())
+        .handler(on_parcel_followed())
         .handler(on_order_cancelled())
         .handler(on_order_refunded())
         .handler(on_shopper_registered())
@@ -143,6 +145,47 @@ async fn on_order_fulfilled<E: Executor>(
         catalog::ORDER_FULFILLED,
         event.id.to_string(),
         &event.aggregate_id,
+        event.timestamp,
+        event.routing_key.as_deref(),
+    )
+    .await
+}
+
+/// A parcel has news. Once every parcel the order's shipment knows is
+/// delivered, the order is: runs start, once per order whatever news
+/// follows (a second wording of the last step, a parcel told delivered
+/// again), their id being derived from the order and not from the event.
+/// News that is not a delivery reads nothing. News recorded before a
+/// shipment named its order starts nothing.
+#[evento::subscription]
+async fn on_parcel_followed<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<timada_orders::aggregator::ParcelFollowed>,
+) -> anyhow::Result<()> {
+    let order_id = event.data.order_id.as_str();
+    if order_id.is_empty() || ParcelStatus::of(&event.data.steps) != ParcelStatus::Delivered {
+        return Ok(());
+    }
+    let store: TenantStore = context.extract();
+    let orders = timada_orders::Command::new(store.0.clone(), event.tenant.as_str());
+    let delivered = orders
+        .load_shipment(order_id)
+        .await?
+        .is_some_and(|shipment| {
+            shipment
+                .parcels
+                .iter()
+                .all(|parcel| parcel.status() == ParcelStatus::Delivered)
+        });
+    if !delivered {
+        return Ok(());
+    }
+    start(
+        context,
+        &event.tenant,
+        catalog::ORDER_DELIVERED,
+        format!("{order_id}/delivered"),
+        order_id,
         event.timestamp,
         event.routing_key.as_deref(),
     )
