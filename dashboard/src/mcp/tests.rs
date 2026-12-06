@@ -113,6 +113,7 @@ impl Rig {
             &self.store,
             &self.db,
             &self.limits,
+            Deps::default(),
             authorization.as_deref(),
             body.to_string().as_bytes(),
             self.now,
@@ -284,6 +285,7 @@ async fn a_client_is_told_what_the_server_speaks_and_offers() {
         &rig.store,
         &rig.db,
         &rig.limits,
+        Deps::default(),
         Some(&format!("Bearer {}", rig.token)),
         b"{",
         rig.now,
@@ -809,6 +811,7 @@ async fn an_agent_prepares_what_a_tuning_round_prepares() {
         &Caller {
             store: &rig.store,
             db: &rig.db,
+            deps: Deps::default(),
             user_id: BOB,
             key: &timada_tenancy::Command(rig.store.clone())
                 .agent_key_of(&token)

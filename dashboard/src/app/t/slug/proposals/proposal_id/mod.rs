@@ -214,7 +214,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         fact(term: "Why", attrs: attributes! { class="whitespace-pre-line" data-proposal-reason="" }, (&proposal.reason))
                     }
                     for said in &proposal.facts {
-                        fact(term: &said.label, attrs: attributes! { data-proposal-fact="" }, (&said.value))
+                        if super::is_picture(&said.label, &said.value) {
+                            fact(
+                                term: &said.label,
+                                <img class="size-32 rounded-md object-cover" src=(&said.value) alt="" loading="lazy" referrerpolicy="no-referrer" data-proposal-picture="">
+                            )
+                        } else {
+                            fact(term: &said.label, attrs: attributes! { data-proposal-fact="" }, (&said.value))
+                        }
                     }
                     if !proposal.answered_by.is_empty() {
                         fact(

@@ -13,7 +13,7 @@ proposal means, and how it is applied, in `dashboard/src/proposals/`.
 
 | Field | What it says |
 |---|---|
-| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount` |
+| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, and `import` for [an item of the supplier's](#imports) |
 | subject | The product's or the category's id; for a category to create, the category above it (empty for the top level) |
 | changes | The fields it changes (a product's texts and each variant's price at most), each with the value it held when the proposal was prepared (`before`) and the value it would take (`after`) |
 | reason | Why: the rule and the numbers it read, or the note of whoever prepared it |
@@ -35,6 +35,7 @@ The fields a kind may change:
 | `new_offer` | `variant`, `price`, `title`, `requires_product`, `min_subtotal`, `starts`, `ends` |
 | `new_discount` | `percent` or `amount` with `currency`, `starts`, `ends`, `max_uses`, `once_per_email` |
 | `offer`, `discount` | `state`: `active` to `inactive` |
+| `import` | `category`: the id of the category the draft goes in. The subject is the item's number at the supplier |
 
 A value is kept as a person reads and types it: a text as it is, a price
 as `19.90` in the product's currency. It is normalized the way the command
@@ -98,6 +99,19 @@ is refused when the proposal is prepared and again when it is approved,
 with what the member changed. An offer always says its last day. Days read
 `2026-12-24`, the last one included, as on the pages. Preparing asks
 `discounts:read`, approving `discounts:manage`.
+
+## Imports
+
+The kind `import` is about an AliExpress item, by its number; its one
+field, `category`, is the category the draft goes in
+(`dashboard/src/aliexpress/proposed.rs`). What the item costs and what the
+shop's rule makes of it are read from AliExpress when the proposal is
+prepared and kept as its facts. Approved, the category is recorded for
+the item (`timada-aliexpress/ImportFiling`), the import is asked for as a
+member's own is, and the node that imports the item files the draft
+there. An item the shop sells already, or a category gone, refuses the
+proposal when it is prepared and when it is approved. Preparing asks
+`products:read`, approving `aliexpress:manage`.
 
 ## Batches and marks
 

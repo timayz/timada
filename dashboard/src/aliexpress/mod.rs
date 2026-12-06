@@ -5,6 +5,7 @@
 pub mod budget;
 pub mod forward;
 pub mod payment_reads;
+pub mod proposed;
 pub mod subscription;
 pub mod sync;
 #[cfg(test)]

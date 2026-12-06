@@ -158,6 +158,20 @@ impl CallBudget {
         }
     }
 
+    /// Takes a call of `lane` now when there is one, without waiting: how
+    /// long until there is otherwise. For what asks on an agent's behalf,
+    /// which is told to come back rather than kept waiting. A budget that
+    /// spends nothing on sweeps holds no one back.
+    pub fn take(&self, lane: Lane, share: Share) -> Result<(), Duration> {
+        if !self.spends() {
+            return Ok(());
+        }
+        match self.reserve(lane, share, Instant::now()) {
+            None => Ok(()),
+            Some(wait) => Err(wait),
+        }
+    }
+
     /// Waits until the lane may make a call, with this node's part as `share`
     /// says when asked. Only for a budget that [`spends`](Self::spends).
     pub async fn ready(&self, lane: Lane, share: impl Fn() -> Share) {
@@ -185,6 +199,21 @@ mod tests {
     }
 
     const ALONE: Share = Share::ALONE;
+
+    /// What asks on an agent's behalf takes a call when there is one and is
+    /// told how long to wait otherwise; a budget that spends nothing on
+    /// sweeps holds no one back.
+    #[test]
+    fn a_call_is_taken_at_once_or_not_at_all() {
+        let budget = budget();
+        assert_eq!(budget.take(Lane::Products, ALONE), Ok(()));
+        let wait = budget.take(Lane::Products, ALONE).unwrap_err();
+        assert!(wait <= Duration::from_secs(1), "{wait:?}");
+        let unmetered = CallBudget::new(0);
+        for _ in 0..10 {
+            assert_eq!(unmetered.take(Lane::Products, ALONE), Ok(()));
+        }
+    }
 
     fn secs(duration: Duration) -> f64 {
         (duration.as_secs_f64() * 1000.0).round() / 1000.0

@@ -1212,3 +1212,91 @@ test("a small move in what AliExpress asks leaves a price alone, by the shop's t
     await aliexpress.stop();
   }
 });
+
+// An import an assistant proposes: the item is read from AliExpress when the
+// proposal is prepared, so the owner sees what it costs and what the shop's
+// rule makes of it; approved, it is imported as a draft into the category.
+test("an assistant proposes an import, and the approved item lands as a draft in its category", async ({ page }) => {
+  const aliexpress = new FakeAliexpress();
+  await aliexpress.start();
+  try {
+    await registerWithEmail(page, uniqueEmail("importer"));
+    const { name, slug } = uniqueTenant("Ali Agent");
+    await createTenant(page, name);
+    const company = await setLegalIdentity(page, slug);
+    await page.goto(company.companyUrl);
+    await page.getByRole("button", { name: "Connect the AliExpress account" }).click();
+    await expect(page.getByRole("status")).toContainText("AliExpress account connected.");
+    await page.goto(`/t/${slug}/aliexpress`);
+    await page.getByLabel("Ships to (country)").fill("FR");
+    await page.getByLabel("Worded in (language)").fill("fr");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("status")).toContainText("AliExpress settings saved.");
+    await page.goto(`/t/${slug}/categories`);
+    await page.getByLabel("Name").fill("Tunnels");
+    await page.getByRole("button", { name: "Create category" }).click();
+    await expect(page).toHaveURL(new RegExp(`/t/${slug}/categories/[0-9A-Z]{26}\\?`));
+    const categoryId = new URL(page.url()).pathname.split("/").at(-1)!;
+
+    await page.goto("/auth/agent-keys");
+    const form = page.locator("[data-agent-key-form]");
+    await expect(async () => {
+      await page.reload();
+      await expect(form).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 15_000 });
+    await form.getByLabel("Label").fill("Claude");
+    const grants = form.locator("[data-agent-key-shop]").filter({ hasText: name });
+    await grants.getByRole("checkbox", { name: /^products:read/ }).check();
+    await grants.getByRole("checkbox", { name: /^proposals:prepare/ }).check();
+    await form.getByRole("button", { name: "Make the key" }).click();
+    const token = (await page.locator("[data-agent-key-token]").textContent())?.trim() ?? "";
+    const call = async (tool: string, args: unknown) => {
+      const answer = await page.request.post("/mcp", {
+        headers: { Authorization: `Bearer ${token}` },
+        data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } },
+      });
+      const result = (await answer.json()).result;
+      return { refused: result.isError as boolean, text: result.content[0].text as string };
+    };
+
+    const proposed = await call("propose_import", {
+      shop: slug,
+      products: [`https://fr.aliexpress.com/item/${PRODUCT_ID}.html`, "not an item"],
+      category_id: categoryId,
+      reason: "It sells elsewhere at three times its cost.",
+    });
+    expect(proposed.refused).toBe(false);
+    const said = JSON.parse(proposed.text);
+    expect(said.prepared).toHaveLength(1);
+    expect(said.prepared[0].name).toBe("Cat Tunnel Deluxe");
+    expect(said.left_out).toHaveLength(1);
+    // Nothing is imported before a person says yes.
+    expect(JSON.parse((await call("list_products", { shop: slug, status: "draft" })).text).products).toHaveLength(0);
+
+    // The owner reads what it costs and what the rule makes of it.
+    await page.goto(`/t/${slug}/proposals/${said.prepared[0].proposal_id}`);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Cat Tunnel Deluxe");
+    await expect(page.locator("main")).toContainText("Import from the supplier");
+    await expect(page.locator("main")).toContainText("What the supplier charges");
+    await expect(page.locator("main")).toContainText("The price the shop's rule gives");
+    await expect(page.getByLabel("Category (its id)")).toHaveValue(categoryId);
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(page.locator("[data-proposal-status]").first()).toHaveAttribute("data-proposal-status", /approved|applied/);
+
+    // The import that exists does the rest: a draft, in the category.
+    await expect(async () => {
+      const drafts = JSON.parse((await call("list_products", { shop: slug, category_id: categoryId })).text).products;
+      expect(drafts).toHaveLength(1);
+      expect(drafts[0].status).toBe("draft");
+      expect(drafts[0].name).toBe("Cat Tunnel Deluxe");
+    }).toPass({ timeout: 30_000 });
+    // Proposed again, it is one the shop sells already.
+    const again = JSON.parse(
+      (await call("propose_import", { shop: slug, products: [PRODUCT_ID], category_id: categoryId, reason: "x" })).text,
+    );
+    expect(again.prepared).toHaveLength(0);
+    expect(again.left_out[0].why).toContain("the shop sells it already");
+  } finally {
+    await aliexpress.stop();
+  }
+});

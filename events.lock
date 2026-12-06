@@ -12,6 +12,8 @@ event timada-aliexpress/Forward::Failed { reason: String, failed_by: String, ret
 event timada-aliexpress/Forward::Placed { ae_order_ids: Vec<String>, items: Vec<ForwardItem>, pay_requested: bool, complete: bool, placed_by: String }
 event timada-aliexpress/Forward::Requested { order_id: String, requested_by: String }
 event timada-aliexpress/Forward::Started { started_by: String }
+event timada-aliexpress/ImportFiling::Filed { product_id: String, filed_by: String }
+event timada-aliexpress/ImportFiling::Wanted { category_id: String, wanted_by: String }
 event timada-aliexpress/Product::CombinationIgnored { sku_id: String, ignored_by: String }
 event timada-aliexpress/Product::CombinationRestored { sku_id: String, restored_by: String }
 event timada-aliexpress/Product::CombinationsAdded { skus: Vec<SkuLink>, added_by: String }

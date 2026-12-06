@@ -99,6 +99,15 @@ async fn on_import_requested<E: Executor>(
             links
                 .record_import(ALIEXPRESS_ACTOR, &link_id, &product_id, skus)
                 .await?;
+            // In the category an approved proposal wanted for it.
+            super::proposed::file_imported(
+                &store.0,
+                &event.tenant,
+                &link.requested_by,
+                &link.ae_product_id,
+                &product_id,
+            )
+            .await?;
             tracing::info!(tenant = %event.tenant, ae_product_id = %link.ae_product_id, %product_id, "AliExpress product imported");
         }
         Err(reason) => {
