@@ -10,6 +10,7 @@ use typst::foundations::{Array, Dict, IntoValue, Value};
 use typst_as_lib::{TypstEngine, TypstTemplateMainFile};
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards};
 
+use crate::countries::country_name_fr;
 use crate::rates::{ECB_SOURCE, EURO};
 use crate::tax::Regime;
 use crate::value_object::{
@@ -142,40 +143,6 @@ pub async fn render_cached(document: IssuedDocument) -> anyhow::Result<Arc<[u8]>
     Ok(bytes)
 }
 
-/// The French name of an EU country, or its code.
-fn country_name_fr(code: &str) -> &str {
-    match code {
-        "AT" => "Autriche",
-        "BE" => "Belgique",
-        "BG" => "Bulgarie",
-        "CY" => "Chypre",
-        "CZ" => "Tchéquie",
-        "DE" => "Allemagne",
-        "DK" => "Danemark",
-        "EE" => "Estonie",
-        "ES" => "Espagne",
-        "FI" => "Finlande",
-        "FR" => "France",
-        "GR" => "Grèce",
-        "HR" => "Croatie",
-        "HU" => "Hongrie",
-        "IE" => "Irlande",
-        "IT" => "Italie",
-        "LT" => "Lituanie",
-        "LU" => "Luxembourg",
-        "LV" => "Lettonie",
-        "MT" => "Malte",
-        "NL" => "Pays-Bas",
-        "PL" => "Pologne",
-        "PT" => "Portugal",
-        "RO" => "Roumanie",
-        "SE" => "Suède",
-        "SI" => "Slovénie",
-        "SK" => "Slovaquie",
-        other => other,
-    }
-}
-
 /// What a document in another currency says of its VAT in euros, as French
 /// law asks (CGI art. 289; directive 2006/112/CE art. 230): the amount, the
 /// rate it was converted at and the day of that rate. Empty for a document
@@ -224,7 +191,7 @@ fn address_lines(address: &Address) -> Vec<String> {
     out.extend(address.line2.clone());
     out.push(format!("{} {}", address.postal_code, address.city));
     if address.country != "FR" {
-        out.push(address.country.clone());
+        out.push(country_name_fr(&address.country).to_owned());
     }
     out
 }
@@ -646,6 +613,19 @@ mod tests {
             Value::Str(s) => s.to_string(),
             other => format!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn an_address_names_its_country() {
+        let mut document = invoice(None);
+        document.buyer.country = "MQ".into();
+        let d = inputs(&document);
+        let lines = |key: &str| format!("{:?}", d.get(key).unwrap());
+        assert!(lines("buyer_address").contains("Martinique"));
+        assert!(!lines("buyer_address").contains("MQ"));
+        assert!(lines("delivery_address").contains("Royaume-Uni"));
+        // The seller's own country goes without saying.
+        assert!(!lines("seller_address").contains("France"));
     }
 
     #[test]
