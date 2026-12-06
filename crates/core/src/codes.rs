@@ -49,6 +49,15 @@ pub trait TokenDeriver: Send + Sync {
     /// The token for `nonce`: 43 characters of URL-safe base64, unguessable
     /// without the key.
     fn derive_token(&self, tenant: &str, nonce: &[u8]) -> String;
+
+    /// Whether `token` is the one for `nonce`, in a time that tells nothing
+    /// of where the two part.
+    fn opens(&self, tenant: &str, nonce: &[u8], token: &str) -> bool {
+        constant_time_eq(
+            self.derive_token(tenant, nonce).as_bytes(),
+            token.as_bytes(),
+        )
+    }
 }
 
 /// HMAC-SHA256 under a key the host holds.
@@ -205,6 +214,9 @@ mod tests {
             "{token}"
         );
         assert_eq!(invitations.derive_token("", &nonce), token);
+        assert!(invitations.opens("", &nonce, &token));
+        assert!(!invitations.opens("acme", &nonce, &token));
+        assert!(!invitations.opens("", &nonce, &token[1..]));
         assert_ne!(invitations.derive_token("acme", &nonce), token);
         assert_ne!(invitations.derive_token("", &new_nonce()), token);
         assert_ne!(

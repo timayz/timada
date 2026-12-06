@@ -530,7 +530,11 @@ not know reads as on its way. The storefront shows the status and the day the pa
 should arrive, then the steps, latest first, each in the carrier's words when it has
 them in the visitor's language and as its status otherwise; it never shows the
 carrier's name, which can tell where the goods come from. The merchant's order page
-shows the English wording and the carrier. The dashboard answers the storefront over
+shows the English wording and the carrier. A bar shows how many of the journey's four
+legs are behind the parcel (announced, on its way, out for delivery, delivered): as
+far as its furthest step says, so a parcel in trouble still shows where it had come
+to. The same cards make the page the shipping and parcel mails link to, which opens
+without signing in (see `docs/mail.md`). The dashboard answers the storefront over
 `GET /store/orders/{order_id}/parcels`. A parcel that moves is asked about again
 `[aliexpress] parcel_read_every_secs` (six hours) after the last time; one that stays
 still waits as long as it has been still, up to eight periods (two days): a parcel at

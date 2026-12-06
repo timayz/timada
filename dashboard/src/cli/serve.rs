@@ -154,6 +154,7 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         app.insert(crate::seal::email_codes(&config));
         app.insert(crate::seal::shopper_codes(&config));
         app.insert(crate::seal::invitation_tokens(&config));
+        app.insert(crate::seal::parcel_links(&config));
         Arc::new(app)
     };
     let connections = StoreConnections::new();
@@ -604,6 +605,7 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         email_codes: crate::seal::email_codes(&config),
         shopper_codes: crate::seal::shopper_codes(&config),
         invitation_tokens: crate::seal::invitation_tokens(&config),
+        parcel_links: crate::seal::parcel_links(&config),
         payments,
         shop_mail,
         aliexpress,

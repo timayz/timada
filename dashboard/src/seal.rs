@@ -73,6 +73,46 @@ pub fn invitation_tokens(config: &Config) -> InvitationTokens {
     )))
 }
 
+/// What signs the link to the page that says where an order's parcels are,
+/// under a key derived from `auth.secret_key`: the mails carry it, and the
+/// page opens to whoever holds it, signed in or not. The key of one order
+/// opens no other, in no other shop.
+#[derive(Clone)]
+pub struct ParcelLinks(pub Arc<dyn TokenDeriver>);
+
+impl std::fmt::Debug for ParcelLinks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ParcelLinks(..)")
+    }
+}
+
+impl ParcelLinks {
+    /// What the link to `order_id`'s page carries.
+    pub fn key(&self, tenant: &str, order_id: &str) -> String {
+        self.0.derive_token(tenant, order_id.as_bytes())
+    }
+
+    /// Whether `key` is the one of `order_id`'s link.
+    pub fn opens(&self, tenant: &str, order_id: &str, key: &str) -> bool {
+        self.0.opens(tenant, order_id.as_bytes(), key)
+    }
+
+    /// The page on the storefront at `address`.
+    pub fn page(&self, address: &str, tenant: &str, order_id: &str) -> String {
+        format!(
+            "{address}/orders/{order_id}/tracking?key={}",
+            self.key(tenant, order_id)
+        )
+    }
+}
+
+pub fn parcel_links(config: &Config) -> ParcelLinks {
+    ParcelLinks(Arc::new(HmacCodeVerifier::derive(
+        "parcel-page",
+        &config.auth.secret_key,
+    )))
+}
+
 const NONCE_LEN: usize = 12;
 
 /// What seals the tenants' payment secrets: `None` when payments are off or

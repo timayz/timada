@@ -198,6 +198,19 @@ blockquote.review-reply { margin: .5rem 0 0 1rem; padding: .5rem 1rem; border-le
 blockquote.review-reply p { margin: .25rem 0; white-space: pre-line; }
 section.related { margin-top: 3rem; }
 
+/* A parcel's journey: a bar per leg, filled once behind it, dashed when the
+   parcel is in trouble; the leg it is on reads in bold. */
+ol.parcel-progress { display: grid; grid-template-columns: repeat(4, 1fr); gap: .35rem; list-style: none; padding: 0; margin: 1rem 0; max-width: 40rem; font-size: .85rem; }
+ol.parcel-progress li { border-top: .35rem solid; padding-top: .4rem; opacity: .45; }
+ol.parcel-progress li[data-leg-done] { opacity: 1; }
+ol.parcel-progress li[data-leg-done]::before { content: "✓ "; }
+ol.parcel-progress li[aria-current] { font-weight: 700; }
+ol.parcel-progress[data-parcel-trouble] li[aria-current] { border-top-style: dashed; }
+ol.parcel-progress[data-parcel-trouble] li[aria-current]::before { content: "! "; }
+ol.parcel-steps { padding-left: 1.2rem; }
+ol.parcel-steps li { margin: .35rem 0; }
+[data-parcel-late] { font-weight: 700; }
+
 /* Footer */
 .sitefooter { border-top: 1px solid; margin-top: 2rem; font-size: .9rem; }
 .sitefooter .wrap { display: grid; gap: 2rem; grid-template-columns: repeat(auto-fit, minmax(min(9.5rem, 100%), 1fr)); padding: 3rem 0 2rem; }
