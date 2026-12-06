@@ -969,6 +969,11 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(steps.first()).toContainText("Departed from origin country");
     await expect(steps.first()).toContainText("Shenzhen");
     expect(aliexpress.parcelReads()).toBeGreaterThan(0);
+    // The merchant's order page lists the same steps.
+    await page.goto(second);
+    const merchantSteps = page.locator('[data-order-parcel="LP00123456FR"] li');
+    await expect(merchantSteps).toHaveCount(2);
+    await expect(merchantSteps.first()).toContainText("Departed from origin country");
 
     // AliExpress closes a third order without shipping it, and pushes so:
     // nothing will come, so the shop's order is cancelled and the money it
