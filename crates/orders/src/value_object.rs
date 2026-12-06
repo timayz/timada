@@ -237,8 +237,10 @@ impl Browser {
     }
 }
 
-/// One step of a parcel's journey, as the carrier words it. Frozen in
-/// `events.lock`: the fields never change.
+/// One step of a parcel's journey as `ParcelTracked` held it, before the
+/// steps came with a time and a second wording ([`ParcelStep`]). Kept as the
+/// shape the stored events are read with. Frozen in `events.lock`: the fields
+/// never change.
 #[derive(
     Debug,
     Clone,
@@ -258,6 +260,58 @@ pub struct Checkpoint {
     pub place: String,
     /// What happened (`Departed from origin country`).
     pub description: String,
+}
+
+/// One step of a parcel's journey. Frozen in `events.lock`: the fields never
+/// change.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    bitcode::Encode,
+    bitcode::Decode,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct ParcelStep {
+    /// When, in unix seconds; `0` when the carrier gave no time.
+    pub at: u64,
+    /// The kind of news (`Delivery update`), in the carrier's English.
+    pub name: String,
+    /// What happened (`Package delivered`), in the carrier's English. With
+    /// `name`, what the step's status is read from
+    /// ([`ParcelStatus`](crate::ParcelStatus)).
+    pub description: String,
+    /// `name` in the language the journey was also asked in; empty when it
+    /// was asked in English alone, or the carrier had no such wording.
+    pub local_name: String,
+    /// `description` in that language, or empty.
+    pub local_description: String,
+}
+
+impl From<Checkpoint> for ParcelStep {
+    /// A step recorded before the steps had a time of their own: its
+    /// wording, and its time read as UTC. Its place is left out, as no step
+    /// names one any more.
+    fn from(old: Checkpoint) -> Self {
+        Self {
+            at: carrier_time(&old.at).unwrap_or_default(),
+            description: old.description,
+            ..Self::default()
+        }
+    }
+}
+
+/// Unix seconds of `2026-11-09 08:00:00`, read as UTC.
+fn carrier_time(at: &str) -> Option<u64> {
+    let (day, time) = at.trim().split_once(' ')?;
+    let midnight = timada_core::civil::parse_date(day)?;
+    let mut parts = time.splitn(3, ':').map(|part| part.parse::<u64>().ok());
+    let (hours, minutes, seconds) = (parts.next()??, parts.next()??, parts.next()??);
+    (hours < 24 && minutes < 60 && seconds < 60)
+        .then(|| midnight + hours * 3600 + minutes * 60 + seconds)
 }
 
 /// One line of an order, as it was sold. Frozen in `events.lock`: the fields

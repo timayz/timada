@@ -1,5 +1,5 @@
 //! `GET /store/orders/{order_id}/parcels`: where the order's parcels are, as
-//! their carrier last said (a `Vec<ParcelState>`, empty until the first
+//! their carrier last said (a `Vec<ParcelAnswer>`, empty until the first
 //! news), or 404 `{"error": "order_not_found"}`.
 
 use topcoat::{
