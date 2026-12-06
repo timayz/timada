@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::Sha256;
-use timada_orders::Checkpoint;
+use timada_orders::{ParcelNews, ParcelStep};
 
 use crate::address::AddressTree;
 use crate::forwarding::{choose_service, describe_options};
@@ -323,80 +323,128 @@ pub fn freight_from_response(body: &Value) -> Result<Vec<FreightOption>, AeError
     Ok(FreightOption::list_from_json(result))
 }
 
-/// What `aliexpress.logistics.ds.trackinginfo.query` is asked about: one
-/// parcel of one AliExpress order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParcelQuery {
-    /// The parcel number (`logistics_no`).
-    pub number: String,
-    /// The AliExpress order it belongs to (`out_ref`).
-    pub ae_order_id: String,
-    /// The delivery service the order was placed with (`service_name`,
-    /// `CAINIAO_STANDARD`).
-    pub service_name: String,
-    /// Where it goes: ISO 3166-1 alpha-2 (`to_area`).
-    pub country: String,
+/// The language `aliexpress.ds.order.tracking.get` is asked in for the
+/// wording a parcel's status is read from
+/// ([`ParcelStatus`](timada_orders::ParcelStatus)).
+pub const TRACKING_ENGLISH: &str = "en_US";
+
+/// How `aliexpress.ds.order.tracking.get` names a shopper's language (`fr`,
+/// a primary subtag): the locale of AliExpress's own site in it. `None` for
+/// English, which every journey is read in anyway, and for a language
+/// AliExpress has no site in. Which of these the call takes awaits the
+/// real-app test (#253); one it refuses leaves the steps in English.
+pub fn tracking_language(language: &str) -> Option<&'static str> {
+    Some(match language.trim().to_ascii_lowercase().as_str() {
+        "fr" => "fr_FR",
+        "es" => "es_ES",
+        "de" => "de_DE",
+        "it" => "it_IT",
+        "pt" => "pt_BR",
+        "nl" => "nl_NL",
+        "pl" => "pl_PL",
+        "ru" => "ru_RU",
+        "tr" => "tr_TR",
+        "ko" => "ko_KR",
+        "ja" => "ja_JP",
+        "ar" => "ar_MA",
+        "he" => "iw_IL",
+        "th" => "th_TH",
+        "vi" => "vi_VN",
+        "id" => "in_ID",
+        _ => return None,
+    })
 }
 
-/// Whether a parcel's journey, as its carrier tells it (oldest step first),
-/// ended at the door: its last step says the parcel was delivered or signed
-/// for, and not that it was not. AliExpress words the steps in English
-/// (`Delivered`, `Signed by recipient`, `Delivered to pickup point`) and
-/// gives no status beside them; a wording this misses only has the parcel
-/// followed on until its time is up ([`crate::parcels_due`]). The wording
-/// awaits the real-app test (#253).
-pub fn parcel_delivered(checkpoints: &[Checkpoint]) -> bool {
-    let Some(last) = checkpoints.last() else {
-        return false;
-    };
-    let said = last.description.to_ascii_lowercase();
-    let ended = said.contains("delivered") || said.contains("signed");
-    let undone = [
-        "not delivered",
-        "undelivered",
-        "unsuccessful",
-        "fail",
-        "returned",
-    ]
-    .iter()
-    .any(|word| said.contains(word));
-    ended && !undone
+/// Whether AliExpress refused to tell of an order's parcels only because it
+/// has heard nothing of them yet (`TRACKING DATA NOT FOUND`): the usual
+/// answer for a parcel just handed over.
+pub fn nothing_told_yet(err: &AeError) -> bool {
+    format!("{} {}", err.code, err.message)
+        .to_ascii_lowercase()
+        .contains("tracking data not found")
 }
 
-/// The steps of a parcel's journey in the answer to
-/// `aliexpress.logistics.ds.trackinginfo.query` (`details.details[]`, each
-/// an `event_date`, an `address` and an `event_desc`), oldest first as
-/// AliExpress lists them, or why there are none. The shapes follow ae_sdk,
-/// read leniently; a step with neither a date nor a description is dropped.
-pub fn parcel_events_from_response(body: &Value) -> Result<Vec<Checkpoint>, AeError> {
+/// A time AliExpress gives in unix milliseconds, in seconds; one given in
+/// seconds is kept.
+fn seconds(value: Option<&Value>) -> u64 {
+    let at = value
+        .map(crate::model::text)
+        .and_then(|at| at.parse::<u64>().ok())
+        .unwrap_or_default();
+    if at >= 100_000_000_000 { at / 1000 } else { at }
+}
+
+/// The parcels of one AliExpress order in the answer to
+/// `aliexpress.ds.order.tracking.get`
+/// (`result.data.tracking_detail_line_list[]`, each a `mail_no`, a
+/// `cp_name`, an `eta_time_stamps` and its steps in `detail_node_list[]`: a
+/// `time_stamp`, a `tracking_name` and a `tracking_detail_desc`), or why
+/// there are none. A parcel's steps come out oldest first, whichever way
+/// AliExpress lists them. The shapes follow its reference, read leniently
+/// until the real-app test (#253); a step with neither a name nor a
+/// description is dropped, and so is a parcel with no number.
+pub fn parcels_from_response(body: &Value) -> Result<Vec<ParcelNews>, AeError> {
     let response = body
-        .get("aliexpress_logistics_ds_trackinginfo_query_response")
+        .get("aliexpress_ds_order_tracking_get_response")
         .unwrap_or(body);
-    if response.get("result_success") == Some(&Value::Bool(false)) {
-        let code = response
-            .get("result_error")
+    let result = response.get("result").unwrap_or(response);
+    let refused = result
+        .get("ret")
+        .map(crate::model::text)
+        .is_some_and(|ret| ret.eq_ignore_ascii_case("false"));
+    if refused {
+        let code = result
+            .get("code")
             .map(crate::model::text)
             .filter(|code| !code.is_empty())
             .unwrap_or_else(|| "tracking".to_owned());
-        let message = response
-            .get("error_desc")
+        let message = result
+            .get("msg")
             .map(crate::model::text)
             .unwrap_or_default();
         return Err(AeError::new(code, message));
     }
-    let steps = crate::model::list(response.get("details"))
+    let lines = result
+        .get("data")
+        .and_then(|data| data.get("tracking_detail_line_list"));
+    let parcels = crate::model::list(lines)
         .iter()
-        .filter_map(|step| {
-            let field = |name: &str| step.get(name).map(crate::model::text).unwrap_or_default();
-            let checkpoint = Checkpoint {
-                at: field("event_date"),
-                place: field("address"),
-                description: field("event_desc"),
-            };
-            (!checkpoint.at.is_empty() || !checkpoint.description.is_empty()).then_some(checkpoint)
+        .filter_map(|line| {
+            let field = |name: &str| line.get(name).map(crate::model::text).unwrap_or_default();
+            let number = field("mail_no");
+            if number.is_empty() {
+                return None;
+            }
+            let mut steps: Vec<ParcelStep> = crate::model::list(line.get("detail_node_list"))
+                .iter()
+                .filter_map(|node| {
+                    let field =
+                        |name: &str| node.get(name).map(crate::model::text).unwrap_or_default();
+                    let step = ParcelStep {
+                        at: seconds(node.get("time_stamp")),
+                        name: field("tracking_name"),
+                        description: field("tracking_detail_desc"),
+                        ..ParcelStep::default()
+                    };
+                    (!step.name.is_empty() || !step.description.is_empty()).then_some(step)
+                })
+                .collect();
+            // AliExpress tells the latest first: turned over, steps of the
+            // same second keep the order they happened in.
+            if steps.first().map(|step| step.at) > steps.last().map(|step| step.at) {
+                steps.reverse();
+            }
+            steps.sort_by_key(|step| step.at);
+            Some(ParcelNews {
+                number,
+                carrier: field("cp_name"),
+                expected_at: seconds(line.get("eta_time_stamps")),
+                language: String::new(),
+                steps,
+            })
         })
         .collect();
-    Ok(steps)
+    Ok(parcels)
 }
 
 impl AeOrder {
@@ -658,21 +706,23 @@ impl Client {
         AeOrder::from_response(&body)
     }
 
-    /// Where one parcel of an order the account placed is, step by step.
-    pub async fn parcel_events(&self, parcel: &ParcelQuery) -> Result<Vec<Checkpoint>, AeError> {
+    /// Where the parcels of an order the account placed are, step by step,
+    /// worded in `language` ([`TRACKING_ENGLISH`], [`tracking_language`]).
+    pub async fn order_parcels(
+        &self,
+        ae_order_id: &str,
+        language: &str,
+    ) -> Result<Vec<ParcelNews>, AeError> {
         let body = self
             .call(
-                "aliexpress.logistics.ds.trackinginfo.query",
+                "aliexpress.ds.order.tracking.get",
                 vec![
-                    ("logistics_no", parcel.number.clone()),
-                    ("origin", "ESCROW".to_owned()),
-                    ("out_ref", parcel.ae_order_id.clone()),
-                    ("service_name", parcel.service_name.clone()),
-                    ("to_area", parcel.country.clone()),
+                    ("ae_order_id", ae_order_id.to_owned()),
+                    ("language", language.to_owned()),
                 ],
             )
             .await?;
-        parcel_events_from_response(&body)
+        parcels_from_response(&body)
     }
 
     /// Signs and sends one call; the answer's body, or why there is none.
@@ -778,73 +828,95 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_parcel_is_delivered_when_its_last_step_says_so() {
-        let step = |description: &str| Checkpoint {
-            at: "2026-11-09 08:00:00".into(),
-            place: String::new(),
-            description: description.into(),
-        };
-        assert!(!parcel_delivered(&[]));
-        assert!(!parcel_delivered(&[step("Shipment accepted by carrier")]));
-        assert!(!parcel_delivered(&[step("Out for delivery")]));
-        assert!(parcel_delivered(&[
-            step("Out for delivery"),
-            step("Delivered")
-        ]));
-        assert!(parcel_delivered(&[step("Signed by recipient")]));
-        assert!(parcel_delivered(&[step("Delivered to pickup point")]));
-        assert!(!parcel_delivered(&[
-            step("Delivered"),
-            step("Returned to sender")
-        ]));
-        assert!(!parcel_delivered(&[step(
-            "Not delivered: addressee absent"
-        )]));
-        assert!(!parcel_delivered(&[step("Delivery failed")]));
-    }
-
-    #[test]
-    fn parcel_events_are_read_leniently_and_a_refusal_is_an_error() {
+    fn the_parcels_of_an_order_are_read_leniently_and_a_refusal_is_an_error() {
+        let node = |at: u64, name: &str, desc: &str| serde_json::json!({ "time_stamp": at.to_string(), "tracking_name": name, "tracking_detail_desc": desc });
+        // As the reference shows it: the latest step first, times in
+        // milliseconds, numbers as text.
         let body = serde_json::json!({
-            "aliexpress_logistics_ds_trackinginfo_query_response": {
-                "result_success": true,
-                "details": { "details": [
-                    { "event_desc": "Shipment accepted by carrier", "address": "Shenzhen", "event_date": "2026-11-08 10:12:00" },
-                    { "event_desc": "", "address": "", "event_date": "" },
-                    { "event_desc": "Departed from origin country", "event_date": "2026-11-09 08:00:00" },
+            "aliexpress_ds_order_tracking_get_response": { "result": {
+                "ret": "true",
+                "data": { "tracking_detail_line_list": [
+                    {
+                        "mail_no": "LP1",
+                        "cp_name": "YunExpress",
+                        "carrier_name": "AliExpress Selection Standard",
+                        "eta_time_stamps": "1720514236934",
+                        "detail_node_list": [
+                            node(1_720_181_940_000, "Delivery update", "Package delivered"),
+                            node(1_720_095_540_000, "", ""),
+                            node(1_720_095_540_000, "Out for delivery", ""),
+                            node(1_720_095_540_000, "Arrived", "Arrived at the delivery depot"),
+                        ],
+                    },
+                    { "mail_no": "", "detail_node_list": [node(1_720_181_940_000, "Lost", "")] },
+                    { "mail_no": "LP2" },
                 ] },
-            },
+            } },
         });
-        let steps = parcel_events_from_response(&body).unwrap();
+        let parcels = parcels_from_response(&body).unwrap();
+        let step = |at: u64, name: &str, description: &str| ParcelStep {
+            at,
+            name: name.into(),
+            description: description.into(),
+            ..ParcelStep::default()
+        };
         assert_eq!(
-            steps,
+            parcels,
             vec![
-                Checkpoint {
-                    at: "2026-11-08 10:12:00".into(),
-                    place: "Shenzhen".into(),
-                    description: "Shipment accepted by carrier".into(),
+                ParcelNews {
+                    number: "LP1".into(),
+                    carrier: "YunExpress".into(),
+                    expected_at: 1_720_514_236,
+                    language: String::new(),
+                    steps: vec![
+                        step(1_720_095_540, "Arrived", "Arrived at the delivery depot"),
+                        step(1_720_095_540, "Out for delivery", ""),
+                        step(1_720_181_940, "Delivery update", "Package delivered"),
+                    ],
                 },
-                Checkpoint {
-                    at: "2026-11-09 08:00:00".into(),
-                    place: String::new(),
-                    description: "Departed from origin country".into(),
+                ParcelNews {
+                    number: "LP2".into(),
+                    ..ParcelNews::default()
                 },
             ]
         );
-        // Nothing yet is no steps, not an error.
-        let empty = serde_json::json!({
-            "aliexpress_logistics_ds_trackinginfo_query_response": { "result_success": true },
-        });
-        assert_eq!(parcel_events_from_response(&empty).unwrap(), Vec::new());
+        // Oldest first already, bare of its wrapper, times in seconds.
+        let plain = serde_json::json!({ "result": { "ret": true, "data": {
+            "tracking_detail_line_list": { "tracking_detail_line": [{
+                "mail_no": "LP1",
+                "detail_node_list": { "detail_node": [
+                    { "time_stamp": 1_720_095_540, "tracking_name": "Arrived" },
+                    { "time_stamp": 1_720_181_940, "tracking_name": "Delivered" },
+                ] },
+            }] },
+        } } });
+        let names: Vec<String> = parcels_from_response(&plain).unwrap()[0]
+            .steps
+            .iter()
+            .map(|step| step.name.clone())
+            .collect();
+        assert_eq!(names, ["Arrived", "Delivered"]);
+        // Nothing yet is no parcel, not an error.
+        let empty = serde_json::json!({ "result": { "ret": "true" } });
+        assert_eq!(parcels_from_response(&empty).unwrap(), Vec::new());
         let refused = serde_json::json!({
-            "aliexpress_logistics_ds_trackinginfo_query_response": {
-                "result_success": false,
-                "result_error": "NO_TRACKING",
-                "error_desc": "no such parcel",
-            },
+            "result": { "ret": "false", "code": "TRACKING DATA NOT FOUND", "msg": "TRACKING DATA NOT FOUND" },
         });
-        let err = parcel_events_from_response(&refused).unwrap_err();
-        assert_eq!(err.code, "NO_TRACKING");
-        assert_eq!(err.message, "no such parcel");
+        let err = parcels_from_response(&refused).unwrap_err();
+        assert_eq!(err.code, "TRACKING DATA NOT FOUND");
+        assert!(nothing_told_yet(&err));
+        assert!(!nothing_told_yet(&AeError::new(
+            "UnsupportedParamMapping",
+            ""
+        )));
+    }
+
+    #[test]
+    fn a_language_is_asked_for_as_the_locale_of_its_site() {
+        assert_eq!(tracking_language("fr"), Some("fr_FR"));
+        assert_eq!(tracking_language(" DE "), Some("de_DE"));
+        // English is what every journey is read in; Latin has no site.
+        assert_eq!(tracking_language("en"), None);
+        assert_eq!(tracking_language("la"), None);
     }
 }

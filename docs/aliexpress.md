@@ -228,7 +228,7 @@ products the open orders':
 |---|---|---|
 | Products | 60 % | the imported products, for their price and stock, one call each (two when the cost moved) |
 | Orders | 10 % | the open orders on AliExpress that no push came for in `order_read_every_secs`, one call per AliExpress order |
-| Parcels | 30 % | where the parcels of the orders shipped are, one call per parcel |
+| Parcels | 30 % | where the parcels of the orders shipped are, one call per AliExpress order, two when it has news and the shopper does not read English |
 
 What sales and members spend comes out of every lane by its part. A lane goes
 through what is due a batch at a time (five minutes of its calls, 100 rows at most),
@@ -510,24 +510,41 @@ tracking. No carrier page goes with them: Cainiao's would tell the shopper where
 goods come from.
 
 The parcels are then followed for the shopper's order page: the node whose share the
-forward is asks AliExpress where each parcel is
-(`aliexpress.logistics.ds.trackinginfo.query`, one call per parcel, from the parcels
-lane of the day's calls) and records the steps it names on the order's shipment
-(`timada-orders/Shipment`, one stream per order) when they changed; the storefront
-lists them under the order, latest first, and the dashboard answers them to it over
+forward is asks AliExpress where the parcels of each of its orders are
+(`aliexpress.ds.order.tracking.get`, one call per AliExpress order, from the parcels
+lane of the day's calls) and records each parcel's journey on the order's shipment
+(`timada-orders/Shipment`, one stream per order) when it changed: its steps, each with
+its time, who carries it and when it should arrive. AliExpress is asked in English,
+and an order with news a second time in the language its page is read in, when
+AliExpress has a site in it (`fr_FR` for `fr`): a step is kept in both wordings. That
+language is the one the shopper ordered in when the shop is read in it, else the
+shop's main one; in a shop that never said what it is read in, the shopper's own. A
+journey AliExpress will not say in that language stays in English.
+
+How far a parcel is (announced, on its way, out for delivery, waiting at a pick-up
+point, delivered, delivery attempted, in trouble) is read from the English wording
+of its last step each time it is shown (`timada_orders::ParcelStatus`), never
+recorded: AliExpress gives no status beside the words, and a wording first met on a
+real parcel is taught to the code without touching what was recorded. One it does
+not know reads as on its way. The storefront shows the status and the day the parcel
+should arrive, then the steps, latest first, each in the carrier's words when it has
+them in the visitor's language and as its status otherwise; it never shows the
+carrier's name, which can tell where the goods come from. The merchant's order page
+shows the English wording and the carrier. The dashboard answers the storefront over
 `GET /store/orders/{order_id}/parcels`. A parcel that moves is asked about again
 `[aliexpress] parcel_read_every_secs` (six hours) after the last time; one that stays
 still waits as long as it has been still, up to eight periods (two days): a parcel at
 customs for a week costs a call every two days, not four a day. The following ends
-when every parcel is at the door (its last step says *Delivered* or *Signed*, as
-AliExpress words them; the wording awaits the real-app test, #253), when a push says
+when every parcel is at the door (its status is *delivered*; the wordings await the
+real-app test, #253), when a push says
 the buyer confirmed receiving the goods (`OrderConfirmed`: the push reads the last
 steps once more, then no more), or 60 days after the forward closed, as long as an
 order is read. The node keeps which forwards it followed to the door
 (`aliexpress_read_times.delivered`, its own table), so a node taking a forward over
 asks once and finds the same; the hourly sweep forgets those rows once their order's
-60 days are over, or they would pile up for good (#472). A parcel AliExpress will not
-tell of is logged and the others still followed.
+60 days are over, or they would pile up for good (#472). An order AliExpress will not
+tell of is logged and the others still followed; one it has no news of yet
+(`TRACKING DATA NOT FOUND`) is only asked about again.
 
 AliExpress may close an order without shipping it: its push says `OrderClosed`, which
 stands even when the order cannot be read, and a read showing `FINISH` with no parcel
@@ -567,7 +584,8 @@ was fulfilled with, whether AliExpress answers or not.
   lists the ones the sweep still reads, and those left being placed.
 - **Tenant store (`timada-orders/Shipment`).** One stream per order fulfilled from
   AliExpress, written by the sweep: each parcel's journey as AliExpress last told it
-  (`ParcelTracked`), for the shopper's order page.
+  (`ParcelFollowed`; `ParcelTracked` before the steps had a time and a second
+  wording, read as one), for the shopper's order page.
 - **Platform store (`timada-aliexpress/AeOrder`).** One stream per order AliExpress
   holds for a company's account, by its AliExpress number: the forward that placed it
   (`Claimed`, with its tenant) and every push for it (`Pushed`). A push names nothing

@@ -6,7 +6,10 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{CartState, OrderError, PaymentAnswer, Quote, ShippingMethod};
+use crate::{
+    CartState, OrderError, ParcelState, ParcelStatus, ParcelStep, PaymentAnswer, Quote,
+    ShippingMethod,
+};
 
 /// `GET /store/carts/{cart_id}`: the cart, priced from the catalog as it
 /// stands, and the ways the shop ships.
@@ -15,6 +18,87 @@ pub struct CartAnswer {
     pub cart: CartState,
     pub quote: Quote,
     pub shipping_methods: Vec<ShippingMethod>,
+}
+
+/// One parcel of `GET /store/orders/{order_id}/parcels`, as a shopper may
+/// read it: how far it is and its steps, without who carries it, as a
+/// carrier's name can tell where the goods come from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParcelAnswer {
+    pub number: String,
+    pub status: ParcelStatus,
+    /// When it should arrive, in unix seconds, when the carrier said.
+    pub expected_at: Option<u64>,
+    /// The language (`fr`) of the steps' `local_wording`; empty when they
+    /// have none.
+    pub language: String,
+    /// In the order they happened, oldest first.
+    pub steps: Vec<StepAnswer>,
+    /// Unix seconds of the last read that found something new.
+    pub updated_at: u64,
+}
+
+/// One step of a parcel's journey.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepAnswer {
+    /// When, in unix seconds; `0` when the carrier gave no time.
+    pub at: u64,
+    /// What the step says of how far the parcel is.
+    pub status: ParcelStatus,
+    /// What happened, in the carrier's English.
+    pub wording: String,
+    /// The same in the parcel's `language`, or empty.
+    pub local_wording: String,
+}
+
+impl ParcelAnswer {
+    /// What `step` says to someone reading `language` (`fr`), in the
+    /// carrier's words: `None` when it has none in that language, and the
+    /// step's status is all there is to tell.
+    pub fn wording_in<'a>(&self, step: &'a StepAnswer, language: &str) -> Option<&'a str> {
+        let wording = if language == self.language && !step.local_wording.is_empty() {
+            &step.local_wording
+        } else if language == "en" {
+            &step.wording
+        } else {
+            return None;
+        };
+        (!wording.is_empty()).then_some(wording.as_str())
+    }
+}
+
+/// What happened, rather than the kind of news it is, when the carrier
+/// gave both.
+fn wording<'a>(name: &'a str, description: &'a str) -> &'a str {
+    if description.is_empty() {
+        name
+    } else {
+        description
+    }
+}
+
+impl From<&ParcelStep> for StepAnswer {
+    fn from(step: &ParcelStep) -> Self {
+        Self {
+            at: step.at,
+            status: ParcelStatus::of_step(step),
+            wording: wording(&step.name, &step.description).to_owned(),
+            local_wording: wording(&step.local_name, &step.local_description).to_owned(),
+        }
+    }
+}
+
+impl From<ParcelState> for ParcelAnswer {
+    fn from(parcel: ParcelState) -> Self {
+        Self {
+            status: parcel.status(),
+            steps: parcel.steps.iter().map(Into::into).collect(),
+            number: parcel.number,
+            expected_at: parcel.expected_at,
+            language: parcel.language,
+            updated_at: parcel.updated_at,
+        }
+    }
 }
 
 /// `POST /store/carts`: the cart just started.
@@ -234,6 +318,45 @@ mod tests {
         }
         .into_error();
         assert!(!unknown.is_user_facing());
+    }
+
+    /// A step reads in the carrier's words when it has them in the
+    /// reader's language, and as its status otherwise; a status a newer
+    /// dashboard names reads as on its way.
+    #[test]
+    fn a_step_is_worded_in_the_readers_language_when_the_carrier_has_it() {
+        let step = |description: &str, local: &str| ParcelStep {
+            name: "Delivery update".into(),
+            description: description.into(),
+            local_description: local.into(),
+            ..ParcelStep::default()
+        };
+        let parcel = ParcelAnswer::from(ParcelState {
+            number: "LP1".into(),
+            carrier: "YunExpress".into(),
+            language: "fr".into(),
+            steps: vec![
+                step("Out for delivery", "En cours de livraison"),
+                step("", ""),
+            ],
+            ..ParcelState::default()
+        });
+        assert_eq!(parcel.status, ParcelStatus::InTransit);
+        assert_eq!(parcel.steps[0].status, ParcelStatus::OutForDelivery);
+        let said = |at: usize, language: &str| parcel.wording_in(&parcel.steps[at], language);
+        assert_eq!(said(0, "fr"), Some("En cours de livraison"));
+        assert_eq!(said(0, "en"), Some("Out for delivery"));
+        assert_eq!(said(0, "de"), None);
+        // Without a description, the kind of news; without a French one,
+        // nothing in French.
+        assert_eq!(said(1, "en"), Some("Delivery update"));
+        assert_eq!(said(1, "fr"), None);
+        // Who carries it stays with the dashboard.
+        let sent = serde_json::to_string(&parcel).unwrap();
+        assert!(!sent.contains("YunExpress"), "{sent}");
+        let newer = sent.replace("out_for_delivery", "held_by_a_dragon");
+        let read: ParcelAnswer = serde_json::from_str(&newer).unwrap();
+        assert_eq!(read.steps[0].status, ParcelStatus::InTransit);
     }
 
     /// A write the store refused travels as its code, and comes back as a

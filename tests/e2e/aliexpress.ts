@@ -48,6 +48,8 @@ export class FakeAliexpress {
   readonly calls: string[] = [];
   /// Calls whose signature did not match.
   badSignatures = 0;
+  /// The language each read of an order's parcels asked for, in order.
+  readonly parcelLanguages: string[] = [];
   offline = false;
   /// How long the tokens handed out last, in seconds: a month by default.
   /// The dashboard renews a token a quarter of its life before it lapses, a
@@ -144,9 +146,9 @@ export class FakeAliexpress {
     return this.calls.filter((call) => call === "aliexpress.trade.ds.order.get").length;
   }
 
-  /// How many times a parcel was asked about (`aliexpress.logistics.ds.trackinginfo.query`).
+  /// How many times an order's parcels were asked about (`aliexpress.ds.order.tracking.get`).
   parcelReads(): number {
-    return this.calls.filter((call) => call === "aliexpress.logistics.ds.trackinginfo.query").length;
+    return this.calls.filter((call) => call === "aliexpress.ds.order.tracking.get").length;
   }
 
   private handle(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -291,22 +293,45 @@ export class FakeAliexpress {
       });
       return;
     }
-    if (method === "aliexpress.logistics.ds.trackinginfo.query") {
-      // Every parcel shipped has left China; the steps are the same for all.
-      const number = url.searchParams.get("logistics_no") ?? "";
-      const shipped = this.orders.some((placed) => placed.tracking === number);
+    if (method === "aliexpress.ds.order.tracking.get") {
+      // Every parcel shipped has left China; the steps are the same for all,
+      // the latest first, worded in the language asked for when it is French.
+      const id = url.searchParams.get("ae_order_id") ?? "";
+      const language = url.searchParams.get("language") ?? "";
+      this.parcelLanguages.push(language);
+      const order = this.orders.find((placed) => placed.id === id);
+      const french = language === "fr_FR";
       json({
-        aliexpress_logistics_ds_trackinginfo_query_response: shipped
-          ? {
-              result_success: true,
-              details: {
-                details: [
-                  { event_desc: "Shipment accepted by carrier", address: "Shenzhen", event_date: "2026-11-08 10:12:00" },
-                  { event_desc: "Departed from origin country", address: "Shenzhen", event_date: "2026-11-09 08:00:00" },
-                ],
-              },
-            }
-          : { result_success: false, result_error: "NO_TRACKING", error_desc: "no such parcel" },
+        aliexpress_ds_order_tracking_get_response: {
+          result: order?.tracking
+            ? {
+                ret: "true",
+                data: {
+                  tracking_detail_line_list: [
+                    {
+                      mail_no: order.tracking,
+                      carrier_name: "AliExpress Selection Standard",
+                      cp_name: "YunExpress",
+                      cp_website_url: "https://www.yunexpress.com/",
+                      eta_time_stamps: "1795219200000",
+                      detail_node_list: [
+                        {
+                          time_stamp: "1794211200000",
+                          tracking_name: "In transit",
+                          tracking_detail_desc: french ? "Départ du pays d'origine" : "Departed from origin country",
+                        },
+                        {
+                          time_stamp: "1794132720000",
+                          tracking_name: "Accepted",
+                          tracking_detail_desc: french ? "Colis pris en charge par le transporteur" : "Shipment accepted by carrier",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              }
+            : { ret: "false", code: "TRACKING DATA NOT FOUND", msg: "TRACKING DATA NOT FOUND" },
+        },
       });
       return;
     }

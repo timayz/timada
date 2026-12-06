@@ -2,9 +2,11 @@ mod common;
 
 use common::*;
 use evento::ProjectionAggregate;
+use timada_orders::aggregator::ParcelTracked;
 use timada_orders::{
     CancelPath, CaptureClaim, Checkpoint, HOLD_EXPIRED_REASON, HOLD_MARGIN_SECS,
-    HOLD_REMINDER_BEFORE_SECS, HOLD_USUAL_SECS, OrderError, OrderStatus, Released, SupplierOrder,
+    HOLD_REMINDER_BEFORE_SECS, HOLD_USUAL_SECS, OrderError, OrderStatus, ParcelNews, ParcelStatus,
+    ParcelStep, Released, SupplierOrder, shipment_id,
 };
 
 async fn held(orders: &Orders, catalog: &Catalog) -> String {
@@ -1053,56 +1055,100 @@ async fn a_kept_open_order_is_settled_outside_timada() {
 async fn a_parcel_journey_is_recorded_once_per_change() {
     let (orders, catalog) = store().await;
     let order_id = paid(&orders, &catalog).await;
-    let step = |at: &str, description: &str| Checkpoint {
-        at: at.to_owned(),
-        place: "Shenzhen".to_owned(),
+    let step = |at: u64, description: &str| ParcelStep {
+        at,
         description: description.to_owned(),
+        ..ParcelStep::default()
+    };
+    let news = |number: &str, steps: &[ParcelStep]| ParcelNews {
+        number: number.to_owned(),
+        steps: steps.to_vec(),
+        ..ParcelNews::default()
     };
 
     assert_eq!(orders.load_shipment(&order_id).await.unwrap(), None);
     // Nothing known yet: no stream for it.
     assert!(
         !orders
-            .record_parcel_tracking(ALICE, &order_id, "LP1", Vec::new())
+            .record_parcel_tracking(ALICE, &order_id, news("LP1", &[]))
             .await
             .unwrap()
     );
     assert_eq!(orders.load_shipment(&order_id).await.unwrap(), None);
     let blank = orders
-        .record_parcel_tracking(ALICE, &order_id, " ", Vec::new())
+        .record_parcel_tracking(ALICE, &order_id, news(" ", &[]))
         .await;
     assert!(
         matches!(blank, Err(OrderError::InvalidTracking)),
         "{blank:?}"
     );
 
-    let first = vec![step("2026-11-08 10:12:00", "Shipment accepted")];
+    let first = vec![step(1_794_132_720, "Shipment accepted")];
     assert!(
         orders
-            .record_parcel_tracking(ALICE, &order_id, "LP1", first.clone())
+            .record_parcel_tracking(ALICE, &order_id, news("LP1", &first))
             .await
             .unwrap()
     );
     // The same journey again writes nothing.
     assert!(
         !orders
-            .record_parcel_tracking(ALICE, &order_id, "LP1", first.clone())
+            .record_parcel_tracking(ALICE, &order_id, news("LP1", &first))
             .await
             .unwrap()
     );
     let more = vec![
         first[0].clone(),
-        step("2026-11-09 08:00:00", "Departed from origin country"),
+        step(1_794_211_200, "Departed from origin country"),
     ];
     assert!(
         orders
-            .record_parcel_tracking(ALICE, &order_id, "LP1", more.clone())
+            .record_parcel_tracking(ALICE, &order_id, news("LP1", &more))
             .await
             .unwrap()
     );
     assert!(
         orders
-            .record_parcel_tracking(ALICE, &order_id, "LP2", first.clone())
+            .record_parcel_tracking(ALICE, &order_id, news("LP2", &first))
+            .await
+            .unwrap()
+    );
+    // The same steps, now with who carries the parcel, when it should
+    // arrive and a second wording: each is news.
+    let mut told = news("LP2", &first);
+    told.carrier = "YunExpress".to_owned();
+    told.expected_at = 1_794_736_000;
+    assert!(
+        !told.tells_the_same(
+            &orders
+                .load_shipment(&order_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .parcels[1]
+        )
+    );
+    assert!(
+        orders
+            .record_parcel_tracking(ALICE, &order_id, told.clone())
+            .await
+            .unwrap()
+    );
+    let mut french = news("LP2", &[step(1_794_132_720, "Colis pris en charge")]);
+    french.steps.push(step(1_794_211_200, "Un pas de trop"));
+    let mut worded = told.clone();
+    worded.worded("fr", &french);
+    let held = orders.load_shipment(&order_id).await.unwrap().unwrap();
+    assert!(worded.tells_the_same(&held.parcels[1]));
+    assert!(
+        orders
+            .record_parcel_tracking(ALICE, &order_id, worded.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !orders
+            .record_parcel_tracking(ALICE, &order_id, worded)
             .await
             .unwrap()
     );
@@ -1110,8 +1156,89 @@ async fn a_parcel_journey_is_recorded_once_per_change() {
     let shipment = orders.load_shipment(&order_id).await.unwrap().unwrap();
     assert_eq!(shipment.parcels.len(), 2);
     assert_eq!(shipment.parcels[0].number, "LP1");
-    assert_eq!(shipment.parcels[0].checkpoints, more);
+    assert_eq!(shipment.parcels[0].steps, more);
+    assert_eq!(shipment.parcels[0].expected_at, None);
+    assert_eq!(shipment.parcels[0].status(), ParcelStatus::InTransit);
     assert_eq!(shipment.parcels[1].number, "LP2");
-    assert_eq!(shipment.parcels[1].checkpoints, first);
+    assert_eq!(shipment.parcels[1].carrier, "YunExpress");
+    assert_eq!(shipment.parcels[1].expected_at, Some(1_794_736_000));
+    assert_eq!(shipment.parcels[1].language, "fr");
+    // The French journey tells one step more: the step of the same time is
+    // the one taken.
+    assert_eq!(
+        shipment.parcels[1].steps,
+        vec![ParcelStep {
+            local_description: "Colis pris en charge".to_owned(),
+            ..first[0].clone()
+        }]
+    );
     assert!(shipment.parcels[0].updated_at > 0);
+}
+
+/// A journey recorded before its steps had a time of their own
+/// (`ParcelTracked`) reads as one recorded since: the steps' wording, their
+/// time read as UTC, their place left out.
+#[tokio::test]
+async fn a_journey_recorded_in_the_old_shape_is_still_read() {
+    let (orders, catalog) = store().await;
+    let order_id = paid(&orders, &catalog).await;
+    let mut write = evento::append(shipment_id(&order_id));
+    write
+        .tenant(TENANT)
+        .original_version(0)
+        .event(&ParcelTracked {
+            number: "LP1".to_owned(),
+            checkpoints: vec![
+                Checkpoint {
+                    at: "2026-11-08 10:12:00".to_owned(),
+                    place: "Shenzhen".to_owned(),
+                    description: "Shipment accepted by carrier".to_owned(),
+                },
+                Checkpoint {
+                    at: "some day".to_owned(),
+                    place: String::new(),
+                    description: "Delivered".to_owned(),
+                },
+            ],
+            tracked_by: ALICE.to_owned(),
+        });
+    write.commit(orders.executor()).await.unwrap();
+
+    let shipment = orders.load_shipment(&order_id).await.unwrap().unwrap();
+    let parcel = &shipment.parcels[0];
+    assert_eq!(parcel.number, "LP1");
+    assert_eq!((parcel.carrier.as_str(), parcel.expected_at), ("", None));
+    assert_eq!(
+        parcel.steps,
+        vec![
+            ParcelStep {
+                at: 1_794_132_720,
+                description: "Shipment accepted by carrier".to_owned(),
+                ..ParcelStep::default()
+            },
+            ParcelStep {
+                description: "Delivered".to_owned(),
+                ..ParcelStep::default()
+            },
+        ]
+    );
+    assert_eq!(parcel.status(), ParcelStatus::Delivered);
+    // And news is recorded on top of it.
+    let news = ParcelNews {
+        number: "LP1".to_owned(),
+        steps: vec![ParcelStep {
+            at: 1_794_132_720,
+            description: "Returned to sender".to_owned(),
+            ..ParcelStep::default()
+        }],
+        ..ParcelNews::default()
+    };
+    assert!(
+        orders
+            .record_parcel_tracking(ALICE, &order_id, news)
+            .await
+            .unwrap()
+    );
+    let shipment = orders.load_shipment(&order_id).await.unwrap().unwrap();
+    assert_eq!(shipment.parcels[0].status(), ParcelStatus::Exception);
 }

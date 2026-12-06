@@ -5,7 +5,7 @@
 //! account to name.
 
 use crate::value_object::{
-    Browser, Checkpoint, OrderCosts, OrderLine, OrderSource, Payment, ShippingAddress,
+    Browser, Checkpoint, OrderCosts, OrderLine, OrderSource, ParcelStep, Payment, ShippingAddress,
 };
 
 /// What a shopper means to buy. Its id is a ULID the storefront keeps (a
@@ -495,12 +495,44 @@ pub enum Order {
 /// reads.
 #[evento::aggregate(name = "timada-orders/Shipment")]
 pub enum Shipment {
-    /// The parcel `number`'s journey so far, whole, as last read.
+    /// The journey as it was recorded before its steps had a time and a
+    /// second wording: read as a [`ParcelFollowed`].
+    #[evento(upcast_to = ParcelFollowed)]
     ParcelTracked {
         number: String,
         checkpoints: Vec<Checkpoint>,
         tracked_by: String,
     },
+    /// The journey so far, whole, as last read, of the parcel `number` of
+    /// the order `order_id` (the stream's id does not name it): its steps
+    /// oldest first, in the carrier's English and, when `language` (`fr`)
+    /// names one, in the language the order's page is read in. `carrier` is
+    /// who carries it, when told; `expected_at` when it should arrive, in
+    /// unix seconds, `0` when no one said.
+    ParcelFollowed {
+        order_id: String,
+        number: String,
+        carrier: String,
+        expected_at: u64,
+        language: String,
+        steps: Vec<ParcelStep>,
+        tracked_by: String,
+    },
+}
+
+impl From<ParcelTracked> for ParcelFollowed {
+    fn from(old: ParcelTracked) -> Self {
+        Self {
+            // Not told then: nothing that needs the order follows these.
+            order_id: String::new(),
+            number: old.number,
+            carrier: String::new(),
+            expected_at: 0,
+            language: String::new(),
+            steps: old.checkpoints.into_iter().map(Into::into).collect(),
+            tracked_by: old.tracked_by,
+        }
+    }
 }
 
 /// The index `reference → order`: one stream per reference, with the

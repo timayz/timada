@@ -64,10 +64,11 @@ use topcoat_router::request::client_ip;
 use timada_catalog::DeliveryDays;
 use timada_invoicing::tax;
 use timada_orders::wire::{CartAnswer, DiscountCode, Refusal, RequestAnswer, Started};
+pub use timada_orders::wire::{ParcelAnswer, StepAnswer};
 use timada_orders::{CartItem, CartLine, Command, PAYMENT_EXPIRED, PaymentAnswer};
 pub use timada_orders::{
-    Checkout, Checkpoint, OrderDiscount, OrderError, OrderLine, OrderShipping, OrderState,
-    OrderStatus, PAYMENTS_UNAVAILABLE, ParcelState, PaymentSetup, ReturnedPayment, ShippingAddress,
+    Checkout, OrderDiscount, OrderError, OrderLine, OrderShipping, OrderState, OrderStatus,
+    PAYMENTS_UNAVAILABLE, ParcelStatus, PaymentSetup, ReturnedPayment, ShippingAddress,
 };
 
 use crate::context::{money, store};
@@ -990,7 +991,7 @@ impl Store {
     }
 
     /// See [`parcels`].
-    pub async fn parcels(&self, order_id: &str) -> anyhow::Result<Vec<ParcelState>> {
+    pub async fn parcels(&self, order_id: &str) -> anyhow::Result<Vec<ParcelAnswer>> {
         match self
             .cart_call(
                 reqwest::Method::GET,
@@ -998,7 +999,7 @@ impl Store {
                 NO_BODY,
             )
             .await?
-            .parsed::<Vec<ParcelState>>()?
+            .parsed::<Vec<ParcelAnswer>>()?
         {
             Some(Ok(parcels)) => Ok(parcels),
             Some(Err(err)) => Err(err.into()),
@@ -1212,7 +1213,7 @@ pub async fn order(cx: &Cx, order_id: &str) -> Result<Option<OrderState>> {
 /// Where the order's parcels are, as their carrier last said: empty until
 /// the dashboard has news of one (the parcels AliExpress ships are followed
 /// a few times a day).
-pub async fn parcels(cx: &Cx, order_id: &str) -> Result<Vec<ParcelState>> {
+pub async fn parcels(cx: &Cx, order_id: &str) -> Result<Vec<ParcelAnswer>> {
     store(cx).parcels(order_id).await.map_err(into_error)
 }
 

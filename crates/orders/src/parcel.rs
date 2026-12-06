@@ -1,0 +1,271 @@
+//! How far a parcel is, read from what its carrier said. A carrier gives
+//! steps in words and no status beside them, so the status is read from the
+//! English wording each step is kept in, when it is shown and never when it
+//! is recorded: a wording first met on a real parcel is taught here, and
+//! every journey already recorded reads right from then on.
+
+use crate::value_object::ParcelStep;
+
+/// How far a parcel is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParcelStatus {
+    /// The carrier knows of the parcel and does not hold it yet.
+    InfoReceived,
+    /// With the courier who brings it to the door.
+    OutForDelivery,
+    /// Waiting for the shopper at a pick-up point.
+    ToCollect,
+    /// At the door, or in the shopper's hands.
+    Delivered,
+    /// The courier came and could not hand it over.
+    FailedAttempt,
+    /// Going back, lost, damaged or held: it will not arrive as it stands.
+    Exception,
+    /// On its way: what a wording not known here is taken for, and so is a
+    /// status a storefront older than the dashboard has not heard of.
+    #[default]
+    #[serde(other)]
+    InTransit,
+}
+
+impl ParcelStatus {
+    pub const ALL: [Self; 7] = [
+        Self::InfoReceived,
+        Self::InTransit,
+        Self::OutForDelivery,
+        Self::ToCollect,
+        Self::Delivered,
+        Self::FailedAttempt,
+        Self::Exception,
+    ];
+
+    /// Its name in an address, a template or a page's markup.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::InfoReceived => "info_received",
+            Self::InTransit => "in_transit",
+            Self::OutForDelivery => "out_for_delivery",
+            Self::ToCollect => "to_collect",
+            Self::Delivered => "delivered",
+            Self::FailedAttempt => "failed_attempt",
+            Self::Exception => "exception",
+        }
+    }
+
+    /// What one step says. The first of these its wording fits: going back
+    /// or lost, waiting at a pick-up point, held, not handed over, out for
+    /// delivery, delivered, announced; anything else is on its way.
+    pub fn of_step(step: &ParcelStep) -> Self {
+        let said = Said::of(&[&step.name, &step.description]);
+        if said.any(&[
+            "return",
+            "lost",
+            "damaged",
+            "destroyed",
+            "seized",
+            "confiscated",
+            "refused",
+            "rejected",
+            "cancel",
+            "undeliverable",
+        ]) {
+            return Self::Exception;
+        }
+        if said.any(&[
+            "ready for pickup",
+            "ready for pick up",
+            "ready for collection",
+            "ready to be collected",
+            "ready to collect",
+            "available for pickup",
+            "available for pick up",
+            "available for collection",
+            "awaiting collection",
+            "pickup point",
+            "pick up point",
+            "collection point",
+            "parcel locker",
+        ]) {
+            return Self::ToCollect;
+        }
+        if said.any(&["held", "detained", "clearance fail"]) {
+            return Self::Exception;
+        }
+        if said.any(&[
+            "not delivered",
+            "undelivered",
+            "unsuccessful",
+            "fail",
+            "attempt",
+            "absent",
+            "nobody",
+            "not home",
+            "unable to deliver",
+            "could not be delivered",
+        ]) {
+            return Self::FailedAttempt;
+        }
+        if said.any(&[
+            "out for delivery",
+            "being delivered",
+            "delivering",
+            "delivery in progress",
+            "with the courier",
+        ]) {
+            return Self::OutForDelivery;
+        }
+        if said.any(&["delivered", "signed"]) || said.handed_over() {
+            return Self::Delivered;
+        }
+        if said.any(&[
+            "information received",
+            "info received",
+            "label created",
+            "shipping label",
+            "electronic information",
+        ]) {
+            return Self::InfoReceived;
+        }
+        Self::InTransit
+    }
+
+    /// What a journey says, its steps oldest first: what its last step
+    /// says. A parcel with no step yet is only announced.
+    pub fn of(steps: &[ParcelStep]) -> Self {
+        steps.last().map_or(Self::InfoReceived, Self::of_step)
+    }
+}
+
+/// A step's wording, made to be searched: lower case, every run of anything
+/// but letters and digits one space, a space before the first word.
+struct Said(String);
+
+impl Said {
+    fn of(parts: &[&str]) -> Self {
+        let mut said = String::from(" ");
+        for part in parts {
+            for word in part
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+            {
+                said.push_str(&word.to_lowercase());
+                said.push(' ');
+            }
+        }
+        Self(said)
+    }
+
+    /// Whether it holds `phrase` at the start of a word: `signed` is in
+    /// `signed by recipient` and not in `assigned to a courier`, `return`
+    /// is in `returned to sender`.
+    fn has(&self, phrase: &str) -> bool {
+        self.0.contains(&format!(" {phrase}"))
+    }
+
+    fn any(&self, phrases: &[&str]) -> bool {
+        phrases.iter().any(|phrase| self.has(phrase))
+    }
+
+    /// Whether it says the shopper took it: `picked up by the recipient`.
+    /// A parcel picked up or collected by anyone else is with a carrier.
+    fn handed_over(&self) -> bool {
+        const WHO: [&str; 6] = [
+            "recipient",
+            "receiver",
+            "addressee",
+            "customer",
+            "consignee",
+            "buyer",
+        ];
+        ["picked up by ", "collected by "].iter().any(|taken| {
+            WHO.iter().any(|who| {
+                self.has(&format!("{taken}{who}")) || self.has(&format!("{taken}the {who}"))
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(name: &str, description: &str) -> ParcelStep {
+        ParcelStep {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            ..ParcelStep::default()
+        }
+    }
+
+    #[test]
+    fn a_step_says_how_far_the_parcel_is() {
+        use ParcelStatus::*;
+        for (name, description, status) in [
+            ("", "Shipping label created", InfoReceived),
+            ("", "Shipment information received", InfoReceived),
+            ("", "Shipment accepted by carrier", InTransit),
+            ("", "Departed from origin country", InTransit),
+            ("", "Customs clearance completed", InTransit),
+            ("", "Package collected by carrier", InTransit),
+            ("", "Assigned to a courier", InTransit),
+            (
+                "Delivery update",
+                "Arrived at the delivery depot",
+                InTransit,
+            ),
+            ("", "Out for delivery", OutForDelivery),
+            ("", "The courier is delivering your package", OutForDelivery),
+            ("", "Ready for pickup", ToCollect),
+            ("", "Delivered to pickup point", ToCollect),
+            ("", "Delivered", Delivered),
+            ("Delivery update", "Package delivered", Delivered),
+            ("Delivered", "", Delivered),
+            ("", "Signed by recipient", Delivered),
+            ("", "Picked up by the customer", Delivered),
+            ("", "Not delivered: addressee absent", FailedAttempt),
+            ("", "Delivery failed", FailedAttempt),
+            ("", "Unsuccessful delivery attempt", FailedAttempt),
+            ("", "Returned to sender", Exception),
+            ("", "Delivery refused, package returning", Exception),
+            ("", "Held at customs", Exception),
+            ("", "Customs clearance failed", Exception),
+            ("", "Package lost", Exception),
+            (
+                "",
+                "Not collected from the pickup point, returned to sender",
+                Exception,
+            ),
+        ] {
+            assert_eq!(
+                ParcelStatus::of_step(&step(name, description)),
+                status,
+                "{name} / {description}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_journey_is_as_far_as_its_last_step() {
+        assert_eq!(ParcelStatus::of(&[]), ParcelStatus::InfoReceived);
+        assert_eq!(
+            ParcelStatus::of(&[step("", "Out for delivery"), step("", "Delivered")]),
+            ParcelStatus::Delivered
+        );
+        assert_eq!(
+            ParcelStatus::of(&[step("", "Delivered"), step("", "Returned to sender")]),
+            ParcelStatus::Exception
+        );
+    }
+
+    #[test]
+    fn every_status_has_a_key_of_its_own() {
+        let mut keys: Vec<_> = ParcelStatus::ALL
+            .iter()
+            .map(|status| status.key())
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), ParcelStatus::ALL.len());
+    }
+}

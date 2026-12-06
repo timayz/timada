@@ -903,7 +903,11 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(page.getByRole("status")).toContainText("Orders settings saved.");
     await expect(page.getByLabel("Phone for orders whose shopper gave none")).toHaveValue("01 89 76 02 12");
     await expect(page.locator("[data-aliexpress-forwarding]")).toHaveAttribute("data-aliexpress-forwarding", "auto");
+    // By a shopper whose browser reads French: their parcel's steps will be
+    // asked for in it.
+    await page.setExtraHTTPHeaders({ "accept-language": "fr-FR" });
     const second = `/t/${slug}/orders/${await buyRoses(page, request, stripe, webhookUrl, 2)}`;
+    await page.setExtraHTTPHeaders({});
     await forwardIs(page, second, "placed");
     const auto = aliexpress.orders[1];
     expect(auto.tryToPay).toBe(true);
@@ -958,20 +962,36 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
       });
     }).toPass({ timeout: 15_000 });
     // The sweep asks AliExpress where the parcel is, and the shopper's order
-    // page lists its steps, latest first.
+    // page tells how far it is and lists its steps, latest first, in the
+    // language the shopper ordered in: asked for in English, which the
+    // status is read from, then in French.
     const secondId = second.split("/").at(-1)!;
     await expect(async () => {
       await page.goto(`${app.url}/orders/${secondId}`);
       await expect(page.locator('[data-order-parcel="LP00123456FR"]')).toBeVisible({ timeout: 1000 });
     }).toPass({ timeout: 15_000 });
-    const steps = page.locator('[data-order-parcel="LP00123456FR"] li');
+    const parcel = page.locator('[data-order-parcel="LP00123456FR"]');
+    await expect(parcel).toHaveAttribute("data-parcel-status", "in_transit");
+    await expect(parcel.locator(".parcel-status strong")).toHaveText("En route");
+    await expect(parcel.locator("[data-parcel-expected]")).toHaveText("Arrivée prévue le 21 novembre 2026");
+    const steps = parcel.locator("li");
     await expect(steps).toHaveCount(2);
-    await expect(steps.first()).toContainText("Departed from origin country");
-    await expect(steps.first()).toContainText("Shenzhen");
-    expect(aliexpress.parcelReads()).toBeGreaterThan(0);
-    // The merchant's order page lists the same steps.
+    await expect(steps.first()).toContainText("Départ du pays d'origine");
+    await expect(steps.first().locator("time")).toHaveText("9 novembre 2026");
+    await expect(steps.last()).toContainText("Colis pris en charge par le transporteur");
+    // Nothing tells where the goods come from: no carrier, no English.
+    await expect(parcel).not.toContainText("YunExpress");
+    await expect(parcel).not.toContainText("Departed");
+    expect(aliexpress.parcelLanguages.slice(0, 2)).toEqual(["en_US", "fr_FR"]);
+    // The merchant's order page lists the same steps in the carrier's
+    // English, with who carries the parcel.
     await page.goto(second);
-    const merchantSteps = page.locator('[data-order-parcel="LP00123456FR"] li');
+    const merchantParcel = page.locator('[data-order-parcel="LP00123456FR"]');
+    await expect(merchantParcel).toHaveAttribute("data-parcel-status", "in_transit");
+    await expect(merchantParcel).toContainText("On its way.");
+    await expect(merchantParcel).toContainText("Carried by YunExpress.");
+    await expect(merchantParcel).toContainText("Expected 2026-11-21.");
+    const merchantSteps = merchantParcel.locator("li");
     await expect(merchantSteps).toHaveCount(2);
     await expect(merchantSteps.first()).toContainText("Departed from origin country");
 
