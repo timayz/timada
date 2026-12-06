@@ -21,6 +21,8 @@
 
 pub mod aggregator;
 mod command;
+#[cfg(feature = "pdf")]
+mod countries;
 mod error;
 #[cfg(feature = "pdf")]
 pub mod pdf;
