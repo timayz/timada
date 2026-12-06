@@ -50,6 +50,7 @@ use crate::mail::{
 use crate::mail_fault::{Attempt, attempt};
 use crate::mailroom::{Change, Kind, Mailroom, Outcome, OwedMail};
 use crate::payments::OrderPayment;
+use crate::seal::ParcelLinks;
 use crate::shop_mail::ShopMail;
 
 /// The cursor identity of the subscription, in the store.
@@ -381,10 +382,15 @@ pub(crate) async fn send(
             }
         }
     }
-    let link = orders
-        .storefront_address()
-        .await?
-        .map(|address| format!("{address}/orders/{}", order.id));
+    // The order's page asks who reads it; the mails about a parcel link to
+    // the page that says where it is, which their link alone opens.
+    let link = orders.storefront_address().await?.map(|address| {
+        if kind == ShopMailKind::OrderShipped || kind.is_parcel_mail() {
+            context::<ParcelLinks>(&cx).page(&address, tenant_id, &order.id)
+        } else {
+            format!("{address}/orders/{}", order.id)
+        }
+    });
     if !orders
         .claim_order_mail(
             &order.id,

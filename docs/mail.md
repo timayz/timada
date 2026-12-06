@@ -185,6 +185,17 @@ order's page in the back office lists, under each parcel, the mails that told of
 On the store they are mails of the order like the others (`timada-orders/OrderMail`),
 named by their key and the parcel (`parcel_delivered/LP00123456FR`).
 
+In the shipping mail and the four parcel mails, `link` is the page that says where
+the order's parcels are (`/orders/{order_id}/tracking?key=…` on the storefront): how
+far each is, a progress bar, its steps, and the days the shop promised the order for
+(the order's delivery days, counted from the day it was placed), or that it is late
+once the last of them is over with a parcel not delivered. The page opens on the link
+alone, signed in or not, so it says nothing of who ordered, what, or where it goes; it
+links to the order's own page, which asks who reads it. The key is the dashboard's
+signature of the order under `auth.secret_key`: it opens that order in that shop and
+no other, for as long as the order exists, and changing `auth.secret_key` breaks the
+links already mailed. In the other order mails `link` stays the order's own page.
+
 Every mail also has `shop.logo_url`, `shop.accent` and `shop.footer`. Set them under
 "Look of your mails" on the same page. Each is empty until set, so check it with
 `{% if %}`. The built-in wording shows the logo, the accent colour and the footer once

@@ -347,7 +347,9 @@ by construction.
    an order it remembers, its shopper cancelling it while its goods are not bought from
    the supplier yet (`/store/orders/{order_id}/cancel`), and that order's invoice and
    credit notes (`/store/orders/{order_id}/documents`, which the storefront draws as PDF
-   itself) and where its parcels are (`/store/orders/{order_id}/parcels`).
+   itself), where its parcels are (`/store/orders/{order_id}/parcels`), and what the
+   holder of the link a parcel's mail carries may see of it
+   (`/store/orders/{order_id}/tracking?key=`, 404 unless the key is the order's).
    An id the tenant has no cart or order under, another tenant's included, is 404.
    A cart starts with its first item, checked first and written in one go, so an item
    refused leaves nothing; each key, and each visitor at a shop (`X-Shopper-IP`), starts

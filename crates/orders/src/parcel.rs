@@ -53,6 +53,28 @@ impl ParcelStatus {
         }
     }
 
+    /// How many legs of the journey are behind a parcel this far.
+    pub const STAGES: u8 = 4;
+
+    /// How far along the journey this is, of [`STAGES`](Self::STAGES):
+    /// announced, on its way, at the last leg, delivered. A parcel in
+    /// trouble is nowhere along it by itself: the steps before say how far
+    /// it got ([`stage_of`]).
+    pub fn stage(self) -> u8 {
+        match self {
+            Self::InfoReceived => 1,
+            Self::InTransit => 2,
+            Self::OutForDelivery | Self::ToCollect | Self::FailedAttempt => 3,
+            Self::Delivered => 4,
+            Self::Exception => 0,
+        }
+    }
+
+    /// Whether the parcel needs the shopper or the shop to do something.
+    pub fn is_trouble(self) -> bool {
+        matches!(self, Self::FailedAttempt | Self::Exception)
+    }
+
     /// What one step says. The first of these its wording fits: going back
     /// or lost, waiting at a pick-up point, held, not handed over, out for
     /// delivery, delivered, announced; anything else is on its way.

@@ -446,6 +446,9 @@ pub(crate) mod tests {
         app.insert(InvitationTokens(Arc::new(
             timada_core::HmacCodeVerifier::new([9; 32]),
         )));
+        app.insert(crate::seal::ParcelLinks(Arc::new(
+            timada_core::HmacCodeVerifier::new([10; 32]),
+        )));
         Arc::new(app)
     }
 

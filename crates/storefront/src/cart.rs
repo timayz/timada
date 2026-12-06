@@ -64,7 +64,7 @@ use topcoat_router::request::client_ip;
 use timada_catalog::DeliveryDays;
 use timada_invoicing::tax;
 use timada_orders::wire::{CartAnswer, DiscountCode, Refusal, RequestAnswer, Started};
-pub use timada_orders::wire::{ParcelAnswer, StepAnswer};
+pub use timada_orders::wire::{ParcelAnswer, StepAnswer, TrackingAnswer};
 use timada_orders::{CartItem, CartLine, Command, PAYMENT_EXPIRED, PaymentAnswer};
 pub use timada_orders::{
     Checkout, OrderDiscount, OrderError, OrderLine, OrderShipping, OrderState, OrderStatus,
@@ -1008,6 +1008,32 @@ impl Store {
         }
     }
 
+    /// See [`tracking`].
+    pub async fn tracking(
+        &self,
+        order_id: &str,
+        key: &str,
+    ) -> anyhow::Result<Option<TrackingAnswer>> {
+        // A key is URL-safe base64: anything else is none, and is not sent.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if key.is_empty() || key.len() > 64 || !key.chars().all(plain) {
+            return Ok(None);
+        }
+        match self
+            .cart_call(
+                reqwest::Method::GET,
+                &format!("orders/{order_id}/tracking?key={key}"),
+                NO_BODY,
+            )
+            .await?
+            .parsed::<TrackingAnswer>()?
+        {
+            Some(Ok(answer)) => Ok(Some(answer)),
+            Some(Err(err)) => Err(err.into()),
+            None => Ok(None),
+        }
+    }
+
     /// See [`cancel_order`].
     pub async fn cancel_order(&self, order_id: &str) -> anyhow::Result<Refusable<OrderState>> {
         match self
@@ -1215,6 +1241,14 @@ pub async fn order(cx: &Cx, order_id: &str) -> Result<Option<OrderState>> {
 /// a few times a day).
 pub async fn parcels(cx: &Cx, order_id: &str) -> Result<Vec<ParcelAnswer>> {
     store(cx).parcels(order_id).await.map_err(into_error)
+}
+
+/// What the holder of the link a parcel's mail carries may see of the order:
+/// where its parcels are and when they were promised. `None` when `key` is
+/// not the order's, or the shop has no such order: the dashboard tells the
+/// two apart to nobody.
+pub async fn tracking(cx: &Cx, order_id: &str, key: &str) -> Result<Option<TrackingAnswer>> {
+    store(cx).tracking(order_id, key).await.map_err(into_error)
 }
 
 /// How the shop's shoppers pay (the provider and the merchant's public key),
