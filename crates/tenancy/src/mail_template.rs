@@ -1509,7 +1509,7 @@ mod tests {
             assert!(kind.is_parcel_mail());
             let full = render_sample(kind, true);
             assert_eq!(full.subject, subject);
-            for text in ["LP00123456FR", says, news, "View your order"] {
+            for text in ["LP00123456FR", says, news, "See where your parcel is"] {
                 assert!(
                     full.html.contains(text),
                     "{kind:?}: no {text:?} in {}",

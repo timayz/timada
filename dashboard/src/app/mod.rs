@@ -100,6 +100,8 @@ pub struct Services {
     pub shopper_codes: crate::seal::ShopperCodes,
     /// What derives the invitation links' tokens.
     pub invitation_tokens: crate::seal::InvitationTokens,
+    /// What signs the links to the parcels' pages, and checks them.
+    pub parcel_links: crate::seal::ParcelLinks,
     /// The tenants' Stripe accounts and the provider they are reached through.
     pub payments: Arc<crate::payments::Payments>,
     /// The shops' own mail servers.
@@ -146,6 +148,7 @@ pub fn router(services: Services) -> Router {
         email_codes,
         shopper_codes,
         invitation_tokens,
+        parcel_links,
         payments,
         shop_mail,
         aliexpress,
@@ -216,6 +219,7 @@ pub fn router(services: Services) -> Router {
         .with(email_codes)
         .with(shopper_codes)
         .with(invitation_tokens)
+        .with(parcel_links)
         .with(payments)
         .with(aliexpress)
         .with(keywords)

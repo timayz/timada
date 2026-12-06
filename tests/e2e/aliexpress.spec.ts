@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { FakeAliexpress, PRODUCT_ID } from "./aliexpress";
-import { mailCountOf, mailTo, registerWithEmail, uniqueEmail } from "./email";
+import { mailCountOf, mailTo, registerWithEmail, unescapeSlashes, uniqueEmail } from "./email";
 import { productTab } from "./forms";
 import { StorefrontApp, mintKey } from "./storefront";
 import { FakeStripe, fakeStripeJs, stripeSignature } from "./stripe";
@@ -817,7 +817,11 @@ test("an order AliExpress may have stays out of the shopper's hands", async ({ p
   }
 });
 
-test("a shop places its paid orders on AliExpress and fulfils them with the tracking", async ({ page, request }) => {
+test("a shop places its paid orders on AliExpress and fulfils them with the tracking", async ({
+  page,
+  request,
+  browser,
+}) => {
   test.setTimeout(150_000);
   await fakeStripeJs(page);
   const aliexpress = new FakeAliexpress();
@@ -903,6 +907,11 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(page.getByRole("status")).toContainText("Orders settings saved.");
     await expect(page.getByLabel("Phone for orders whose shopper gave none")).toHaveValue("01 89 76 02 12");
     await expect(page.locator("[data-aliexpress-forwarding]")).toHaveAttribute("data-aliexpress-forwarding", "auto");
+    // The merchant says where the shop lives, so its mails link to it.
+    await page.goto(`/t/${slug}/api-keys`);
+    await page.getByLabel("Where shoppers find the shop").fill(app.url);
+    await page.getByRole("button", { name: "Save address" }).click();
+    await expect(page.getByRole("status")).toContainText("Storefront address saved.");
     // By a shopper whose browser reads French: their parcel's steps will be
     // asked for in it.
     await page.setExtraHTTPHeaders({ "accept-language": "fr-FR" });
@@ -974,7 +983,11 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(parcel).toHaveAttribute("data-parcel-status", "in_transit");
     await expect(parcel.locator(".parcel-status strong")).toHaveText("En route");
     await expect(parcel.locator("[data-parcel-expected]")).toHaveText("Arrivée prévue le 21 novembre 2026");
-    const steps = parcel.locator("li");
+    // Two of the four legs of its journey are behind it.
+    await expect(parcel.locator(".parcel-progress")).toHaveAttribute("data-parcel-progress", "2");
+    await expect(parcel.locator(".parcel-progress li[data-leg-done]")).toHaveCount(2);
+    await expect(parcel.locator('.parcel-progress li[aria-current="step"]')).toHaveText("En route");
+    const steps = parcel.locator(".parcel-steps li");
     await expect(steps).toHaveCount(2);
     await expect(steps.first()).toContainText("Départ du pays d'origine");
     await expect(steps.first().locator("time")).toHaveText("9 novembre 2026");
@@ -983,6 +996,34 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(parcel).not.toContainText("YunExpress");
     await expect(parcel).not.toContainText("Departed");
     expect(aliexpress.parcelLanguages.slice(0, 2)).toEqual(["en_US", "fr_FR"]);
+    // The shipping mail links to the page that says where the parcel is. It
+    // opens in a browser the shop has never seen, on the link alone, and
+    // tells nothing of who ordered or where the parcel goes.
+    const shippedMail = await mailTo(request, shopper, "Shipped: your ");
+    const tracking = unescapeSlashes(shippedMail.html).match(
+      /href="([^"]+\/orders\/[0-9a-f]{64}\/tracking\?key=[\w-]{43})"/,
+    )?.[1];
+    expect(tracking, "the shipping mail links to the parcel's page").toBeTruthy();
+    expect(tracking).toContain(`${app.url}/orders/${secondId}/tracking`);
+    const stranger = await browser.newContext({ ignoreHTTPSErrors: true });
+    const followed = await stranger.newPage();
+    await followed.goto(tracking!);
+    await expect(followed.locator("[data-tracking]")).toHaveAttribute("data-tracking", "fulfilled");
+    const followedParcel = followed.locator('[data-order-parcel="LP00123456FR"]');
+    await expect(followedParcel).toHaveAttribute("data-parcel-status", "in_transit");
+    await expect(followedParcel.locator(".parcel-progress")).toHaveAttribute("data-parcel-progress", "2");
+    await expect(followedParcel.locator(".parcel-steps li")).toHaveCount(2);
+    await expect(followed.locator("[data-tracking-expected]")).toContainText("Livraison prévue entre le ");
+    await expect(followed.locator("[data-tracking-late]")).toHaveCount(0);
+    await expect(followed.locator("main")).not.toContainText("rue de la Paix");
+    await expect(followed.locator("main")).not.toContainText(shopper);
+    await expect(followed.locator("main")).not.toContainText("YunExpress");
+    // The order's own page still asks who reads it, and a link whose key is
+    // not the order's opens nothing.
+    await followed.locator("[data-tracking-order]").click();
+    await expect(followed).toHaveURL(/\/account\/sign-in/);
+    expect((await followed.goto(`${tracking!.slice(0, -1)}${tracking!.endsWith("A") ? "B" : "A"}`))!.status()).toBe(404);
+    expect((await followed.goto(`${app.url}/orders/${secondId}/tracking`))!.status()).toBe(404);
     // The merchant's order page lists the same steps in the carrier's
     // English, with who carries the parcel.
     await page.goto(second);
@@ -1019,6 +1060,14 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     }).toPass({ timeout: 15_000 });
     await expect(page.locator('[data-order-parcel="LP00123456FR"]')).toHaveAttribute("data-parcel-status", "delivered");
     expect(await mailCountOf(request, shopper, "Delivered: your ")).toBe(deliveredMails + 1);
+    // Its mail links to the same page, which now says the parcel is there
+    // and no longer when it was expected.
+    expect(unescapeSlashes(deliveredMail.html)).toContain(`href="${tracking}"`);
+    await followed.goto(tracking!);
+    await expect(followedParcel).toHaveAttribute("data-parcel-status", "delivered");
+    await expect(followedParcel.locator(".parcel-progress")).toHaveAttribute("data-parcel-progress", "4");
+    await expect(followed.locator("[data-tracking-expected]")).toHaveCount(0);
+    await stranger.close();
 
     // AliExpress closes a third order without shipping it, and pushes so:
     // nothing will come, so the shop's order is cancelled and the money it

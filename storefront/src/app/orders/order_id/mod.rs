@@ -1,18 +1,20 @@
 //! `/orders/{order_id}`: an order this browser placed, or one the shopper
 //! signed in on it placed with their address, read from the store. Anyone
 //! else is sent to sign in first (the link in the order's confirmation mail
-//! may be opened on another device): an order id is not a password.
+//! may be opened on another device): an order id is not a password. What
+//! the link of a parcel's mail opens without that is [`tracking`].
 
 pub mod cancel;
 pub mod documents;
+pub mod parcel;
 pub mod review;
 pub mod revise;
+pub mod tracking;
 
-use timada_storefront::format_date;
 use timada_storefront::{
-    DocumentKind, MAX_BODY_LEN, MAX_PHOTOS, MAX_TITLE_LEN, OrderStatus, ParcelStatus, Rendition,
-    ReviewState, ReviewStatus, documents as order_documents, format_amount_fr, menu, order,
-    parcels, picture_url, review_of, stars, store,
+    DocumentKind, MAX_BODY_LEN, MAX_PHOTOS, MAX_TITLE_LEN, OrderStatus, Rendition, ReviewState,
+    ReviewStatus, documents as order_documents, format_amount_fr, menu, order, parcels,
+    picture_url, review_of, stars, store,
 };
 use topcoat::{
     Result,
@@ -25,11 +27,10 @@ use topcoat::{
 };
 
 use crate::app::account::sign_in::sign_in_url;
-use crate::app::blog::long_date;
-use crate::app::lang::spoken;
-use crate::app::words::{Worded, t};
+use crate::app::words::t;
 use crate::app::{delivery_days, document, money, say};
 use crate::shopper::holds_order;
+use parcel::parcel_cards;
 
 module_param!(pub order_id);
 
@@ -138,51 +139,6 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     } else {
         Vec::new()
     };
-    // Each parcel with news: how far it is, when it should arrive while it
-    // is on its way, and its steps, latest first. A step reads in the
-    // carrier's words when it has them in the visitor's language, else as
-    // how far it says the parcel is.
-    let language = spoken(cx);
-    let parcels: Vec<_> = parcels
-        .iter()
-        .filter(|parcel| !parcel.steps.is_empty())
-        .map(|parcel| {
-            let expected = parcel
-                .expected_at
-                .filter(|_| parcel.status != ParcelStatus::Delivered)
-                .map(|at| long_date(cx, i64::try_from(at).unwrap_or_default()))
-                .map(|date| {
-                    t!(order_parcel_expected, date: date)
-                        .resolve(cx)
-                        .into_owned()
-                });
-            let steps: Vec<_> = parcel
-                .steps
-                .iter()
-                .rev()
-                .map(|step| {
-                    let day = (step.at > 0).then(|| {
-                        (
-                            format_date(step.at),
-                            long_date(cx, i64::try_from(step.at).unwrap_or_default()),
-                        )
-                    });
-                    let said = match parcel.wording_in(step, &language) {
-                        Some(said) => said.to_owned(),
-                        None => parcel_status(step.status).resolve(cx).into_owned(),
-                    };
-                    (step.status.key(), day, said)
-                })
-                .collect();
-            (
-                parcel.number.clone(),
-                parcel.status.key(),
-                parcel_status(parcel.status),
-                expected,
-                steps,
-            )
-        })
-        .collect();
     // One review per product of the order, whatever variants of it it holds;
     // none before it is paid, for a cancelled order or a shop that takes no
     // reviews.
@@ -272,27 +228,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         }
                     </p>
                 }
-                for (number, key, status, expected, steps) in &parcels {
-                    <section class="parcel" data-order-parcel=(number) data-parcel-status=(*key)>
-                        <h2>(t!(order_parcel, number: number))</h2>
-                        <p class="parcel-status">
-                            <strong>(status.clone())</strong>
-                            if let Some(expected) = expected {
-                                " · " <span data-parcel-expected="">(expected)</span>
-                            }
-                        </p>
-                        <ol class="parcel-steps">
-                            for (status, day, said) in steps {
-                                <li data-step-status=(*status)>
-                                    if let Some((machine, day)) = day {
-                                        <time datetime=(machine)>(day)</time> " · "
-                                    }
-                                    (said)
-                                </li>
-                            }
-                        </ol>
-                    </section>
-                }
+                parcel_cards(parcels: &parcels)
                 <table class="cart" data-order="">
                     <tbody>
                         for line in &order.lines {
@@ -471,18 +407,4 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             </div>
         )
     })
-}
-
-/// How far a parcel is, or what one of its steps says of it, in the
-/// visitor's language.
-fn parcel_status(status: ParcelStatus) -> Worded<'static> {
-    match status {
-        ParcelStatus::InfoReceived => t!(order_parcel_info_received),
-        ParcelStatus::InTransit => t!(order_parcel_in_transit),
-        ParcelStatus::OutForDelivery => t!(order_parcel_out_for_delivery),
-        ParcelStatus::ToCollect => t!(order_parcel_to_collect),
-        ParcelStatus::Delivered => t!(order_parcel_delivered),
-        ParcelStatus::FailedAttempt => t!(order_parcel_failed_attempt),
-        ParcelStatus::Exception => t!(order_parcel_exception),
-    }
 }

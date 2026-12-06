@@ -26,7 +26,9 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use timada_invoicing::IssuedDocument;
-use timada_orders::wire::{CartAnswer, ParcelAnswer, Refusal, RequestAnswer, Started};
+use timada_orders::wire::{
+    CartAnswer, ParcelAnswer, Refusal, RequestAnswer, Started, TrackingAnswer,
+};
 use timada_orders::{
     CartItem, CatalogReadModel, Checkout, Command, OrderError, OrderState, STOREFRONT_ACTOR,
     StoreCatalog,
@@ -367,6 +369,43 @@ pub async fn parcels(
     .await?;
     match parcels {
         Some(parcels) => ok(&parcels),
+        None => Ok(not_found("order_not_found")),
+    }
+}
+
+/// `GET /store/orders/{order_id}/tracking?key=`: what the page a mailed link
+/// opens shows of the order (a `TrackingAnswer`). `opens` says whether the
+/// key is the order's; a key that is not answers as an order the tenant has
+/// not, so the address tells nothing of which orders exist. Read as
+/// [`parcels`] is.
+pub async fn tracking(
+    orders: &Command<Executor>,
+    local: &LocalReads,
+    order_id: &str,
+    opens: bool,
+) -> anyhow::Result<Answer> {
+    if !opens {
+        return Ok(not_found("order_not_found"));
+    }
+    let answer = read_first(
+        orders,
+        local,
+        |reads| async move {
+            let Some(order) = reads.load_order(order_id).await? else {
+                return anyhow::Ok(None);
+            };
+            let parcels = reads
+                .load_shipment(order_id)
+                .await?
+                .map(|shipment| shipment.parcels.into_iter().map(Into::into).collect())
+                .unwrap_or_default();
+            Ok(Some(TrackingAnswer::of(&order, parcels)))
+        },
+        |answer| matches!(answer, Ok(Some(_))),
+    )
+    .await?;
+    match answer {
+        Some(answer) => ok(&answer),
         None => Ok(not_found("order_not_found")),
     }
 }
@@ -712,6 +751,19 @@ mod tests {
         assert_eq!((found, parcels_here), (StatusCode::OK, json!([])));
         let (found, documents_here) = documents(&nothing, &here, &order_id).await.unwrap();
         assert_eq!((found, documents_here), (StatusCode::OK, json!([])));
+        // What a mailed link opens: when it was placed and promised, where
+        // its parcels are, and nothing of who ordered; nothing at all
+        // without the order's key.
+        let (found, followed) = tracking(&nothing, &here, &order_id, true).await.unwrap();
+        assert_eq!(found, StatusCode::OK);
+        assert_eq!(followed["reference"], json!("K7Q4-MZP2"));
+        assert_eq!(followed["parcels"], json!([]));
+        assert!(followed.get("email").is_none(), "{followed}");
+        assert!(followed.get("shipping").is_none(), "{followed}");
+        assert_eq!(
+            status(tracking(&nothing, &here, &order_id, false).await),
+            StatusCode::NOT_FOUND
+        );
 
         let behind = behind(&turso, before_the_order).await;
         let (found, order) = order_of_cart(&orders, &behind, &cart_id).await.unwrap();

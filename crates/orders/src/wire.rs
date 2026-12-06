@@ -6,9 +6,11 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use timada_catalog::DeliveryDays;
+
 use crate::{
-    CartState, OrderError, ParcelState, ParcelStatus, ParcelStep, PaymentAnswer, Quote,
-    ShippingMethod,
+    CartState, OrderError, OrderState, OrderStatus, ParcelState, ParcelStatus, ParcelStep,
+    PaymentAnswer, Quote, ShippingMethod,
 };
 
 /// `GET /store/carts/{cart_id}`: the cart, priced from the catalog as it
@@ -64,6 +66,77 @@ impl ParcelAnswer {
             return None;
         };
         (!wording.is_empty()).then_some(wording.as_str())
+    }
+
+    /// How far along its journey the parcel got, of
+    /// [`ParcelStatus::STAGES`]: the furthest any of its steps says, so one
+    /// in trouble still shows where it had come to.
+    pub fn stage(&self) -> u8 {
+        self.steps
+            .iter()
+            .map(|step| step.status.stage())
+            .chain([self.status.stage()])
+            .max()
+            .unwrap_or_default()
+    }
+}
+
+/// `GET /store/orders/{order_id}/tracking`: what the page a mailed link
+/// opens shows of an order, to whoever holds the link: where its parcels
+/// are and when they were promised, and nothing of who ordered or what.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackingAnswer {
+    pub reference: String,
+    pub status: OrderStatus,
+    /// Unix seconds the order was placed at: what `delivery` counts from.
+    pub placed_at: u64,
+    /// The days the shop said the delivery takes, when it said.
+    pub delivery: Option<DeliveryDays>,
+    /// The parcel number(s) and the carrier's page the merchant gave.
+    pub tracking: Option<String>,
+    pub tracking_url: Option<String>,
+    /// Empty until the first news of one.
+    pub parcels: Vec<ParcelAnswer>,
+}
+
+const DAY_SECS: u64 = 24 * 60 * 60;
+
+impl TrackingAnswer {
+    pub fn of(order: &OrderState, parcels: Vec<ParcelAnswer>) -> Self {
+        Self {
+            reference: order.reference.clone(),
+            status: order.status,
+            placed_at: order.placed_at,
+            delivery: order.delivery_window(),
+            tracking: order.tracking.clone(),
+            tracking_url: order.tracking_url.clone(),
+            parcels,
+        }
+    }
+
+    /// The first and the last day (unix seconds within each) the shop
+    /// promised the order for, when it said how long delivery takes.
+    pub fn expected_between(&self) -> Option<(u64, u64)> {
+        let days = self.delivery?;
+        Some((
+            self.placed_at + u64::from(days.min) * DAY_SECS,
+            self.placed_at + u64::from(days.max) * DAY_SECS,
+        ))
+    }
+
+    /// Whether the last promised day is over at `now` (UTC days) with a
+    /// parcel still not delivered. An order nothing is known of the parcels
+    /// of is never late: nothing would ever say it arrived.
+    pub fn is_late(&self, now: u64) -> bool {
+        let Some((_, last)) = self.expected_between() else {
+            return false;
+        };
+        self.status == OrderStatus::Fulfilled
+            && now / DAY_SECS > last / DAY_SECS
+            && self
+                .parcels
+                .iter()
+                .any(|parcel| parcel.status != ParcelStatus::Delivered)
     }
 }
 
@@ -357,6 +430,59 @@ mod tests {
         let newer = sent.replace("out_for_delivery", "held_by_a_dragon");
         let read: ParcelAnswer = serde_json::from_str(&newer).unwrap();
         assert_eq!(read.steps[0].status, ParcelStatus::InTransit);
+    }
+
+    /// A parcel is as far as its furthest step, trouble or not; an order is
+    /// late once its last promised day is over with a parcel not delivered.
+    #[test]
+    fn a_parcel_is_as_far_as_it_got_and_an_order_late_after_its_last_day() {
+        let step = |status| StepAnswer {
+            status,
+            ..StepAnswer::default()
+        };
+        let parcel = |statuses: &[ParcelStatus]| ParcelAnswer {
+            status: statuses
+                .last()
+                .copied()
+                .unwrap_or(ParcelStatus::InfoReceived),
+            steps: statuses.iter().copied().map(step).collect(),
+            ..ParcelAnswer::default()
+        };
+        use ParcelStatus::*;
+        assert_eq!(parcel(&[]).stage(), 1);
+        assert_eq!(parcel(&[InfoReceived, InTransit]).stage(), 2);
+        assert_eq!(
+            parcel(&[InTransit, OutForDelivery, FailedAttempt]).stage(),
+            3
+        );
+        assert_eq!(parcel(&[InTransit, Exception]).stage(), 2);
+        assert_eq!(parcel(&[InTransit, ToCollect, Delivered]).stage(), 4);
+
+        let day = DAY_SECS;
+        let mut order = TrackingAnswer {
+            reference: "R-1".into(),
+            status: OrderStatus::Fulfilled,
+            placed_at: 10 * day + 5,
+            delivery: Some(DeliveryDays { min: 8, max: 15 }),
+            tracking: None,
+            tracking_url: None,
+            parcels: vec![parcel(&[InTransit])],
+        };
+        assert_eq!(order.expected_between(), Some((18 * day + 5, 25 * day + 5)));
+        // The last promised day is still on time, whatever its hour.
+        assert!(!order.is_late(26 * day - 1));
+        assert!(order.is_late(26 * day));
+        order.parcels = vec![parcel(&[InTransit, Delivered])];
+        assert!(!order.is_late(40 * day));
+        // Two parcels, one of them still on its way.
+        order.parcels.push(parcel(&[InTransit]));
+        assert!(order.is_late(40 * day));
+        // No news of any parcel, or no promise: never late.
+        order.parcels.clear();
+        assert!(!order.is_late(40 * day));
+        order.parcels = vec![parcel(&[InTransit])];
+        order.delivery = None;
+        assert!(!order.is_late(40 * day));
     }
 
     /// A write the store refused travels as its code, and comes back as a
