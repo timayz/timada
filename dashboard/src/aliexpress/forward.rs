@@ -24,11 +24,11 @@ use evento::{
 };
 use timada_aliexpress::aggregator::forward::{Checked, Done, ForwardItem, Requested};
 use timada_aliexpress::{
-    ALIEXPRESS_SUPPLIER, AeError, AliexpressError, Client, ForwardStatus, LinkState, ParcelQuery,
-    PlaceItem, PlaceOrder, PlacedRecord, Placement, choose_service, delivery_country,
-    describe_options, forward_items, logistics_address, parcel_delivered,
+    ALIEXPRESS_SUPPLIER, AeError, AliexpressError, Client, ForwardStatus, LinkState, PlaceItem,
+    PlaceOrder, PlacedRecord, Placement, TRACKING_ENGLISH, choose_service, delivery_country,
+    describe_options, forward_items, logistics_address, nothing_told_yet, tracking_language,
 };
-use timada_orders::{OrderError, OrderLine, OrderStatus};
+use timada_orders::{OrderError, OrderLine, OrderStatus, ParcelNews, ParcelStatus};
 use timada_tenancy::{CompanyState, TenantState};
 
 use super::{ALIEXPRESS_ACTOR, Aliexpress};
@@ -97,10 +97,28 @@ pub struct Followed {
     /// How many parcels had news.
     pub changed: usize,
     /// Nothing is left to follow: every parcel is at the door
-    /// ([`parcel_delivered`]), or the shop's order is not one whose parcels
+    /// ([`ParcelStatus::Delivered`]), or the shop's order is not one whose parcels
     /// are followed (fulfilled by hand, cancelled). Never for a forward
     /// still open.
     pub over: bool,
+}
+
+/// The language a shopper reads their order's page in: the one they ordered
+/// in (`ordered`, their browser's in a shop read in one language) when the
+/// shop is read in it, else the shop's main one. A shop that never said what
+/// it is read in is read in its storefront's own language, which only the
+/// storefront knows: the shopper's own is the best guess.
+fn read_in(ordered: Option<&str>, shop: Option<&timada_pages::ShopLanguages>) -> Option<String> {
+    let ordered = ordered
+        .map(|language| language.trim().to_ascii_lowercase())
+        .filter(|language| !language.is_empty());
+    match (shop, ordered) {
+        (Some(shop), Some(ordered)) if ordered == shop.main || shop.others.contains(&ordered) => {
+            Some(ordered)
+        }
+        (Some(shop), _) => Some(shop.main.clone()),
+        (None, ordered) => ordered,
+    }
 }
 
 /// Why placing an order failed, for the merchant, and whether it is placed
@@ -605,15 +623,19 @@ impl Aliexpress {
     /// leaves the next read what it needs, whether AliExpress answers or
     /// not: the reads to fulfil from, or an order fulfilled from here whose
     /// forward only has to be closed.
-    /// Asks AliExpress where each parcel of a closed forward is and records
+    /// Asks AliExpress where the parcels of a closed forward are and records
     /// what changed on the shop's order ([`timada_orders::aggregator::Shipment`]);
     /// how many parcels had news, and whether there is anything left to
     /// follow. Once as the order is fulfilled ([`Self::check_forward`]), then
     /// from the sweep, less and less often while the parcels stay still,
     /// until every one is at the door. Nothing to follow for a forward
     /// closed without fulfilling the order, or an order no longer fulfilled.
-    /// A parcel AliExpress will not tell of is logged and passed over: the
-    /// others are still followed, and so is it next time.
+    ///
+    /// Each AliExpress order is asked about in English, which a parcel's
+    /// status is read from; one with news is asked about again in the
+    /// language the shopper ordered in, when AliExpress speaks it, for the
+    /// wording they read. An order AliExpress will not tell of is logged and
+    /// passed over: the others are still followed, and so is it next time.
     pub async fn follow_parcels<E: evento::Executor + Clone>(
         &self,
         store: &E,
@@ -645,38 +667,72 @@ impl Aliexpress {
         if order.status != OrderStatus::Fulfilled {
             return Ok(nothing);
         }
-        // The forward's items all ship by the service chosen for the order;
-        // an AliExpress order is one seller's, so the first item's stands
-        // for every parcel.
-        let service_name = forward
-            .items
-            .first()
-            .map(|item| item.service_name.clone())
+        let known = orders
+            .load_shipment(&order.id)
+            .await?
+            .map(|shipment| shipment.parcels)
             .unwrap_or_default();
-        let country = delivery_country(&order.shipping.country, &order.shipping.postal_code);
+        let told_already = |parcel: &ParcelNews| {
+            known
+                .iter()
+                .any(|held| held.number == parcel.number && parcel.tells_the_same(held))
+        };
+        // The language the shopper reads the order's page in (`fr`) and how
+        // AliExpress names it.
+        let shop = timada_pages::Command::new(store.clone(), &tenant.id)
+            .languages()
+            .await?;
+        let language = read_in(order.language.as_deref(), shop.as_ref())
+            .and_then(|language| Some((tracking_language(&language)?, language)));
         let mut followed = Followed {
             changed: 0,
             over: true,
         };
         for ae_order in &forward.ae_orders {
-            for number in &ae_order.tracking {
-                let query = ParcelQuery {
-                    number: number.clone(),
-                    ae_order_id: ae_order.id.clone(),
-                    service_name: service_name.clone(),
-                    country: country.clone(),
-                };
-                let checkpoints = match client.parcel_events(&query).await {
-                    Ok(checkpoints) => checkpoints,
-                    Err(err) => {
-                        tracing::warn!(tenant = %tenant.id, order = %order.id, parcel = %number, error = %err, "AliExpress did not tell where the parcel is");
-                        followed.over = false;
-                        continue;
+            if ae_order.tracking.is_empty() {
+                continue;
+            }
+            let mut parcels = match client.order_parcels(&ae_order.id, TRACKING_ENGLISH).await {
+                Ok(parcels) => parcels,
+                Err(err) => {
+                    if nothing_told_yet(&err) {
+                        tracing::debug!(tenant = %tenant.id, order = %order.id, ae_order = %ae_order.id, "AliExpress has no news of the parcels yet");
+                    } else {
+                        tracing::warn!(tenant = %tenant.id, order = %order.id, ae_order = %ae_order.id, error = %err, "AliExpress did not tell where the parcels are");
                     }
-                };
-                followed.over &= parcel_delivered(&checkpoints);
+                    followed.over = false;
+                    continue;
+                }
+            };
+            // A parcel it shipped and says nothing of is still on its way.
+            followed.over &= parcels.len() >= ae_order.tracking.len();
+            if let Some((asked, language)) = &language
+                && parcels.iter().any(|parcel| !told_already(parcel))
+            {
+                match client.order_parcels(&ae_order.id, asked).await {
+                    Ok(local) => {
+                        for parcel in &mut parcels {
+                            if let Some(local) =
+                                local.iter().find(|local| local.number == parcel.number)
+                            {
+                                parcel.worded(language, local);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(tenant = %tenant.id, order = %order.id, ae_order = %ae_order.id, language = %asked, error = %err, "AliExpress did not tell of the parcels in the shopper's language");
+                    }
+                }
+            }
+            for parcel in parcels {
+                followed.over &= ParcelStatus::of(&parcel.steps) == ParcelStatus::Delivered;
+                // Nothing new, and no wording to add to what is held: what
+                // is held may be worded in the shopper's language.
+                if parcel.language.is_empty() && told_already(&parcel) {
+                    continue;
+                }
                 if orders
-                    .record_parcel_tracking(ALIEXPRESS_ACTOR, &order.id, number, checkpoints)
+                    .record_parcel_tracking(ALIEXPRESS_ACTOR, &order.id, parcel)
                     .await?
                 {
                     followed.changed += 1;
@@ -1151,6 +1207,21 @@ mod tests {
     const ORDER: &str = "order-1";
 
     #[test]
+    fn a_parcel_is_worded_in_the_language_the_order_page_is_read_in() {
+        let shop = timada_pages::ShopLanguages {
+            main: "fr".to_owned(),
+            others: vec!["de".to_owned()],
+        };
+        assert_eq!(read_in(Some(" DE "), Some(&shop)).as_deref(), Some("de"));
+        // A browser in a language the shop is not read in, or in none.
+        assert_eq!(read_in(Some("en"), Some(&shop)).as_deref(), Some("fr"));
+        assert_eq!(read_in(None, Some(&shop)).as_deref(), Some("fr"));
+        // A shop that never said: the shopper's own, when known.
+        assert_eq!(read_in(Some("it"), None).as_deref(), Some("it"));
+        assert_eq!(read_in(None, None), None);
+    }
+
+    #[test]
     fn tracking_keeps_what_fits() {
         assert_eq!(fit_tracking(&["A1".into(), "B2".into()]), "A1, B2");
         let long = "X".repeat(150);
@@ -1315,6 +1386,8 @@ mod tests {
         closed: Mutex<Vec<String>>,
         /// Every parcel shipped is at the door.
         delivered: AtomicBool,
+        /// Answers 503 when asked where the parcels are in French.
+        english_only: AtomicBool,
         /// Answers 503 to everything.
         down: AtomicBool,
         reads: AtomicUsize,
@@ -1348,31 +1421,61 @@ mod tests {
                     .map(|(_, value)| value.into_owned())
                     .unwrap_or_default()
             };
-            if param("method") == "aliexpress.logistics.ds.trackinginfo.query" {
-                let number = param("logistics_no");
-                let shipped = self
+            if param("method") == "aliexpress.ds.order.tracking.get" {
+                let french = param("language") == "fr_FR";
+                if french && self.english_only.load(Ordering::SeqCst) {
+                    return "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned();
+                }
+                let parcel = self
                     .shipped
                     .lock()
                     .unwrap()
-                    .values()
-                    .any(|parcel| *parcel == number);
-                let response = if shipped {
-                    let mut steps = vec![
-                        serde_json::json!({ "event_desc": "Shipment accepted by carrier", "address": "Shenzhen", "event_date": "2026-11-08 10:12:00" }),
-                        serde_json::json!({ "event_desc": "Departed from origin country", "address": "Shenzhen", "event_date": "2026-11-09 08:00:00" }),
-                    ];
-                    if self.delivered.load(Ordering::SeqCst) {
-                        steps.push(serde_json::json!({ "event_desc": "Delivered", "address": "Paris", "event_date": "2026-11-14 09:30:00" }));
+                    .get(&param("ae_order_id"))
+                    .cloned();
+                let result = match parcel {
+                    Some(parcel) => {
+                        let node = |at: u64, english: &str, local: &str| {
+                            serde_json::json!({
+                                "time_stamp": (at * 1000).to_string(),
+                                "tracking_name": "",
+                                "tracking_detail_desc": if french { local } else { english },
+                            })
+                        };
+                        // The latest first, as AliExpress tells them.
+                        let mut steps = vec![
+                            node(
+                                1_794_211_200,
+                                "Departed from origin country",
+                                "Départ du pays d'origine",
+                            ),
+                            node(
+                                1_794_132_720,
+                                "Shipment accepted by carrier",
+                                "Colis pris en charge",
+                            ),
+                        ];
+                        if self.delivered.load(Ordering::SeqCst) {
+                            steps
+                                .insert(0, node(1_794_648_600, "Package delivered", "Colis livré"));
+                        }
+                        serde_json::json!({
+                            "ret": "true",
+                            "data": { "tracking_detail_line_list": [{
+                                "mail_no": parcel,
+                                "cp_name": "YunExpress",
+                                "eta_time_stamps": "1794736000000",
+                                "detail_node_list": steps,
+                            }] },
+                        })
                     }
-                    serde_json::json!({
-                        "result_success": true,
-                        "details": { "details": steps },
-                    })
-                } else {
-                    serde_json::json!({ "result_success": false, "result_error": "NO_TRACKING" })
+                    None => serde_json::json!({
+                        "ret": "false",
+                        "code": "TRACKING DATA NOT FOUND",
+                        "msg": "TRACKING DATA NOT FOUND",
+                    }),
                 };
                 let body = serde_json::json!({
-                    "aliexpress_logistics_ds_trackinginfo_query_response": response,
+                    "aliexpress_ds_order_tracking_get_response": { "result": result },
                 })
                 .to_string();
                 return format!(
@@ -1498,6 +1601,16 @@ mod tests {
         /// An order placed on AliExpress as `ae_order_ids`, its money taken
         /// (`paid`) or still held; its forward.
         async fn placed_with(&self, ae_order_ids: &[&str], paid: bool) -> String {
+            self.placed_in(ae_order_ids, paid, None).await
+        }
+
+        /// [`Self::placed_with`], by a shopper who checked out in `language`.
+        async fn placed_in(
+            &self,
+            ae_order_ids: &[&str],
+            paid: bool,
+            language: Option<&str>,
+        ) -> String {
             let mut write = evento::append(ORDER);
             write
                 .tenant(TENANT)
@@ -1515,6 +1628,12 @@ mod tests {
                     supplier: Some(ALIEXPRESS_SUPPLIER.to_owned()),
                     placed_by: "storefront".to_owned(),
                 });
+            if let Some(language) = language {
+                write.event(&timada_orders::aggregator::LanguageSet {
+                    language: language.to_owned(),
+                    set_by: "storefront".to_owned(),
+                });
+            }
             if paid {
                 write.event(&timada_orders::aggregator::Paid {
                     payment_id: String::new(),
@@ -1642,18 +1761,24 @@ mod tests {
         let shipment = shop.orders().load_shipment(ORDER).await.unwrap().unwrap();
         assert_eq!(shipment.parcels.len(), 1);
         assert_eq!(shipment.parcels[0].number, "LP1");
-        let steps: Vec<&str> = shipment.parcels[0]
-            .checkpoints
+        let steps: Vec<(u64, &str)> = shipment.parcels[0]
+            .steps
             .iter()
-            .map(|step| step.description.as_str())
+            .map(|step| (step.at, step.description.as_str()))
             .collect();
+        // Oldest first, each at its time.
         assert_eq!(
             steps,
             [
-                "Shipment accepted by carrier",
-                "Departed from origin country"
+                (1_794_132_720, "Shipment accepted by carrier"),
+                (1_794_211_200, "Departed from origin country")
             ]
         );
+        assert_eq!(shipment.parcels[0].carrier, "YunExpress");
+        assert_eq!(shipment.parcels[0].expected_at, Some(1_794_736_000));
+        assert_eq!(shipment.parcels[0].status(), ParcelStatus::InTransit);
+        // A shopper whose language is not known reads English: asked once.
+        assert_eq!(shipment.parcels[0].language, "");
         // The sweep's follow finds the same journey: nothing recorded, and
         // the parcel still on its way.
         assert_eq!(
@@ -1678,10 +1803,80 @@ mod tests {
             }
         );
         let shipment = shop.orders().load_shipment(ORDER).await.unwrap().unwrap();
+        assert_eq!(shipment.parcels[0].status(), ParcelStatus::Delivered);
+    }
+
+    /// A shopper who ordered in French reads the steps in French: an order
+    /// with news is asked about a second time, in their language, and one
+    /// with none is asked about once.
+    #[tokio::test]
+    async fn the_steps_are_worded_in_the_language_the_shopper_ordered_in() {
+        let shop = Shop::new().await;
+        let id = shop.placed_in(&["81"], true, Some("fr")).await;
+        shop.ships("81", "LP1");
         assert_eq!(
-            shipment.parcels[0].checkpoints.last().unwrap().description,
-            "Delivered"
+            shop.check(&id).await,
+            CheckResult::Checked { fulfilled: true }
         );
+        let worded = |shipment: &timada_orders::ShipmentState| -> Vec<(String, String)> {
+            shipment.parcels[0]
+                .steps
+                .iter()
+                .map(|step| (step.description.clone(), step.local_description.clone()))
+                .collect()
+        };
+        let shipment = shop.orders().load_shipment(ORDER).await.unwrap().unwrap();
+        assert_eq!(shipment.parcels[0].language, "fr");
+        assert_eq!(
+            worded(&shipment),
+            [
+                (
+                    "Shipment accepted by carrier".to_owned(),
+                    "Colis pris en charge".to_owned()
+                ),
+                (
+                    "Departed from origin country".to_owned(),
+                    "Départ du pays d'origine".to_owned()
+                ),
+            ]
+        );
+
+        let follow = || async {
+            shop.aliexpress
+                .follow_parcels(&shop.store, &shop.tenant, &shop.company, &id)
+                .await
+                .unwrap()
+        };
+        // Nothing new: asked in English alone, and the French stays.
+        let before = shop.reads();
+        assert_eq!(
+            follow().await,
+            Followed {
+                changed: 0,
+                over: false
+            }
+        );
+        assert_eq!(shop.reads(), before + 1);
+        assert_eq!(
+            shop.orders().load_shipment(ORDER).await.unwrap().unwrap(),
+            shipment
+        );
+
+        // News while AliExpress will not say it in French: recorded in
+        // English, the status read all the same.
+        shop.stand_in.english_only.store(true, Ordering::SeqCst);
+        shop.stand_in.delivered.store(true, Ordering::SeqCst);
+        assert_eq!(
+            follow().await,
+            Followed {
+                changed: 1,
+                over: true
+            }
+        );
+        let shipment = shop.orders().load_shipment(ORDER).await.unwrap().unwrap();
+        assert_eq!(shipment.parcels[0].status(), ParcelStatus::Delivered);
+        assert_eq!(shipment.parcels[0].language, "");
+        assert_eq!(shipment.parcels[0].steps[2].local_description, "");
     }
 
     #[tokio::test]

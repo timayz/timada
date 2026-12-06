@@ -29,7 +29,8 @@ use timada_core::MailStatus;
 use timada_invoicing::documents_of_order;
 use timada_orders::{
     MAX_NOTE_LEN, MAX_REASON_LEN, MAX_TRACKING_LEN, MAX_TRACKING_URL_LEN, OrderError, OrderMailRow,
-    OrderState, OrderStatus, SupplierOrder, cart_refused_returns, order_mails, order_state,
+    OrderState, OrderStatus, ParcelStatus, SupplierOrder, cart_refused_returns, order_mails,
+    order_state,
 };
 use timada_reviews::review_request_mailed_at;
 use timada_tenancy::{
@@ -200,17 +201,46 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     } else {
         Vec::new()
     };
-    // Each parcel with news, under its number and when the news came.
+    // Each parcel with news, under its number: how far it is, who carries
+    // it, when it should arrive and when the news came.
     let parcels: Vec<_> = parcels
         .into_iter()
-        .filter(|parcel| !parcel.checkpoints.is_empty())
+        .filter(|parcel| !parcel.steps.is_empty())
         .map(|parcel| {
             let title = format!("Parcel {}", parcel.number);
-            let told = format!(
-                "What its carrier said, latest first, as the shopper sees it on the order's page. Last news {}.",
+            let mut told = format!("{}.", parcel_status(parcel.status()));
+            if !parcel.carrier.is_empty() {
+                told.push_str(&format!(" Carried by {}.", parcel.carrier));
+            }
+            if let Some(expected_at) = parcel.expected_at {
+                told.push_str(&format!(
+                    " Expected {}.",
+                    timada_core::civil::format_date(expected_at)
+                ));
+            }
+            told.push_str(&format!(
+                " What its carrier said, latest first. The shopper's order page tells the same steps{}, without the carrier's name. Last news {}.",
+                if parcel.language.is_empty() {
+                    String::new()
+                } else {
+                    format!(" in the language they ordered in ({})", parcel.language)
+                },
                 format_time(parcel.updated_at)
-            );
-            (parcel, title, told)
+            ));
+            let steps: Vec<_> = parcel
+                .steps
+                .iter()
+                .rev()
+                .map(|step| {
+                    let said = if step.description.is_empty() {
+                        step.name.clone()
+                    } else {
+                        step.description.clone()
+                    };
+                    (step.at, ParcelStatus::of_step(step), said)
+                })
+                .collect();
+            (parcel, title, told, steps)
         })
         .collect();
     let review_request = review_request_mailed_at(db, access.tenant_id(), &order.id)
@@ -475,17 +505,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 )
             )
 
-            for (parcel, title, told) in &parcels {
+            for (parcel, title, told, steps) in &parcels {
                 section_card(
                     title: Some(title),
                     description: Some(told),
-                    attrs: attributes! { data-order-parcel=(&parcel.number) },
+                    attrs: attributes! { data-order-parcel=(&parcel.number) data-parcel-status=(parcel.status().key()) },
                     <ol class="space-y-1 text-sm">
-                        for step in parcel.checkpoints.iter().rev() {
-                            <li>
-                                <time class="tabular-nums text-muted-foreground">(&step.at)</time>
-                                " · " (&step.description)
-                                if !step.place.is_empty() { " · " (&step.place) }
+                        for (at, status, said) in steps {
+                            <li data-step-status=(status.key())>
+                                if *at > 0 {
+                                    <time class="tabular-nums text-muted-foreground" datetime=(*at)>(format_time(*at))</time>
+                                    " · "
+                                }
+                                (said)
+                                <span class="text-muted-foreground">" · " (parcel_status(*status))</span>
                             </li>
                         }
                     </ol>
@@ -989,4 +1022,17 @@ async fn source_click(
             </dl>
         </div>
     })
+}
+
+/// How far a parcel is, as the merchant reads it.
+fn parcel_status(status: ParcelStatus) -> &'static str {
+    match status {
+        ParcelStatus::InfoReceived => "Announced to the carrier",
+        ParcelStatus::InTransit => "On its way",
+        ParcelStatus::OutForDelivery => "Out for delivery",
+        ParcelStatus::ToCollect => "Waiting at a pick-up point",
+        ParcelStatus::Delivered => "Delivered",
+        ParcelStatus::FailedAttempt => "Delivery attempted",
+        ParcelStatus::Exception => "In trouble",
+    }
 }

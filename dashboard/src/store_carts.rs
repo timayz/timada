@@ -26,7 +26,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use timada_invoicing::IssuedDocument;
-use timada_orders::wire::{CartAnswer, Refusal, RequestAnswer, Started};
+use timada_orders::wire::{CartAnswer, ParcelAnswer, Refusal, RequestAnswer, Started};
 use timada_orders::{
     CartItem, CatalogReadModel, Checkout, Command, OrderError, OrderState, STOREFRONT_ACTOR,
     StoreCatalog,
@@ -339,7 +339,7 @@ async fn told(
 }
 
 /// `GET /store/orders/{order_id}/parcels`: where the order's parcels are, as
-/// their carrier last said (a `Vec<ParcelState>`, empty until the first
+/// their carrier last said (a `Vec<ParcelAnswer>`, empty until the first
 /// news); 404 for an order the tenant has not. Read from this node's file
 /// once it holds the order, through the cluster before saying there is none:
 /// news another node recorded a moment ago shows at the next look.
@@ -355,10 +355,10 @@ pub async fn parcels(
             if reads.load_order(order_id).await?.is_none() {
                 return anyhow::Ok(None);
             }
-            let parcels = reads
+            let parcels: Vec<ParcelAnswer> = reads
                 .load_shipment(order_id)
                 .await?
-                .map(|shipment| shipment.parcels)
+                .map(|shipment| shipment.parcels.into_iter().map(Into::into).collect())
                 .unwrap_or_default();
             Ok(Some(parcels))
         },
