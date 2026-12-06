@@ -36,6 +36,8 @@ pub struct AgentKeyState {
     pub hint: String,
     /// The shops it covers, each with what it may do there.
     pub shops: Vec<AgentShop>,
+    /// Whether it may ask for what costs money.
+    pub spends: bool,
     /// Unix seconds.
     pub minted_at: u64,
     pub withdrawn_at: Option<u64>,
@@ -95,6 +97,7 @@ async fn on_agent_key_minted(
         label: event.data.label.to_owned(),
         hint: event.data.hint.to_owned(),
         shops: event.data.shops.to_owned(),
+        spends: event.data.spends,
         minted_at: event.timestamp,
         withdrawn_at: None,
     });
@@ -145,6 +148,8 @@ pub struct AgentCall {
     /// The shop it was about; empty for none.
     pub tenant_id: String,
     pub ok: bool,
+    /// What it cost, in millionths of a US dollar.
+    pub cost_usd_micros: u64,
     /// Unix seconds.
     pub at: u64,
 }
@@ -157,6 +162,8 @@ pub struct AgentCallsState {
     pub id: String,
     /// How many calls the day holds.
     pub count: u32,
+    /// What they cost together, in millionths of a US dollar.
+    pub cost_usd_micros: u64,
     /// The last [`AGENT_CALLS_SHOWN`] of them, the oldest first.
     pub last: Vec<AgentCall>,
 }
@@ -171,6 +178,9 @@ pub fn agent_calls_projection<E: Executor>() -> Projection<E, AgentCallsState> {
 async fn on_agent_called(event: Event<Called>, calls: &mut AgentCallsState) -> anyhow::Result<()> {
     calls.id = event.aggregate_id.to_owned();
     calls.count += 1;
+    calls.cost_usd_micros = calls
+        .cost_usd_micros
+        .saturating_add(event.data.cost_usd_micros);
     if calls.last.len() == AGENT_CALLS_SHOWN {
         calls.last.remove(0);
     }
@@ -178,17 +188,32 @@ async fn on_agent_called(event: Event<Called>, calls: &mut AgentCallsState) -> a
         tool: event.data.tool.to_owned(),
         tenant_id: event.data.tenant_id.to_owned(),
         ok: event.data.ok,
+        cost_usd_micros: event.data.cost_usd_micros,
         at: event.timestamp,
     });
     Ok(())
 }
 
+/// A call to log: the tool asked for, the shop it was about (empty for
+/// none), whether it was answered rather than refused, and what it cost in
+/// millionths of a US dollar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoggedCall<'a> {
+    pub tool: &'a str,
+    pub tenant_id: &'a str,
+    pub ok: bool,
+    pub cost_usd_micros: u64,
+}
+
 /// A key to make.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MintAgentKey {
     pub label: String,
     /// The shops it covers, each with the permissions it gets there.
     pub shops: Vec<(String, Vec<String>)>,
+    /// Whether it may ask for what costs money. Off unless its user says
+    /// so.
+    pub spends: bool,
 }
 
 /// A key just made, with its token. The plaintext token exists only in
@@ -313,6 +338,7 @@ impl<E: Executor> super::Command<E> {
             hint: agent_key_hint(&token),
             shops,
             minted_by: actor_user_id.to_owned(),
+            spends: cmd.spends,
         };
         for _ in 0..ATTEMPTS {
             let loaded = self.load_agent_keys(actor_user_id).await?;
@@ -381,25 +407,23 @@ impl<E: Executor> super::Command<E> {
         Err(WriteError::InvalidOriginalVersion.into())
     }
 
-    /// Logs that the key `key_id` asked for `tool` about the shop
-    /// `tenant_id` (empty for none) at `now`, answered or refused, and
-    /// marks the day as one the key was used on. Past
+    /// Logs what the key `key_id` asked for at `now`, and marks the day as
+    /// one the key was used on. Past
     /// [`MAX_AGENT_CALLS_A_DAY`] a day the log is full and nothing more is
     /// written: a stream holds so many events.
     pub async fn log_agent_call(
         &self,
         key_id: &str,
-        tool: &str,
-        tenant_id: &str,
-        ok: bool,
+        call: LoggedCall<'_>,
         now: u64,
         routing_key: Option<String>,
     ) -> Result<(), TenancyError> {
         let day = timada_core::civil::format_date(now);
         let called = Called {
-            tool: tool.chars().take(80).collect(),
-            tenant_id: tenant_id.to_owned(),
-            ok,
+            tool: call.tool.chars().take(80).collect(),
+            tenant_id: call.tenant_id.to_owned(),
+            ok: call.ok,
+            cost_usd_micros: call.cost_usd_micros,
         };
         let mut first = false;
         for _ in 0..ATTEMPTS {

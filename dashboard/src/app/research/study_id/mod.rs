@@ -4,8 +4,11 @@
 //! score made of each, and who holds the first results of its main
 //! keywords. Where a fetch stands, what the owner said and how they marked
 //! a site are read from the streams; the keywords, what they come to and
-//! the sites found are the shared read model's, a moment behind.
+//! the sites found are the shared read model's, a moment behind. What an
+//! agent of the owner's suggested for the hand checks waits here too, for
+//! the owner to take or dismiss.
 
+pub mod checks;
 pub mod competition;
 pub mod delete;
 pub mod drop;
@@ -857,6 +860,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let title = format!("{} · Research", study.name);
     let place = format!("Searched in {} · {}", study.country, study.language);
 
+    let checks_url = href!(checks::checks, study_id: study.id.clone()).resolve(cx);
     Ok(view! {
         document(
             title: &title,
@@ -867,6 +871,34 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 h1_attrs: attributes! { data-study-name=(&study.name) },
             )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
+            if let Some(suggested) = &study.suggested {
+                section_card(
+                    title: Some("Suggested for your checks"),
+                    description: Some("An assistant read this study and suggests what you check by hand. Nothing of it counts until you take it."),
+                    attrs: attributes! { data-study-suggested=(&suggested.source) },
+                    facts(
+                        fact(term: "By", (crate::proposals::source_label(&suggested.source)))
+                        fact(term: "Why", attrs: attributes! { class="whitespace-pre-line" data-suggested-reason="" }, (&suggested.reason))
+                        if !suggested.brands.is_empty() {
+                            fact(term: "Brands to drop", attrs: attributes! { data-suggested-brands="" }, (suggested.brands.join(", ")))
+                        }
+                        if let Some(products) = suggested.supplier_products {
+                            fact(term: "Products at the supplier", attrs: attributes! { data-suggested-products=(products) }, (products))
+                        }
+                        for site in &suggested.sites {
+                            fact(
+                                term: &site.domain,
+                                attrs: attributes! { data-suggested-site=(&site.domain) },
+                                (if site.specialist { "A specialist shop" } else { "A generalist" })
+                            )
+                        }
+                    )
+                    <form method="post" action=(&checks_url) class="mt-4 flex flex-wrap gap-2">
+                        button(size: ButtonSize::Sm, attrs: attributes! { type="submit" name="verdict" value="take" }, "Take these")
+                        button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" name="verdict" value="dismiss" }, "Dismiss")
+                    </form>
+                )
+            }
             if !enabled {
                 alert(
                     variant: AlertVariant::Warning,

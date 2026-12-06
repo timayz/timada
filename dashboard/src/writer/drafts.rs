@@ -35,7 +35,7 @@ use timada_proposals::{
 };
 use timada_writer::aggregator::Requested;
 use timada_writer::{
-    Call, DRAFT_STALE_SECS, Room, Spend, SpendCap, WRITER_ACTOR, WRITER_SOURCE, facts::unfounded,
+    Call, DRAFT_STALE_SECS, Room, Spend, SpendCap, WRITER_ACTOR, facts::unfounded, writer_source,
 };
 
 use super::{Ask, Limits, Spending, Texts, Writers};
@@ -259,10 +259,35 @@ async fn on_requested<E: evento::Executor>(
     if is_history(now, event.timestamp) {
         return Ok(());
     }
-    let store = store.0;
-    let tenant_id = event.tenant.as_str();
-    let draft_id = event.aggregate_id.as_str();
-    let request = &event.data;
+    draft_one(
+        &writers,
+        &store.0,
+        &db,
+        spending,
+        event.tenant.as_str(),
+        event.aggregate_id.as_str(),
+        &event.data,
+        now,
+    )
+    .await
+}
+
+/// Drafts the texts the draft `draft_id` of the shop `tenant_id` asks
+/// for, unless another node took it on: one paid call within the day's
+/// caps, prepared as a proposal, and recorded on the draft either way.
+/// What the saga does for a request, and what an agent's call does at once
+/// to answer with what came of it.
+#[allow(clippy::too_many_arguments)]
+pub async fn draft_one(
+    writers: &Writers,
+    store: &Executor,
+    db: &Db,
+    spending: Spending,
+    tenant_id: &str,
+    draft_id: &str,
+    request: &Requested,
+    now: u64,
+) -> anyhow::Result<()> {
     let drafts = timada_writer::Command::new(store.clone(), tenant_id);
     if !drafts.start_draft(WRITER_ACTOR, draft_id).await? {
         return Ok(());
@@ -283,7 +308,7 @@ async fn on_requested<E: evento::Executor>(
     if shop.is_none_or(|shop| shop.is_suspended()) {
         return fail(NO_SHOP).await;
     }
-    let Some(ask) = gather(&store, &db, tenant_id, request).await? else {
+    let Some(ask) = gather(store, db, tenant_id, request).await? else {
         return fail(NO_SUBJECT).await;
     };
     // The call is paid by the platform and counted to the shop it is for.
@@ -329,7 +354,7 @@ async fn on_requested<E: evento::Executor>(
         KIND_CATEGORY
     };
     let prepared = crate::proposals::prepare(
-        &store,
+        store,
         tenant_id,
         &request.requested_by,
         Draft {
@@ -337,7 +362,11 @@ async fn on_requested<E: evento::Executor>(
             subject_id: request.subject_id.clone(),
             values: values_of(ask.product, &answer.texts),
             reason: reason_of(&ask.keyword, &to_check),
-            source: WRITER_SOURCE.to_owned(),
+            // The writer, and the agent's key when one asked.
+            source: writer_source(&request.through)
+                .chars()
+                .take(timada_proposals::MAX_SOURCE_LEN)
+                .collect(),
             valid_until: None,
             ..Draft::default()
         },
@@ -374,7 +403,9 @@ mod tests {
     use timada_catalog::{CreateCategory, CreateProduct};
     use timada_proposals::ProposalStatus;
     use timada_tenancy::CreateTenant;
-    use timada_writer::{DraftState, DraftStatus, RequestDraft, SpendCaps, spend_day};
+    use timada_writer::{
+        DraftState, DraftStatus, RequestDraft, SpendCaps, WRITER_SOURCE, spend_day,
+    };
 
     use super::super::fake::{COST_USD_MICROS, FakeWriter, MOST_USD_MICROS};
     use super::super::{TextWriter, WriterFault};
@@ -439,6 +470,7 @@ mod tests {
                     subject_id: subject_id.to_owned(),
                     subject_name: "Gants".to_owned(),
                     keyword: "gants moto été".to_owned(),
+                    ..RequestDraft::default()
                 },
             )
             .await

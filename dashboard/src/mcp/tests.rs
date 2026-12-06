@@ -23,6 +23,11 @@ struct Rig {
     token: String,
     key_id: String,
     now: u64,
+    /// The keyword source and the writer the tools reach, when a test
+    /// gives one, and what each may spend in a day.
+    keywords: Option<crate::keywords::Keywords>,
+    spending: crate::research::Spending,
+    writers: Option<crate::writer::Writers>,
 }
 
 impl Rig {
@@ -90,6 +95,7 @@ impl Rig {
                             PERMISSION_PROPOSALS_PREPARE.to_owned(),
                         ],
                     )],
+                    ..MintAgentKey::default()
                 },
             )
             .await
@@ -104,6 +110,15 @@ impl Rig {
             token: minted.token,
             key_id: minted.key.id,
             now: crate::auth::now(),
+            keywords: None,
+            spending: crate::research::Spending {
+                caps: timada_research::SpendCaps {
+                    user_usd_micros: 1_000_000,
+                    platform_usd_micros: 10_000_000,
+                },
+                reuse_secs: 30 * 86_400,
+            },
+            writers: None,
         }
     }
 
@@ -113,7 +128,18 @@ impl Rig {
             &self.store,
             &self.db,
             &self.limits,
-            Deps::default(),
+            Deps {
+                keywords: self.keywords.as_ref(),
+                research: Some(self.spending),
+                writers: self.writers.as_ref(),
+                writing: Some(crate::writer::Spending {
+                    caps: timada_writer::SpendCaps {
+                        shop_usd_micros: 5_000_000,
+                        platform_usd_micros: 50_000_000,
+                    },
+                }),
+                ..Deps::default()
+            },
             authorization.as_deref(),
             body.to_string().as_bytes(),
             self.now,
@@ -139,11 +165,45 @@ impl Rig {
                         self.shop.clone(),
                         permissions.iter().map(|held| (*held).to_owned()).collect(),
                     )],
+                    ..MintAgentKey::default()
                 },
             )
             .await
             .unwrap()
             .token
+    }
+
+    /// A key of Bob's that may spend, with `permissions` in the shop: its
+    /// token and its id.
+    async fn spender(&self, permissions: &[&str]) -> (String, String) {
+        let minted = timada_tenancy::Command(self.store.clone())
+            .mint_agent_key(
+                BOB,
+                MintAgentKey {
+                    label: "Spender".to_owned(),
+                    shops: vec![(
+                        self.shop.clone(),
+                        permissions.iter().map(|held| (*held).to_owned()).collect(),
+                    )],
+                    spends: true,
+                },
+            )
+            .await
+            .unwrap();
+        (minted.token, minted.key.id)
+    }
+
+    /// What the key `key_id` last asked for today, as its log holds it.
+    async fn last_call(&self, key_id: &str) -> timada_tenancy::AgentCall {
+        timada_tenancy::Command(self.store.clone())
+            .load_agent_calls(key_id, &timada_core::civil::format_date(self.now))
+            .await
+            .unwrap()
+            .unwrap()
+            .last
+            .last()
+            .cloned()
+            .unwrap()
     }
 
     /// Calls a tool with the key `token`.
@@ -820,6 +880,7 @@ async fn an_agent_prepares_what_a_tuning_round_prepares() {
                 .unwrap()
                 .1,
             now: rig.now,
+            spent: Default::default(),
         },
         &rig.shop,
     )
@@ -1211,4 +1272,305 @@ async fn an_agent_proposes_an_offer_and_a_discount_and_reads_what_the_shop_holds
         crate::proposals::permissions_of(timada_proposals::KIND_NEW_OFFER),
         Some(("discounts:read", "discounts:manage"))
     );
+}
+
+#[tokio::test]
+async fn a_key_that_may_spend_fetches_keywords_within_its_users_cap() {
+    use crate::keywords::fake::{FakeKeywords, keyword};
+
+    let mut rig = Rig::new().await;
+    let source = FakeKeywords::new();
+    source.give(
+        "gants moto",
+        vec![
+            keyword("gants moto été", 2_400, 45, 20),
+            keyword("gants moto cuir", 900, 60, 25),
+        ],
+    );
+    rig.keywords = Some(crate::keywords::Keywords(Some(source.clone())));
+    let study = json!({
+        "name": "Gants moto", "country": "fr", "language": "FR", "seeds": ["Gants  Moto"],
+    });
+    // A key spends nothing unless its user said it may.
+    let (refused, why) = rig.call("fetch_keywords", study.clone()).await;
+    assert!(refused);
+    assert!(
+        why.as_str().unwrap().starts_with("This key may not spend."),
+        "{why}"
+    );
+    assert!(source.asked().is_empty());
+
+    let (token, key_id) = rig.spender(&[PERMISSION_PRODUCTS_READ]).await;
+    let (refused, fetched) = rig.call_with(&token, "fetch_keywords", study.clone()).await;
+    assert!(!refused, "{fetched}");
+    let study_id = fetched["study_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        fetched["seeds"],
+        json!([{ "seed": "gants moto", "status": "fetched", "keywords": 2, "error": null }])
+    );
+    // One call and two rows, at the source's price: said, and logged.
+    assert_eq!(fetched["cost_usd"], 0.01224);
+    assert_eq!(source.asked().len(), 1);
+    let logged = rig.last_call(&key_id).await;
+    assert_eq!(
+        (logged.tool.as_str(), logged.ok, logged.cost_usd_micros),
+        ("fetch_keywords", true, 12_240)
+    );
+    // Counted to the key's user, in the day's spending.
+    let studies = timada_research::Command(rig.store.clone());
+    let day = studies
+        .load_spend_day(&timada_research::spend_day(rig.now))
+        .await
+        .unwrap();
+    assert_eq!(day.charged_to(BOB), 12_240);
+
+    // The study whole, once it is scored.
+    timada_research::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let (refused, whole) = rig
+        .call_with(&token, "get_study", json!({ "study_id": study_id }))
+        .await;
+    assert!(!refused, "{whole}");
+    assert_eq!(whole["name"], "Gants moto");
+    assert_eq!(whole["keywords"]["scored"], 2);
+    // Two keywords are not enough main ones: a test fails.
+    assert_eq!(whole["verdict"], "no_go");
+    let tests = whole["tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 6);
+    let products = tests
+        .iter()
+        .find(|test| test["test"] == "supplier_products")
+        .unwrap();
+    assert_eq!(products["state"], "not_checked");
+    assert!(
+        products["waits_for"]
+            .as_str()
+            .unwrap()
+            .contains("propose_study_checks")
+    );
+    let listed: Vec<&str> = ["main", "long_tail"]
+        .iter()
+        .flat_map(|tier| whole["kept"][tier]["keywords"].as_array().unwrap())
+        .map(|row| row["keyword"].as_str().unwrap())
+        .collect();
+    assert!(listed.contains(&"gants moto été"), "{whole}");
+
+    // The same seed for another study of the same country is answered
+    // from that fetch, at no cost and without a call.
+    let (refused, again) = rig
+        .call_with(
+            &token,
+            "fetch_keywords",
+            json!({ "name": "Gants bis", "country": "FR", "language": "fr", "seeds": ["gants moto"] }),
+        )
+        .await;
+    assert!(!refused, "{again}");
+    assert_eq!(again["cost_usd"], 0.0);
+    assert_eq!(source.asked().len(), 1);
+    assert_eq!(rig.last_call(&key_id).await.cost_usd_micros, 0);
+
+    // No room left in the user's day: refused, the cap named, no call.
+    rig.spending.caps.user_usd_micros = 12_240;
+    let (refused, why) = rig
+        .call_with(
+            &token,
+            "fetch_keywords",
+            json!({ "study_id": study_id, "seeds": ["casque moto"] }),
+        )
+        .await;
+    assert!(refused);
+    let why = why.as_str().unwrap().to_owned();
+    assert!(
+        why.contains("You have reached the most keyword research may cost in a day"),
+        "{why}"
+    );
+    assert_eq!(source.asked().len(), 1);
+    let logged = rig.last_call(&key_id).await;
+    assert_eq!((logged.ok, logged.cost_usd_micros), (false, 0));
+
+    // A study is its owner's: Alice's is none of this key's.
+    let alices = studies
+        .create_study(
+            ALICE,
+            timada_research::CreateStudy {
+                name: "Casques".to_owned(),
+                seeds: vec!["casque".to_owned()],
+                country: "FR".to_owned(),
+                language: "fr".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    for (tool, arguments) in [
+        ("get_study", json!({ "study_id": alices.id })),
+        (
+            "fetch_keywords",
+            json!({ "study_id": alices.id, "seeds": ["casque"] }),
+        ),
+        (
+            "propose_study_checks",
+            json!({ "study_id": alices.id, "brands": ["shoei"], "reason": "x" }),
+        ),
+    ] {
+        let (refused, why) = rig.call_with(&token, tool, arguments).await;
+        assert!(refused, "{tool}");
+        assert!(
+            why.as_str().unwrap().starts_with("No such study"),
+            "{tool}: {why}"
+        );
+    }
+
+    // What the agent suggests for the hand checks waits on the study.
+    let (refused, suggested) = rig
+        .call_with(
+            &token,
+            "propose_study_checks",
+            json!({
+                "study_id": study_id,
+                "brands": ["Dainese", "alpinestars"],
+                "products_at_the_supplier": 64,
+                "specialists": ["www.Gants-Moto.example"],
+                "generalists": ["amazon.fr"],
+                "reason": "Read from the first results of the main keywords.",
+            }),
+        )
+        .await;
+    assert!(!refused, "{suggested}");
+    assert_eq!(
+        suggested["waits_at"],
+        json!(format!("/research/{study_id}"))
+    );
+    let waiting = studies.load_study(&study_id).await.unwrap().unwrap();
+    let held = waiting.suggested.as_ref().unwrap();
+    assert_eq!(held.source, "agent Spender");
+    assert_eq!(held.supplier_products, Some(64));
+    // Nothing of it counts until Bob takes it.
+    assert!(waiting.inputs.brands.is_empty());
+    assert_eq!(
+        studies
+            .load_marks(BOB)
+            .await
+            .unwrap()
+            .specialist("amazon.fr"),
+        None
+    );
+    let (_, whole) = rig
+        .call_with(&token, "get_study", json!({ "study_id": study_id }))
+        .await;
+    assert_eq!(whole["suggested"]["by"], "agent Spender");
+    // An empty suggestion is none.
+    let (refused, _) = rig
+        .call_with(
+            &token,
+            "propose_study_checks",
+            json!({ "study_id": study_id, "reason": "x" }),
+        )
+        .await;
+    assert!(refused);
+
+    // Taken: the brands and the count are the study's, and the sites are
+    // marked for Bob by the saga.
+    studies.take_checks(BOB, &study_id).await.unwrap();
+    crate::research::checks_subscription::<Evento>(rig.store.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let taken = studies.load_study(&study_id).await.unwrap().unwrap();
+    assert!(taken.suggested.is_none());
+    assert_eq!(taken.inputs.brands, ["Dainese", "alpinestars"]);
+    assert_eq!(taken.inputs.supplier_products, Some(64));
+    let marks = studies.load_marks(BOB).await.unwrap();
+    assert_eq!(marks.specialist("gants-moto.example"), Some(true));
+    assert_eq!(marks.specialist("amazon.fr"), Some(false));
+}
+
+#[tokio::test]
+async fn a_key_that_may_spend_asks_the_writer_for_a_text() {
+    use crate::writer::fake::{COST_USD_MICROS, FakeWriter};
+
+    let mut rig = Rig::new().await;
+    let writer = std::sync::Arc::new(FakeWriter::default());
+    let draft = json!({
+        "shop": "acme-moto", "product_id": rig.product, "keyword": "gants moto été",
+    });
+    // No writer on the platform; then a key that may not spend.
+    let (token, key_id) = rig
+        .spender(&[PERMISSION_PRODUCTS_READ, PERMISSION_PROPOSALS_PREPARE])
+        .await;
+    let (refused, why) = rig.call_with(&token, "draft_text", draft.clone()).await;
+    assert!(refused);
+    assert_eq!(why, json!(crate::writer::drafts::NO_WRITER));
+    rig.writers = Some(crate::writer::Writers(Some(writer.clone())));
+    let (refused, why) = rig.call("draft_text", draft.clone()).await;
+    assert!(refused);
+    assert!(
+        why.as_str().unwrap().starts_with("This key may not spend."),
+        "{why}"
+    );
+    assert_eq!(writer.calls(), 0);
+
+    let (refused, drafted) = rig.call_with(&token, "draft_text", draft.clone()).await;
+    assert!(!refused, "{drafted}");
+    assert_eq!(writer.calls(), 1);
+    assert_eq!(drafted["status"], "waiting");
+    assert_eq!(drafted["cost_usd"], COST_USD_MICROS as f64 / 1_000_000.0);
+    // The proposal the writer prepares, under Bob, its source naming both.
+    let proposal = timada_proposals::Command::new(rig.store.clone(), &rig.shop)
+        .load_proposal(drafted["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Waiting);
+    assert_eq!(proposal.prepared_by, BOB);
+    assert_eq!(proposal.source, "writer, agent Spender");
+    assert!(timada_writer::is_writer_source(&proposal.source));
+    assert!(!timada_writer::is_writer_source("writers"));
+    assert_eq!(
+        proposal.change("name").unwrap().after,
+        "gants moto été drafted"
+    );
+    // Nothing changed in the shop, and the call's cost is on the key's log.
+    let product = timada_catalog::Command::new(rig.store.clone(), &rig.shop)
+        .load_product(&rig.product)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(product.name, "Gants");
+    let logged = rig.last_call(&key_id).await;
+    assert_eq!(
+        (
+            logged.tool.as_str(),
+            logged.tenant_id.as_str(),
+            logged.cost_usd_micros
+        ),
+        ("draft_text", rig.shop.as_str(), COST_USD_MICROS)
+    );
+
+    // One at a time for a subject, and what is not there is not drafted.
+    timada_writer::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let (refused, why) = rig
+        .call_with(
+            &token,
+            "draft_text",
+            json!({ "shop": "acme-moto", "product_id": "nope" }),
+        )
+        .await;
+    assert!(refused);
+    assert!(why.as_str().unwrap().contains("no such product"), "{why}");
+    let answer = rig
+        .ask(
+            Some(&token),
+            json!({
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": { "name": "draft_text", "arguments": { "shop": "acme-moto" } },
+            }),
+        )
+        .await;
+    assert_eq!(answer.body.unwrap()["error"]["code"], -32602);
+    assert_eq!(writer.calls(), 1);
 }

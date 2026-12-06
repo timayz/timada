@@ -28,6 +28,7 @@ async fn propose(shop: &Shop, token: &str, arguments: Value) -> (bool, Value) {
         &RateLimiter::new(None),
         Deps {
             aliexpress: Some(shop.aliexpress.as_ref()),
+            ..Deps::default()
         },
         Some(&format!("Bearer {token}")),
         body.to_string().as_bytes(),
@@ -74,6 +75,7 @@ async fn an_agent_proposes_an_import_and_the_approved_item_is_filed_as_a_draft()
                         PERMISSION_PROPOSALS_PREPARE.to_owned(),
                     ],
                 )],
+                ..MintAgentKey::default()
             },
         )
         .await

@@ -33,5 +33,6 @@ pub fn gloves() -> RequestDraft {
         subject_id: "p1".to_owned(),
         subject_name: "Gants".to_owned(),
         keyword: " gants moto été ".to_owned(),
+        ..RequestDraft::default()
     }
 }

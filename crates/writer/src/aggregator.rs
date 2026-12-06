@@ -30,6 +30,9 @@ pub enum Draft {
         /// subject's own name.
         keyword: String,
         requested_by: String,
+        /// What asked for it on the member's behalf (`agent Claude`);
+        /// empty when the member asked themselves.
+        through: String,
     },
     /// A node took the request on: it is the one that asks the model.
     Started { started_by: String },

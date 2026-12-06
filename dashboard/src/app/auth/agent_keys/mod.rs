@@ -50,6 +50,9 @@ pub fn agent_keys_url(cx: &Cx, error: Option<&str>, message: Option<&str>) -> St
 /// the permission follow.
 pub const GRANT_PREFIX: &str = "grant:";
 
+/// What the box that lets a key spend is named.
+pub const SPENDS: &str = "spends";
+
 /// The token just made, read once: the cookie is removed whether or not
 /// it is still fresh.
 fn take_reveal(cx: &Cx) -> Option<ApiKeyReveal> {
@@ -71,6 +74,8 @@ struct Call {
     tool: String,
     shop: String,
     ok: bool,
+    /// What it cost, as `$0.13`; empty for a call that spent nothing.
+    cost: String,
     at: u64,
 }
 
@@ -83,9 +88,21 @@ struct Key {
     covers: Vec<(String, String)>,
     minted_at: u64,
     withdrawn_at: Option<u64>,
+    /// Whether it may ask for what costs money.
+    spends: bool,
     /// The last day it was used on, and how many calls it made then.
     last_day: Option<(String, u32)>,
+    /// What its calls of that day cost, as `$0.13`; empty for nothing.
+    spent: String,
     calls: Vec<Call>,
+}
+
+/// What a call cost, for the page: nothing said of a call that was free.
+fn cost_of(usd_micros: u64) -> String {
+    match usd_micros {
+        0 => String::new(),
+        cost => crate::research::format_usd(cost),
+    }
 }
 
 #[page]
@@ -159,6 +176,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 .collect(),
             minted_at: key.minted_at,
             withdrawn_at: key.withdrawn_at,
+            spends: key.spends,
+            spent: cost_of(log.as_ref().map_or(0, |log| log.cost_usd_micros)),
             last_day: day.zip(log.as_ref().map(|log| log.count)),
             calls: log
                 .iter()
@@ -167,6 +186,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     tool: call.tool.clone(),
                     shop: names.get(&call.tenant_id).cloned().unwrap_or_default(),
                     ok: call.ok,
+                    cost: cost_of(call.cost_usd_micros),
                     at: call.at,
                 })
                 .collect(),
@@ -228,8 +248,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 }
                                 if let Some((day, count)) = &key.last_day {
                                     " · last used on " <span data-agent-key-last-day="">(day)</span> ", " <span data-agent-key-calls=(count)>(count) " calls"</span>
+                                    if !key.spent.is_empty() {
+                                        ", " <span data-agent-key-spent="">(&key.spent)</span> " spent"
+                                    }
                                 } else {
                                     " · never used"
+                                }
+                            </p>
+                            <p class="mt-1 text-sm text-muted-foreground" data-agent-key-spends=(if key.spends { "yes" } else { "no" })>
+                                if key.spends {
+                                    "May spend: keyword fetches and text drafts, within the daily caps."
+                                } else {
+                                    "May not spend."
                                 }
                             </p>
                             if !key.calls.is_empty() {
@@ -241,6 +271,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                                 <time datetime=(call.at)>(format_time(call.at))</time> " · " (&call.tool)
                                                 if !call.shop.is_empty() { " · " (&call.shop) }
                                                 if !call.ok { " · refused" }
+                                                if !call.cost.is_empty() { " · " <span data-agent-call-cost="">(&call.cost)</span> }
                                             </li>
                                         }
                                     </ul>
@@ -279,6 +310,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 }
                             </fieldset>
                         }
+                        <fieldset class="flex flex-col gap-2">
+                            <legend class="mb-1 font-medium">"Spending"</legend>
+                            label(
+                                checkbox(attrs: attributes! { name=(SPENDS) value="on" })
+                                <span>"This key may spend " <span class="text-muted-foreground">"Keyword fetches for your niche studies and text drafts for these shops cost money. They stay within your daily cap, the shop's and the platform's, and each call's cost is logged here."</span></span>
+                            )
+                        </fieldset>
                         <div>button(attrs: attributes! { type="submit" }, "Make the key")</div>
                     </form>
                 }

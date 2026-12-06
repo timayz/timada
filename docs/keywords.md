@@ -167,6 +167,11 @@ most, whatever the caps: past it the platform's cap reads as reached.
 (`/admin/research`), lists the day's and the month's spend by user, with the number of
 calls, beside the caps. It reads a table kept from the charges, a moment behind them.
 
+An agent's key that its user let spend fetches through the same code
+(`fetch_keywords`, see [the MCP server](mcp.md#what-spends)): the call is
+counted to the user, held to the same caps, and logged on the key with
+what it cost.
+
 ## How a study is scored
 
 A list of a thousand keywords does not say whether a niche is worth a shop. The tests
@@ -287,6 +292,12 @@ what they come to for a study (`research_domains`, and the competition on
 `research_studies`) are kept by the read model, worked out again whenever the main
 keywords, a search or a mark changes. The page reads the marks from the user's own
 stream, so a mark shows at once.
+
+An agent may suggest the marks, with brands to drop and a count of the
+supplier's products (`propose_study_checks`): the suggestion waits at the
+top of the study's page (`Study::ChecksSuggested`) until its owner takes
+it or dismisses it. Taken, the sites are marked by the saga
+`timada-dashboard/study-checks`, from `ChecksTaken`.
 
 ## The report
 

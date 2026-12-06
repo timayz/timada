@@ -167,7 +167,7 @@ pub async fn apply(
     }
     // A name or a description the writer drafted is declared as written by
     // a machine, so the shopping feed says so, as Merchant Center asks.
-    if product && proposal.source == timada_writer::WRITER_SOURCE {
+    if product && timada_writer::is_writer_source(&proposal.source) {
         let names = changes.iter().any(|change| change.field == FIELD_NAME);
         let describes = changes
             .iter()
