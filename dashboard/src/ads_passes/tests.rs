@@ -361,18 +361,22 @@ async fn a_connected_shop_is_read_once_a_day() {
     rig.catch_up().await;
     let watch = rig.watch().await;
     assert!(watch.behind);
+    // The passes that follow run at the time the one before recorded, the
+    // real clock's: the account's yesterday is that pass's own, a day
+    // later than the rig's when midnight came in between.
+    let oldest = day_before(
+        &last_finished_day(watch.next_at, ZONE),
+        ADS_BACKFILL_DAYS - 1,
+    );
     assert_eq!(rig.only().sweep(watch.next_at).await.unwrap(), 0);
     rig.catch_up().await;
     let asked = questions(&rig.stand_in);
     assert_eq!(asked.len(), 12);
     assert_eq!(asked[4].2, day_before(&first, 1));
-    assert_eq!(asked[8].1, day_before(&rig.last, ADS_BACKFILL_DAYS - 1));
+    assert_eq!(asked[8].1, oldest);
     let watch = rig.watch().await;
     assert!(!watch.behind);
-    assert_eq!(
-        watch.read_from,
-        day_before(&rig.last, ADS_BACKFILL_DAYS - 1)
-    );
+    assert_eq!(watch.read_from, oldest);
     assert_eq!(watch.next_at, watch.checked_at + CHECK_EVERY_SECS);
     assert_eq!(rig.only().sweep(watch.next_at - 1).await.unwrap(), 0);
 
