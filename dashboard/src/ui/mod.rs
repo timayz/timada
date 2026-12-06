@@ -681,6 +681,7 @@ pub fn describe_error(code: &str) -> &'static str {
             "A study holds at most 2,000 keywords dropped by hand, and as many brought back: exclude a word instead."
         }
         "study_changed_too_often" => "This study was changed too many times: start another.",
+        "nothing_suggested" => "No suggestion waits on this study any more.",
         "no_main_keyword" => "The study has no main keyword yet: fetch its keywords first.",
         "too_many_checked_keywords" => "The first results of at most 50 keywords are looked at.",
         "nothing_to_check" => {

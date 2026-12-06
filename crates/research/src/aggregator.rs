@@ -274,6 +274,42 @@ pub enum Study {
     Deleted {
         deleted_by: String,
     },
+    /// What an agent of the owner's suggests for the checks they make by
+    /// hand: nothing of it counts until the owner takes it. It replaces a
+    /// suggestion that still waited.
+    ChecksSuggested {
+        /// Brands whose keywords to drop, beside the ones listed.
+        brands: Vec<String>,
+        /// How many good products it found at the supplier; `None` when it
+        /// did not look.
+        supplier_products: Option<u32>,
+        /// Who holds the first results: each site, and what it is.
+        sites: Vec<SuggestedSite>,
+        /// Why: what it read, for the owner.
+        reason: String,
+        /// What suggested it (an agent's key).
+        source: String,
+        suggested_by: String,
+    },
+    /// The owner took the suggestion. Its brands and its count of products
+    /// are in the `InputsSet` written with this; its sites are marked for
+    /// the owner by the host, from here.
+    ChecksTaken {
+        sites: Vec<SuggestedSite>,
+        taken_by: String,
+    },
+    /// The owner dismissed the suggestion.
+    ChecksDismissed {
+        dismissed_by: String,
+    },
+}
+
+/// A site an agent says holds first results, and what it says it is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+pub struct SuggestedSite {
+    pub domain: String,
+    /// A specialist shop of the niche, or a generalist.
+    pub specialist: bool,
 }
 
 /// What the keyword source was paid on one day (UTC), over every user. Its

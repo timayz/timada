@@ -451,6 +451,9 @@ event timada-research/Study::CategoryPlaced { keyword: String, parent: Option<St
 event timada-research/Study::CategoryPriced { keyword: String, price_cents: Option<u64>, priced_by: String }
 event timada-research/Study::CategoryRefused { keyword: String, refused_by: String }
 event timada-research/Study::CategoryRemoved { keyword: String, removed_by: String }
+event timada-research/Study::ChecksDismissed { dismissed_by: String }
+event timada-research/Study::ChecksSuggested { brands: Vec<String>, supplier_products: Option<u32>, sites: Vec<SuggestedSite>, reason: String, source: String, suggested_by: String }
+event timada-research/Study::ChecksTaken { sites: Vec<SuggestedSite>, taken_by: String }
 event timada-research/Study::Created { name: String, country: String, language: String, created_by: String }
 event timada-research/Study::CreationFailed { request: String, reason: String, failed_by: String }
 event timada-research/Study::CreationRequested { request: String, tenant_id: String, shop_name: Option<String>, categories: Vec<PlannedCategory>, requested_by: String }
@@ -507,9 +510,9 @@ event timada-support/MessageNotification::MailFailed { reason: String, attempts:
 event timada-support/MessageNotification::MailSent unit
 event timada-support/MessageNotification::MailUndeliverable { reason: String }
 event timada-support/MessageNotification::Owed { message_id: String, expires_at: u64 }
-event timada-tenancy/AgentCalls::Called { tool: String, tenant_id: String, ok: bool }
+event timada-tenancy/AgentCalls::Called { tool: String, tenant_id: String, ok: bool, cost_usd_micros: u64 }
 event timada-tenancy/AgentKeyUse::UsedOn { day: String }
-event timada-tenancy/AgentKeys::Minted { user_id: String, key_id: String, label: String, hint: String, shops: Vec<AgentShop>, minted_by: String }
+event timada-tenancy/AgentKeys::Minted { user_id: String, key_id: String, label: String, hint: String, shops: Vec<AgentShop>, minted_by: String, spends: bool }
 event timada-tenancy/AgentKeys::Withdrawn { key_id: String, withdrawn_by: String }
 event timada-tenancy/ApiKey::Created { tenant_id: String, label: String, hint: String, scopes: Vec<String>, created_by: String, created_at: u64 }
 event timada-tenancy/ApiKey::Revoked { revoked_by: String, revoked_at: u64 }
@@ -571,7 +574,7 @@ event timada-tenancy/TenantSlug::Released unit
 event timada-writer/Brief::BriefSet { tone: String, never: String, set_by: String }
 event timada-writer/Draft::Drafted { proposal_id: String, cost_usd_micros: u64, to_check: Vec<String>, drafted_by: String }
 event timada-writer/Draft::Failed { reason: String, failed_by: String }
-event timada-writer/Draft::Requested { kind: String, subject_id: String, subject_name: String, keyword: String, requested_by: String }
+event timada-writer/Draft::Requested { kind: String, subject_id: String, subject_name: String, keyword: String, requested_by: String, through: String }
 event timada-writer/Draft::Started { started_by: String }
 event timada-writer/SpendDay::Charged { hold: String, tenant_id: String, draft_id: String, cost_usd_micros: u64, charged_by: String }
 event timada-writer/SpendDay::Held { hold: String, tenant_id: String, draft_id: String, most_usd_micros: u64, held_by: String }
@@ -632,6 +635,7 @@ type timada_proposals::aggregator::Fact { label: String, value: String }
 type timada_research::aggregator::KeywordRow { keyword: String, volume: Option<u64>, cpc_usd_cents: Option<u64>, difficulty: Option<u8>, intent: Option<String> }
 type timada_research::aggregator::PlannedCategory { keyword: String, category_id: String, parent_id: Option<String>, name: String, slug: String, meta_title: String, out_of_ads: bool, position: u32 }
 type timada_research::aggregator::ResultRow { position: u8, domain: String, url: String, title: String }
+type timada_research::aggregator::SuggestedSite { domain: String, specialist: bool }
 type timada_reviews::value_object::ReviewPhoto { id: String, picture: timada_core::Picture }
 type timada_shoppers::value_object::NewsletterSubscription { subscriber_id: String, key_id: String }
 type timada_tenancy::aggregator::agent::AgentShop { tenant_id: String, permissions: Vec<String> }

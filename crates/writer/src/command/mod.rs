@@ -95,6 +95,8 @@ pub struct DraftState {
     pub subject_name: String,
     pub keyword: String,
     pub requested_by: String,
+    /// What asked for it on the member's behalf; empty for the member.
+    pub through: String,
     pub status: DraftStatus,
     /// The proposal its texts wait as, once drafted.
     pub proposal_id: String,
@@ -134,6 +136,7 @@ async fn on_requested(event: Event<Requested>, draft: &mut DraftState) -> anyhow
     draft.subject_name = event.data.subject_name.clone();
     draft.keyword = event.data.keyword.clone();
     draft.requested_by = event.data.requested_by.clone();
+    draft.through = event.data.through.clone();
     draft.status = DraftStatus::Requested;
     draft.requested_at = event.timestamp;
     draft.updated_at = event.timestamp;
@@ -175,6 +178,9 @@ pub struct RequestDraft {
     pub subject_name: String,
     /// The search to write for; empty to write for the subject's name.
     pub keyword: String,
+    /// What asks on the member's behalf (an agent's key); empty when the
+    /// member asks themselves.
+    pub through: String,
 }
 
 impl<E: Executor> Command<E> {
@@ -316,6 +322,7 @@ impl<E: Executor> Command<E> {
                 subject_name: cut(&cmd.subject_name, MAX_SUBJECT_NAME_LEN),
                 keyword: keyword.to_owned(),
                 requested_by: actor.to_owned(),
+                through: cut(&cmd.through, crate::MAX_THROUGH_LEN),
             });
         write.tenant(&self.tenant).commit(&self.executor).await?;
         Ok(id)

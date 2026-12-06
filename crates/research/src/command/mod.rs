@@ -12,6 +12,7 @@
 //! nodes), so a write that lost to another is no verdict: every command
 //! loads the study again and decides again ([`WRITE_ATTEMPTS`] times).
 
+mod checks;
 mod creation;
 mod fetch;
 mod inputs;
@@ -25,6 +26,7 @@ use evento::{
     Executor, Projection, ProjectionAggregate, WriteBuilder, WriteError, metadata::Event,
 };
 
+pub use checks::*;
 pub use creation::*;
 pub use fetch::Reusable;
 pub use inputs::*;
@@ -36,10 +38,11 @@ use crate::aggregator::{
     CategoryCreated, CategoryNotCreated, CreationFailed, CreationRequested, ShopLinked,
 };
 use crate::aggregator::{
-    CategoryParked, CategoryPlaced, CategoryPriced, CategoryRefused, CategoryRemoved, Created,
-    Deleted, FetchFailed, FetchRequested, FetchStarted, InputsSet, KeywordDropped, KeywordRestored,
-    KeywordsFetched, KeywordsReused, NicheWordsSet, Renamed, ResultsFailed, ResultsFetched,
-    ResultsRequested, ResultsStarted, SeedAdded, Study,
+    CategoryParked, CategoryPlaced, CategoryPriced, CategoryRefused, CategoryRemoved,
+    ChecksDismissed, ChecksSuggested, ChecksTaken, Created, Deleted, FetchFailed, FetchRequested,
+    FetchStarted, InputsSet, KeywordDropped, KeywordRestored, KeywordsFetched, KeywordsReused,
+    NicheWordsSet, Renamed, ResultsFailed, ResultsFetched, ResultsRequested, ResultsStarted,
+    SeedAdded, Study, SuggestedSite,
 };
 use crate::error::ResearchError;
 use crate::score::{Sale, StudyInputs};
@@ -157,6 +160,21 @@ pub struct StudyState {
     /// Unix seconds of the last event.
     pub updated_at: u64,
     pub deleted: bool,
+    /// What an agent suggests for the hand checks, while the owner has not
+    /// answered it.
+    pub suggested: Option<SuggestedChecks>,
+}
+
+/// A suggestion for a study's hand checks that waits for its owner.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SuggestedChecks {
+    pub brands: Vec<String>,
+    pub supplier_products: Option<u32>,
+    pub sites: Vec<SuggestedSite>,
+    pub reason: String,
+    pub source: String,
+    /// Unix seconds.
+    pub suggested_at: u64,
 }
 
 impl StudyState {
@@ -231,6 +249,9 @@ pub fn study_projection<E: Executor>() -> Projection<E, StudyState> {
         .handler(on_category_not_created())
         .handler(on_creation_failed())
         .handler(on_deleted())
+        .handler(on_checks_suggested())
+        .handler(on_checks_taken())
+        .handler(on_checks_dismissed())
         .strict()
 }
 
@@ -614,6 +635,40 @@ async fn on_creation_failed(
 #[evento::handler]
 async fn on_deleted(event: Event<Deleted>, study: &mut StudyState) -> anyhow::Result<()> {
     study.deleted = true;
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_checks_suggested(
+    event: Event<ChecksSuggested>,
+    study: &mut StudyState,
+) -> anyhow::Result<()> {
+    study.suggested = Some(SuggestedChecks {
+        brands: event.data.brands.to_owned(),
+        supplier_products: event.data.supplier_products,
+        sites: event.data.sites.to_owned(),
+        reason: event.data.reason.to_owned(),
+        source: event.data.source.to_owned(),
+        suggested_at: event.timestamp,
+    });
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_checks_taken(event: Event<ChecksTaken>, study: &mut StudyState) -> anyhow::Result<()> {
+    study.suggested = None;
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_checks_dismissed(
+    event: Event<ChecksDismissed>,
+    study: &mut StudyState,
+) -> anyhow::Result<()> {
+    study.suggested = None;
     study.updated_at = event.timestamp;
     Ok(())
 }

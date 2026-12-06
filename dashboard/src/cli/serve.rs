@@ -933,6 +933,10 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     ("first results", Kind::Sharded, |d| {
         crate::research::results_subscription(d.keywords.clone(), d.store.clone(), d.spending)
     }),
+    // The sites of a suggestion a study's owner took are marked for them.
+    ("study checks", Kind::Sharded, |d| {
+        crate::research::checks_subscription(d.store.clone())
+    }),
     // The tree a study's owner asked for is created in a shop as draft
     // categories, the shop first when it is to be made.
     ("study categories", Kind::Sharded, |d| {

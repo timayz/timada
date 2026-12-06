@@ -114,6 +114,12 @@ marked as having an AI-written name, description or both
 The marks are on the product's *Shopping feed* tab, where the merchant can
 take them off after rewriting a text by hand.
 
+A draft an agent asked for (`draft_text`, see
+[the MCP server](mcp.md#what-spends)) says so: `Requested.through` names
+the agent's key, the proposal's source reads `writer, agent {label}`, and
+it is declared as written by a machine all the same
+(`timada_writer::is_writer_source`).
+
 ## What it costs
 
 Every call is paid by the platform's account. A day (UTC) has two caps:

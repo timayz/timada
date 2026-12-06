@@ -830,3 +830,114 @@ test("a study needs a seed and a place the source covers", async ({ page }) => {
     await source.stop();
   }
 });
+
+// An assistant with a key that may spend: it fetches a study's keywords for
+// its user, within that user's cap, and what the call cost is on the key's
+// log. What it suggests for the checks made by hand waits on the study's
+// own page until its owner takes it.
+test("an assistant fetches a study's keywords with a key that may spend, and suggests its hand checks", async ({ page }) => {
+  const source = new FakeDataforseo();
+  await source.start();
+  const tag = Date.now().toString(36);
+  const seed = `tapis de souris ${tag}`;
+  try {
+    await registerWithEmail(page, uniqueEmail("agent-research"));
+    const shop = uniqueTenant("Agent Study");
+    await createTenant(page, shop.name);
+
+    // Two keys of one shop: one as keys are made, one ticked to spend.
+    const makeKey = async (label: string, spends: boolean) => {
+      await page.goto("/auth/agent-keys");
+      const form = page.locator("[data-agent-key-form]");
+      await expect(async () => {
+        await page.reload();
+        await expect(form).toBeVisible({ timeout: 1000 });
+      }).toPass({ timeout: 15_000 });
+      await form.getByLabel("Label").fill(label);
+      const grants = form.locator("[data-agent-key-shop]").filter({ hasText: shop.name });
+      await grants.getByRole("checkbox", { name: /^products:read/ }).check();
+      if (spends) {
+        await form.getByRole("checkbox", { name: /^This key may spend/ }).check();
+      }
+      await form.getByRole("button", { name: "Make the key" }).click();
+      await expect(page.getByRole("status")).toContainText("Key made.");
+      return (await page.locator("[data-agent-key-token]").textContent())?.trim() ?? "";
+    };
+    const call = async (token: string, name: string, args: unknown) => {
+      const answer = await page.request.post("/mcp", {
+        headers: { Authorization: `Bearer ${token}` },
+        data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+      });
+      const result = (await answer.json()).result;
+      return { refused: result.isError as boolean, text: result.content[0].text as string };
+    };
+    const study = { name: `Mouse mats ${tag}`, country: "FR", language: "fr", seeds: [seed] };
+
+    const thrifty = await makeKey("Thrifty", false);
+    const refused = await call(thrifty, "fetch_keywords", study);
+    expect(refused.refused).toBe(true);
+    expect(refused.text).toContain("This key may not spend.");
+    expect(source.calls).toHaveLength(0);
+
+    const spender = await makeKey("Spender", true);
+    const spending = page.locator("[data-agent-key]").filter({ hasText: "Spender" });
+    await expect(spending.locator("[data-agent-key-spends]")).toHaveAttribute("data-agent-key-spends", "yes");
+    await expect(page.locator("[data-agent-key]").filter({ hasText: "Thrifty" }).locator("[data-agent-key-spends]")).toHaveAttribute(
+      "data-agent-key-spends",
+      "no",
+    );
+
+    // One paid call, made at once: the answer says what came and its cost.
+    const fetched = await call(spender, "fetch_keywords", study);
+    expect(fetched.refused).toBe(false);
+    const said = JSON.parse(fetched.text);
+    expect(said.seeds).toEqual([{ seed, status: "fetched", keywords: 5, error: null }]);
+    expect(said.cost_usd).toBe(0.01248);
+    expect(source.calls).toHaveLength(1);
+
+    // The key's log says what the call cost.
+    await page.goto("/auth/agent-keys");
+    await expect(spending.locator("[data-agent-key-spent]")).toHaveText("$0.0125");
+    await spending.getByText("Its last calls").click();
+    await expect(spending.locator("[data-agent-key-log]")).toContainText("fetch_keywords");
+    await expect(spending.locator("[data-agent-call-cost]").first()).toHaveText("$0.0125");
+
+    // The study is the user's own, and counts to their day.
+    await page.goto(`/research/${said.study_id}`);
+    await expect(page.locator("[data-study-name]")).toHaveText(study.name);
+    await expect(page.locator(`[data-seed="${seed}"]`)).toHaveAttribute("data-seed-status", "fetched");
+    await spentToday(page, 12480);
+    await keywordsListed(page, 5);
+    const whole = JSON.parse((await call(spender, "get_study", { study_id: said.study_id })).text);
+    expect(whole.keywords.scored).toBe(5);
+    expect(whole.tests).toHaveLength(6);
+
+    // What it suggests for the hand checks waits on the study's page.
+    await expect(page.locator("[data-study-suggested]")).toHaveCount(0);
+    const suggested = await call(spender, "propose_study_checks", {
+      study_id: said.study_id,
+      brands: ["Logitech", "razer"],
+      products_at_the_supplier: 64,
+      specialists: ["tapis-souris.example"],
+      reason: "Two brands hold a third of the searches.",
+    });
+    expect(suggested.refused).toBe(false);
+    expect(JSON.parse(suggested.text).waits_at).toBe(`/research/${said.study_id}`);
+    await page.reload();
+    const card = page.locator("[data-study-suggested]");
+    await expect(card).toHaveAttribute("data-study-suggested", "agent Spender");
+    await expect(card.locator("[data-suggested-reason]")).toHaveText("Two brands hold a third of the searches.");
+    await expect(card.locator("[data-suggested-brands]")).toHaveText("Logitech, razer");
+    await expect(card.locator("[data-suggested-site]")).toHaveAttribute("data-suggested-site", "tapis-souris.example");
+    // Nothing of it counts yet.
+    await expect(page.getByLabel("Brands to drop, one a line")).toHaveValue("");
+
+    await card.getByRole("button", { name: "Take these" }).click();
+    await expect(page.getByRole("status")).toContainText("Taken: the study is scored with it.");
+    await expect(page.locator("[data-study-suggested]")).toHaveCount(0);
+    await expect(page.getByLabel("Brands to drop, one a line")).toHaveValue("Logitech\nrazer");
+    await expect(page.getByLabel("Good products found at the supplier")).toHaveValue("64");
+  } finally {
+    await source.stop();
+  }
+});

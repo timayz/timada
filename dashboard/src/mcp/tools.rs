@@ -103,6 +103,10 @@ impl Tool {
                 ],
             )],
             "propose_import" => &[("products", &[])],
+            "fetch_keywords" => &[("seeds", &[])],
+            "propose_study_checks" => {
+                &[("brands", &[]), ("specialists", &[]), ("generalists", &[])]
+            }
             _ => &[],
         }
     }
@@ -243,6 +247,18 @@ pub const TOOLS: &[Tool] = &[
         permissions: &[],
         writes: false,
         arguments: &[],
+    },
+    Tool {
+        name: "get_study",
+        description: "One niche study of the key's user, whole: its seeds, what its keywords came to, the kept ones (main and long-tail, the most searched first) and the dropped ones by reason, its verdict, each test of its score with what a test not checked yet waits for, who holds the first results, and what an agent suggested that waits.",
+        permissions: &[],
+        writes: false,
+        arguments: &[(
+            "study_id",
+            "string",
+            true,
+            "The study's id, as list_studies gives it.",
+        )],
     },
     Tool {
         name: "list_proposals",
@@ -487,6 +503,85 @@ pub const TOOLS: &[Tool] = &[
                 "Brand only: two to four descriptions, a line each, 90 characters at most.",
             ),
             REASON,
+        ],
+    },
+    Tool {
+        name: "fetch_keywords",
+        description: "Fetches the keywords of seeds for a niche study of the key's user: one that exists (study_id), or one started here (name, country, language). Costs money: each seed is a paid call to the keyword source, made now, unless a fetch of the same seed, country and language made not long ago answers it for free. Only for a key its user let spend; counted against that user's cap of the day and the platform's, and refused with the cap named when there is no room.",
+        permissions: &[],
+        writes: true,
+        arguments: &[
+            (
+                "study_id",
+                "string",
+                false,
+                "A study of the key's user to add the seeds to. Left out, one is started.",
+            ),
+            ("name", "string", false, "The name of the study to start."),
+            (
+                "country",
+                "string",
+                false,
+                "Its country, two letters, as FR.",
+            ),
+            ("language", "string", false, "Its language, as fr."),
+            ("seeds", "array", true, "One to five seed keywords."),
+        ],
+    },
+    Tool {
+        name: "propose_study_checks",
+        description: "Suggests the checks a study's owner makes by hand: brands whose keywords to drop, how many good products the supplier has, and which sites of the first results are specialist shops or generalists. A study belongs to its user and to no shop: the suggestion waits on the study's own page, and nothing of it counts until its owner takes it there.",
+        permissions: &[],
+        writes: true,
+        arguments: &[
+            ("study_id", "string", true, "The study's id."),
+            (
+                "brands",
+                "array",
+                false,
+                "Brands whose keywords are another shop's.",
+            ),
+            (
+                "products_at_the_supplier",
+                "integer",
+                false,
+                "How many good products the supplier has for the niche.",
+            ),
+            (
+                "specialists",
+                "array",
+                false,
+                "Sites of the first results that are specialist shops of the niche, by domain.",
+            ),
+            (
+                "generalists",
+                "array",
+                false,
+                "Sites of the first results that are generalists, by domain.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "draft_text",
+        description: "Asks the writer for the texts of a product (its name, description, search engines' title and description) or of a category, written for a search. Costs money: one paid call, made now, only for a key its user let spend, within the shop's cap of the day and the platform's. The texts wait as the proposal the writer prepares, which says what they state that the shop's data does not; nothing changes until a person approves it.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "product_id",
+                "string",
+                false,
+                "The product to write for. Or give category_id.",
+            ),
+            ("category_id", "string", false, "The category to write for."),
+            (
+                "keyword",
+                "string",
+                false,
+                "The search the texts are written for. Its own name when left out.",
+            ),
         ],
     },
     Tool {
@@ -1196,6 +1291,10 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             let draft = super::promotions::discount(caller, tenant_id, arguments).await?;
             proposed(caller, tenant_id, draft).await?
         }
+        "get_study" => super::studies::get(caller, arguments).await?,
+        "fetch_keywords" => super::studies::fetch(caller, arguments).await?,
+        "propose_study_checks" => super::studies::suggest_checks(caller, arguments).await?,
+        "draft_text" => super::drafts::draft(caller, tenant_id, arguments).await?,
         "propose_import" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
             super::imports::import(caller, shop, arguments).await?

@@ -138,6 +138,7 @@ pub async fn ask(
                 subject_id: subject_id.to_owned(),
                 subject_name: held.name,
                 keyword: keyword.to_owned(),
+                ..RequestDraft::default()
             },
         )
         .await?;

@@ -33,6 +33,11 @@ pub const MAX_WORD_LEN: usize = 80;
 /// How many keywords a study's owner drops by hand at most, and brings
 /// back at most.
 pub const MAX_HAND_SET: usize = 2_000;
+/// The most sites a suggestion for the hand checks names.
+pub const MAX_SUGGESTED_SITES: usize = 50;
+/// How long the reason of a suggestion may be, and what suggested it.
+pub const MAX_SUGGESTION_REASON_LEN: usize = 1_000;
+pub const MAX_SUGGESTION_SOURCE_LEN: usize = 40;
 
 /// How many events a study takes before it refuses what its owner changes:
 /// a stream holds 65,535, and the fetches still on their way need room.

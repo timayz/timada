@@ -34,8 +34,12 @@ they hold. The token (`mk_…`) is shown once.
 - **Withdrawn at any time**, from the same page. The next call is turned
   away.
 - **Twenty keys a user**, twenty shops a key.
+- **Spends only when told.** A key asks for nothing that costs money (a
+  keyword fetch, a text draft) unless its user ticked *This key may spend*
+  when making it. Off by default, and said on the key ever after.
 - **Last use and log.** The page shows the last day a key was used, how
-  many calls it made that day, and its last twenty, refused ones marked.
+  many calls it made that day and what they cost, and its last twenty,
+  each with the tool, the shop, what it cost, and refused ones marked.
 
 ## Connecting a client
 
@@ -91,6 +95,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `list_offers` | A shop's checkout offers, active or not, and how many single units sold at each one's price since it was created | `discounts:read` |
 | `list_discounts` | A shop's discount codes, active or not, and how many orders used each | `discounts:read` |
 | `list_studies` | The niche studies of the key's user | none |
+| `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for, the first results' sites | none |
 | `list_proposals` | What waits for a person on a shop | `proposals:prepare` |
 
 Amounts are text with two decimals (`19.90`), beside their currency.
@@ -108,6 +113,9 @@ with the right to approve does.
 | `propose_category_change` | A category's name, description, text below the products, search engines' title and description | `proposals:prepare`, `products:read` |
 | `propose_category` | A new category, created as a draft once approved | `proposals:prepare`, `products:read` |
 | `propose_ads_exclusion` | A product kept out of ads; it stays in the shop | `proposals:prepare`, `orders:read` |
+| `fetch_keywords` | **Spends.** The keywords of one to five seeds, for a study of the key's user or one started here | a key that may spend |
+| `draft_text` | **Spends.** The writer's texts for a product or a category, as the proposal the writer prepares | a key that may spend, `proposals:prepare`, `products:read` |
+| `propose_study_checks` | A study's hand checks: brands to drop, products at the supplier, specialists and generalists of the first results | none |
 | `propose_import` | AliExpress products, by number or address, imported as drafts into a category; ten a call at most | `proposals:prepare`, `products:read` |
 | `propose_offer` | A checkout offer to create (a product, a price, a last day), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_discount` | A discount code to create (a percentage or an amount, dates, limits), or one to stop | `proposals:prepare`, `discounts:read` |
@@ -129,6 +137,36 @@ others are prepared all the same. A price at which a sale would lose
 money, where the product's cost is known, is prepared but marked
 (`marked`): a person approves it by itself, not with the rest of the
 batch. A single `propose_product_change` is marked the same way.
+
+### What spends
+
+Two tools cost the platform money, and are only for a key its user let
+spend:
+
+- `fetch_keywords` makes the call a study's page makes
+  ([keywords](keywords.md)): it is counted against the **user's** cap of
+  the day and the platform's, and refused with the cap named and when it
+  frees. A seed fetched not long ago for the same country and language
+  answers at no cost.
+- `draft_text` makes the call the writer's pages make
+  ([writer](writer.md)), counted against the **shop's** cap of the day and
+  the platform's. Its proposal says `writer, agent {label}` prepared it,
+  and is applied as any text the writer drafted.
+
+Both are made while the agent waits, by the code the pages' own requests
+go through, so a cap holds whoever asks. The answer says what the call
+cost, and so does the key's log.
+
+### A study's hand checks
+
+A study belongs to a user and to no shop, and proposals belong to a shop.
+So what `propose_study_checks` suggests waits **on the study itself**
+(`Study::ChecksSuggested`): its owner reads it at the top of the study's
+page, and takes it or dismisses it. Taken, its brands join the ones the
+owner listed and its count of products replaces theirs, in one write
+(`ChecksTaken` with `InputsSet`), and its sites are marked for the owner a
+moment later. Nothing of it counts before, and a new suggestion replaces
+one that still waits.
 
 `propose_import` reads each product from AliExpress when it prepares
 its proposal, as the shop's own import would: the proposal says its
@@ -178,15 +216,10 @@ page prepare, of the same kind about the same subject. So:
 
 ## What is not there yet
 
-The issue (#695) lists more than this first set; the server is made to
-grow a tool at a time (`TOOLS` and `call` in `tools.rs`).
-
-- The tools that spend money: a keyword fetch, a text draft (#694). They
-  need the caps of the user and of the platform held around an agent's
-  calls.
 - A search of the supplier (`search_supplier`): it waits for the search
   itself (#693). Until then `propose_import` takes the products' numbers
   or addresses.
-- A study's hand checks.
-- A call's arguments in the log: it keeps the tool, the shop and whether it
-  was answered.
+- The first results of a study's keywords (the paid searches behind the
+  competition test) are asked for on the study's page only.
+- A call's arguments in the log: it keeps the tool, the shop, what it cost
+  and whether it was answered.

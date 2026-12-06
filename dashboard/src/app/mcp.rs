@@ -35,6 +35,12 @@ pub async fn mcp(cx: &Cx, body: Bytes) -> Result<(StatusCode, Json<Value>)> {
         context::<Arc<RateLimiter>>(cx),
         crate::mcp::Deps {
             aliexpress: Some(context::<Arc<crate::aliexpress::Aliexpress>>(cx).as_ref()),
+            keywords: Some(context::<crate::keywords::Keywords>(cx)),
+            research: Some(crate::research::Spending::new(
+                &context::<Config>(cx).research,
+            )),
+            writers: Some(context::<crate::writer::Writers>(cx)),
+            writing: Some(*context::<crate::writer::Spending>(cx)),
         },
         authorization,
         &body,

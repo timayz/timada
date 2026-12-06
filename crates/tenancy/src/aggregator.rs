@@ -466,6 +466,9 @@ pub mod agent {
             hint: String,
             shops: Vec<AgentShop>,
             minted_by: String,
+            /// Whether it may ask for what costs money (a keyword fetch,
+            /// a text draft), within its user's caps.
+            spends: bool,
         },
         Withdrawn {
             key_id: String,
@@ -496,6 +499,9 @@ pub mod agent {
             tenant_id: String,
             /// Whether it was answered rather than refused.
             ok: bool,
+            /// What it cost, in millionths of a US dollar; 0 for a call
+            /// that spends nothing.
+            cost_usd_micros: u64,
         },
     }
 }

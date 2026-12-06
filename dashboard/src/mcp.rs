@@ -25,8 +25,10 @@
 
 mod ads;
 mod bulk;
+mod drafts;
 mod imports;
 mod promotions;
+mod studies;
 mod tools;
 
 use std::time::Duration;
@@ -51,7 +53,7 @@ const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const CALLS_A_MINUTE: u32 = 30;
 
 /// What the server tells a client of itself.
-const INSTRUCTIONS: &str = "Reads what a merchant's shops hold on timada (catalog, margins, sales, ads, Search Console, Merchant Center, launch path, checkpoints, niche studies) and prepares changes as proposals. Nothing you prepare is applied until a person approves it on the dashboard. Start with list_shops: every other tool takes a shop's slug.";
+const INSTRUCTIONS: &str = "Reads what a merchant's shops hold on timada (catalog, margins, sales, ads, offers and discounts, Search Console, Merchant Center, launch path, checkpoints, niche studies) and prepares changes as proposals. Nothing you prepare is applied until a person approves it on the dashboard. Start with list_shops: a tool about a shop takes its slug. Two tools cost money (fetch_keywords, draft_text): they work only with a key its user let spend, stay within the daily caps, and say what each call cost.";
 
 /// Why a call was not answered.
 #[derive(Debug)]
@@ -77,6 +79,12 @@ impl From<anyhow::Error> for Refused {
 pub struct Deps<'a> {
     /// The platform's AliExpress app, to read an item to import.
     pub aliexpress: Option<&'a crate::aliexpress::Aliexpress>,
+    /// The keyword source, and what its fetches may spend in a day.
+    pub keywords: Option<&'a crate::keywords::Keywords>,
+    pub research: Option<crate::research::Spending>,
+    /// The writer, and what its drafts may spend in a day.
+    pub writers: Option<&'a crate::writer::Writers>,
+    pub writing: Option<crate::writer::Spending>,
 }
 
 /// Who calls, and what a tool reads with.
@@ -87,9 +95,34 @@ pub struct Caller<'a> {
     pub user_id: &'a str,
     pub key: &'a AgentKeyState,
     pub now: u64,
+    /// What the call cost so far, in millionths of a US dollar: logged
+    /// with it once it is answered.
+    pub spent: std::sync::atomic::AtomicU64,
 }
 
 impl Caller<'_> {
+    /// Counts `usd_micros` as spent by the call.
+    pub fn spend(&self, usd_micros: u64) {
+        self.spent
+            .fetch_add(usd_micros, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What the call cost so far.
+    pub fn spent(&self) -> u64 {
+        self.spent.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Refuses a tool that spends for a key its user did not let spend.
+    pub fn may_spend(&self) -> Result<(), Refused> {
+        if self.key.spends {
+            return Ok(());
+        }
+        Err(Refused::Tool(
+            "This key may not spend. Its user makes one that may on Account → Agent keys, by ticking « This key may spend »."
+                .to_owned(),
+        ))
+    }
+
     /// What a proposal the key prepares says prepared it: the key, beside
     /// the user the proposal is prepared under.
     pub fn source(&self) -> String {
@@ -276,6 +309,7 @@ pub async fn handle(
                 user_id: &user_id,
                 key: &key,
                 now,
+                spent: Default::default(),
             };
             let outcome = tools::call(&caller, name, arguments).await;
             // Which shop it was about, for the log, when it named one the
@@ -291,7 +325,16 @@ pub async fn handle(
                 None => String::new(),
             };
             let logged = tenancy
-                .log_agent_call(&key.id, name, &about, outcome.is_ok(), now)
+                .log_agent_call(
+                    &key.id,
+                    timada_tenancy::LoggedCall {
+                        tool: name,
+                        tenant_id: &about,
+                        ok: outcome.is_ok(),
+                        cost_usd_micros: caller.spent(),
+                    },
+                    now,
+                )
                 .await;
             if let Err(err) = logged {
                 // The call was answered; a log the store did not take is

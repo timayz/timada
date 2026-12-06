@@ -2,7 +2,8 @@ use evento::WriteError;
 
 use crate::value_object::{
     MAX_CHECKED_KEYWORDS, MAX_HAND_SET, MAX_LISTED_WORDS, MAX_MARKS, MAX_NAME_LEN, MAX_NICHE_WORDS,
-    MAX_PARKED, MAX_REFUSED, MAX_SEED_LEN, MAX_SEEDS, MAX_TREE_CATEGORIES, MAX_WORD_LEN,
+    MAX_PARKED, MAX_REFUSED, MAX_SEED_LEN, MAX_SEEDS, MAX_SUGGESTED_SITES, MAX_TREE_CATEGORIES,
+    MAX_WORD_LEN,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +44,12 @@ pub enum ResearchError {
         "a study holds at most {MAX_HAND_SET} keywords dropped by hand, and as many brought back"
     )]
     TooManyHandSet,
+    #[error("a suggestion names a brand, a count of products or a site, and says why")]
+    EmptySuggestion,
+    #[error("a suggestion names {MAX_SUGGESTED_SITES} sites at most")]
+    TooManySites,
+    #[error("no suggestion waits on this study")]
+    NothingSuggested,
     #[error("the study was changed too many times: start another")]
     TooManyChanges,
     #[error("the study has no main keyword whose first results to look at")]
@@ -124,6 +131,9 @@ impl ResearchError {
             Self::TooManyWords => "too_many_study_words",
             Self::InvalidKeyword => "invalid_keyword",
             Self::TooManyHandSet => "too_many_hand_set_keywords",
+            Self::EmptySuggestion => "empty_study_suggestion",
+            Self::TooManySites => "too_many_suggested_sites",
+            Self::NothingSuggested => "nothing_suggested",
             Self::TooManyChanges => "study_changed_too_often",
             Self::NoMainKeyword => "no_main_keyword",
             Self::TooManyChecked => "too_many_checked_keywords",
