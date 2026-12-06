@@ -320,3 +320,95 @@ async fn a_period_s_orders_are_walked_a_page_at_a_time() {
     );
     assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
 }
+
+/// An order names the checkout offer that priced one of its units, and the
+/// orders that took an offer are counted from it: not a cancelled one, nor
+/// a unit sold at the same price without the offer.
+#[tokio::test]
+async fn the_orders_that_took_an_offer_are_counted() {
+    use timada_orders::{OFFER_TAKE_COUNTS, offer_take_counts};
+
+    let (executor, pool) = shop().await;
+    let orders = Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let discounts = timada_discounts::Command::new(executor.clone(), TENANT);
+    let tracker = product(&catalog, "Tracker", 3000, "EUR").await;
+    let bowl = product(&catalog, "Bowl", 2000, "EUR").await;
+    // A product that sells at the offer's price on its own.
+    let leash = product(&catalog, "Leash", 1200, "EUR").await;
+    let offer = |product: &str| timada_discounts::CreateOffer {
+        product_id: product.to_owned(),
+        price_cents: 1200,
+        currency: "EUR".to_owned(),
+        ..Default::default()
+    };
+    let on_tracker = discounts
+        .create_offer(ALICE, offer(&tracker))
+        .await
+        .unwrap();
+    assert!(
+        offer_take_counts(&pool, TENANT).await.unwrap().is_empty(),
+        "no order yet"
+    );
+
+    // Two trackers with a bowl: one at the offer's price, the other full.
+    let take = || async {
+        let cart = cart_with(&orders, &bowl, 1).await;
+        orders
+            .add_to_cart(SHOPPER, &cart, item(&tracker, None, 2))
+            .await
+            .unwrap();
+        place(&orders, &cart, checkout()).await
+    };
+    let first = take().await;
+    let second = take().await;
+    let order = orders.load_order(&first.order_id).await.unwrap().unwrap();
+    let prices: Vec<(u64, u32)> = order
+        .lines
+        .iter()
+        .map(|line| (line.unit_amount_cents, line.quantity))
+        .collect();
+    assert_eq!(prices, vec![(2000, 1), (1200, 1), (3000, 1)]);
+    assert_eq!(
+        order.line_offers,
+        vec![None, Some(on_tracker.clone()), None]
+    );
+
+    // No offer in the cart: the order names none.
+    let cart = cart_with(&orders, &leash, 1).await;
+    let plain = place(&orders, &cart, checkout()).await;
+    let plain = orders.load_order(&plain.order_id).await.unwrap().unwrap();
+    assert!(plain.line_offers.is_empty());
+
+    catch_up(&executor, &pool).await;
+    let taken = offer_take_counts(&pool, TENANT).await.unwrap();
+    assert_eq!(taken.get(&on_tracker), Some(&2));
+    assert_eq!(taken.len(), 1);
+    assert!(offer_take_counts(&pool, "other").await.unwrap().is_empty());
+
+    // A cancelled order no longer counts.
+    cancel(&orders, &second.order_id, "changed their mind").await;
+    catch_up(&executor, &pool).await;
+    let taken = offer_take_counts(&pool, TENANT).await.unwrap();
+    assert_eq!(taken.get(&on_tracker), Some(&1));
+
+    let plan: Vec<(i64, i64, i64, String)> = pool
+        .fetch_all(
+            &format!("EXPLAIN QUERY PLAN {OFFER_TAKE_COUNTS}"),
+            (TENANT,),
+        )
+        .await
+        .unwrap();
+    let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH") && line.contains("orders_sale_lines_offer")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.contains("SCAN") || line.contains("B-TREE")),
+        "{plan:?}"
+    );
+}

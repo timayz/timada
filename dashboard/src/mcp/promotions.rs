@@ -26,24 +26,16 @@ fn last_day(ends_at: Option<u64>) -> Option<String> {
     ends_at.map(|end| format_date(end.saturating_sub(DAY_SECS)))
 }
 
-/// The shop's offers, with how often each was taken as near as the sales
-/// say it.
+/// The shop's offers, with how many orders took each.
 pub async fn offers(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refused> {
     let offers = Discounts::new(caller.store.clone(), tenant_id)
         .offers()
         .await?;
     let catalog = timada_catalog::Command::new(caller.store.clone(), tenant_id);
+    let taken = timada_orders::offer_take_counts(caller.db, tenant_id).await?;
     let mut listed = Vec::with_capacity(offers.len());
     for offer in &offers {
         let product = catalog.load_product(&offer.product_id).await?;
-        let sold = timada_orders::units_sold_at(
-            caller.db,
-            tenant_id,
-            &offer.product_id,
-            offer.price_cents,
-            offer.created_at,
-        )
-        .await?;
         listed.push(json!({
             "id": offer.id,
             "product_id": offer.product_id,
@@ -58,7 +50,7 @@ pub async fn offers(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refus
             "ends": last_day(offer.ends_at),
             "active": offer.active,
             "offered_now": offer.is_live_at(caller.now),
-            "units_sold_at_its_price": sold,
+            "orders": taken.get(&offer.id).copied().unwrap_or(0),
         }));
     }
     Ok(json!({ "offers": listed, "at_most": MAX_OFFERS }))

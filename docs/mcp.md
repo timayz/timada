@@ -92,7 +92,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `merchant_center` | How many products Google accepts, looks at, refuses | `pages:read` |
 | `launch_path` | Every step of [the launch path](launch.md), with what was found | `orders:read` |
 | `checkpoints` | The target, the checkpoints read, the next one | `orders:read` |
-| `list_offers` | A shop's checkout offers, active or not, and how many single units sold at each one's price since it was created | `discounts:read` |
+| `list_offers` | A shop's checkout offers, active or not, and how many orders took each | `discounts:read` |
 | `list_discounts` | A shop's discount codes, active or not, and how many orders used each | `discounts:read` |
 | `list_studies` | The niche studies of the key's user | none |
 | `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for, the first results' sites | none |
@@ -198,9 +198,10 @@ through the command its page uses, by a member who holds
 - a shop holds twenty offers at most: one more is refused when it is
   prepared, and again when it is approved, since what waits holds no
   place;
-- an order does not name the offer a unit was priced by, so `list_offers`
-  counts the single units of the product sold at exactly the offer's price
-  since it was created.
+- an order names the offer that priced one of its units, and
+  `list_offers` counts the orders that took each: the ones that count, so
+  not a cancelled one. An order placed before orders named their offers
+  is not counted.
 
 The ads tools prepare what a [tuning round](google.md#tuning-rounds-692) and the campaigns
 page prepare, of the same kind about the same subject. So:

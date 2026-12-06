@@ -318,6 +318,7 @@ event timada-orders/Cart::ItemAdded { product_id: String, variant_id: Option<Str
 event timada-orders/Cart::ItemRemoved { product_id: String, variant_id: Option<String>, removed_by: String }
 event timada-orders/Cart::LanguageGiven { request_id: String, language: String, given_by: String }
 event timada-orders/Cart::NewsletterOptedIn { request_id: String, opted_in_by: String }
+event timada-orders/Cart::OffersGranted { request_id: String, offers: Vec<Option<String>>, granted_by: String }
 event timada-orders/Cart::PaymentCancelled { request_id: String, payment_id: String, cancelled_by: String }
 event timada-orders/Cart::PaymentRefused { request_id: String, code: String, refused_by: String }
 event timada-orders/Cart::PaymentRequested { request_id: String, provider: String, payment_id: String, client_secret: String, publishable_key: String, lines: Vec<OrderLine>, currency: String, total_cents: u64, supplier: Option<String>, requested_by: String }
@@ -348,6 +349,7 @@ event timada-orders/Order::InvoicingFailed { reason: String, failed_by: String }
 event timada-orders/Order::InvoicingRequested { requested_by: String }
 event timada-orders/Order::LanguageSet { language: String, set_by: String }
 event timada-orders/Order::NewsletterOptInSet { set_by: String }
+event timada-orders/Order::OffersTaken { offers: Vec<Option<String>>, taken_by: String }
 event timada-orders/Order::Paid { payment_id: String, amount_cents: u64, paid_by: String }
 event timada-orders/Order::PaymentReleased { payment_id: String, released_by: String }
 event timada-orders/Order::Placed { reference: String, cart_id: String, email: String, shipping: ShippingAddress, note: Option<String>, lines: Vec<OrderLine>, currency: String, total_cents: u64, payment: Payment, supplier: Option<String>, placed_by: String }

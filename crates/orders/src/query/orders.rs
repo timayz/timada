@@ -544,27 +544,23 @@ pub async fn discount_use_counts(
     Ok(rows.into_iter().collect())
 }
 
-/// How many single units of the product `product_id` were sold at exactly
-/// `amount_cents` since `since` (unix seconds), in orders that count. An
-/// order does not name the checkout offer a unit was priced by: this is
-/// what tells how often one was taken, as near as the sales say it.
-pub async fn units_sold_at(
+/// How many orders took each checkout offer of the tenant, by offer id: the
+/// orders that count, so not a cancelled one. An offer prices one unit an
+/// order, so its lines are its orders; one no order ever took is absent.
+/// Read off the index of the lines an offer priced, without their rows.
+pub async fn offer_take_counts(
     db: &Db,
     tenant_id: &str,
-    product_id: &str,
-    amount_cents: u64,
-    since: u64,
-) -> anyhow::Result<u64> {
-    let count: i64 = db
-        .fetch_scalar(
-            "SELECT COUNT(*) FROM orders_sale_lines INDEXED BY orders_sale_lines_placed
-         WHERE tenant_id = ?1 AND placed_at >= ?2 AND counted = 1
-            AND product_id = ?3 AND quantity = 1 AND amount_cents = ?4",
-            (tenant_id, since as i64, product_id, amount_cents as i64),
-        )
-        .await?;
-    Ok(count.max(0) as u64)
+) -> anyhow::Result<std::collections::HashMap<String, i64>> {
+    let rows: Vec<(String, i64)> = db.fetch_all(OFFER_TAKE_COUNTS, (tenant_id,)).await?;
+    Ok(rows.into_iter().collect())
 }
+
+/// See [`offer_take_counts`].
+pub const OFFER_TAKE_COUNTS: &str = "SELECT offer_id, SUM(counted)
+     FROM orders_sale_lines INDEXED BY orders_sale_lines_offer
+     WHERE tenant_id = ?1 AND offer_id IS NOT NULL
+     GROUP BY offer_id";
 
 /// The next `limit` orders of a tenant placed over `period`, oldest first,
 /// after the order at `after`; each whole, as its row keeps it. What an

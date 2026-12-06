@@ -202,6 +202,14 @@ pub enum Cart {
         costs: OrderCosts,
         reckoned_by: String,
     },
+    /// The checkout offer each line of a request's payment is priced by, in
+    /// the lines' order (`None` for a line at the shop's price), written
+    /// with its `PaymentRequested` when an offer prices one of them.
+    OffersGranted {
+        request_id: String,
+        offers: Vec<Option<String>>,
+        granted_by: String,
+    },
     /// The payment of a request was cancelled with the provider before the
     /// shopper confirmed it: what the checkout held (the goods, the
     /// discount's use) had lapsed, so the card form it was opened for is
@@ -442,6 +450,14 @@ pub enum Order {
     /// was reckoned with costs: what the order left is told from it,
     /// whatever its products cost later.
     CostsKept { costs: OrderCosts, kept_by: String },
+    /// The checkout offer each line was priced by, in the lines' order
+    /// (`None` for a line at the shop's price), written with `Placed` when
+    /// an offer priced one of them: how often an offer is taken is counted
+    /// from it.
+    OffersTaken {
+        offers: Vec<Option<String>>,
+        taken_by: String,
+    },
     /// The merchant was told that the hold on the shopper's card
     /// (`payment_id`) lapses soon while the supplier may have the order.
     /// Written by the node that mails them, before the mail goes out and
