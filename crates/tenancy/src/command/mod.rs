@@ -49,9 +49,9 @@ use crate::aggregator::{
     MailBrandingSet, MailClaimed, MailDeferred, MailFailed, MailLanguagesSet, MailSent,
     MailServerAdded, MailServerChanged, MailServerDeleted, MailServersPicked, MailTemplateReset,
     MailTemplateSaved, MailTemplateTextSaved, MailUndeliverable, MediaQuotaSet, MemberGranted,
-    MemberRevoked, MemberRoleChanged, PaymentsConfigured, PaymentsForgotten, PaymentsStopped,
-    Released, Renamed, Resumed, Revoked, RoleDefined, RoleRemoved, RoleUpdated, SeatGranted,
-    SeatRefused, Sent, Suspended,
+    MemberRevoked, MemberRoleChanged, ParcelMailsSet, PaymentsConfigured, PaymentsForgotten,
+    PaymentsStopped, Released, Renamed, Resumed, Revoked, RoleDefined, RoleRemoved, RoleUpdated,
+    SeatGranted, SeatRefused, Sent, Suspended,
 };
 use crate::value_object::{
     ROLE_OWNER, api_key_id, api_key_scope_implies, implies, invitation_id, tenant_slug_id,
@@ -124,6 +124,10 @@ pub struct TenantState {
     pub mail_template_history: Vec<MailTemplateChange>,
     /// The look all the shop's mails share, once set.
     pub mail_branding: Option<MailBranding>,
+    /// The mails about a parcel's journey the shop sends, by
+    /// [`ShopMailKind`](crate::ShopMailKind) key; none until it turns one
+    /// on. Read it through [`TenantState::sends_parcel_mail`].
+    pub parcel_mails: Vec<String>,
     /// How much disk the tenant's pictures may take, in bytes, when the
     /// platform set it apart from its default.
     pub media_quota_bytes: Option<u64>,
@@ -406,6 +410,9 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
         .handler(on_mail_template_reset())
         .handler(on_mail_branding_set())
         .handler(on_mail_branding_cleared())
+        .handler(on_parcel_mails_set())
+        // The state gained `parcel_mails`.
+        .revision(1)
         .strict()
 }
 
@@ -769,6 +776,12 @@ impl TenantState {
         self.mail_languages().contains(&language)
     }
 
+    /// Whether the shop tells its shoppers of this step of a parcel's
+    /// journey: only once it turned the mail on.
+    pub fn sends_parcel_mail(&self, kind: crate::ShopMailKind) -> bool {
+        self.parcel_mails.iter().any(|mail| mail == kind.key())
+    }
+
     /// The merchant's wording of `kind` in `language`, when not the
     /// built-in one. A wording in a language the shop no longer mails in
     /// is kept, but not found here.
@@ -933,6 +946,15 @@ async fn on_mail_branding_cleared(
     tenant: &mut TenantState,
 ) -> anyhow::Result<()> {
     tenant.mail_branding = None;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_parcel_mails_set(
+    event: Event<ParcelMailsSet>,
+    tenant: &mut TenantState,
+) -> anyhow::Result<()> {
+    tenant.parcel_mails = event.data.mails.to_owned();
     Ok(())
 }
 

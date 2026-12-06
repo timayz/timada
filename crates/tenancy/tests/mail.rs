@@ -545,6 +545,69 @@ fn languages(default: &str, others: &[&str]) -> SetMailLanguages {
 }
 
 #[tokio::test]
+async fn a_shop_turns_on_the_parcel_mails_it_sends() {
+    let cmd = command().await;
+    let alice = new_id();
+    let bob = new_id();
+    let tenant = create_tenant(&cmd, "Acme", &alice).await;
+    let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
+    for kind in ShopMailKind::PARCEL_MAILS {
+        assert!(
+            !state.sends_parcel_mail(kind),
+            "{kind:?}: none until picked"
+        );
+    }
+    let picks =
+        |keys: &[&str]| -> Vec<String> { keys.iter().map(|key| (*key).to_owned()).collect() };
+
+    // Kept in the mails' own order, a repeat dropped.
+    cmd.set_parcel_mails(
+        &alice,
+        &tenant.id,
+        &picks(&["parcel_problem", "parcel_delivered", "parcel_problem"]),
+    )
+    .await
+    .unwrap();
+    let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
+    assert_eq!(state.parcel_mails, ["parcel_delivered", "parcel_problem"]);
+    assert!(state.sends_parcel_mail(ShopMailKind::ParcelDelivered));
+    assert!(!state.sends_parcel_mail(ShopMailKind::ParcelOutForDelivery));
+    // Only a parcel's mail is one to turn on.
+    assert!(!state.sends_parcel_mail(ShopMailKind::OrderShipped));
+    let err = cmd
+        .set_parcel_mails(&alice, &tenant.id, &picks(&["order_shipped"]))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TenancyError::UnknownMail), "{err}");
+
+    // The same picks record nothing; none turns them all off.
+    cmd.set_parcel_mails(
+        &alice,
+        &tenant.id,
+        &picks(&["parcel_delivered", "parcel_problem"]),
+    )
+    .await
+    .unwrap();
+    let again = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
+    assert_eq!(again.aggregate_version, state.aggregate_version);
+    cmd.set_parcel_mails(&alice, &tenant.id, &[]).await.unwrap();
+    let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
+    assert!(state.parcel_mails.is_empty());
+
+    cmd.define_role(&alice, &tenant.id, role("clerk", "orders:manage"))
+        .await
+        .unwrap();
+    cmd.grant_member(&alice, &tenant.id, &bob, "clerk")
+        .await
+        .unwrap();
+    let err = cmd
+        .set_parcel_mails(&bob, &tenant.id, &picks(&["parcel_delivered"]))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TenancyError::Forbidden), "{err}");
+}
+
+#[tokio::test]
 async fn a_shop_picks_the_languages_it_mails_in() {
     let cmd = command().await;
     let alice = new_id();

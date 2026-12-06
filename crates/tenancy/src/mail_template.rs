@@ -51,6 +51,17 @@ pub enum ShopMailKind {
     OrderCancelled,
     /// An order left: its parcel number and where to follow it.
     OrderShipped,
+    /// A parcel is with the courier who brings it to the door. Like the
+    /// three after it, one of [`PARCEL_MAILS`](Self::PARCEL_MAILS): sent
+    /// once per parcel, and only by a shop that turned it on.
+    ParcelOutForDelivery,
+    /// A parcel waits for the shopper at a pick-up point.
+    ParcelToCollect,
+    /// A parcel was delivered.
+    ParcelDelivered,
+    /// A parcel could not be handed over, is going back, or is held or
+    /// lost.
+    ParcelProblem,
     ReviewRequest,
     NewsletterConfirmation,
     /// A campaign of the shop's newsletter. Not one of [`ALL`](Self::ALL):
@@ -191,6 +202,18 @@ const TRACKING_VARIABLES: [MailVariable; 2] = [
     },
 ];
 
+const PARCEL_VARIABLES: [MailVariable; 2] = [
+    MailVariable {
+        name: "parcel.number",
+        description: "The parcel's number.",
+    },
+    MailVariable {
+        name: "parcel.news",
+        description: "What the carrier last said of the parcel, when it said it in the mail's \
+                      language. Check it with {% if parcel.news %}.",
+    },
+];
+
 const REVIEW_REQUEST_VARIABLES: [MailVariable; 4] = [
     MailVariable {
         name: "order.reference",
@@ -254,15 +277,33 @@ const AUTOMATION_CUSTOMER_VARIABLES: [MailVariable; 2] =
     [AUTOMATION_UNSUBSCRIBE, AUTOMATION_DISCOUNT];
 
 impl ShopMailKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::ShopperCode,
         Self::OrderConfirmation,
         Self::OrderPaid,
         Self::OrderCancelled,
         Self::OrderShipped,
+        Self::ParcelOutForDelivery,
+        Self::ParcelToCollect,
+        Self::ParcelDelivered,
+        Self::ParcelProblem,
         Self::ReviewRequest,
         Self::NewsletterConfirmation,
     ];
+
+    /// The mails about a parcel's journey: none goes out until the shop
+    /// turns it on ([`TenantState::sends_parcel_mail`](crate::TenantState::sends_parcel_mail)).
+    pub const PARCEL_MAILS: [Self; 4] = [
+        Self::ParcelOutForDelivery,
+        Self::ParcelToCollect,
+        Self::ParcelDelivered,
+        Self::ParcelProblem,
+    ];
+
+    /// Whether it is one of [`PARCEL_MAILS`](Self::PARCEL_MAILS).
+    pub fn is_parcel_mail(self) -> bool {
+        Self::PARCEL_MAILS.contains(&self)
+    }
 
     /// The stored name, frozen once shipped.
     pub fn key(self) -> &'static str {
@@ -272,6 +313,10 @@ impl ShopMailKind {
             Self::OrderPaid => "order_paid",
             Self::OrderCancelled => "order_cancelled",
             Self::OrderShipped => "order_shipped",
+            Self::ParcelOutForDelivery => "parcel_out_for_delivery",
+            Self::ParcelToCollect => "parcel_to_collect",
+            Self::ParcelDelivered => "parcel_delivered",
+            Self::ParcelProblem => "parcel_problem",
             Self::ReviewRequest => "review_request",
             Self::NewsletterConfirmation => "newsletter_confirmation",
             Self::Newsletter => "newsletter",
@@ -291,6 +336,10 @@ impl ShopMailKind {
             Self::OrderPaid => "Payment taken",
             Self::OrderCancelled => "Order cancelled",
             Self::OrderShipped => "Order shipped",
+            Self::ParcelOutForDelivery => "Parcel out for delivery",
+            Self::ParcelToCollect => "Parcel ready to collect",
+            Self::ParcelDelivered => "Parcel delivered",
+            Self::ParcelProblem => "Parcel in trouble",
             Self::ReviewRequest => "Review request",
             Self::NewsletterConfirmation => "Newsletter confirmation",
             Self::Newsletter => "Newsletter",
@@ -309,6 +358,14 @@ impl ShopMailKind {
             }
             Self::OrderShipped => {
                 "Sent once an order leaves, with its parcel number and where to follow it."
+            }
+            Self::ParcelOutForDelivery => {
+                "Sent when a parcel is with the courier who brings it to the door."
+            }
+            Self::ParcelToCollect => "Sent when a parcel waits at a pick-up point.",
+            Self::ParcelDelivered => "Sent when a parcel is delivered.",
+            Self::ParcelProblem => {
+                "Sent when a parcel could not be handed over, is going back, or is held or lost."
             }
             Self::ReviewRequest => "Sent after an order is fulfilled, asking for a review.",
             Self::NewsletterConfirmation => {
@@ -336,6 +393,10 @@ impl ShopMailKind {
             Self::OrderPaid => return order_and(&[]),
             Self::OrderCancelled => return order_and(&[REFUNDED]),
             Self::OrderShipped => return order_and(&TRACKING_VARIABLES),
+            Self::ParcelOutForDelivery
+            | Self::ParcelToCollect
+            | Self::ParcelDelivered
+            | Self::ParcelProblem => return order_and(&PARCEL_VARIABLES),
             Self::ReviewRequest => &REVIEW_REQUEST_VARIABLES,
             Self::NewsletterConfirmation => &NEWSLETTER_CONFIRMATION_VARIABLES,
             Self::Newsletter => &NEWSLETTER_VARIABLES,
@@ -359,6 +420,10 @@ impl ShopMailKind {
             Self::OrderConfirmation
             | Self::OrderPaid
             | Self::OrderCancelled
+            | Self::ParcelOutForDelivery
+            | Self::ParcelToCollect
+            | Self::ParcelDelivered
+            | Self::ParcelProblem
             | Self::ReviewRequest
             | Self::NewsletterConfirmation => &["link", "shop.logo_url"],
             Self::OrderShipped => &["link", "tracking_url", "shop.logo_url"],
@@ -391,6 +456,10 @@ impl ShopMailKind {
                 | Self::OrderPaid
                 | Self::OrderCancelled
                 | Self::OrderShipped
+                | Self::ParcelOutForDelivery
+                | Self::ParcelToCollect
+                | Self::ParcelDelivered
+                | Self::ParcelProblem
                 | Self::AutomationOrder
         ) {
             for field in ["code", "amount"] {
@@ -420,6 +489,16 @@ impl ShopMailKind {
             }
             Self::OrderCancelled => "Cancelled: your {{ shop.name }} order {{ order.reference }}",
             Self::OrderShipped => "Shipped: your {{ shop.name }} order {{ order.reference }}",
+            Self::ParcelOutForDelivery => {
+                "Out for delivery: your {{ shop.name }} order {{ order.reference }}"
+            }
+            Self::ParcelToCollect => {
+                "Ready to collect: your {{ shop.name }} order {{ order.reference }}"
+            }
+            Self::ParcelDelivered => "Delivered: your {{ shop.name }} order {{ order.reference }}",
+            Self::ParcelProblem => {
+                "A problem with the delivery of your {{ shop.name }} order {{ order.reference }}"
+            }
             Self::ReviewRequest => "How was your {{ shop.name }} order {{ order.reference }}?",
             Self::NewsletterConfirmation => "Confirm your subscription to {{ shop.name }}'s news",
             Self::Newsletter => "News from {{ shop.name }}",
@@ -435,6 +514,12 @@ impl ShopMailKind {
             Self::OrderPaid => include_str!("mail_templates/order_paid.html"),
             Self::OrderCancelled => include_str!("mail_templates/order_cancelled.html"),
             Self::OrderShipped => include_str!("mail_templates/order_shipped.html"),
+            Self::ParcelOutForDelivery => {
+                include_str!("mail_templates/parcel_out_for_delivery.html")
+            }
+            Self::ParcelToCollect => include_str!("mail_templates/parcel_to_collect.html"),
+            Self::ParcelDelivered => include_str!("mail_templates/parcel_delivered.html"),
+            Self::ParcelProblem => include_str!("mail_templates/parcel_problem.html"),
             Self::ReviewRequest => include_str!("mail_templates/review_request.html"),
             Self::NewsletterConfirmation => {
                 include_str!("mail_templates/newsletter_confirmation.html")
@@ -497,6 +582,27 @@ impl ShopMailKind {
                 tracking_url: full.then(|| {
                     "https://www.laposte.fr/outils/suivre-vos-envois?code=LP00123456FR".to_owned()
                 }),
+            })),
+            Self::ParcelOutForDelivery
+            | Self::ParcelToCollect
+            | Self::ParcelDelivered
+            | Self::ParcelProblem => MailVars::ParcelNews(Box::new(ParcelNewsVars {
+                kind: self,
+                shop,
+                order: sample_order(full),
+                link: full.then(|| "https://shop.example.com/orders/A1B2C3".to_owned()),
+                parcel: ParcelVars {
+                    number: "LP00123456FR".to_owned(),
+                    news: full.then(|| {
+                        match self {
+                            Self::ParcelOutForDelivery => "Out for delivery",
+                            Self::ParcelToCollect => "Ready for pickup",
+                            Self::ParcelDelivered => "Package delivered",
+                            _ => "Delivery attempted: nobody was home",
+                        }
+                        .to_owned()
+                    }),
+                },
             })),
             Self::ReviewRequest => MailVars::ReviewRequest(ReviewRequestVars {
                 shop,
@@ -626,6 +732,7 @@ pub enum MailVars {
     OrderPaid(Box<OrderPaidVars>),
     OrderCancelled(Box<OrderCancelledVars>),
     OrderShipped(Box<OrderShippedVars>),
+    ParcelNews(Box<ParcelNewsVars>),
     ReviewRequest(ReviewRequestVars),
     NewsletterConfirmation(NewsletterConfirmationVars),
     Newsletter(NewsletterVars),
@@ -642,6 +749,7 @@ impl MailVars {
             Self::OrderPaid(_) => ShopMailKind::OrderPaid,
             Self::OrderCancelled(_) => ShopMailKind::OrderCancelled,
             Self::OrderShipped(_) => ShopMailKind::OrderShipped,
+            Self::ParcelNews(vars) => vars.kind,
             Self::ReviewRequest(_) => ShopMailKind::ReviewRequest,
             Self::NewsletterConfirmation(_) => ShopMailKind::NewsletterConfirmation,
             Self::Newsletter(_) => ShopMailKind::Newsletter,
@@ -713,6 +821,27 @@ pub struct OrderShippedVars {
     pub tracking: Option<String>,
     /// The carrier's page for the parcel, when the merchant gave one.
     pub tracking_url: Option<String>,
+}
+
+/// The variables of the mails about a parcel's journey
+/// ([`ShopMailKind::PARCEL_MAILS`]), which share them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ParcelNewsVars {
+    /// Which of the parcel's mails: no variable of the template.
+    #[serde(skip)]
+    pub kind: ShopMailKind,
+    pub shop: ShopVars,
+    pub order: OrderVars,
+    pub link: Option<String>,
+    pub parcel: ParcelVars,
+}
+
+/// A parcel, as its mails' templates see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ParcelVars {
+    pub number: String,
+    /// What the carrier last said, when it said it in the mail's language.
+    pub news: Option<String>,
 }
 
 /// An order, its amounts already worded with their currency.
@@ -1338,6 +1467,63 @@ mod tests {
         assert!(no_number.html.contains("is on its way"));
         assert!(!no_number.html.contains("Parcel number"));
         assert!(!no_number.html.contains("Follow your parcel"));
+    }
+
+    #[test]
+    fn a_parcel_mail_says_which_parcel_and_what_its_carrier_said() {
+        let render_sample = |kind: ShopMailKind, full: bool| {
+            render(
+                kind.default_subject(),
+                kind.default_html(),
+                None,
+                &kind.sample_with(ShopVars::named("Chez Léa"), full),
+            )
+            .unwrap()
+        };
+        for (kind, subject, says, news) in [
+            (
+                ShopMailKind::ParcelOutForDelivery,
+                "Out for delivery: your Chez Léa order A1B2C3",
+                "is out for delivery",
+                "Out for delivery",
+            ),
+            (
+                ShopMailKind::ParcelToCollect,
+                "Ready to collect: your Chez Léa order A1B2C3",
+                "is waiting for you at a pick-up point",
+                "Ready for pickup",
+            ),
+            (
+                ShopMailKind::ParcelDelivered,
+                "Delivered: your Chez Léa order A1B2C3",
+                "was delivered",
+                "Package delivered",
+            ),
+            (
+                ShopMailKind::ParcelProblem,
+                "A problem with the delivery of your Chez Léa order A1B2C3",
+                "has run into a problem",
+                "Delivery attempted: nobody was home",
+            ),
+        ] {
+            assert!(kind.is_parcel_mail());
+            let full = render_sample(kind, true);
+            assert_eq!(full.subject, subject);
+            for text in ["LP00123456FR", says, news, "View your order"] {
+                assert!(
+                    full.html.contains(text),
+                    "{kind:?}: no {text:?} in {}",
+                    full.html
+                );
+            }
+            // Without the carrier's words in the mail's language, nor an
+            // address for the shop.
+            let bare = render_sample(kind, false);
+            assert!(bare.html.contains(says), "{kind:?}");
+            assert!(!bare.html.contains(news), "{kind:?}");
+            assert!(!bare.html.contains("View your order"), "{kind:?}");
+        }
+        assert!(!ShopMailKind::OrderShipped.is_parcel_mail());
     }
 
     #[test]

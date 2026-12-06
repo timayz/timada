@@ -149,6 +149,7 @@ Each mail has its own variables, all listed in the editor:
 | Payment taken | the order confirmation's, without `payment_held` |
 | Order cancelled | the order confirmation's, with `refunded` instead of `payment_held` |
 | Order shipped | the order confirmation's, with `tracking` and `tracking_url` instead of `payment_held` |
+| Parcel out for delivery, ready to collect, delivered, in trouble | the order confirmation's, with `parcel.number` and `parcel.news` instead of `payment_held` |
 | Review request | `shop.*`, `order.reference`, `products`, `link`, `valid_days` |
 
 The order mails follow the order. The confirmation goes out once the
@@ -167,6 +168,22 @@ the mail links to shows the parcel's steps). Each is sent once
 per order by the mailroom (see [Sending in the background](#sending-in-the-background)),
 within a day of what prompted it (a node catching up on older events mails nobody),
 and the order's page in the back office says when each went out, or why it has not.
+
+The four parcel mails follow the parcels AliExpress ships (see `docs/aliexpress.md`),
+each time their carrier has news: one goes out when a parcel is out for delivery,
+waits at a pick-up point, is delivered, or is in trouble (a delivery that failed, a
+parcel going back, held or lost). Nothing is mailed about a parcel announced or on
+its way, which the shipping mail said. A shop sends none of them until it ticks them
+under "Parcel news" on the mail page (`Tenant::ParcelMailsSet`): the built-in wording
+is English, and a shop worded in another language would otherwise start mailing its
+shoppers in English. Each goes out once per parcel, so an order in two parcels may
+bring two "delivered" mails, and a parcel in trouble twice brings one. A parcel that
+moved on before its mail left (delivered while "out for delivery" waited on a slow
+server) is not told the older news. `parcel.news` is what the carrier last said,
+when it said it in the language the mail goes out in, and empty otherwise. The
+order's page in the back office lists, under each parcel, the mails that told of it.
+On the store they are mails of the order like the others (`timada-orders/OrderMail`),
+named by their key and the parcel (`parcel_delivered/LP00123456FR`).
 
 Every mail also has `shop.logo_url`, `shop.accent` and `shop.footer`. Set them under
 "Look of your mails" on the same page. Each is empty until set, so check it with

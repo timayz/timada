@@ -39,6 +39,8 @@ export type PlacedOrder = {
   items: { product_id: number; sku_attr: string; product_count: number; logistics_service_name: string }[];
   tryToPay: boolean;
   tracking?: string;
+  /// Its parcel is at the door.
+  delivered?: boolean;
   /// Closed by AliExpress without shipping.
   closed?: boolean;
 };
@@ -114,6 +116,11 @@ export class FakeAliexpress {
   /// The seller sends the parcel of an order.
   ship(orderId: string, tracking: string) {
     this.orders.find((order) => order.id === orderId)!.tracking = tracking;
+  }
+
+  /// The parcel of an order reaches its shopper.
+  deliver(orderId: string) {
+    this.orders.find((order) => order.id === orderId)!.delivered = true;
   }
 
   /// AliExpress closes an order without shipping it (the seller cancelled,
@@ -294,8 +301,9 @@ export class FakeAliexpress {
       return;
     }
     if (method === "aliexpress.ds.order.tracking.get") {
-      // Every parcel shipped has left China; the steps are the same for all,
-      // the latest first, worded in the language asked for when it is French.
+      // Every parcel shipped has left China, and is at the door once
+      // delivered; the steps are the same for all, the latest first, worded
+      // in the language asked for when it is French.
       const id = url.searchParams.get("ae_order_id") ?? "";
       const language = url.searchParams.get("language") ?? "";
       this.parcelLanguages.push(language);
@@ -315,6 +323,15 @@ export class FakeAliexpress {
                       cp_website_url: "https://www.yunexpress.com/",
                       eta_time_stamps: "1795219200000",
                       detail_node_list: [
+                        ...(order.delivered
+                          ? [
+                              {
+                                time_stamp: "1794648600000",
+                                tracking_name: "Delivered",
+                                tracking_detail_desc: french ? "Colis livré" : "Package delivered",
+                              },
+                            ]
+                          : []),
                         {
                           time_stamp: "1794211200000",
                           tracking_name: "In transit",

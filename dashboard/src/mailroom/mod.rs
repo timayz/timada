@@ -93,7 +93,10 @@ pub enum Kind {
     /// A shop's double opt-in link (`Subscriber`).
     NewsletterConfirmation,
     /// A shop's mail to the shopper of an order (`Order`, then `OrderMail`):
-    /// which one, by its template.
+    /// which one, by its template. One about a parcel of the order
+    /// ([`ShopMailKind::PARCEL_MAILS`], owed by the order's `Shipment`) is
+    /// keyed by the order and the parcel (`<order id>/<number>`), as an
+    /// order has one such mail per parcel.
     OrderMail(ShopMailKind),
     /// The platform's notice to a shop's members that a message arrived
     /// (`Message`, then `MessageNotification`).
@@ -112,11 +115,15 @@ pub enum Kind {
 
 impl Kind {
     /// The order mails, one per template the shop sends about an order.
-    pub const ORDER_MAILS: [ShopMailKind; 4] = [
+    pub const ORDER_MAILS: [ShopMailKind; 8] = [
         ShopMailKind::OrderConfirmation,
         ShopMailKind::OrderPaid,
         ShopMailKind::OrderShipped,
         ShopMailKind::OrderCancelled,
+        ShopMailKind::ParcelOutForDelivery,
+        ShopMailKind::ParcelToCollect,
+        ShopMailKind::ParcelDelivered,
+        ShopMailKind::ParcelProblem,
     ];
 
     /// The column's value: an order mail's is its template's key.
@@ -161,6 +168,7 @@ impl Kind {
             Self::OrderMail(ShopMailKind::OrderPaid) => "order payment mail",
             Self::OrderMail(ShopMailKind::OrderShipped) => "order shipping mail",
             Self::OrderMail(ShopMailKind::OrderCancelled) => "order cancellation mail",
+            Self::OrderMail(mail) if mail.is_parcel_mail() => "parcel mail",
             Self::OrderMail(_) => "order confirmation",
             Self::MessageNotice => "message notice",
             Self::ProposalNotice => "proposals notice",

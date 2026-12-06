@@ -33,7 +33,7 @@ async fn a_load_of_the_tenant_leaves_a_snapshot_the_next_load_builds_on() {
             String::new(),
             "timada-tenancy/Tenant".to_owned(),
             "timada-tenancy/TenantState".to_owned(),
-            "0".to_owned(),
+            "1".to_owned(),
             tenant.id.clone(),
         )
         .await

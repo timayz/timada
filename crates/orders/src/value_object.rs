@@ -640,6 +640,24 @@ pub fn order_mail_id(order_id: &str, mail: &str) -> String {
     evento::hash_ids(vec!["order-mail", order_id, mail])
 }
 
+/// The name, on an order's mail stream, of the mail `mail` (a
+/// [`ShopMailKind`](timada_tenancy::ShopMailKind) key) about the order's
+/// parcel `number`: an order has one such mail per parcel, where it has one
+/// confirmation. See [`parcel_of_mail`].
+pub fn parcel_mail(mail: &str, number: &str) -> String {
+    format!("{mail}/{number}")
+}
+
+/// A mail's name on an order's mail stream, apart: its key and, for a mail
+/// about one parcel ([`parcel_mail`]), the parcel's number. No key holds a
+/// `/`.
+pub fn parcel_of_mail(mail: &str) -> (&str, Option<&str>) {
+    match mail.split_once('/') {
+        Some((key, number)) => (key, Some(number)),
+        None => (mail, None),
+    }
+}
+
 /// How long after the event that owes it a mail about an order is still
 /// worth sending: a day. Longer than the retry schedule of a send
 /// ([`timada_core::RETRY_DELAYS_SECS`], about eighteen hours in all), so a

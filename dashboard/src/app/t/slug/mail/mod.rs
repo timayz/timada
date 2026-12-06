@@ -6,6 +6,7 @@
 
 pub mod branding;
 pub mod languages;
+pub mod parcel_mails;
 pub mod servers;
 pub mod templates;
 
@@ -121,6 +122,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map(str::to_owned)
         .collect();
     let default_language = tenant.mail_default_language().to_owned();
+    let parcel_mails: Vec<(ShopMailKind, bool)> = ShopMailKind::PARCEL_MAILS
+        .into_iter()
+        .map(|kind| (kind, tenant.sends_parcel_mail(kind)))
+        .collect();
     let editors: Vec<String> = ShopMailKind::ALL
         .iter()
         .flat_map(|kind| {
@@ -331,6 +336,29 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     </fieldset>
                     <div>
                         button(attrs: attributes! { type="submit" }, "Save languages")
+                    </div>
+                </form>
+            )
+
+            section_card(
+                title: Some("Parcel news"),
+                description: Some("Mail your shoppers when a parcel followed for them gets this far, once per parcel. None goes out until you tick it: the built-in wording is English, so word each one in your shop's languages below first. Nothing is mailed about a parcel on its way: the shipping mail said so."),
+                attrs: attributes! { data-parcel-mails="" },
+                <form method="post" action=(href!(parcel_mails::save, slug: slug.clone())) class="flex flex-col gap-4">
+                    <div class="flex flex-col gap-1">
+                        for (kind, on) in &parcel_mails {
+                            <label class="flex items-center gap-2 py-0.5 text-sm" data-parcel-mail=(kind.key())>
+                                checkbox(attrs: attributes! {
+                                    name=(format!("{}{}", parcel_mails::MAIL_FIELD_PREFIX, kind.key())) value="on"
+                                    checked=(*on)
+                                })
+                                (kind.label())
+                                <span class="text-muted-foreground">(kind.description())</span>
+                            </label>
+                        }
+                    </div>
+                    <div>
+                        button(attrs: attributes! { type="submit" }, "Save parcel news")
                     </div>
                 </form>
             )
