@@ -13,6 +13,7 @@ const ALICE: &str = "user-alice";
 const BOB: &str = "user-bob";
 
 struct Rig {
+    turso: evento::Turso,
     store: Evento,
     db: Db,
     limits: RateLimiter,
@@ -32,7 +33,7 @@ impl Rig {
         let turso = evento::Turso::in_memory_concurrent().await.unwrap();
         crate::db::migrate_store_read_models(&turso).await.unwrap();
         let db = Db::from(turso.clone());
-        let store = Evento::new(turso);
+        let store = Evento::new(turso.clone());
         let tenancy = timada_tenancy::Command(store.clone());
         let shop = tenancy
             .create_tenant(CreateTenant {
@@ -94,6 +95,7 @@ impl Rig {
             .await
             .unwrap();
         Self {
+            turso,
             store,
             db,
             limits: RateLimiter::new(None),
@@ -122,9 +124,32 @@ impl Rig {
     /// Calls a tool with Bob's key: whether it was refused, and what it
     /// answered (the JSON it said, or the sentence it refused with).
     async fn call(&self, name: &str, arguments: Value) -> (bool, Value) {
+        self.call_with(&self.token, name, arguments).await
+    }
+
+    /// A key of Bob's that covers `permissions` in the shop: its token.
+    async fn key(&self, permissions: &[&str]) -> String {
+        timada_tenancy::Command(self.store.clone())
+            .mint_agent_key(
+                BOB,
+                MintAgentKey {
+                    label: "Ads".to_owned(),
+                    shops: vec![(
+                        self.shop.clone(),
+                        permissions.iter().map(|held| (*held).to_owned()).collect(),
+                    )],
+                },
+            )
+            .await
+            .unwrap()
+            .token
+    }
+
+    /// Calls a tool with the key `token`.
+    async fn call_with(&self, token: &str, name: &str, arguments: Value) -> (bool, Value) {
         let answer = self
             .ask(
-                Some(&self.token),
+                Some(token),
                 json!({
                     "jsonrpc": "2.0", "id": 7, "method": "tools/call",
                     "params": { "name": name, "arguments": arguments },
@@ -500,4 +525,309 @@ async fn a_key_is_held_to_its_calls_a_minute() {
         )
         .await;
     assert_eq!(listed.status, 200);
+}
+
+/// What the stand-in's Google Ads pays a click in the ad group 601.
+fn ads_answer(
+    bid: &std::sync::Mutex<u64>,
+    request: &crate::google::tests::Request,
+) -> (u16, String) {
+    if request.line.starts_with("POST /token") {
+        return crate::google::tests::token_answer("access-1");
+    }
+    let mut bid = bid.lock().unwrap();
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    if request.line.contains("googleAds:searchStream") {
+        let row = json!({"adGroupCriterion": {
+            "resourceName": "customers/1234567890/adGroupCriteria/601~9",
+            "cpcBidMicros": bid.to_string(),
+        }});
+        return (200, json!([{ "results": [row] }]).to_string());
+    }
+    let operations = body["mutateOperations"].as_array().unwrap();
+    for operation in operations {
+        // The ad group's own bid goes with its product groups'.
+        if let Some(update) = operation["adGroupCriterionOperation"].get("update") {
+            *bid = update["cpcBidMicros"].as_str().unwrap().parse().unwrap();
+        }
+    }
+    let answers: Vec<Value> = operations.iter().map(|_| json!({})).collect();
+    (
+        200,
+        json!({ "mutateOperationResponses": answers }).to_string(),
+    )
+}
+
+#[tokio::test]
+async fn an_agent_prepares_what_a_tuning_round_prepares() {
+    use timada_google::aggregator::CampaignAdGroup;
+    use timada_google::{AdsAccount, CreatedCampaign};
+
+    let mut rig = Rig::new().await;
+    let token = rig
+        .key(&[PERMISSION_ORDERS_READ, PERMISSION_PROPOSALS_PREPARE])
+        .await;
+    let bid = json!({
+        "shop": "acme-moto", "ad_group_id": "601", "max_cpc": "0,4",
+        "reason": "A return of 6.00 over 120 clicks.",
+    });
+    // No campaign yet: nothing to change a bid of.
+    let (refused, why) = rig.call_with(&token, "propose_ads_bid", bid.clone()).await;
+    assert!(refused);
+    assert_eq!(
+        why,
+        json!("Not prepared: the campaign was not created yet.")
+    );
+    // Nor a first campaign to prepare while the shop is not ready: the
+    // agent is told what is missing, as the page tells a member.
+    let (refused, why) = rig
+        .call_with(
+            &token,
+            "propose_ads_campaign",
+            json!({ "shop": "acme-moto", "kind": "shopping", "reason": "The launch path holds." }),
+        )
+        .await;
+    assert!(refused);
+    let why = why.as_str().unwrap();
+    assert!(
+        why.starts_with("Not prepared: the shop is not ready for this campaign. Connect Google"),
+        "{why}"
+    );
+
+    // The shop's first campaign, created three weeks and more ago.
+    let paid = std::sync::Arc::new(std::sync::Mutex::new(300_000_u64));
+    let stand_in = crate::google::tests::StandIn::start({
+        let paid = paid.clone();
+        move |request| ads_answer(&paid, request)
+    })
+    .await;
+    let google = stand_in.google();
+    crate::google::tests::connected(&rig.turso, &google, &rig.shop, "refresh-1").await;
+    let connections = timada_google::Command(rig.store.clone());
+    connections
+        .choose_ads_account(
+            ALICE,
+            &rig.shop,
+            AdsAccount {
+                customer_id: "1234567890".to_owned(),
+                login_customer_id: None,
+                name: "Acme".to_owned(),
+                currency: "EUR".to_owned(),
+                time_zone: "UTC".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let settings = [
+        ("name", "Shopping · Acme"),
+        ("daily_budget", "10"),
+        ("bid", "0.30"),
+        ("countries", "FR"),
+        ("phone_adjustment", "-55"),
+        ("tablet_adjustment", ""),
+        ("start", "live"),
+        ("ad_groups", "01CAT Arbres"),
+    ];
+    connections
+        .record_campaign(
+            ALICE,
+            &rig.shop,
+            CreatedCampaign {
+                kind: "shopping".to_owned(),
+                customer_id: "1234567890".to_owned(),
+                campaign_id: "501".to_owned(),
+                settings: settings
+                    .into_iter()
+                    .map(|(field, value)| (field.to_owned(), value.to_owned()))
+                    .collect(),
+                ad_groups: vec![CampaignAdGroup {
+                    ad_group_id: "601".into(),
+                    category_id: "01CAT".into(),
+                    name: "Arbres".into(),
+                }],
+                proposal_id: "proposal-0".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    // In its first three weeks it is left alone, by an agent as by a round.
+    let (refused, why) = rig.call_with(&token, "propose_ads_bid", bid.clone()).await;
+    assert!(refused);
+    assert_eq!(
+        why,
+        json!("Not prepared: the campaign does not run yet, or has not had its first three weeks.")
+    );
+    rig.now += 22 * 86_400;
+
+    // What a tuning round prepared about the same ad group.
+    let round = crate::proposals::prepare(
+        &rig.store,
+        &rig.shop,
+        ALICE,
+        crate::proposals::Draft {
+            kind: timada_proposals::KIND_ADS_BID.to_owned(),
+            subject_id: "group:601".to_owned(),
+            values: vec![("max_cpc".to_owned(), "0.34".to_owned())],
+            reason: "Two steps up.".to_owned(),
+            source: crate::tuning::SOURCE.to_owned(),
+            valid_until: None,
+        },
+        rig.now,
+    )
+    .await
+    .unwrap();
+    timada_proposals::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+
+    let (refused, prepared) = rig.call_with(&token, "propose_ads_bid", bid).await;
+    assert!(!refused, "{prepared}");
+    assert_eq!(prepared["also_waiting"], json!(round));
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let agents = proposals
+        .load_proposal(prepared["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(agents.kind, timada_proposals::KIND_ADS_BID);
+    assert_eq!(
+        (agents.subject_id.as_str(), agents.subject_name.as_str()),
+        ("group:601", "Arbres")
+    );
+    assert_eq!(agents.source, "agent Ads");
+    let change = agents.change("max_cpc").unwrap();
+    assert_eq!(
+        (change.before.as_str(), change.after.as_str()),
+        ("0.30", "0.40")
+    );
+    // Nothing was asked of Google Ads, and nothing changed there.
+    assert!(stand_in.lines().is_empty());
+
+    // A device, a search, and what does not fit.
+    let (refused, prepared) = rig
+        .call_with(
+            &token,
+            "propose_ads_bid",
+            json!({ "shop": "acme-moto", "device": "mobile", "adjustment": "-70 %", "reason": "Phones bring a quarter." }),
+        )
+        .await;
+    assert!(!refused, "{prepared}");
+    assert_eq!(prepared["about"], "Phones");
+    let device = proposals
+        .load_proposal(prepared["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let change = device.change("adjustment").unwrap();
+    assert_eq!(
+        (change.before.as_str(), change.after.as_str()),
+        ("-55", "-70")
+    );
+    let (refused, prepared) = rig
+        .call_with(
+            &token,
+            "propose_ads_negative_term",
+            json!({ "shop": "acme-moto", "search": "niche chien", "reason": "Five clicks, no sale, not what the shop sells." }),
+        )
+        .await;
+    assert!(!refused, "{prepared}");
+    let term = proposals
+        .load_proposal(prepared["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(term.kind, timada_proposals::KIND_ADS_NEGATIVE_TERM);
+    assert_eq!(term.subject_id, "niche chien");
+    assert_eq!(term.change("search").unwrap().after, "excluded");
+    for (arguments, says) in [
+        (
+            json!({ "shop": "acme-moto", "ad_group_id": "999", "max_cpc": "0.40", "reason": "x" }),
+            "Not prepared: the shop's first campaign has no such ad group.",
+        ),
+        (
+            json!({ "shop": "acme-moto", "device": "watch", "adjustment": "10", "reason": "x" }),
+            "Not prepared: a device is one of mobile, tablet, desktop.",
+        ),
+        (
+            json!({ "shop": "acme-moto", "ad_group_id": "601", "max_cpc": "free", "reason": "x" }),
+            "Not prepared:",
+        ),
+    ] {
+        let (refused, why) = rig.call_with(&token, "propose_ads_bid", arguments).await;
+        assert!(refused);
+        assert!(why.as_str().unwrap().starts_with(says), "{why}");
+    }
+    // The key that prepares proposals without the ads' numbers does not.
+    let (refused, why) = rig
+        .call(
+            "propose_ads_negative_term",
+            json!({ "shop": "acme-moto", "search": "niche chien", "reason": "x" }),
+        )
+        .await;
+    assert!(refused);
+    assert_eq!(
+        why,
+        json!("The key does not cover orders:read in « acme-moto ».")
+    );
+
+    // Alice approves the agent's: Google Ads is told, the campaign says so.
+    crate::proposals::approve(&rig.store, &rig.shop, ALICE, &agents, vec![], rig.now)
+        .await
+        .unwrap();
+    crate::proposals::apply::settle(&rig.store, &google, &rig.shop, &agents.id)
+        .await
+        .unwrap();
+    assert_eq!(*paid.lock().unwrap(), 400_000);
+    let applied = proposals.load_proposal(&agents.id).await.unwrap().unwrap();
+    assert_eq!(applied.status, ProposalStatus::Applied);
+    // The round's was prepared against 0.30: found out of date, not applied
+    // over the agent's.
+    let rounds = proposals.load_proposal(&round).await.unwrap().unwrap();
+    let answered =
+        crate::proposals::approve(&rig.store, &rig.shop, ALICE, &rounds, vec![], rig.now).await;
+    assert!(matches!(
+        answered,
+        Err(crate::proposals::Refusal::OutOfDate)
+    ));
+    let rounds = proposals.load_proposal(&round).await.unwrap().unwrap();
+    assert_eq!(rounds.status, ProposalStatus::OutOfDate);
+    assert_eq!(*paid.lock().unwrap(), 400_000);
+
+    // What the tools take, ads_report gives.
+    timada_google::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let (refused, report) = rig
+        .call_with(&token, "ads_report", json!({ "shop": "acme-moto" }))
+        .await;
+    // Google Ads was never read for this shop: the report says so.
+    assert!(refused, "{report}");
+    let campaign = super::ads::first_campaign(
+        &Caller {
+            store: &rig.store,
+            db: &rig.db,
+            user_id: BOB,
+            key: &timada_tenancy::Command(rig.store.clone())
+                .agent_key_of(&token)
+                .await
+                .unwrap()
+                .unwrap()
+                .1,
+            now: rig.now,
+        },
+        &rig.shop,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        campaign["ad_groups"],
+        json!([{ "ad_group_id": "601", "name": "Arbres", "category_id": "01CAT", "max_cpc": "0.40" }])
+    );
+    assert_eq!(
+        campaign["devices"][0],
+        json!({ "device": "mobile", "adjustment": "-55" })
+    );
+    assert_eq!(campaign["left_alone_until"], Value::Null);
 }

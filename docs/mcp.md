@@ -83,7 +83,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `list_products` | A shop's products, 100 at most, by search, category or status | `products:read` |
 | `get_product` | One product: texts, prices, kept out of ads, margin and break-even | `products:read` |
 | `sales_report` | Orders, revenue, refunds, profit and Google Ads cost over the last days | `orders:read` |
-| `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches | `orders:read` |
+| `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches; then the first campaign's ad groups (ids, what a click is paid), devices and excluded searches | `orders:read` |
 | `search_console` | Clicks, impressions, position, top queries and pages | `pages:read` |
 | `merchant_center` | How many products Google accepts, looks at, refuses | `pages:read` |
 | `launch_path` | Every step of [the launch path](launch.md), with what was found | `orders:read` |
@@ -105,12 +105,27 @@ with the right to approve does.
 | `propose_category_change` | A category's name, description, text below the products, search engines' title and description | `proposals:prepare`, `products:read` |
 | `propose_category` | A new category, created as a draft once approved | `proposals:prepare`, `products:read` |
 | `propose_ads_exclusion` | A product kept out of ads; it stays in the shop | `proposals:prepare`, `orders:read` |
+| `propose_ads_bid` | In the first Shopping campaign: what a click of an ad group is paid at most, or a kind of device's adjustment | `proposals:prepare`, `orders:read` |
+| `propose_ads_negative_term` | A search the first Shopping campaign no longer shows for, as typed | `proposals:prepare`, `orders:read` |
+| `propose_ads_campaign` | The first Shopping campaign, or the Search campaign on the shop's name: the settings given, the dashboard's own for the rest | `proposals:prepare`, `orders:read` |
 
 A proposal an agent prepared says so: it is prepared under the key's user,
 and its source reads `agent {the key's label}`, which the waiting list is
 grouped by. What the shop would refuse (a price that is no amount, a name
 too long) is told to the agent in the shop's words, and nothing is
 prepared.
+
+The ads tools prepare what a [tuning round](google.md#tuning-rounds-692) and the campaigns
+page prepare, of the same kind about the same subject. So:
+
+- approving one still asks `ads:manage` of a person;
+- a bid and an excluded search are refused while the campaign does not
+  run or is in its first three weeks, as a round is;
+- a campaign is refused, with what is missing, while the shop is not
+  ready for it, and while one waits already;
+- when a round and an agent each prepared a bid for one ad group, the
+  agent is told (`also_waiting`), and once one is approved the other is
+  found out of date: it was prepared against a bid that no longer holds.
 
 ## What is not there yet
 

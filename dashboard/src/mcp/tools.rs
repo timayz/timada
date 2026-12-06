@@ -141,7 +141,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ads_report",
-        description: "What a shop's Google Ads account cost and brought over the last days read: totals, then by campaign, by ad group, by product and by search, each with cost, clicks, conversions and conversion value.",
+        description: "What a shop's Google Ads account cost and brought over the last days read: totals, then by campaign, by ad group, by product and by search, each with cost, clicks, conversions and conversion value. Then the shop's first campaign as timada holds it: its ad groups with their ids and what a click is paid in each, the devices' adjustments, the searches excluded.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
         arguments: &[SHOP, DAYS],
@@ -279,15 +279,132 @@ pub const TOOLS: &[Tool] = &[
             REASON,
         ],
     },
+    Tool {
+        name: "propose_ads_bid",
+        description: "Prepares a change of bid in the shop's first Shopping campaign for a person to approve: the most a click of an ad group is paid (ad_group_id with max_cpc), or how much more or less a click on a kind of device is paid (device with adjustment). ads_report names the ad groups and what each holds under first_campaign. Refused while the campaign is in its first three weeks.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "ad_group_id",
+                "string",
+                false,
+                "The ad group's id, as ads_report gives it.",
+            ),
+            (
+                "max_cpc",
+                "string",
+                false,
+                "The most a click is paid there, as 0.32, in the account's currency.",
+            ),
+            ("device", "string", false, "mobile, tablet or desktop."),
+            (
+                "adjustment",
+                "string",
+                false,
+                "How much less (-55) or more (20) a click on the device is paid, in %, -90 to 900. Empty for none.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_ads_negative_term",
+        description: "Prepares excluding a search from the shop's first Shopping campaign for a person to approve: once approved the campaign no longer shows for it. ads_report names the searches that brought clicks. Refused while the campaign is in its first three weeks.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "search",
+                "string",
+                true,
+                "The search to exclude, exactly as ads_report gives it.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_ads_campaign",
+        description: "Prepares the shop's first campaign for a person to approve: Standard Shopping with one ad group a category (kind shopping), or a small Search campaign on the shop's own name (kind brand). A setting left out takes what the dashboard's form starts from. Nothing is sent to Google Ads until it is approved. Refused, with what is missing, while the shop is not ready (launch_path says what holds), and while one waits already.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            ("kind", "string", true, "shopping or brand."),
+            ("name", "string", false, "What Google Ads calls it."),
+            (
+                "daily_budget",
+                "string",
+                false,
+                "What it may spend in a day, as 10.00, in the account's currency.",
+            ),
+            (
+                "bid",
+                "string",
+                false,
+                "The most a click is paid, to start with, as 0.30.",
+            ),
+            (
+                "countries",
+                "string",
+                false,
+                "Where the ads show: two-letter countries, as FR, BE.",
+            ),
+            (
+                "phone_adjustment",
+                "string",
+                false,
+                "Shopping only: how much less or more a click on a phone is paid, in %.",
+            ),
+            (
+                "tablet_adjustment",
+                "string",
+                false,
+                "Shopping only: the same on a tablet.",
+            ),
+            (
+                "start",
+                "string",
+                false,
+                "paused or live. Paused when left out.",
+            ),
+            (
+                "ad_groups",
+                "string",
+                false,
+                "Shopping only: one ad group a line, a category's id, a space, the ad group's name.",
+            ),
+            (
+                "keywords",
+                "string",
+                false,
+                "Brand only: the searches the ad shows for, a line each.",
+            ),
+            (
+                "headlines",
+                "string",
+                false,
+                "Brand only: three to fifteen headlines, a line each, 30 characters at most.",
+            ),
+            (
+                "descriptions",
+                "string",
+                false,
+                "Brand only: two to four descriptions, a line each, 90 characters at most.",
+            ),
+            REASON,
+        ],
+    },
 ];
 
 /// The text argument `name`, when it was given.
-fn text<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
     arguments[name].as_str()
 }
 
 /// The text argument `name`, which the tool cannot do without.
-fn needed<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, Refused> {
+pub(super) fn needed<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, Refused> {
     text(arguments, name)
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -590,6 +707,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 "ad_groups": lines(ads_by_ad_group(db, tenant_id, &customer_id, &first, &last).await?, true),
                 "products": products,
                 "searches": terms,
+                "first_campaign": super::ads::first_campaign(caller, tenant_id).await?,
             })
         }
         "search_console" => {
@@ -832,6 +950,34 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 reason: needed(arguments, "reason")?.to_owned(),
                 ..Draft::default()
             };
+            proposed(caller, tenant_id, draft).await?
+        }
+        "propose_ads_bid" | "propose_ads_negative_term" => {
+            let draft = if name == "propose_ads_bid" {
+                super::ads::bid(caller, tenant_id, arguments).await?
+            } else {
+                super::ads::negative_term(caller, tenant_id, arguments).await?
+            };
+            // One a tuning round or another call prepared about the same.
+            let waits =
+                super::ads::waits_already(caller, tenant_id, &draft.kind, &draft.subject_id)
+                    .await?;
+            let about = super::ads::about(&draft);
+            let mut prepared = proposed(caller, tenant_id, draft).await?;
+            if let Some(about) = about {
+                prepared["about"] = json!(about);
+            }
+            if let Some(waits) = waits {
+                prepared["also_waiting"] = json!(waits);
+                prepared["note"] = json!(
+                    "Prepared. Another proposal waits about the same thing: once one of the two is approved, the other is found out of date."
+                );
+            }
+            prepared
+        }
+        "propose_ads_campaign" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            let draft = super::ads::campaign(caller, shop, arguments).await?;
             proposed(caller, tenant_id, draft).await?
         }
         _ => return Err(Refused::Arguments("No such tool.".to_owned())),
