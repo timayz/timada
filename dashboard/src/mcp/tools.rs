@@ -21,8 +21,8 @@ use timada_proposals::{
     waiting_proposals,
 };
 use timada_tenancy::{
-    PERMISSION_ORDERS_READ, PERMISSION_PAGES_READ, PERMISSION_PRODUCTS_READ,
-    PERMISSION_PROPOSALS_PREPARE,
+    PERMISSION_DISCOUNTS_READ, PERMISSION_ORDERS_READ, PERMISSION_PAGES_READ,
+    PERMISSION_PRODUCTS_READ, PERMISSION_PROPOSALS_PREPARE,
 };
 
 use super::{Caller, Refused};
@@ -246,6 +246,20 @@ pub const TOOLS: &[Tool] = &[
         arguments: &[SHOP],
     },
     Tool {
+        name: "list_offers",
+        description: "A shop's checkout offers, active or not: the product (and variant) one unit of which each prices, at what price, what the cart must hold, its first and last day, whether shoppers are offered it now, and how many single units of the product sold at exactly its price since it was created (an order does not name the offer, so that is as near as the sales say how often it was taken).",
+        permissions: &[PERMISSION_DISCOUNTS_READ],
+        writes: false,
+        arguments: &[SHOP],
+    },
+    Tool {
+        name: "list_discounts",
+        description: "A shop's discount codes, active or not: what each takes off, its first and last day, how many orders it serves at most, and how many orders used it.",
+        permissions: &[PERMISSION_DISCOUNTS_READ],
+        writes: false,
+        arguments: &[SHOP],
+    },
+    Tool {
         name: "propose_product_change",
         description: "Prepares a change to a product for a person to approve: any of its name, description, search engines' title and description, and price. Nothing changes until it is approved. Give only the fields to change.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
@@ -465,6 +479,134 @@ pub const TOOLS: &[Tool] = &[
                 "string",
                 false,
                 "Brand only: two to four descriptions, a line each, 90 characters at most.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_offer",
+        description: "Prepares a checkout offer for a person to approve: one unit of a product below its price while the cart holds something else. Give the product, the price and the last day. Or prepares stopping an offer that exists: give deactivate alone. The answer says what the offer leaves on the product where its cost is known; one that would sell below cost is not prepared. A proposal never writes a crossed-out price: what a shop shows as a reduction is the merchant's to decide.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_DISCOUNTS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "product_id",
+                "string",
+                false,
+                "The product one unit of which is offered.",
+            ),
+            (
+                "variant_id",
+                "string",
+                false,
+                "The variant offered, for a product that sells variants.",
+            ),
+            (
+                "price",
+                "string",
+                false,
+                "What the one unit costs, as 9.90, in the product's currency: below its price.",
+            ),
+            (
+                "title",
+                "string",
+                false,
+                "What the checkout says above it, 80 characters at most. The product's name when left out.",
+            ),
+            (
+                "requires_product_id",
+                "string",
+                false,
+                "Offered only while the cart holds this product too.",
+            ),
+            (
+                "min_subtotal",
+                "string",
+                false,
+                "Offered only while the rest of the cart is worth this much, as 30.00.",
+            ),
+            (
+                "starts",
+                "string",
+                false,
+                "Its first day, as 2026-12-01. At once when left out.",
+            ),
+            (
+                "ends",
+                "string",
+                false,
+                "Its last day, included, as 2026-12-24. An offer always has one.",
+            ),
+            (
+                "deactivate",
+                "string",
+                false,
+                "The id of an offer that exists, to stop offering it. Given alone.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_discount",
+        description: "Prepares a discount code for a person to approve: a percentage or an amount off, with its dates and its limits. Or prepares stopping a discount that exists: give deactivate alone.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_DISCOUNTS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "code",
+                "string",
+                false,
+                "The code shoppers type: 3 to 32 letters, digits, - and _.",
+            ),
+            (
+                "percent",
+                "string",
+                false,
+                "A percentage off, as 10 or 12.5. Or give amount.",
+            ),
+            (
+                "amount",
+                "string",
+                false,
+                "An amount off, as 5.00, with currency.",
+            ),
+            (
+                "currency",
+                "string",
+                false,
+                "The currency of the amount, as EUR.",
+            ),
+            (
+                "starts",
+                "string",
+                false,
+                "Its first day, as 2026-12-01. At once when left out.",
+            ),
+            (
+                "ends",
+                "string",
+                false,
+                "Its last day, included. No end when left out.",
+            ),
+            (
+                "max_uses",
+                "integer",
+                false,
+                "How many orders it serves at most, 1 to 10000. No limit when left out.",
+            ),
+            (
+                "once_per_email",
+                "boolean",
+                false,
+                "One order a shopper's e-mail.",
+            ),
+            (
+                "deactivate",
+                "string",
+                false,
+                "The id of a discount that exists, to stop shoppers from using it. Given alone.",
             ),
             REASON,
         ],
@@ -1010,6 +1152,20 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 reason: needed(arguments, "reason")?.to_owned(),
                 ..Draft::default()
             };
+            proposed(caller, tenant_id, draft).await?
+        }
+        "list_offers" => super::promotions::offers(caller, tenant_id).await?,
+        "list_discounts" => super::promotions::discounts(caller, tenant_id).await?,
+        "propose_offer" => {
+            let (draft, leaves) = super::promotions::offer(caller, tenant_id, arguments).await?;
+            let mut prepared = proposed(caller, tenant_id, draft).await?;
+            if let Some(leaves) = leaves {
+                prepared["leaves"] = leaves;
+            }
+            prepared
+        }
+        "propose_discount" => {
+            let draft = super::promotions::discount(caller, tenant_id, arguments).await?;
             proposed(caller, tenant_id, draft).await?
         }
         "propose_product_changes" => {

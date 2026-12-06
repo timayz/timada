@@ -212,6 +212,12 @@ pub fn subject_url(cx: &Cx, slug: &str, kind: &str, subject_id: &str) -> Option<
             href!(product_id::index, slug: slug.to_owned(), product_id::product_id: subject_id.to_owned())
                 .resolve(cx),
         ),
+        timada_proposals::KIND_NEW_OFFER | timada_proposals::KIND_OFFER => {
+            Some(href!(super::offers::index, slug: slug.to_owned()).resolve(cx))
+        }
+        timada_proposals::KIND_NEW_DISCOUNT | timada_proposals::KIND_DISCOUNT => {
+            Some(href!(super::discounts::index, slug: slug.to_owned()).resolve(cx))
+        }
         KIND_CATEGORY | timada_proposals::KIND_NEW_CATEGORY => Some(
             href!(category_id::index, slug: slug.to_owned(), category_id::category_id: subject_id.to_owned())
                 .resolve(cx),

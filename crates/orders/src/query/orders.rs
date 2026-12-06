@@ -544,6 +544,28 @@ pub async fn discount_use_counts(
     Ok(rows.into_iter().collect())
 }
 
+/// How many single units of the product `product_id` were sold at exactly
+/// `amount_cents` since `since` (unix seconds), in orders that count. An
+/// order does not name the checkout offer a unit was priced by: this is
+/// what tells how often one was taken, as near as the sales say it.
+pub async fn units_sold_at(
+    db: &Db,
+    tenant_id: &str,
+    product_id: &str,
+    amount_cents: u64,
+    since: u64,
+) -> anyhow::Result<u64> {
+    let count: i64 = db
+        .fetch_scalar(
+            "SELECT COUNT(*) FROM orders_sale_lines INDEXED BY orders_sale_lines_placed
+         WHERE tenant_id = ?1 AND placed_at >= ?2 AND counted = 1
+            AND product_id = ?3 AND quantity = 1 AND amount_cents = ?4",
+            (tenant_id, since as i64, product_id, amount_cents as i64),
+        )
+        .await?;
+    Ok(count.max(0) as u64)
+}
+
 /// The next `limit` orders of a tenant placed over `period`, oldest first,
 /// after the order at `after`; each whole, as its row keeps it. What an
 /// export walks: a page at a time off `orders_orders_placed`, so a shop of

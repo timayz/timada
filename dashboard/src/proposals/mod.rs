@@ -11,7 +11,8 @@
 //! and applying it creates the campaign at Google Ads
 //! ([`crate::campaigns`]). The kinds a tuning round prepares (a bid, a
 //! product kept out of ads, a search excluded) are read and applied by
-//! [`crate::tuning`].
+//! [`crate::tuning`]; an offer or a discount to create or to stop, by
+//! [`crate::promotions`].
 //!
 //! A value is kept as a person reads and types it: a text as it is, a
 //! price as `19.90` in the product's currency. It is normalized before it
@@ -30,6 +31,7 @@ use timada_catalog::{
     normalize_seo, parse_amount,
 };
 use timada_core::money::format_amount;
+use timada_discounts::DiscountError;
 use timada_google::{GoogleError, campaign_fields, normalize_campaign_field, plan_of};
 use timada_proposals::aggregator::{Change, Fact};
 use timada_proposals::{
@@ -40,8 +42,8 @@ use timada_proposals::{
     proposed_category_id, variant_price_field,
 };
 use timada_tenancy::{
-    PERMISSION_ADS_MANAGE, PERMISSION_ORDERS_READ, PERMISSION_PRODUCTS_MANAGE,
-    PERMISSION_PRODUCTS_READ,
+    PERMISSION_ADS_MANAGE, PERMISSION_DISCOUNTS_MANAGE, PERMISSION_DISCOUNTS_READ,
+    PERMISSION_ORDERS_READ, PERMISSION_PRODUCTS_MANAGE, PERMISSION_PRODUCTS_READ,
 };
 
 use crate::cluster::Executor;
@@ -68,6 +70,10 @@ pub fn permissions_of(kind: &str) -> Option<(&'static str, &'static str)> {
         // What the ads cost is read with the orders.
         KIND_ADS_CAMPAIGN | KIND_ADS_BID | KIND_ADS_EXCLUSION | KIND_ADS_NEGATIVE_TERM => {
             Some((PERMISSION_ORDERS_READ, PERMISSION_ADS_MANAGE))
+        }
+        // What creating a discount asks on its own page.
+        kind if crate::promotions::is_kind(kind) => {
+            Some((PERMISSION_DISCOUNTS_READ, PERMISSION_DISCOUNTS_MANAGE))
         }
         _ => None,
     }
@@ -96,6 +102,11 @@ pub fn field_label(field: &str) -> String {
         _ if crate::tuning::field_label(field).is_some() => crate::tuning::field_label(field)
             .unwrap_or_default()
             .to_owned(),
+        _ if crate::promotions::field_label(field).is_some() => {
+            crate::promotions::field_label(field)
+                .unwrap_or_default()
+                .to_owned()
+        }
         _ if timada_google::SHOPPING_FIELDS.contains(&field)
             || timada_google::BRAND_FIELDS.contains(&field)
             || timada_google::WINNERS_FIELDS.contains(&field) =>
@@ -119,6 +130,10 @@ pub fn kind_label(kind: &str) -> &'static str {
         KIND_ADS_EXCLUSION => "Ads exclusion",
         KIND_ADS_NEGATIVE_TERM => "Negative search term",
         KIND_ADS_CAMPAIGN => "Campaign",
+        timada_proposals::KIND_NEW_OFFER => "New checkout offer",
+        timada_proposals::KIND_NEW_DISCOUNT => "New discount code",
+        timada_proposals::KIND_OFFER => "Checkout offer",
+        timada_proposals::KIND_DISCOUNT => "Discount code",
         _ => "Change",
     }
 }
@@ -155,6 +170,9 @@ pub fn normalized(
         KIND_ADS_BID | KIND_ADS_EXCLUSION | KIND_ADS_NEGATIVE_TERM
     ) {
         return Ok(crate::tuning::normalized(field, value)?);
+    }
+    if crate::promotions::is_kind(kind) {
+        return Ok(crate::promotions::normalized(field, value)?);
     }
     Ok(normalized_text(kind, field, value)?)
 }
@@ -257,6 +275,9 @@ pub async fn subject(
     match kind {
         KIND_ADS_BID | KIND_ADS_EXCLUSION | KIND_ADS_NEGATIVE_TERM => {
             crate::tuning::subject(store, tenant_id, kind, subject_id).await
+        }
+        kind if crate::promotions::is_kind(kind) => {
+            crate::promotions::subject(store, tenant_id, kind, subject_id, proposal_id).await
         }
         KIND_ADS_CAMPAIGN => {
             let fields = campaign_fields(subject_id);
@@ -363,8 +384,11 @@ pub enum Refusal {
     SubjectMissing,
     /// What the proposal is about changed since it was prepared.
     OutOfDate,
+    /// An offer to create says no last day.
+    OfferWithoutEnd,
     Catalog(CatalogError),
     Google(GoogleError),
+    Discount(DiscountError),
     Proposal(ProposalError),
     Other(anyhow::Error),
 }
@@ -377,8 +401,10 @@ impl std::fmt::Display for Refusal {
             Self::OutOfDate => {
                 f.write_str("what the proposal is about changed since it was prepared")
             }
+            Self::OfferWithoutEnd => f.write_str("an offer says its last day"),
             Self::Catalog(err) => err.fmt(f),
             Self::Google(err) => err.fmt(f),
+            Self::Discount(err) => err.fmt(f),
             Self::Proposal(err) => err.fmt(f),
             Self::Other(err) => err.fmt(f),
         }
@@ -390,6 +416,15 @@ impl std::error::Error for Refusal {}
 impl From<CatalogError> for Refusal {
     fn from(err: CatalogError) -> Self {
         Self::Catalog(err)
+    }
+}
+
+impl From<DiscountError> for Refusal {
+    fn from(err: DiscountError) -> Self {
+        match err {
+            DiscountError::Other(err) => Self::Other(err),
+            err => Self::Discount(err),
+        }
     }
 }
 
@@ -419,8 +454,10 @@ impl Refusal {
             Self::NoApplier => Some("proposal_no_applier"),
             Self::SubjectMissing => Some("proposal_subject_missing"),
             Self::OutOfDate => Some("proposal_out_of_date"),
+            Self::OfferWithoutEnd => Some("proposal_offer_without_end"),
             Self::Catalog(err) => err.code(),
             Self::Google(err) => err.code(),
+            Self::Discount(err) => Some(crate::app::t::slug::discounts::error_code(err)),
             Self::Proposal(err) => err.code(),
             Self::Other(_) => None,
         }
@@ -467,6 +504,77 @@ fn whole(kind: &str, subject_id: &str, changes: &[Change]) -> Result<(), Refusal
     Ok(())
 }
 
+/// What the shop said a product costs, with what a margin needs beside it:
+/// the VAT in a price, worked out as for a sale at home
+/// ([`crate::margins`]), and what a sale costs the shop beyond the goods.
+pub struct Costing {
+    costs: timada_catalog::ProductCosts,
+    pub currency: String,
+    vat_bps: u32,
+    shop: Option<timada_catalog::ShopCosts>,
+}
+
+impl Costing {
+    /// The costing of the product `product_id`; `None` when the shop said
+    /// nothing of what it costs, or it has no price yet.
+    pub async fn of(
+        store: &Executor,
+        tenant_id: &str,
+        product_id: &str,
+    ) -> anyhow::Result<Option<Self>> {
+        let catalog = Catalog::new(store.clone(), tenant_id);
+        let costs = catalog.load_product_costs(product_id).await?;
+        if costs.is_empty() {
+            return Ok(None);
+        }
+        let Some(product) = catalog.load_product(product_id).await? else {
+            return Ok(None);
+        };
+        let Some(currency) = product.currency().map(str::to_owned) else {
+            return Ok(None);
+        };
+        let Some(tenant) = timada_tenancy::Command(store.clone())
+            .load_tenant(tenant_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let vat = crate::margins::home_vat(crate::margins::tax_profile(store, &tenant).await?);
+        let vat_bps = vat
+            .get(
+                product
+                    .tax_category
+                    .as_deref()
+                    .unwrap_or(timada_catalog::TAX_CATEGORY_STANDARD),
+            )
+            .copied()
+            .unwrap_or(0);
+        Ok(Some(Self {
+            costs,
+            currency,
+            vat_bps,
+            shop: catalog.load_sale_costs().await?.costs,
+        }))
+    }
+
+    /// What selling one of the product (`variant_id` `None`) or of one of
+    /// its variants at `price_cents` leaves; `None` when that one's cost
+    /// is not known.
+    pub fn margin(
+        &self,
+        variant_id: Option<&str>,
+        price_cents: u64,
+    ) -> Option<timada_catalog::Margin> {
+        timada_catalog::Margin::of(
+            price_cents,
+            &self.currency,
+            self.vat_bps,
+            self.costs.unit_costs(variant_id),
+            self.shop.as_ref(),
+        )
+    }
+}
+
 /// What a product's proposal says of the prices it would set, for the
 /// person who answers it.
 #[derive(Debug, Default)]
@@ -479,9 +587,7 @@ pub struct Priced {
 
 /// What `changes` to the prices of the product `product_id` come to, where
 /// the shop said what the thing costs: a price at which a sale loses money
-/// is a warning, what any other leaves a fact. A margin needs the VAT in
-/// the price, which is worked out as for a sale at home
-/// ([`crate::margins`]).
+/// is a warning, what any other leaves a fact.
 pub async fn priced(
     store: &Executor,
     tenant_id: &str,
@@ -500,46 +606,15 @@ pub async fn priced(
     if priced.is_empty() {
         return Ok(says);
     }
-    let catalog = Catalog::new(store.clone(), tenant_id);
-    let costs = catalog.load_product_costs(product_id).await?;
-    if costs.is_empty() {
-        return Ok(says);
-    }
-    let Some(product) = catalog.load_product(product_id).await? else {
+    let Some(costing) = Costing::of(store, tenant_id, product_id).await? else {
         return Ok(says);
     };
-    let Some(currency) = product.currency().map(str::to_owned) else {
-        return Ok(says);
-    };
-    let Some(tenant) = timada_tenancy::Command(store.clone())
-        .load_tenant(tenant_id)
-        .await?
-    else {
-        return Ok(says);
-    };
-    let vat = crate::margins::home_vat(crate::margins::tax_profile(store, &tenant).await?);
-    let vat_bps = vat
-        .get(
-            product
-                .tax_category
-                .as_deref()
-                .unwrap_or(timada_catalog::TAX_CATEGORY_STANDARD),
-        )
-        .copied()
-        .unwrap_or(0);
-    let shop = catalog.load_sale_costs().await?.costs;
+    let currency = costing.currency.as_str();
     for (variant_id, change) in priced {
         let Ok(price_cents) = parse_amount(&change.after) else {
             continue;
         };
-        let margin = timada_catalog::Margin::of(
-            price_cents,
-            &currency,
-            vat_bps,
-            costs.unit_costs(variant_id),
-            shop.as_ref(),
-        );
-        let Some(margin) = margin else {
+        let Some(margin) = costing.margin(variant_id, price_cents) else {
             continue;
         };
         let left = format_amount(margin.margin_cents().unsigned_abs());
@@ -605,6 +680,17 @@ pub async fn prepare_marked(
         });
     }
     whole(&draft.kind, &draft.subject_id, &changes)?;
+    if crate::promotions::is_kind(&draft.kind) {
+        crate::promotions::check(
+            store,
+            tenant_id,
+            &draft.kind,
+            &draft.subject_id,
+            &held,
+            &changes,
+        )
+        .await?;
+    }
     let (mut warnings, mut facts) = (draft.warnings, draft.facts);
     if draft.kind == KIND_PRODUCT {
         let says = priced(store, tenant_id, &draft.subject_id, &changes).await?;
@@ -686,6 +772,20 @@ pub async fn approve(
             .record_out_of_date(actor, &proposal.id, &field, &found)
             .await?;
         return Err(Refusal::OutOfDate);
+    }
+    if let Some(held) = held
+        .as_ref()
+        .filter(|_| crate::promotions::is_kind(&proposal.kind))
+    {
+        crate::promotions::check(
+            store,
+            tenant_id,
+            &proposal.kind,
+            &proposal.subject_id,
+            held,
+            &changes,
+        )
+        .await?;
     }
     proposals
         .approve(actor, &proposal.id, normalized_edits, now)

@@ -21,8 +21,18 @@ pub const KIND_ADS_NEGATIVE_TERM: &str = "ads_negative_term";
 /// the kind of campaign, its fields the campaign's settings.
 pub const KIND_ADS_CAMPAIGN: &str = "ads_campaign";
 
+/// A checkout offer to create: its subject is the product one unit of
+/// which it prices, its fields what the offer says.
+pub const KIND_NEW_OFFER: &str = "new_offer";
+/// A discount code to create: its subject is the code.
+pub const KIND_NEW_DISCOUNT: &str = "new_discount";
+/// An offer that exists, to stop offering.
+pub const KIND_OFFER: &str = "offer";
+/// A discount that exists, to stop shoppers from using.
+pub const KIND_DISCOUNT: &str = "discount";
+
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 7] = [
+pub const KINDS: [&str; 11] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -30,6 +40,10 @@ pub const KINDS: [&str; 7] = [
     KIND_ADS_EXCLUSION,
     KIND_ADS_NEGATIVE_TERM,
     KIND_ADS_CAMPAIGN,
+    KIND_NEW_OFFER,
+    KIND_NEW_DISCOUNT,
+    KIND_OFFER,
+    KIND_DISCOUNT,
 ];
 
 pub const FIELD_NAME: &str = "name";
@@ -78,14 +92,21 @@ pub fn priced_variant(field: &str) -> Option<&str> {
 }
 
 /// Whether a proposal of `kind` may change `field`. The fields of the ads
-/// kinds are the host's to name: any short name of lowercase letters,
-/// digits, `_` and `:` is one.
+/// kinds, and of an offer's and a discount's, are the host's to name: any
+/// short name of lowercase letters, digits, `_` and `:` is one.
 pub fn is_field_of(kind: &str, field: &str) -> bool {
     match kind {
         KIND_PRODUCT => PRODUCT_FIELDS.contains(&field) || priced_variant(field).is_some(),
         KIND_CATEGORY => CATEGORY_FIELDS.contains(&field),
         KIND_NEW_CATEGORY => NEW_CATEGORY_FIELDS.contains(&field),
-        KIND_ADS_BID | KIND_ADS_EXCLUSION | KIND_ADS_NEGATIVE_TERM | KIND_ADS_CAMPAIGN => {
+        KIND_ADS_BID
+        | KIND_ADS_EXCLUSION
+        | KIND_ADS_NEGATIVE_TERM
+        | KIND_ADS_CAMPAIGN
+        | KIND_NEW_OFFER
+        | KIND_NEW_DISCOUNT
+        | KIND_OFFER
+        | KIND_DISCOUNT => {
             !field.is_empty()
                 && field.len() <= MAX_FIELD_LEN
                 && field
@@ -199,6 +220,17 @@ pub fn proposed_category_id(proposal_id: &str) -> String {
     evento::hash_ids(vec!["proposed-category", proposal_id])
 }
 
+/// The id of the offer a proposal to create one makes: the proposal's own,
+/// so applying it twice makes one offer.
+pub fn proposed_offer_id(proposal_id: &str) -> String {
+    evento::hash_ids(vec!["proposed-offer", proposal_id])
+}
+
+/// The id of the discount a proposal to create one makes.
+pub fn proposed_discount_id(proposal_id: &str) -> String {
+    evento::hash_ids(vec!["proposed-discount", proposal_id])
+}
+
 /// The UTC day `now` (unix seconds) falls on, as `2026-11-24`: what a
 /// shop's notice of waiting proposals is keyed by, so the members are told
 /// once a day at most.
@@ -245,6 +277,8 @@ mod tests {
         assert!(!is_field_of(KIND_NEW_CATEGORY, FIELD_DESCRIPTION));
         assert!(is_field_of(KIND_ADS_BID, "max_cpc"));
         assert!(!is_field_of(KIND_ADS_BID, "Max CPC"));
+        assert!(is_field_of(KIND_NEW_OFFER, "min_subtotal"));
+        assert!(is_field_of(KIND_DISCOUNT, "state"));
         assert!(!is_field_of("order", FIELD_NAME));
         assert_eq!(priced_variant("price:v1"), Some("v1"));
         assert_eq!(priced_variant("price"), None);

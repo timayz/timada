@@ -287,6 +287,17 @@ pub(crate) async fn settle(
             .await?;
         return Ok(());
     }
+    if crate::promotions::is_kind(&proposal.kind) {
+        return match crate::promotions::apply(store, tenant_id, &proposal, &held).await? {
+            crate::campaigns::Made::Done => {
+                proposals
+                    .record_applied(PROPOSALS_ACTOR, proposal_id)
+                    .await?;
+                Ok(())
+            }
+            crate::campaigns::Made::Refused(reason) => fail(&reason).await,
+        };
+    }
     match apply(&catalog, &proposal.answered_by, &proposal, &held).await {
         Ok(()) => {
             proposals

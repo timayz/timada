@@ -25,6 +25,7 @@
 
 mod ads;
 mod bulk;
+mod promotions;
 mod tools;
 
 use std::time::Duration;
