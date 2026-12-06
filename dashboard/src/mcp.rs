@@ -23,6 +23,7 @@
 //! Every call is logged on the key's stream of the day, which its user
 //! reads, and counted against a limit a key ([`CALLS_A_MINUTE`]).
 
+mod ads;
 mod tools;
 
 use std::time::Duration;
