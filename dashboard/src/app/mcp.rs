@@ -33,6 +33,9 @@ pub async fn mcp(cx: &Cx, body: Bytes) -> Result<(StatusCode, Json<Value>)> {
         context::<Executor>(cx),
         context::<Db>(cx),
         context::<Arc<RateLimiter>>(cx),
+        crate::mcp::Deps {
+            aliexpress: Some(context::<Arc<crate::aliexpress::Aliexpress>>(cx).as_ref()),
+        },
         authorization,
         &body,
         crate::auth::now(),

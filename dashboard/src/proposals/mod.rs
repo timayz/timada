@@ -42,8 +42,9 @@ use timada_proposals::{
     proposed_category_id, variant_price_field,
 };
 use timada_tenancy::{
-    PERMISSION_ADS_MANAGE, PERMISSION_DISCOUNTS_MANAGE, PERMISSION_DISCOUNTS_READ,
-    PERMISSION_ORDERS_READ, PERMISSION_PRODUCTS_MANAGE, PERMISSION_PRODUCTS_READ,
+    PERMISSION_ADS_MANAGE, PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_DISCOUNTS_MANAGE,
+    PERMISSION_DISCOUNTS_READ, PERMISSION_ORDERS_READ, PERMISSION_PRODUCTS_MANAGE,
+    PERMISSION_PRODUCTS_READ,
 };
 
 use crate::cluster::Executor;
@@ -70,6 +71,10 @@ pub fn permissions_of(kind: &str) -> Option<(&'static str, &'static str)> {
         // What the ads cost is read with the orders.
         KIND_ADS_CAMPAIGN | KIND_ADS_BID | KIND_ADS_EXCLUSION | KIND_ADS_NEGATIVE_TERM => {
             Some((PERMISSION_ORDERS_READ, PERMISSION_ADS_MANAGE))
+        }
+        // What importing an item by hand asks.
+        kind if crate::aliexpress::proposed::is_kind(kind) => {
+            Some((PERMISSION_PRODUCTS_READ, PERMISSION_ALIEXPRESS_MANAGE))
         }
         // What creating a discount asks on its own page.
         kind if crate::promotions::is_kind(kind) => {
@@ -102,6 +107,11 @@ pub fn field_label(field: &str) -> String {
         _ if crate::tuning::field_label(field).is_some() => crate::tuning::field_label(field)
             .unwrap_or_default()
             .to_owned(),
+        _ if crate::aliexpress::proposed::field_label(field).is_some() => {
+            crate::aliexpress::proposed::field_label(field)
+                .unwrap_or_default()
+                .to_owned()
+        }
         _ if crate::promotions::field_label(field).is_some() => {
             crate::promotions::field_label(field)
                 .unwrap_or_default()
@@ -130,6 +140,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         KIND_ADS_EXCLUSION => "Ads exclusion",
         KIND_ADS_NEGATIVE_TERM => "Negative search term",
         KIND_ADS_CAMPAIGN => "Campaign",
+        timada_proposals::KIND_IMPORT => "Import from the supplier",
         timada_proposals::KIND_NEW_OFFER => "New checkout offer",
         timada_proposals::KIND_NEW_DISCOUNT => "New discount code",
         timada_proposals::KIND_OFFER => "Checkout offer",
@@ -173,6 +184,9 @@ pub fn normalized(
     }
     if crate::promotions::is_kind(kind) {
         return Ok(crate::promotions::normalized(field, value)?);
+    }
+    if crate::aliexpress::proposed::is_kind(kind) {
+        return Ok(value.trim().to_owned());
     }
     Ok(normalized_text(kind, field, value)?)
 }
@@ -278,6 +292,9 @@ pub async fn subject(
         }
         kind if crate::promotions::is_kind(kind) => {
             crate::promotions::subject(store, tenant_id, kind, subject_id, proposal_id).await
+        }
+        kind if crate::aliexpress::proposed::is_kind(kind) => {
+            crate::aliexpress::proposed::subject(store, tenant_id, subject_id).await
         }
         KIND_ADS_CAMPAIGN => {
             let fields = campaign_fields(subject_id);
@@ -386,6 +403,8 @@ pub enum Refusal {
     OutOfDate,
     /// An offer to create says no last day.
     OfferWithoutEnd,
+    /// The shop would not take the import.
+    Import(crate::aliexpress::proposed::NoImport),
     Catalog(CatalogError),
     Google(GoogleError),
     Discount(DiscountError),
@@ -402,6 +421,7 @@ impl std::fmt::Display for Refusal {
                 f.write_str("what the proposal is about changed since it was prepared")
             }
             Self::OfferWithoutEnd => f.write_str("an offer says its last day"),
+            Self::Import(no) => no.fmt(f),
             Self::Catalog(err) => err.fmt(f),
             Self::Google(err) => err.fmt(f),
             Self::Discount(err) => err.fmt(f),
@@ -455,6 +475,7 @@ impl Refusal {
             Self::SubjectMissing => Some("proposal_subject_missing"),
             Self::OutOfDate => Some("proposal_out_of_date"),
             Self::OfferWithoutEnd => Some("proposal_offer_without_end"),
+            Self::Import(no) => Some(no.code()),
             Self::Catalog(err) => err.code(),
             Self::Google(err) => err.code(),
             Self::Discount(err) => Some(crate::app::t::slug::discounts::error_code(err)),
@@ -483,6 +504,9 @@ pub struct Draft {
     pub warnings: Vec<String>,
     /// What it says beside its changes: a label, its value.
     pub facts: Vec<(String, String)>,
+    /// What the list calls its subject, when the shop does not hold its
+    /// name (an item still at the supplier).
+    pub name: Option<String>,
 }
 
 /// What the values of a proposal must say together, over what each says
@@ -691,6 +715,9 @@ pub async fn prepare_marked(
         )
         .await?;
     }
+    if crate::aliexpress::proposed::is_kind(&draft.kind) {
+        crate::aliexpress::proposed::check(store, tenant_id, &draft.subject_id, &changes).await?;
+    }
     let (mut warnings, mut facts) = (draft.warnings, draft.facts);
     if draft.kind == KIND_PRODUCT {
         let says = priced(store, tenant_id, &draft.subject_id, &changes).await?;
@@ -703,7 +730,7 @@ pub async fn prepare_marked(
             Prepare {
                 kind: draft.kind,
                 subject_id: draft.subject_id,
-                subject_name: held.name,
+                subject_name: draft.name.unwrap_or(held.name),
                 changes,
                 reason: draft.reason,
                 source: draft.source,
@@ -772,6 +799,10 @@ pub async fn approve(
             .record_out_of_date(actor, &proposal.id, &field, &found)
             .await?;
         return Err(Refusal::OutOfDate);
+    }
+    if crate::aliexpress::proposed::is_kind(&proposal.kind) {
+        crate::aliexpress::proposed::check(store, tenant_id, &proposal.subject_id, &changes)
+            .await?;
     }
     if let Some(held) = held
         .as_ref()

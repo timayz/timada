@@ -55,6 +55,12 @@ pub fn product_link_id(product_id: &str) -> String {
     evento::hash_ids(vec!["aliexpress-product-link", product_id])
 }
 
+/// The shop's stream saying where the import of the item whose stream is
+/// `link_id` is filed.
+pub fn import_filing_id(link_id: &str) -> String {
+    evento::hash_ids(vec!["aliexpress-import-filing", link_id])
+}
+
 /// How long an order placed on AliExpress is read again for tracking.
 pub const FORWARD_WATCH_SECS: u64 = 60 * 24 * 60 * 60;
 

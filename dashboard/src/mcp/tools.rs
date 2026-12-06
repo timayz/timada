@@ -102,6 +102,7 @@ impl Tool {
                     ),
                 ],
             )],
+            "propose_import" => &[("products", &[])],
             _ => &[],
         }
     }
@@ -121,6 +122,11 @@ impl Tool {
         }
         // What each entry of a list holds.
         for (name, items) in self.lists() {
+            // A list of texts says nothing of its entries.
+            if items.is_empty() {
+                properties[*name]["items"] = json!({ "type": "string" });
+                continue;
+            }
             let mut entry = serde_json::Map::new();
             let mut needed = Vec::new();
             for (item, kind, must, says) in *items {
@@ -479,6 +485,28 @@ pub const TOOLS: &[Tool] = &[
                 "string",
                 false,
                 "Brand only: two to four descriptions, a line each, 90 characters at most.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_import",
+        description: "Prepares importing AliExpress products into a category for a person to approve, ten a call at most, by their number or address. Each is read from AliExpress first, so its proposal says its picture, what the supplier charges and for delivery, the price the shop's rule gives it and what a sale would leave. Once approved a product is imported as a draft, priced by that rule: nothing is published until a person publishes it. One the shop sells already, or that cannot be read, is named under left_out.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "products",
+                "array",
+                true,
+                "AliExpress product numbers, or their addresses.",
+            ),
+            (
+                "category_id",
+                "string",
+                true,
+                "The category the drafts go in, as list_categories gives it.",
             ),
             REASON,
         ],
@@ -1167,6 +1195,10 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "propose_discount" => {
             let draft = super::promotions::discount(caller, tenant_id, arguments).await?;
             proposed(caller, tenant_id, draft).await?
+        }
+        "propose_import" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            super::imports::import(caller, shop, arguments).await?
         }
         "propose_product_changes" => {
             super::bulk::product_changes(caller, tenant_id, arguments).await?

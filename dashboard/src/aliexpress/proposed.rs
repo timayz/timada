@@ -1,0 +1,361 @@
+//! An import a proposal asks for: an AliExpress item to bring into the shop
+//! as a draft, in a category, once a member approved.
+//!
+//! The proposal is about the item's number; its one field is the category.
+//! What a person needs to judge it is read from AliExpress when it is
+//! prepared ([`quote`]) and kept as the proposal's facts: its picture, what
+//! the supplier charges and for delivery, the price the shop's rule gives
+//! it, and what a sale would then leave. Approved, it goes through the
+//! import a member's own goes through: the category is said first
+//! (`ImportFiling`), then the import asked for, and the node that imports
+//! the item files the draft there. Nothing imported this way is published.
+
+use std::collections::BTreeMap;
+
+use timada_aliexpress::{AeProduct, AliexpressError, LinkStatus, map_product, parse_product_id};
+use timada_catalog::{Margin, UnitCosts};
+use timada_core::format_amount;
+use timada_proposals::aggregator::Change;
+use timada_proposals::{KIND_IMPORT, ProposalState};
+use timada_tenancy::TenantState;
+
+use super::Aliexpress;
+use crate::campaigns::{Made, refused};
+use crate::cluster::Executor;
+use crate::proposals::{Catalog, Refusal, Subject};
+
+/// The category the draft goes in, by id.
+pub const IMPORT_CATEGORY: &str = "category";
+
+/// The label of the fact that is the item's picture: a page shows it as
+/// one.
+pub const FACT_PICTURE: &str = "Picture";
+
+/// The imported items of one shop.
+type Links = timada_aliexpress::Command<Executor>;
+
+/// A field of an import's proposal, for a person.
+pub fn field_label(field: &str) -> Option<&'static str> {
+    (field == IMPORT_CATEGORY).then_some("Category (its id)")
+}
+
+/// What an import's proposal is about, as the shop holds it now: the
+/// category the item's import was last asked to be filed in, empty before
+/// any. `None` for what is no item's number.
+pub async fn subject(
+    store: &Executor,
+    tenant_id: &str,
+    ae_product_id: &str,
+) -> anyhow::Result<Option<Subject>> {
+    if parse_product_id(ae_product_id).as_deref() != Some(ae_product_id) {
+        return Ok(None);
+    }
+    let filing = Links::new(store.clone(), tenant_id)
+        .load_import_filing(ae_product_id)
+        .await?;
+    Ok(Some(Subject {
+        name: format!("AliExpress {ae_product_id}"),
+        values: BTreeMap::from([(
+            IMPORT_CATEGORY.to_owned(),
+            filing.map(|filing| filing.category_id).unwrap_or_default(),
+        )]),
+        currency: None,
+    }))
+}
+
+/// Why an import is not prepared, or not approved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoImport {
+    /// The category is not one of the shop's, or is archived.
+    Category,
+    /// The shop sells the item already.
+    Linked,
+    /// The item is being imported.
+    Importing,
+}
+
+impl NoImport {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Category => "proposal_import_category",
+            Self::Linked => "aliexpress_already_linked",
+            Self::Importing => "aliexpress_importing",
+        }
+    }
+}
+
+impl std::fmt::Display for NoImport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Category => "the category is not one of the shop's",
+            Self::Linked => "the shop sells this item already",
+            Self::Importing => "this item is being imported",
+        })
+    }
+}
+
+/// Whether the shop would take the import `changes` describe now: the
+/// category is there, and the item is neither sold already nor on its way.
+pub async fn check(
+    store: &Executor,
+    tenant_id: &str,
+    ae_product_id: &str,
+    changes: &[Change],
+) -> Result<(), Refusal> {
+    let category_id = changes
+        .iter()
+        .find(|change| change.field == IMPORT_CATEGORY)
+        .map_or("", |change| change.after.as_str());
+    let category = Catalog::new(store.clone(), tenant_id)
+        .load_category(category_id)
+        .await?;
+    if category.is_none_or(|category| category.archived) {
+        return Err(Refusal::Import(NoImport::Category));
+    }
+    let link = Links::new(store.clone(), tenant_id)
+        .load_link(ae_product_id)
+        .await?;
+    match link.map(|link| link.status) {
+        Some(LinkStatus::Linked) => Err(Refusal::Import(NoImport::Linked)),
+        Some(LinkStatus::Importing) => Err(Refusal::Import(NoImport::Importing)),
+        _ => Ok(()),
+    }
+}
+
+/// Asks for the import the approved `proposal` describes, as the member
+/// who approved: the category first, then the import. Asked already by
+/// this approval seen a second time, nothing more is asked. `Err` only
+/// when the store failed.
+pub async fn apply(
+    store: &Executor,
+    tenant_id: &str,
+    proposal: &ProposalState,
+    held: &Subject,
+) -> anyhow::Result<Made> {
+    let Some(change) = proposal.change(IMPORT_CATEGORY) else {
+        return refused("Nothing applies this change.");
+    };
+    let actor = proposal.answered_by.as_str();
+    let ae_product_id = proposal.subject_id.as_str();
+    let links = Links::new(store.clone(), tenant_id);
+    if held.value(IMPORT_CATEGORY) != Some(change.after.as_str()) {
+        match links
+            .want_import_filed(actor, ae_product_id, &change.after)
+            .await
+        {
+            Ok(()) => {}
+            Err(err) if !err.is_user_facing() => return Err(err.into()),
+            Err(err) => return refused(format!("The shop refused it: {err}.")),
+        }
+    }
+    match links.request_import(actor, ae_product_id).await {
+        // On its way: asked by this approval a moment ago.
+        Ok(_) | Err(AliexpressError::Importing) => Ok(Made::Done),
+        Err(err) if !err.is_user_facing() => Err(err.into()),
+        Err(err) => refused(format!("The shop refused it: {err}.")),
+    }
+}
+
+/// Files the draft `product_id` the import of `ae_product_id` made in the
+/// category wanted for it, when one was. A category gone meanwhile leaves
+/// the draft where it is, which the log says.
+pub async fn file_imported(
+    store: &Executor,
+    tenant_id: &str,
+    actor: &str,
+    ae_product_id: &str,
+    product_id: &str,
+) -> anyhow::Result<()> {
+    let links = Links::new(store.clone(), tenant_id);
+    let Some(filing) = links
+        .load_import_filing(ae_product_id)
+        .await?
+        .filter(|filing| filing.pending)
+    else {
+        return Ok(());
+    };
+    let filed = Catalog::new(store.clone(), tenant_id)
+        .categorize_product(actor, product_id, &filing.category_id)
+        .await;
+    match filed {
+        Ok(()) => {}
+        Err(err) if err.is_store_fault() => return Err(err.into()),
+        Err(err) => {
+            tracing::warn!(tenant = %tenant_id, %ae_product_id, category = %filing.category_id, %err, "an imported draft was not filed in the category wanted");
+        }
+    }
+    links
+        .record_import_filed(actor, ae_product_id, product_id)
+        .await?;
+    Ok(())
+}
+
+/// What a person reads of an item before importing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quote {
+    /// The item's name at the supplier.
+    pub name: String,
+    /// What the proposal says of it: a label, its value.
+    pub facts: Vec<(String, String)>,
+}
+
+/// A range of amounts in `currency`, as one when both ends are the same.
+fn range(amounts: impl Iterator<Item = u64>, currency: &str) -> Option<String> {
+    let (mut low, mut high) = (u64::MAX, 0);
+    for amount in amounts {
+        low = low.min(amount);
+        high = high.max(amount);
+    }
+    match (low, high) {
+        (u64::MAX, _) => None,
+        (low, high) if low == high => Some(format!("{} {currency}", format_amount(low))),
+        (low, high) => Some(format!(
+            "{} to {} {currency}",
+            format_amount(low),
+            format_amount(high)
+        )),
+    }
+}
+
+/// Reads the item `ae_product_id` from AliExpress as the shop's import
+/// would, and says what it would come to: `Err` with what the agent reads
+/// when it cannot be imported. Two calls of the app's day.
+pub async fn quote(
+    aliexpress: &Aliexpress,
+    store: &Executor,
+    tenant: &TenantState,
+    ae_product_id: &str,
+) -> anyhow::Result<Result<Quote, String>> {
+    let Some(settings) = tenant.aliexpress.as_ref() else {
+        return Ok(Err("set what the shop buys on AliExpress first".to_owned()));
+    };
+    let Some(company) = aliexpress.company_of(store, tenant).await? else {
+        return Ok(Err("link the shop to its company first".to_owned()));
+    };
+    let Some(client) = aliexpress.client_of(&company)? else {
+        return Ok(Err(
+            "connect the company's AliExpress account first".to_owned()
+        ));
+    };
+    let market = Aliexpress::market_of(settings);
+    let said = |err: timada_aliexpress::AeError| {
+        if err.gone {
+            "AliExpress does not sell this product".to_owned()
+        } else if err.retryable {
+            "AliExpress did not answer; try again in a moment".to_owned()
+        } else {
+            format!("AliExpress refused: {}", err.message)
+        }
+    };
+    let mut product: AeProduct = match client.product(ae_product_id, &market).await {
+        Ok(product) => product,
+        Err(err) => return Ok(Err(said(err))),
+    };
+    let currency = settings.currency.to_ascii_uppercase();
+    let mut facts = Vec::new();
+    if let Some(picture) = product.images.first() {
+        facts.push((FACT_PICTURE.to_owned(), picture.clone()));
+    }
+    let costs = |product: &AeProduct| {
+        product
+            .skus
+            .iter()
+            .filter_map(|sku| sku.cost_cents)
+            .collect::<Vec<_>>()
+    };
+    if let Some(charged) = range(costs(&product).into_iter(), &currency) {
+        facts.push(("What the supplier charges".to_owned(), charged));
+    }
+    let delivery = match client.delivery(&product, &market).await {
+        Ok(delivery) => delivery,
+        Err(err) => return Ok(Err(said(err))),
+    };
+    if let Some(delivery) = &delivery {
+        let fee = match delivery.fee_cents {
+            0 => "free".to_owned(),
+            fee => format!("{} {currency}", format_amount(fee)),
+        };
+        let days = match delivery.days {
+            Some(days) if days.min == days.max => format!(", {} days", days.min),
+            Some(days) => format!(", {} to {} days", days.min, days.max),
+            None => String::new(),
+        };
+        facts.push((
+            format!("Delivery to {}", market.ship_to_country),
+            format!("{fee}{days}"),
+        ));
+        let charge = aliexpress
+            .import_charge(&market, delivery.ships_from.as_deref(), crate::auth::now())
+            .await;
+        product.add_delivery(delivery, &market.currency, charge.as_ref());
+    }
+    let mapped = match map_product(
+        &product,
+        &settings.currency,
+        tenant.aliexpress_pricing.as_ref(),
+    ) {
+        Ok(mapped) => mapped,
+        Err(err) => return Ok(Err(err.to_string())),
+    };
+    let prices: Vec<u64> = match mapped.seed.variants.is_empty() {
+        true => mapped.seed.amount_cents.into_iter().collect(),
+        false => mapped
+            .seed
+            .variants
+            .iter()
+            .map(|variant| variant.amount_cents)
+            .collect(),
+    };
+    if let Some(priced) = range(prices.iter().copied(), &currency) {
+        facts.push(("The price the shop's rule gives".to_owned(), priced));
+    }
+    // What a sale would leave, as the catalog will work it out once the
+    // draft holds its cost: with the VAT of a sale at home and what a sale
+    // costs the shop beyond the goods.
+    let vat = crate::margins::home_vat(crate::margins::tax_profile(store, tenant).await?);
+    let vat_bps = vat
+        .get(timada_catalog::TAX_CATEGORY_STANDARD)
+        .copied()
+        .unwrap_or(0);
+    let shop = timada_catalog::load_sale_costs(store, &tenant.id)
+        .await?
+        .costs;
+    let left: Vec<i64> = prices
+        .iter()
+        .zip(&mapped.skus)
+        .filter_map(|(price, sku)| {
+            Margin::of(
+                *price,
+                &currency,
+                vat_bps,
+                UnitCosts {
+                    cost_cents: Some(sku.cost_cents),
+                    ..UnitCosts::default()
+                },
+                shop.as_ref(),
+            )
+        })
+        .map(|margin| margin.margin_cents())
+        .collect();
+    if let (Some(low), Some(high)) = (left.iter().min(), left.iter().max()) {
+        let signed = |cents: &i64| {
+            let sign = if *cents < 0 { "-" } else { "" };
+            format!("{sign}{}", format_amount(cents.unsigned_abs()))
+        };
+        let value = if low == high {
+            format!("{} {currency}", signed(low))
+        } else {
+            format!("{} to {} {currency}", signed(low), signed(high))
+        };
+        facts.push(("What a sale would leave".to_owned(), value));
+    }
+    Ok(Ok(Quote {
+        name: mapped.seed.name,
+        facts,
+    }))
+}
+
+/// Whether a proposal of `kind` is an import.
+pub fn is_kind(kind: &str) -> bool {
+    kind == KIND_IMPORT
+}

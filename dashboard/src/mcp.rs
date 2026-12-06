@@ -25,6 +25,7 @@
 
 mod ads;
 mod bulk;
+mod imports;
 mod promotions;
 mod tools;
 
@@ -70,10 +71,19 @@ impl From<anyhow::Error> for Refused {
     }
 }
 
+/// What the tools reach beyond the store and its read models: each is
+/// `None` where the platform has none.
+#[derive(Clone, Copy, Default)]
+pub struct Deps<'a> {
+    /// The platform's AliExpress app, to read an item to import.
+    pub aliexpress: Option<&'a crate::aliexpress::Aliexpress>,
+}
+
 /// Who calls, and what a tool reads with.
 pub struct Caller<'a> {
     pub store: &'a Executor,
     pub db: &'a Db,
+    pub deps: Deps<'a>,
     pub user_id: &'a str,
     pub key: &'a AgentKeyState,
     pub now: u64,
@@ -177,6 +187,7 @@ pub async fn handle(
     store: &Executor,
     db: &Db,
     limits: &RateLimiter,
+    deps: Deps<'_>,
     authorization: Option<&str>,
     body: &[u8],
     now: u64,
@@ -261,6 +272,7 @@ pub async fn handle(
             let caller = Caller {
                 store,
                 db,
+                deps,
                 user_id: &user_id,
                 key: &key,
                 now,
