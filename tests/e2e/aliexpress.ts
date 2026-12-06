@@ -41,6 +41,9 @@ export type PlacedOrder = {
   tracking?: string;
   /// Its parcel is at the door.
   delivered?: boolean;
+  /// The courier came and could not hand its parcel over, at this time
+  /// (milliseconds); forgotten once it is delivered.
+  failedAt?: number;
   /// Closed by AliExpress without shipping.
   closed?: boolean;
 };
@@ -116,6 +119,11 @@ export class FakeAliexpress {
   /// The seller sends the parcel of an order.
   ship(orderId: string, tracking: string) {
     this.orders.find((order) => order.id === orderId)!.tracking = tracking;
+  }
+
+  /// The courier could not hand over the parcel of an order, just now.
+  failDelivery(orderId: string) {
+    this.orders.find((order) => order.id === orderId)!.failedAt = Date.now();
   }
 
   /// The parcel of an order reaches its shopper.
@@ -331,7 +339,15 @@ export class FakeAliexpress {
                                 tracking_detail_desc: french ? "Colis livré" : "Package delivered",
                               },
                             ]
-                          : []),
+                          : order.failedAt
+                            ? [
+                                {
+                                  time_stamp: String(order.failedAt),
+                                  tracking_name: "Delivery attempt",
+                                  tracking_detail_desc: french ? "Tentative de livraison échouée" : "Delivery attempt failed",
+                                },
+                              ]
+                            : []),
                         {
                           time_stamp: "1794211200000",
                           tracking_name: "In transit",

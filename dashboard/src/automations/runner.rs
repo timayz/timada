@@ -1462,6 +1462,66 @@ mod tests {
         assert_eq!(outcomes.len(), 3);
     }
 
+    /// "When an order is delivered" starts once every parcel its shipment
+    /// knows is delivered, and once only, whatever its carrier says after.
+    #[tokio::test]
+    async fn an_order_is_delivered_once_with_the_last_of_its_parcels() {
+        use timada_automations::catalog::ORDER_DELIVERED;
+        use timada_orders::{ParcelNews, ParcelStep};
+
+        let (store, db) = store().await;
+        let mut definition = Definition::default();
+        definition.set_trigger(ORDER_DELIVERED).unwrap();
+        definition.insert(&Slot::new(Lane::Root, 0), WAIT).unwrap();
+        let scenario = publish(&store, &definition).await;
+        follow_at(&store, &db, alone()).await;
+        let orders = timada_orders::Command::new(store.clone(), TENANT);
+        let told = async |number: &str, said: &[&str]| {
+            let news = ParcelNews {
+                number: number.to_owned(),
+                steps: said
+                    .iter()
+                    .map(|description| ParcelStep {
+                        at: 1,
+                        description: (*description).to_owned(),
+                        ..ParcelStep::default()
+                    })
+                    .collect(),
+                ..ParcelNews::default()
+            };
+            orders
+                .record_parcel_tracking("timada-dashboard", "order-1", news)
+                .await
+                .unwrap();
+            follow_at(&store, &db, alone()).await;
+            catch_up(&store, &db).await;
+            let runs: Vec<(i64,)> = db
+                .fetch_all(
+                    "SELECT count(*) FROM automations_runs WHERE tenant_id = ?1",
+                    (TENANT,),
+                )
+                .await
+                .unwrap();
+            runs[0].0
+        };
+
+        assert_eq!(told("LP1", &["Departed from origin country"]).await, 0);
+        assert_eq!(told("LP2", &["Package delivered"]).await, 0, "one to come");
+        assert_eq!(told("LP1", &["Package delivered"]).await, 1);
+        assert_eq!(
+            told("LP1", &["Package delivered", "Delivered to mailbox"]).await,
+            1,
+            "told delivered again"
+        );
+        let run = Command::new(store.clone(), TENANT)
+            .load_run(&run_id(&scenario, "order-1/delivered"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.trigger, ORDER_DELIVERED);
+        assert_eq!(run.subject_id, "order-1");
+    }
+
     #[tokio::test]
     async fn an_event_before_the_publication_starts_nothing() {
         let (store, db) = store().await;
