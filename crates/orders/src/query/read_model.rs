@@ -1,7 +1,8 @@
 //! The subscription that keeps `orders_orders`, `orders_carts`,
 //! `orders_order_products` (which products each order holds, for whoever
-//! asks whether a product was ever ordered) and `orders_order_mails` (where
-//! each mail to the shopper about an order stands) current for every tenant,
+//! asks whether a product was ever ordered), `orders_order_mails` (where
+//! each mail to the shopper about an order stands) and `orders_parcels`
+//! (where each parcel stands) current for every tenant,
 //! with what each order and each of its lines counts for in a sales report
 //! (`orders_sales`, `orders_sale_lines`).
 //!
@@ -14,16 +15,16 @@
 
 use evento::{
     Executor,
-    metadata::RawEvent,
+    metadata::{Event, RawEvent},
     subscription::{Context, SubscriptionBuilder},
 };
 use timada_core::db::{Db, Value, execute, params_from_iter, tenant_search_key};
 use timada_core::{MailStatus, Sending};
 
-use crate::aggregator::{Cart, ExportSchedule, Order, OrderMail};
+use crate::aggregator::{Cart, ExportSchedule, Order, OrderMail, ParcelFollowed};
 use crate::command::{
     CartState, OrderState, cart_projection, export_schedule_projection, order_mail_projection,
-    order_projection,
+    order_projection, shipment_projection,
 };
 use crate::query::{OPEN_CARTS, ORDERS, OrderRecord};
 
@@ -40,7 +41,73 @@ pub fn read_model_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(on_order_event())
         .handler(on_order_mail_event())
         .handler(on_export_schedule_event())
+        .handler(on_parcel_followed())
         .any_routing_key()
+}
+
+/// Keeps where each parcel of an order stands (`orders_parcels`): every
+/// parcel of the shipment is written again as its stream has it, with the
+/// last day the order was promised for. News recorded before a shipment
+/// named its order names none, and writes nothing: the next news of the
+/// order's parcels writes them all.
+#[evento::subscription]
+async fn on_parcel_followed<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<ParcelFollowed>,
+) -> anyhow::Result<()> {
+    if event.data.order_id.is_empty() {
+        return Ok(());
+    }
+    let db: Db = context.extract();
+    let Some(shipment) = shipment_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+    else {
+        return Ok(());
+    };
+    let Some(order) = order_projection()
+        .load(&event.data.order_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+    else {
+        return Ok(());
+    };
+    let promised_by = order
+        .delivery_window()
+        .map(|days| (order.placed_at + u64::from(days.max) * 24 * 60 * 60) as i64);
+    for parcel in &shipment.parcels {
+        let status = parcel.status();
+        let last_news_at = match parcel.steps.last() {
+            Some(step) if step.at > 0 => step.at,
+            _ => parcel.updated_at,
+        };
+        // The row follows the stream: a repeat writes the same values.
+        db.execute(
+            "INSERT INTO orders_parcels (tenant_id, order_id, number, reference, status, trouble,
+                delivered, last_news_at, promised_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT (tenant_id, order_id, number) DO UPDATE SET
+                reference = excluded.reference, status = excluded.status,
+                trouble = excluded.trouble, delivered = excluded.delivered,
+                last_news_at = excluded.last_news_at, promised_by = excluded.promised_by",
+            (
+                event.tenant.as_str(),
+                order.id.as_str(),
+                parcel.number.as_str(),
+                order.reference.as_str(),
+                status.key(),
+                i64::from(status.is_trouble()),
+                i64::from(status == crate::ParcelStatus::Delivered),
+                last_news_at as i64,
+                promised_by,
+            ),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Keeps when each scheduled export is next looked at

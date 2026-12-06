@@ -40,6 +40,9 @@ the scenario's name and its `Definition`, kept whole as JSON in the events:
   what a condition may look at for each subject. No enum is frozen in
   `events.lock`, so the catalog grows freely. Today's triggers: `order.placed`
   (its payment held on the shopper's card, taken then or later), `order.fulfilled`,
+  `order.delivered` (the carrier says every parcel the order's shipment knows is
+  delivered: once per order, and only for the parcels timada follows, see
+  `docs/aliexpress.md`),
   `order.cancelled`, `order.refunded` (once per refund: a hold given back is none),
   `shopper.registered`,
   `subscriber.confirmed`, `review.submitted`, `review.published`,

@@ -171,6 +171,25 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
                 ON orders_sale_lines (tenant_id, offer_id, counted)
                 WHERE offer_id IS NOT NULL;",
         ),
+        // Where each parcel stands, for the list of those to look at.
+        Migration::up(
+            "0003_parcels",
+            "CREATE TABLE orders_parcels (
+                tenant_id TEXT NOT NULL,
+                order_id TEXT NOT NULL,
+                number TEXT NOT NULL,
+                reference TEXT NOT NULL,
+                status TEXT NOT NULL,
+                trouble INTEGER NOT NULL,
+                delivered INTEGER NOT NULL,
+                last_news_at INTEGER NOT NULL,
+                promised_by INTEGER,
+                PRIMARY KEY (tenant_id, order_id, number)
+            );
+        CREATE INDEX orders_parcels_open
+                ON orders_parcels (tenant_id, last_news_at)
+                WHERE delivered = 0;",
+        ),
     ],
 );
 
@@ -185,4 +204,5 @@ pub const TABLES: &[&str] = &[
     "orders_order_mails",
     "orders_tallies",
     "orders_export_schedules",
+    "orders_parcels",
 ];

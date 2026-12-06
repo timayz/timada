@@ -10,6 +10,7 @@ mod catalog;
 mod exports;
 mod migrations;
 mod orders;
+mod parcels;
 mod read_model;
 mod sales;
 
@@ -18,5 +19,6 @@ pub use catalog::*;
 pub use exports::*;
 pub use migrations::*;
 pub use orders::*;
+pub use parcels::*;
 pub use read_model::*;
 pub use sales::*;

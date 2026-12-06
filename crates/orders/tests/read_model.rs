@@ -12,6 +12,7 @@ use timada_orders::{
     orders_of_tenant, payments_due, product_ever_ordered, read_model_subscription,
 };
 use timada_orders::{HOLD_REMINDER_BEFORE_SECS, ORDER_MAIL_WINDOW_SECS};
+use timada_orders::{PARCELS_TO_WATCH, ParcelNews, ParcelStatus, ParcelStep, parcels_to_watch};
 
 #[tokio::test]
 async fn orders_and_carts_are_listed() {
@@ -573,4 +574,126 @@ async fn a_dropped_cart_leaves_the_carts_table_and_a_replay_leaves_it_out() {
         .unwrap();
     assert_eq!(rows, 1);
     assert_eq!(count_open_carts(&pool, TENANT).await.unwrap(), 1);
+}
+
+/// The parcels a merchant should look at: in trouble, silent for a week, or
+/// past the last day their order was promised for; never one delivered.
+#[tokio::test]
+async fn the_parcels_in_trouble_stuck_or_late_are_listed() {
+    const DAY: i64 = 24 * 60 * 60;
+    let (executor, pool) = executor_with_pool().await;
+    let orders = Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let mug = product(&catalog, "Mug", 1250, "EUR").await;
+    catalog
+        .set_product_delivery_days(
+            ALICE,
+            &mug,
+            Some(timada_catalog::DeliveryDays { min: 2, max: 3 }),
+        )
+        .await
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let ordered = async || {
+        let cart = cart_with(&orders, &mug, 1).await;
+        let placed = pay(&orders, &cart, checkout()).await;
+        orders
+            .fulfil_order(ALICE, &placed.order_id, None, None)
+            .await
+            .unwrap();
+        placed
+    };
+    let told = async |order_id: &str, number: &str, said: &[&str]| {
+        let steps = said
+            .iter()
+            .map(|description| ParcelStep {
+                at: now as u64,
+                description: (*description).to_owned(),
+                ..ParcelStep::default()
+            })
+            .collect();
+        let news = ParcelNews {
+            number: number.to_owned(),
+            steps,
+            ..ParcelNews::default()
+        };
+        orders
+            .record_parcel_tracking(DASHBOARD, order_id, news)
+            .await
+            .unwrap();
+    };
+    let moving = ordered().await;
+    told(&moving.order_id, "LP1", &["Departed from origin country"]).await;
+    let failed = ordered().await;
+    told(&failed.order_id, "LP2", &["Departed from origin country"]).await;
+    told(
+        &failed.order_id,
+        "LP2",
+        &["Departed from origin country", "Delivery attempt failed"],
+    )
+    .await;
+    let arrived = ordered().await;
+    told(&arrived.order_id, "LP3", &["Package delivered"]).await;
+    for _ in 0..2 {
+        read_model_subscription::<evento::Turso>(pool.clone())
+            .run_once(&executor)
+            .await
+            .unwrap();
+    }
+    let watch = async |at: i64| {
+        parcels_to_watch(&pool, TENANT, at, 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.number.clone(), row))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+
+    // Today: only the one whose delivery failed.
+    let today = watch(now).await;
+    assert_eq!(today.keys().collect::<Vec<_>>(), ["LP2"]);
+    let row = &today["LP2"];
+    assert_eq!(row.status(), ParcelStatus::FailedAttempt);
+    assert_eq!(row.reference, failed.reference);
+    assert_eq!(row.order_id, failed.order_id);
+    assert!(row.is_in_trouble() && !row.is_late(now) && !row.is_stuck(now));
+    // Past the three days promised: the one still on its way is late.
+    let later = now + 4 * DAY;
+    let then = watch(later).await;
+    assert_eq!(then.keys().collect::<Vec<_>>(), ["LP1", "LP2"]);
+    assert!(then["LP1"].is_late(later) && !then["LP1"].is_stuck(later));
+    // A week of silence: stuck too. The one delivered is never listed.
+    let silent = now + 8 * DAY;
+    assert!(watch(silent).await["LP1"].is_stuck(silent));
+    // Long after, nothing more will come of them: off the list.
+    assert!(watch(now + 100 * DAY).await.is_empty());
+    assert!(
+        parcels_to_watch(&pool, "another", later, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let plan: Vec<(i64, i64, i64, String)> = pool
+        .fetch_all(
+            &format!("EXPLAIN QUERY PLAN {PARCELS_TO_WATCH}"),
+            (TENANT, 0i64, 0i64, 0i64, 10i64),
+        )
+        .await
+        .unwrap();
+    let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH") && line.contains("orders_parcels_open")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|line| line.contains("SCAN") || line.contains("B-TREE")),
+        "{plan:?}"
+    );
 }
