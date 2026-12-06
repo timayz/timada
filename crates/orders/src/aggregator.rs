@@ -503,12 +503,14 @@ pub enum Shipment {
         checkpoints: Vec<Checkpoint>,
         tracked_by: String,
     },
-    /// The parcel `number`'s journey so far, whole, as last read: its steps
+    /// The journey so far, whole, as last read, of the parcel `number` of
+    /// the order `order_id` (the stream's id does not name it): its steps
     /// oldest first, in the carrier's English and, when `language` (`fr`)
-    /// names one, in the language the order was placed in. `carrier` is who
-    /// carries it, when told; `expected_at` when it should arrive, in unix
-    /// seconds, `0` when no one said.
+    /// names one, in the language the order's page is read in. `carrier` is
+    /// who carries it, when told; `expected_at` when it should arrive, in
+    /// unix seconds, `0` when no one said.
     ParcelFollowed {
+        order_id: String,
         number: String,
         carrier: String,
         expected_at: u64,
@@ -521,6 +523,8 @@ pub enum Shipment {
 impl From<ParcelTracked> for ParcelFollowed {
     fn from(old: ParcelTracked) -> Self {
         Self {
+            // Not told then: nothing that needs the order follows these.
+            order_id: String::new(),
             number: old.number,
             carrier: String::new(),
             expected_at: 0,

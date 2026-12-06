@@ -185,6 +185,7 @@ impl<E: Executor> super::Command<E> {
         };
         write.routing_key_opt(routing_key);
         write.event(&ParcelFollowed {
+            order_id: order_id.to_owned(),
             number: number.to_owned(),
             carrier: news.carrier,
             expected_at: news.expected_at,
