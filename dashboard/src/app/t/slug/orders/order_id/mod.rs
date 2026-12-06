@@ -30,7 +30,7 @@ use timada_invoicing::documents_of_order;
 use timada_orders::{
     MAX_NOTE_LEN, MAX_REASON_LEN, MAX_TRACKING_LEN, MAX_TRACKING_URL_LEN, OrderError, OrderMailRow,
     OrderState, OrderStatus, ParcelStatus, SupplierOrder, cart_refused_returns, order_mails,
-    order_state,
+    order_state, parcel_of_mail,
 };
 use timada_reviews::review_request_mailed_at;
 use timada_tenancy::{
@@ -240,7 +240,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     (step.at, ParcelStatus::of_step(step), said)
                 })
                 .collect();
-            (parcel, title, told, steps)
+            // The mails that told the shopper of it, as they went.
+            let mailed: Vec<(ShopMailKind, OrderMailRow)> = sent
+                .iter()
+                .filter_map(|mail| {
+                    let (key, number) = parcel_of_mail(&mail.mail);
+                    (number == Some(parcel.number.as_str()))
+                        .then(|| ShopMailKind::from_key(key))
+                        .flatten()
+                        .map(|kind| (kind, mail.clone()))
+                })
+                .collect();
+            (parcel, title, told, steps, mailed)
         })
         .collect();
     let review_request = review_request_mailed_at(db, access.tenant_id(), &order.id)
@@ -505,7 +516,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 )
             )
 
-            for (parcel, title, told, steps) in &parcels {
+            for (parcel, title, told, steps, mailed) in &parcels {
                 section_card(
                     title: Some(title),
                     description: Some(told),
@@ -522,6 +533,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             </li>
                         }
                     </ol>
+                    if !mailed.is_empty() {
+                        <ul class="mt-3 space-y-1 text-sm text-muted-foreground">
+                            for (kind, mail) in mailed {
+                                <li data-parcel-mail=(kind.key()) data-mailed=(order_mail_data(Some(mail)))>
+                                    "Mail « " (kind.label()) " »: "
+                                    if let Some(at) = mail.sent_at {
+                                        "mailed " <time datetime=(at)>(format_time(at.max(0) as u64))</time>
+                                    } else {
+                                        (order_mail_words(Some(mail)))
+                                    }
+                                </li>
+                            }
+                        </ul>
+                    }
                 )
             }
 

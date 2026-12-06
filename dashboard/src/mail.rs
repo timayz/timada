@@ -19,15 +19,16 @@ use topcoat::{
 
 use timada_catalog::format_money;
 use timada_newsletter::CONFIRM_TTL_SECS;
-use timada_orders::OrderState;
+use timada_orders::wire::ParcelAnswer;
+use timada_orders::{OrderState, ParcelState};
 use timada_reviews::REVIEW_LINK_TTL_SECS;
 use timada_shoppers::CODE_TTL_SECS;
 use timada_tenancy::{
     AddressVars, AutomationCustomerVars, AutomationDiscountVars, AutomationOrderVars, DeliveryVars,
     DiscountVars, LineVars, MailVars, NewProductVars, NewsletterConfirmationVars, NewsletterVars,
     OrderCancelledVars, OrderConfirmationVars, OrderPaidVars, OrderShippedVars, OrderVars,
-    RenderedMail, ReviewOrderVars, ReviewRequestVars, ShippingMethodVars, ShopMailKind, ShopVars,
-    ShopperCodeVars, TenantState, render, render_text,
+    ParcelNewsVars, ParcelVars, RenderedMail, ReviewOrderVars, ReviewRequestVars,
+    ShippingMethodVars, ShopMailKind, ShopVars, ShopperCodeVars, TenantState, render, render_text,
 };
 
 use timada_identity::ChallengePurpose;
@@ -651,6 +652,42 @@ pub async fn send_order_shipped(
         link: link.map(str::to_owned),
         tracking: order.tracking.clone(),
         tracking_url: order.tracking_url.clone(),
+    }));
+    send_order_mail(cx, shop, order, &vars).await
+}
+
+/// Mails the shopper the news `kind` (one of
+/// [`ShopMailKind::PARCEL_MAILS`]) of one parcel of their order, with what
+/// the carrier last said when it said it in the language the mail goes out
+/// in: the shopper's when the shop mails in it, else the shop's default.
+pub async fn send_parcel_news(
+    cx: &Cx,
+    shop: &TenantState,
+    order: &OrderState,
+    kind: ShopMailKind,
+    parcel: &ParcelState,
+    link: Option<&str>,
+) -> Result<()> {
+    let language = order
+        .language
+        .as_deref()
+        .filter(|language| shop.mails_in(language))
+        .unwrap_or_else(|| shop.mail_default_language());
+    let told = ParcelAnswer::from(parcel.clone());
+    let news = told
+        .steps
+        .last()
+        .and_then(|step| told.wording_in(step, language))
+        .map(str::to_owned);
+    let vars = MailVars::ParcelNews(Box::new(ParcelNewsVars {
+        kind,
+        shop: shop_vars(cx, shop),
+        order: order_vars(order),
+        link: link.map(str::to_owned),
+        parcel: ParcelVars {
+            number: parcel.number.clone(),
+            news,
+        },
     }));
     send_order_mail(cx, shop, order, &vars).await
 }
