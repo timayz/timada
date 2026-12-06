@@ -3,7 +3,7 @@ use evento::{Executor, ProjectionAggregate};
 use crate::aggregator::{
     MailBrandingCleared, MailBrandingSet, MailLanguagesSet, MailServerAdded, MailServerChanged,
     MailServerDeleted, MailServersPicked, MailTemplateReset, MailTemplateSaved,
-    MailTemplateTextSaved,
+    MailTemplateTextSaved, ParcelMailsSet,
 };
 use crate::command::MailLogo;
 use crate::error::TenancyError;
@@ -332,6 +332,50 @@ impl<E: Executor> super::Command<E> {
             .event(&MailLanguagesSet {
                 default,
                 others,
+                set_by: actor_user_id.to_owned(),
+            })
+            .commit(&self.0)
+            .await?;
+        Ok(())
+    }
+
+    /// Picks the mails about a parcel's journey the shop sends its shoppers
+    /// ([`ShopMailKind::PARCEL_MAILS`] keys), whole: the ones left out stop
+    /// going out. A key that is none of them is refused (`UnknownMail`);
+    /// repeats are dropped. The same picks are a no-op. Needs `mail:manage`.
+    pub async fn set_parcel_mails(
+        &self,
+        actor_user_id: &str,
+        tenant_id: &str,
+        mails: &[String],
+        routing_key: Option<String>,
+    ) -> Result<(), TenancyError> {
+        if mails.iter().any(|mail| {
+            !ShopMailKind::PARCEL_MAILS
+                .iter()
+                .any(|kind| kind.key() == mail)
+        }) {
+            return Err(TenancyError::UnknownMail);
+        }
+        // In the mails' own order, whatever order they were ticked in.
+        let mails: Vec<String> = ShopMailKind::PARCEL_MAILS
+            .iter()
+            .map(|kind| kind.key())
+            .filter(|key| mails.iter().any(|mail| mail == key))
+            .map(str::to_owned)
+            .collect();
+        let tenant = self.require_active(tenant_id).await?;
+        if !tenant.can(actor_user_id, PERMISSION_MAIL_MANAGE) {
+            return Err(TenancyError::Forbidden);
+        }
+        if tenant.parcel_mails == mails {
+            return Ok(());
+        }
+        tenant
+            .write()?
+            .routing_key_opt(routing_key)
+            .event(&ParcelMailsSet {
+                mails,
                 set_by: actor_user_id.to_owned(),
             })
             .commit(&self.0)

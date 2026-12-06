@@ -3,7 +3,9 @@
 //! lives: its confirmation once placed, the payment taken once its invoice
 //! is issued (so the page it links to shows it), its shipment with the
 //! parcel number and where to follow it, and its cancellation, saying
-//! whether money goes back.
+//! whether money goes back. Then, for a shop that turned them on, the news
+//! of each parcel as its carrier tells it: out for delivery, waiting at a
+//! pick-up point, delivered, in trouble, each once per parcel.
 //!
 //! The order's own events owe the mails; this subscription sees them on
 //! every node and hands each to the node's [`Mailroom`], which sends off the
@@ -33,14 +35,17 @@ use evento::{
 };
 use timada_core::Sending;
 use timada_invoicing::aggregator::book::InvoiceIssued;
-use timada_orders::ORDER_MAIL_WINDOW_SECS;
-use timada_orders::aggregator::{Cancelled, Fulfilled, OrderMail, Placed};
+use timada_orders::aggregator::{Cancelled, Fulfilled, OrderMail, ParcelFollowed, Placed};
+use timada_orders::{
+    ORDER_MAIL_WINDOW_SECS, ParcelStatus, order_mail_id, parcel_mail, parcel_of_mail,
+};
 use timada_tenancy::ShopMailKind;
 use topcoat::context::{Cx, context};
 
 use crate::code_mails::claimant;
 use crate::mail::{
     send_order_cancelled, send_order_confirmation, send_order_paid, send_order_shipped,
+    send_parcel_news,
 };
 use crate::mail_fault::{Attempt, attempt};
 use crate::mailroom::{Change, Kind, Mailroom, Outcome, OwedMail};
@@ -60,6 +65,7 @@ pub fn subscription<E: Executor>(room: Arc<Mailroom>) -> SubscriptionBuilder<E> 
         .handler(on_invoice_issued())
         .handler(on_fulfilled())
         .handler(on_cancelled())
+        .handler(on_parcel_followed())
         .handler(on_order_mail_event())
         // A saga: it follows the node's own work group (the executor's default
         // routing key), so a work group's nodes do its work and the other
@@ -155,6 +161,82 @@ async fn on_cancelled<E: Executor>(
     .await
 }
 
+/// The mail a parcel that far along is worth, if any: nothing is mailed of
+/// a parcel announced or on its way, which the shipping mail said already.
+pub(crate) fn parcel_mail_kind(status: ParcelStatus) -> Option<ShopMailKind> {
+    match status {
+        ParcelStatus::OutForDelivery => Some(ShopMailKind::ParcelOutForDelivery),
+        ParcelStatus::ToCollect => Some(ShopMailKind::ParcelToCollect),
+        ParcelStatus::Delivered => Some(ShopMailKind::ParcelDelivered),
+        ParcelStatus::FailedAttempt | ParcelStatus::Exception => Some(ShopMailKind::ParcelProblem),
+        ParcelStatus::InfoReceived | ParcelStatus::InTransit => None,
+    }
+}
+
+/// The table's key for a mail about the parcel `number` of `order_id`.
+fn parcel_row(order_id: &str, number: &str) -> String {
+    format!("{order_id}/{number}")
+}
+
+/// A parcel's news owes its shopper the mail of how far it now is, once
+/// per parcel and mail: news the parcel has moved on from owes nothing, and
+/// neither does news of a parcel whose mail already has a stream
+/// (sent, being sent, given up on) owes nothing more, and that stream's own
+/// events keep its row. Whether the shop sends the mail at all is asked
+/// when it is about to go, as the shop may turn it on or off meanwhile.
+#[evento::subscription]
+async fn on_parcel_followed<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<ParcelFollowed>,
+) -> anyhow::Result<()> {
+    let news = &event.data;
+    let Some(kind) = parcel_mail_kind(ParcelStatus::of(&news.steps)) else {
+        return Ok(());
+    };
+    // A journey recorded before its news named the order: history.
+    if news.order_id.is_empty() {
+        return Ok(());
+    }
+    // News the parcel has moved on from (a pass over events seen before,
+    // a node reading its history) owes nothing: only where it stands does.
+    let stands = timada_orders::shipment_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+        .and_then(|shipment| {
+            shipment
+                .parcels
+                .into_iter()
+                .find(|parcel| parcel.number == news.number)
+        })
+        .and_then(|parcel| parcel_mail_kind(parcel.status()));
+    if stands != Some(kind) {
+        return Ok(());
+    }
+    let mail = parcel_mail(kind.key(), &news.number);
+    let begun = timada_orders::order_mail_projection()
+        .load(order_mail_id(&news.order_id, &mail))
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?;
+    if begun.is_some() {
+        return Ok(());
+    }
+    let room: Arc<Mailroom> = context.extract();
+    room.record(
+        Kind::OrderMail(kind),
+        &event.tenant,
+        &parcel_row(&news.order_id, &news.number),
+        Change::Owed {
+            version: event.version,
+            expires_at: event.timestamp + ORDER_MAIL_WINDOW_SECS,
+        },
+        crate::auth::now(),
+    )
+    .await
+}
+
 /// Follows a mail's own stream into the table: whichever of its events this
 /// is, the row is written from where the stream stands now, which names the
 /// order and the mail the row is keyed by. A pass that handles several of
@@ -173,21 +255,20 @@ async fn on_order_mail_event<E: Executor>(
     else {
         return Ok(());
     };
-    let Some(kind) = Kind::parse(&mail.mail) else {
+    let (key, number) = parcel_of_mail(&mail.mail);
+    let Some(kind) = Kind::parse(key) else {
         tracing::error!(tenant = %event.tenant, order = %mail.order_id, mail = %mail.mail, "not a mail about an order; left alone");
         return Ok(());
     };
     let Some(change) = change_of(&mail.sending) else {
         return Ok(());
     };
-    room.record(
-        kind,
-        &event.tenant,
-        &mail.order_id,
-        change,
-        crate::auth::now(),
-    )
-    .await
+    let row = match number {
+        Some(number) => parcel_row(&mail.order_id, number),
+        None => mail.order_id.clone(),
+    };
+    room.record(kind, &event.tenant, &row, change, crate::auth::now())
+        .await
 }
 
 /// What the table records of a mail's stream in state `sending`: nothing
@@ -224,7 +305,15 @@ pub(crate) async fn send(
     now: u64,
 ) -> anyhow::Result<Outcome> {
     let tenant_id = owed.tenant_id.as_str();
-    let order_id = owed.stream_id.as_str();
+    // A parcel's mail is keyed by its order and its number.
+    let (order_id, number) = match owed.stream_id.split_once('/') {
+        Some((order_id, number)) if kind.is_parcel_mail() => (order_id, Some(number)),
+        _ => (owed.stream_id.as_str(), None),
+    };
+    if kind.is_parcel_mail() && number.is_none() {
+        tracing::error!(tenant = %tenant_id, row = %owed.stream_id, mail = kind.key(), "a parcel's mail that names no parcel; dropped");
+        return Ok(Outcome::Dropped);
+    }
     let orders = timada_orders::Command::new(room.store.clone(), tenant_id);
     // Read whole: what is written with the event (a discount, the shipping)
     // is in the same commit.
@@ -243,6 +332,37 @@ pub(crate) async fn send(
     else {
         return Ok(Outcome::Left);
     };
+    // A parcel's mail goes out only from a shop that turned it on, and only
+    // while the parcel is still that far: one delivered meanwhile is not
+    // told it is out for delivery.
+    let parcel = match number {
+        Some(number) => {
+            if !shop.sends_parcel_mail(kind) {
+                return Ok(Outcome::Dropped);
+            }
+            let parcel = orders
+                .load_shipment(order_id)
+                .await?
+                .and_then(|shipment| {
+                    shipment
+                        .parcels
+                        .into_iter()
+                        .find(|parcel| parcel.number == number)
+                })
+                .filter(|parcel| parcel_mail_kind(parcel.status()) == Some(kind));
+            let Some(parcel) = parcel else {
+                return Ok(Outcome::Dropped);
+            };
+            Some(parcel)
+        }
+        None => None,
+    };
+    // The mail's name on the order's mail streams.
+    let mail = match number {
+        Some(number) => parcel_mail(kind.key(), number),
+        None => kind.key().to_owned(),
+    };
+    let mail = mail.as_str();
     let cx = Cx::new().with_shared(room.mail.clone());
     // The platform's server speaks for the orders the checkout placed alone.
     // A provider that does not answer is asked again at the next look; one
@@ -268,7 +388,7 @@ pub(crate) async fn send(
     if !orders
         .claim_order_mail(
             &order.id,
-            kind.key(),
+            mail,
             owed.expires_at.max(0) as u64,
             claimant(room, now),
         )
@@ -278,6 +398,9 @@ pub(crate) async fn send(
     }
     let link = link.as_deref();
     let sent = attempt(async {
+        if let Some(parcel) = &parcel {
+            return send_parcel_news(&cx, &shop, &order, kind, parcel, link).await;
+        }
         match kind {
             ShopMailKind::OrderPaid => send_order_paid(&cx, &shop, &order, link).await,
             ShopMailKind::OrderShipped => send_order_shipped(&cx, &shop, &order, link).await,
@@ -289,20 +412,20 @@ pub(crate) async fn send(
     match sent {
         Attempt::Sent => {
             tracing::info!(tenant = %tenant_id, order = %order.id, mail = kind.key(), "order mail sent");
-            orders.record_order_mail_sent(&order.id, kind.key()).await?;
+            orders.record_order_mail_sent(&order.id, mail).await?;
             Ok(Outcome::Sent)
         }
         Attempt::Undeliverable(reason) => {
             tracing::warn!(tenant = %tenant_id, order = %order.id, mail = kind.key(), %reason, "order mail not deliverable");
             orders
-                .record_order_mail_undeliverable(&order.id, kind.key(), &reason)
+                .record_order_mail_undeliverable(&order.id, mail, &reason)
                 .await?;
             Ok(Outcome::Recorded)
         }
         Attempt::NotSent(reason) => {
             tracing::warn!(tenant = %tenant_id, order = %order.id, mail = kind.key(), %reason, "order mail not sent; deferred");
             orders
-                .record_order_mail_not_sent(&order.id, kind.key(), &room.node, &reason, now)
+                .record_order_mail_not_sent(&order.id, mail, &room.node, &reason, now)
                 .await?;
             Ok(Outcome::Deferred)
         }
@@ -662,5 +785,150 @@ mod tests {
             mail_of(&store, &shop, ShopMailKind::OrderPaid).await,
             Sending::Pending
         );
+    }
+
+    /// A shop that turned a parcel's mails on tells its shopper once per
+    /// parcel when it gets that far; a shop that did not tells nothing, nor
+    /// is anything told of a parcel on its way.
+    #[tokio::test]
+    async fn a_parcels_news_is_mailed_once_per_parcel_by_a_shop_that_turned_it_on() {
+        use timada_orders::{ParcelNews, ParcelStep};
+
+        let store = store().await;
+        let gateway = FakeGateway::new();
+        let transport = MemoryTransport::new();
+        let room = node(&store, transport.clone(), &gateway, "node-a");
+        let shop = shop_with_order(&store, &room, &gateway).await;
+        let now = crate::auth::now();
+        let orders = timada_orders::Command::new(Evento::new(store.clone()), &shop.id);
+        let tell = |number: &'static str, said: &'static [&'static str]| {
+            let orders = &orders;
+            async move {
+                let steps = said
+                    .iter()
+                    .enumerate()
+                    .map(|(at, description)| ParcelStep {
+                        at: now + at as u64,
+                        description: (*description).to_owned(),
+                        ..ParcelStep::default()
+                    })
+                    .collect();
+                let news = ParcelNews {
+                    number: number.to_owned(),
+                    steps,
+                    ..ParcelNews::default()
+                };
+                assert!(
+                    orders
+                        .record_parcel_tracking("timada-aliexpress", ORDER, news)
+                        .await
+                        .unwrap()
+                );
+            }
+        };
+        // The confirmation, then nothing for a parcel on its way.
+        assert_eq!(run(&store, &room, now).await, 1);
+        tell("LP1", &["Departed from origin country"]).await;
+        assert_eq!(run(&store, &room, now).await, 0);
+        assert!(rows(&store).await.is_empty());
+
+        // Out for delivery, in a shop that mails no parcel news: dropped.
+        tell("LP1", &["Departed from origin country", "Out for delivery"]).await;
+        assert_eq!(run(&store, &room, now).await, 0);
+        assert!(rows(&store).await.is_empty());
+        assert_eq!(transport.sent().len(), 1);
+
+        let picks = ["parcel_delivered".to_owned(), "parcel_problem".to_owned()];
+        timada_tenancy::Command(Evento::new(store.clone()))
+            .set_parcel_mails("user-alice", &shop.id, &picks)
+            .await
+            .unwrap();
+        tell(
+            "LP1",
+            &[
+                "Departed from origin country",
+                "Out for delivery",
+                "Package delivered",
+            ],
+        )
+        .await;
+        assert_eq!(run(&store, &room, now).await, 1);
+        let mails = transport.sent();
+        assert_eq!(mails.len(), 2);
+        assert_eq!(mails[1].to(), [Mailbox::new("ada@example.com").unwrap()]);
+        assert_eq!(
+            mails[1].subject(),
+            "Delivered: your Acme Tea order K7Q4-MZP2"
+        );
+        let body = format!("{:?}", mails[1]);
+        assert!(body.contains("LP1"), "{body}");
+        assert!(
+            body.contains("The carrier says: Package delivered"),
+            "{body}"
+        );
+        let delivered = parcel_mail("parcel_delivered", "LP1");
+        assert_eq!(
+            orders
+                .load_order_mail(ORDER, &delivered)
+                .await
+                .unwrap()
+                .unwrap()
+                .sending,
+            Sending::Sent
+        );
+        pass(&store, &room).await;
+        assert!(rows(&store).await.is_empty(), "{:?}", rows(&store).await);
+
+        // More news of a parcel still delivered: told already.
+        tell(
+            "LP1",
+            &[
+                "Departed from origin country",
+                "Out for delivery",
+                "Package delivered",
+                "Signed by recipient",
+            ],
+        )
+        .await;
+        assert_eq!(run(&store, &room, now).await, 0);
+        assert!(rows(&store).await.is_empty());
+
+        // Another parcel of the order has its own mails: one in trouble,
+        // then delivered after all.
+        tell("LP2", &["Delivery attempted: nobody was home"]).await;
+        assert_eq!(run(&store, &room, now).await, 1);
+        tell("LP2", &["Delivery attempted: nobody was home", "Delivered"]).await;
+        assert_eq!(run(&store, &room, now).await, 1);
+        let subjects: Vec<String> = transport
+            .sent()
+            .iter()
+            .skip(2)
+            .map(|mail| mail.subject().to_owned())
+            .collect();
+        assert_eq!(
+            subjects,
+            [
+                "A problem with the delivery of your Acme Tea order K7Q4-MZP2",
+                "Delivered: your Acme Tea order K7Q4-MZP2",
+            ]
+        );
+        let mut told: Vec<String> = shown(&store, &shop)
+            .await
+            .into_iter()
+            .filter(|(_, status)| *status == MailStatus::Sent)
+            .map(|(mail, _)| mail)
+            .collect();
+        told.sort();
+        assert_eq!(
+            told,
+            [
+                "order_confirmation",
+                "parcel_delivered/LP1",
+                "parcel_delivered/LP2",
+                "parcel_problem/LP2",
+            ]
+        );
+        pass(&store, &room).await;
+        assert!(rows(&store).await.is_empty());
     }
 }
