@@ -25,6 +25,25 @@ pub struct Change {
     pub after: String,
 }
 
+/// Something a proposal says beside what it would change, for the person
+/// who answers it: what a sale would leave, what a supplier charges.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    bitcode::Encode,
+    bitcode::Decode,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct Fact {
+    /// What it is, in words, or a name the host knows how to show.
+    pub label: String,
+    pub value: String,
+}
+
 /// A change to the shop that waits for a person. Its id is fresh.
 #[evento::aggregate(name = "timada-proposals/Proposal")]
 pub enum Proposal {
@@ -47,6 +66,15 @@ pub enum Proposal {
         /// Unix seconds after which it is no longer worth approving.
         valid_until: u64,
         prepared_by: String,
+        /// The batch it was prepared in, with others of one call that
+        /// share its reason; empty for one prepared alone.
+        batch_id: String,
+        /// What a person should see before approving it (a price that
+        /// loses money): each a sentence. A marked proposal is not
+        /// approved along with every other shown.
+        warnings: Vec<String>,
+        /// What it says beside its changes, read when it was prepared.
+        facts: Vec<Fact>,
     },
     /// A member said yes to `changes`: the ones prepared, each with the
     /// value the member left it at. The host applies them.

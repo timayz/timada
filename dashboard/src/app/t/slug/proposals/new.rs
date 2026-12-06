@@ -190,6 +190,7 @@ pub async fn prepare(cx: &Cx, Form(form): Form<NewForm>) -> Result<impl View> {
             reason: form.reason.clone(),
             source: SOURCE_PERSON.to_owned(),
             valid_until: None,
+            ..Draft::default()
         },
         now(),
     )

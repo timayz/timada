@@ -524,6 +524,7 @@ pub async fn draft(
         reason: reason.chars().take(MAX_REASON_LEN).collect(),
         source: SOURCE.to_owned(),
         valid_until: None,
+        ..Draft::default()
     }))
 }
 

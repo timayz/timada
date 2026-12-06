@@ -76,6 +76,28 @@ is passed over, and a category to create goes by an id made of the
 proposal's, so two nodes that see the same approval, or one that stopped
 half-way, end on the same values.
 
+## Batches and marks
+
+A call that prepares many proposals at once (an agent's
+`propose_product_changes`) gives them one **batch**: `Prepared.batch_id`.
+Each stays a proposal of its own, approved, edited, refused and found out
+of date alone. The list names the batches that hold something waiting, and
+`?batch={id}` shows one alone: its reason once, its rows, and one answer
+for all of them.
+
+A proposal may be **marked** (`Prepared.warnings`): what a person should
+see before saying yes. Preparing a product's price marks one at which a
+sale loses money, where the shop said what the product costs
+(`price_warnings`): its cost, the VAT of a sale at home, sending it, the
+border and the payment fee are taken off. A marked proposal is shown in
+red in the lists and on its page, and "Approve all shown" leaves it out:
+it is ticked, or opened, by whoever approves it.
+
+A proposal may also say **facts** (`Prepared.facts`): a label and a value
+each, read when it was prepared and shown beside its changes. A product's
+price that leaves something says how much ("What a sale of it leaves at
+14.90: 3.20 EUR").
+
 ## Permissions
 
 | Permission | Lets a member |
@@ -95,6 +117,7 @@ refuse. Owners hold everything.
   values before and after. Tick rows and approve or refuse them together,
   or answer every row a group shows. The *Answered* tab keeps what was
   approved, refused or ended, and by whom.
+- `/t/{slug}/proposals?batch={id}`: what still waits of one batch.
 - `/t/{slug}/proposals/{id}`: one proposal beside what the shop holds
   now. The values can be edited before approving.
 - `/t/{slug}/proposals/new?kind=…&subject=…`: a change written by hand.
@@ -127,7 +150,7 @@ crate::proposals::prepare(
         values: vec![(FIELD_META_TITLE.to_owned(), title)],
         reason: "Wording for the keyword \"gants moto été\".".to_owned(),
         source: "writer".to_owned(),
-        valid_until: None,
+        ..Draft::default()
     },
     now,
 )

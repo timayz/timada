@@ -156,6 +156,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let back = proposals_url(cx, &slug, None, None);
     let subject_link = subject_url(cx, &slug, &proposal.kind, &proposal.subject_id);
     let source = source_label(&proposal.source);
+    let batch_link = (!proposal.batch_id.is_empty())
+        .then(|| super::batch_url(cx, &slug, &proposal.batch_id, None, None));
     let lines: Vec<ChangeLine> = proposal
         .changes
         .iter()
@@ -199,11 +201,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         }
                         " · " (kind_label(&proposal.kind))
                     )
-                    fact(term: "Prepared by", (&prepared_by) " · " (&source))
+                    fact(
+                        term: "Prepared by",
+                        (&prepared_by) " · " (&source)
+                        if let Some(batch) = &batch_link {
+                            " · " <a class=(LINK) href=(batch) data-proposal-batch-link="">"in a batch"</a>
+                        }
+                    )
                     fact(term: "Prepared", <time datetime=(proposal.prepared_at)>(format_time(proposal.prepared_at))</time>)
                     fact(term: "Valid until", <time datetime=(proposal.valid_until)>(format_time(proposal.valid_until))</time>)
                     if !proposal.reason.is_empty() {
                         fact(term: "Why", attrs: attributes! { class="whitespace-pre-line" data-proposal-reason="" }, (&proposal.reason))
+                    }
+                    for said in &proposal.facts {
+                        fact(term: &said.label, attrs: attributes! { data-proposal-fact="" }, (&said.value))
                     }
                     if !proposal.answered_by.is_empty() {
                         fact(
@@ -218,6 +229,15 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     }
                 )
             )
+
+            for warning in &proposal.warnings {
+                alert(
+                    variant: AlertVariant::Destructive,
+                    attrs: attributes! { role="alert" class="mb-6" data-proposal-warning="" },
+                    icon(data: icons::WARNING)
+                    alert_description((warning))
+                )
+            }
 
             if let Some(stale) = &stale {
                 alert(
