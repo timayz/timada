@@ -24,6 +24,7 @@
 //! reads, and counted against a limit a key ([`CALLS_A_MINUTE`]).
 
 mod ads;
+mod bulk;
 mod tools;
 
 use std::time::Duration;
@@ -78,6 +79,15 @@ pub struct Caller<'a> {
 }
 
 impl Caller<'_> {
+    /// What a proposal the key prepares says prepared it: the key, beside
+    /// the user the proposal is prepared under.
+    pub fn source(&self) -> String {
+        format!("agent {}", self.key.label)
+            .chars()
+            .take(timada_proposals::MAX_SOURCE_LEN)
+            .collect()
+    }
+
     /// The shops the key covers that are there, not suspended, and that
     /// the user is still a member of.
     pub async fn shops(&self) -> anyhow::Result<Vec<TenantState>> {

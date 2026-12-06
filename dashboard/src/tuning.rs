@@ -648,6 +648,7 @@ pub(crate) async fn prepare_round(
                     reason: suggestion.reason.clone(),
                     source: SOURCE.to_owned(),
                     valid_until: None,
+                    ..Draft::default()
                 },
             )
         })
@@ -709,6 +710,7 @@ pub(crate) async fn prepare_round(
                     ),
                     source: SOURCE.to_owned(),
                     valid_until: None,
+                    ..Draft::default()
                 },
             ));
         }

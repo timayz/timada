@@ -50,6 +50,7 @@ pub fn texts() -> Prepare {
         reason: "Wording for the keyword \"gants moto été\".".to_owned(),
         source: "writer".to_owned(),
         valid_until: None,
+        ..Prepare::default()
     }
 }
 

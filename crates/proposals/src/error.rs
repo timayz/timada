@@ -20,6 +20,8 @@ pub enum ProposalError {
     ReasonTooLong,
     #[error("a proposal is valid for ninety days at most")]
     InvalidValidity,
+    #[error("a batch is named by the id it was given")]
+    InvalidBatch,
     #[error("proposal not found")]
     NotFound,
     #[error("the proposal was answered already")]
@@ -68,6 +70,7 @@ impl ProposalError {
             Self::NothingToChange => "proposal_nothing_to_change",
             Self::ReasonTooLong => "proposal_reason_too_long",
             Self::InvalidValidity => "proposal_invalid_validity",
+            Self::InvalidBatch => "proposal_invalid_batch",
             Self::NotFound => "proposal_not_found",
             Self::NotWaiting => "proposal_not_waiting",
             Self::Expired => "proposal_expired",

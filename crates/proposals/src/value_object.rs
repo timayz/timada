@@ -99,8 +99,18 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
 /// What prepared a proposal a member wrote by hand.
 pub const SOURCE_PERSON: &str = "person";
 
-/// The most fields one proposal changes.
-pub const MAX_CHANGES: usize = 8;
+/// The most fields one proposal changes: a product's texts and the price
+/// of every variant it may have.
+pub const MAX_CHANGES: usize = 104;
+/// The most proposals one batch holds.
+pub const MAX_BATCH: usize = 100;
+/// The most a proposal is marked with, and how long each mark is.
+pub const MAX_WARNINGS: usize = 4;
+pub const MAX_WARNING_LEN: usize = 300;
+/// The most facts a proposal says, and how long each may be.
+pub const MAX_FACTS: usize = 12;
+pub const MAX_FACT_LABEL_LEN: usize = 80;
+pub const MAX_FACT_VALUE_LEN: usize = 500;
 pub const MAX_FIELD_LEN: usize = 80;
 /// The longest value a field takes: a category's body is the longest text
 /// a proposal carries.
@@ -174,6 +184,11 @@ impl ProposalStatus {
 }
 
 pub fn new_proposal_id() -> String {
+    ulid::Ulid::generate().to_string()
+}
+
+/// The id of a batch: what the proposals of one call share.
+pub fn new_batch_id() -> String {
     ulid::Ulid::generate().to_string()
 }
 

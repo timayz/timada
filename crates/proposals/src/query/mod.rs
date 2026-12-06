@@ -70,6 +70,21 @@ mod tests {
             about.iter().all(|step| step.starts_with("SEARCH")),
             "{about:#?}"
         );
+        let batch = plan(
+            &db,
+            super::proposals::WAITING_IN_BATCH,
+            ("shop", "01BATCH", 100),
+        )
+        .await;
+        assert!(
+            batch.iter().all(|step| step.starts_with("SEARCH")),
+            "{batch:#?}"
+        );
+        let batches = plan(&db, super::proposals::WAITING_BATCHES, ("shop", 20)).await;
+        assert!(
+            batches.iter().all(|step| step.starts_with("SEARCH")),
+            "{batches:#?}"
+        );
         let sources = plan(&db, super::proposals::WAITING_SOURCES, ("shop",)).await;
         assert!(
             sources

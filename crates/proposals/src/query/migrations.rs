@@ -10,7 +10,11 @@ pub const MIGRATION_APP: &str = "proposals";
 /// is answered or found out of date, and `listed_at` is where it sorts in
 /// its list: when it was prepared while it waits, when it ended after. The
 /// index gives either list in its order, so a page reads its rows and no
-/// others. `changes` is JSON: each field with its value before and after.
+/// others. `changes` is JSON: each field with its value before and after;
+/// `warnings` is JSON too, a list of sentences, and `facts` a list of
+/// labels and values. `batch_id` is empty for a
+/// proposal prepared alone; the second index gives the batches that wait
+/// and the rows of one.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[Migration::up(
@@ -33,10 +37,15 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             answered_by TEXT NOT NULL,
             note TEXT NOT NULL,
             listed_at INTEGER NOT NULL,
+            batch_id TEXT NOT NULL,
+            warnings TEXT NOT NULL,
+            facts TEXT NOT NULL,
             PRIMARY KEY (tenant_id, id)
         );
         CREATE INDEX proposals_listed ON proposals
-            (tenant_id, waiting, listed_at DESC, id DESC);",
+            (tenant_id, waiting, listed_at DESC, id DESC);
+        CREATE INDEX proposals_batch ON proposals
+            (tenant_id, waiting, batch_id, id);",
     )],
 );
 

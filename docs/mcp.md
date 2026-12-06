@@ -102,6 +102,7 @@ with the right to approve does.
 | Tool | Proposes | Needs |
 |---|---|---|
 | `propose_product_change` | A product's name, description, search engines' title and description, price | `proposals:prepare`, `products:read` |
+| `propose_product_changes` | The same for many products in one call, a hundred at most: prices (a variant's too) and search engines' title and description | `proposals:prepare`, `products:read` |
 | `propose_category_change` | A category's name, description, text below the products, search engines' title and description | `proposals:prepare`, `products:read` |
 | `propose_category` | A new category, created as a draft once approved | `proposals:prepare`, `products:read` |
 | `propose_ads_exclusion` | A product kept out of ads; it stays in the shop | `proposals:prepare`, `orders:read` |
@@ -114,6 +115,15 @@ and its source reads `agent {the key's label}`, which the waiting list is
 grouped by. What the shop would refuse (a price that is no amount, a name
 too long) is told to the agent in the shop's words, and nothing is
 prepared.
+
+`propose_product_changes` prepares one proposal a product, all in one
+[batch](proposals.md#batches-and-marks) the waiting list shows and answers
+together, with the reason said once. Its answer lists what was prepared
+and, under `left_out`, each product the shop would refuse with why: the
+others are prepared all the same. A price at which a sale would lose
+money, where the product's cost is known, is prepared but marked
+(`marked`): a person approves it by itself, not with the rest of the
+batch. A single `propose_product_change` is marked the same way.
 
 The ads tools prepare what a [tuning round](google.md#tuning-rounds-692) and the campaigns
 page prepare, of the same kind about the same subject. So:
@@ -135,7 +145,6 @@ grow a tool at a time (`TOOLS` and `call` in `tools.rs`).
 - The tools that spend money: a keyword fetch, a supplier search (#693), a
   text draft (#694). They need the caps of the user and of the platform
   held around an agent's calls.
-- Meta fields and prices in bulk, an import from a supplier search, a
-  study's hand checks.
+- An import from a supplier search, a study's hand checks.
 - A call's arguments in the log: it keeps the tool, the shop and whether it
   was answered.

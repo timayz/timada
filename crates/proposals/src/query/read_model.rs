@@ -62,8 +62,9 @@ pub(crate) async fn upsert_proposal(
     db.execute(
         "INSERT INTO proposals (tenant_id, id, kind, subject_id, subject_name, source,
             prepared_by, reason, changes, edited, status, waiting, valid_until, prepared_at,
-            answered_by, note, listed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            answered_by, note, listed_at, batch_id, warnings, facts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20)
          ON CONFLICT (tenant_id, id) DO UPDATE SET
             changes = excluded.changes, edited = excluded.edited, status = excluded.status,
             waiting = excluded.waiting, answered_by = excluded.answered_by,
@@ -86,6 +87,9 @@ pub(crate) async fn upsert_proposal(
             Value::from(proposal.answered_by.as_str()),
             Value::from(proposal.note.as_str()),
             Value::from(listed_at as i64),
+            Value::from(proposal.batch_id.as_str()),
+            Value::from(Json(&proposal.warnings).to_text()?),
+            Value::from(Json(&proposal.facts).to_text()?),
         ]),
     )
     .await?;

@@ -16,8 +16,8 @@ use topcoat::{
 };
 
 use super::{
-    Answered, PICK_PREFIX, SHOWN_PREFIX, approve_one, gateway, proposals_url, refuse_one,
-    tally_message,
+    Answered, PICK_PREFIX, SHOWN_PREFIX, approve_one, batch_url, gateway, proposals_url,
+    refuse_one, tally_message,
 };
 use crate::app::t::slug::require_tenant;
 
@@ -25,6 +25,9 @@ use crate::app::t::slug::require_tenant;
 pub struct AnswerForm {
     /// `approve`, `refuse`, or either with `_all` for every row shown.
     verdict: String,
+    /// The batch the rows were read in, to come back to.
+    #[serde(default)]
+    batch: String,
     /// The rows, among anything else posted.
     #[serde(flatten)]
     fields: HashMap<String, String>,
@@ -66,7 +69,9 @@ pub async fn answer(cx: &Cx, Form(form): Form<AnswerForm>) -> Result<SeeOther> {
         )));
     }
     let proposals = gateway(&access)?;
-    let (mut done, mut out_of_date, mut left) = (0, 0, 0);
+    let (mut done, mut out_of_date, mut left, mut marked) = (0, 0, 0, 0);
+    // Every row shown, rather than the ones a member ticked.
+    let all = prefix == SHOWN_PREFIX;
     for id in ids {
         let answered = if approve {
             match proposals
@@ -74,6 +79,11 @@ pub async fn answer(cx: &Cx, Form(form): Form<AnswerForm>) -> Result<SeeOther> {
                 .await
                 .map_err(topcoat::Error::from_anyhow)?
             {
+                // A marked one is approved by who looked at it.
+                Some(proposal) if all && !proposal.warnings.is_empty() => {
+                    marked += 1;
+                    continue;
+                }
                 Some(proposal) => approve_one(cx, &access, &proposal, Vec::new()).await?,
                 None => Answered::Left("proposal_not_found"),
             }
@@ -86,10 +96,11 @@ pub async fn answer(cx: &Cx, Form(form): Form<AnswerForm>) -> Result<SeeOther> {
             Answered::Left(_) => left += 1,
         }
     }
-    Ok(see_other(proposals_url(
-        cx,
-        &slug,
-        None,
-        Some(&tally_message(approve, done, out_of_date, left)),
-    )))
+    let message = tally_message(approve, done, out_of_date, left, marked);
+    // A batch id is one this server made: anything else is not followed.
+    let batch = form.batch.trim();
+    if !batch.is_empty() && batch.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Ok(see_other(batch_url(cx, &slug, batch, None, Some(&message))));
+    }
+    Ok(see_other(proposals_url(cx, &slug, None, Some(&message))))
 }

@@ -339,6 +339,7 @@ async fn on_requested<E: evento::Executor>(
             reason: reason_of(&ask.keyword, &to_check),
             source: WRITER_SOURCE.to_owned(),
             valid_until: None,
+            ..Draft::default()
         },
         now,
     )

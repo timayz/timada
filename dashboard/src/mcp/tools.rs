@@ -26,7 +26,7 @@ use timada_tenancy::{
 };
 
 use super::{Caller, Refused};
-use crate::proposals::{Draft, Refusal, prepare};
+use crate::proposals::{Draft, Refusal, prepare_marked};
 
 /// How many rows a listing answers with at most.
 const LISTED: i64 = 100;
@@ -64,7 +64,48 @@ const REASON: (&str, &str, bool, &str) = (
     "Why, for the person who reads the proposal: what you read and what you expect of the change.",
 );
 
+/// One argument: name, kind, whether it must be given, what it says.
+type Argument = (&'static str, &'static str, bool, &'static str);
+
 impl Tool {
+    /// The arguments of the tool that are lists, each with what one of its
+    /// entries holds.
+    fn lists(&self) -> &'static [(&'static str, &'static [Argument])] {
+        match self.name {
+            "propose_product_changes" => &[(
+                "changes",
+                &[
+                    ("product_id", "string", true, "The product's id."),
+                    (
+                        "variant_id",
+                        "string",
+                        false,
+                        "The variant the price is of, as get_product gives it; left out for a product sold as is.",
+                    ),
+                    (
+                        "price",
+                        "string",
+                        false,
+                        "The new price, as 19.90, in the product's currency.",
+                    ),
+                    (
+                        "meta_title",
+                        "string",
+                        false,
+                        "The title search engines show.",
+                    ),
+                    (
+                        "meta_description",
+                        "string",
+                        false,
+                        "The description search engines show.",
+                    ),
+                ],
+            )],
+            _ => &[],
+        }
+    }
+
     /// The tool as `tools/list` names it.
     pub fn listed(&self) -> Value {
         let mut properties = serde_json::Map::new();
@@ -77,6 +118,22 @@ impl Tool {
             if *needed {
                 required.push(*name);
             }
+        }
+        // What each entry of a list holds.
+        for (name, items) in self.lists() {
+            let mut entry = serde_json::Map::new();
+            let mut needed = Vec::new();
+            for (item, kind, must, says) in *items {
+                entry.insert(
+                    (*item).to_owned(),
+                    json!({ "type": kind, "description": says }),
+                );
+                if *must {
+                    needed.push(*item);
+                }
+            }
+            properties[*name]["items"] =
+                json!({ "type": "object", "properties": entry, "required": needed });
         }
         json!({
             "name": self.name,
@@ -215,6 +272,22 @@ pub const TOOLS: &[Tool] = &[
                 "string",
                 false,
                 "Its new price, as 19.90, in the product's currency. Only for a product sold as is.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_product_changes",
+        description: "Prepares the same kind of change for many products in one call, a hundred at most: prices (a product's, or each variant's) and what search engines show. One proposal a product, all in one batch a person reads and answers together, with the reason said once. A product the shop would refuse is named under left_out and the others are prepared. A price that would sell below break-even, where the product's cost is known, is prepared but marked.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "changes",
+                "array",
+                true,
+                "One entry a product; one more a variant whose price changes.",
             ),
             REASON,
         ],
@@ -449,17 +522,20 @@ async fn proposed(
     tenant_id: &str,
     mut draft: Draft,
 ) -> Result<Value, Refused> {
-    // The key, beside the user the proposal says prepared it.
-    draft.source = format!("agent {}", caller.key.label)
-        .chars()
-        .take(timada_proposals::MAX_SOURCE_LEN)
-        .collect();
-    match prepare(caller.store, tenant_id, caller.user_id, draft, caller.now).await {
-        Ok(id) => Ok(json!({
-            "proposal_id": id,
-            "status": "waiting",
-            "note": "Prepared. Nothing changes until a person approves it on the dashboard.",
-        })),
+    draft.source = caller.source();
+    match prepare_marked(caller.store, tenant_id, caller.user_id, draft, caller.now).await {
+        Ok((id, warnings)) => {
+            let mut prepared = json!({
+                "proposal_id": id,
+                "status": "waiting",
+                "note": "Prepared. Nothing changes until a person approves it on the dashboard.",
+            });
+            // What the person will see marked on it.
+            if !warnings.is_empty() {
+                prepared["marked"] = json!(warnings);
+            }
+            Ok(prepared)
+        }
         Err(Refusal::Other(err)) => Err(Refused::Fault(err)),
         Err(refusal) => Err(Refused::Tool(format!("Not prepared: {refusal}."))),
     }
@@ -877,6 +953,12 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                         "about": row.subject_name,
                         "subject_id": row.subject_id,
                         "prepared_by": row.source,
+                        "batch_id": (!row.batch_id.is_empty()).then_some(&row.batch_id),
+                        "marked": row.warnings.0,
+                        "facts": row.facts.0.iter().map(|fact| json!({
+                            "label": fact.label,
+                            "value": fact.value,
+                        })).collect::<Vec<_>>(),
                         "reason": row.reason,
                         "changes": row.changes.0.iter().map(|change| json!({
                             "field": change.field,
@@ -929,6 +1011,9 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 ..Draft::default()
             };
             proposed(caller, tenant_id, draft).await?
+        }
+        "propose_product_changes" => {
+            super::bulk::product_changes(caller, tenant_id, arguments).await?
         }
         "propose_category" => {
             let mut values = vec![(FIELD_NAME.to_owned(), needed(arguments, "name")?.to_owned())];

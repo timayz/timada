@@ -31,7 +31,7 @@ use timada_catalog::{
 };
 use timada_core::money::format_amount;
 use timada_google::{GoogleError, campaign_fields, normalize_campaign_field, plan_of};
-use timada_proposals::aggregator::Change;
+use timada_proposals::aggregator::{Change, Fact};
 use timada_proposals::{
     CATEGORY_FIELDS, FIELD_BODY, FIELD_DESCRIPTION, FIELD_META_DESCRIPTION, FIELD_META_TITLE,
     FIELD_NAME, FIELD_PRICE, KIND_ADS_BID, KIND_ADS_CAMPAIGN, KIND_ADS_EXCLUSION,
@@ -439,6 +439,13 @@ pub struct Draft {
     pub source: String,
     /// Unix seconds; `None` for the default.
     pub valid_until: Option<u64>,
+    /// The batch it is prepared in, with the others of one call; `None`
+    /// for one prepared alone.
+    pub batch_id: Option<String>,
+    /// What a person should see before approving it, a sentence each.
+    pub warnings: Vec<String>,
+    /// What it says beside its changes: a label, its value.
+    pub facts: Vec<(String, String)>,
 }
 
 /// What the values of a proposal must say together, over what each says
@@ -460,6 +467,101 @@ fn whole(kind: &str, subject_id: &str, changes: &[Change]) -> Result<(), Refusal
     Ok(())
 }
 
+/// What a product's proposal says of the prices it would set, for the
+/// person who answers it.
+#[derive(Debug, Default)]
+pub struct Priced {
+    /// Each price at which a sale loses money.
+    pub warnings: Vec<String>,
+    /// What a sale leaves at each other price: a label, its value.
+    pub facts: Vec<(String, String)>,
+}
+
+/// What `changes` to the prices of the product `product_id` come to, where
+/// the shop said what the thing costs: a price at which a sale loses money
+/// is a warning, what any other leaves a fact. A margin needs the VAT in
+/// the price, which is worked out as for a sale at home
+/// ([`crate::margins`]).
+pub async fn priced(
+    store: &Executor,
+    tenant_id: &str,
+    product_id: &str,
+    changes: &[Change],
+) -> anyhow::Result<Priced> {
+    let mut says = Priced::default();
+    let priced: Vec<(Option<&str>, &Change)> = changes
+        .iter()
+        .filter_map(|change| match priced_variant(&change.field) {
+            Some(variant_id) => Some((Some(variant_id), change)),
+            None if change.field == FIELD_PRICE => Some((None, change)),
+            None => None,
+        })
+        .collect();
+    if priced.is_empty() {
+        return Ok(says);
+    }
+    let catalog = Catalog::new(store.clone(), tenant_id);
+    let costs = catalog.load_product_costs(product_id).await?;
+    if costs.is_empty() {
+        return Ok(says);
+    }
+    let Some(product) = catalog.load_product(product_id).await? else {
+        return Ok(says);
+    };
+    let Some(currency) = product.currency().map(str::to_owned) else {
+        return Ok(says);
+    };
+    let Some(tenant) = timada_tenancy::Command(store.clone())
+        .load_tenant(tenant_id)
+        .await?
+    else {
+        return Ok(says);
+    };
+    let vat = crate::margins::home_vat(crate::margins::tax_profile(store, &tenant).await?);
+    let vat_bps = vat
+        .get(
+            product
+                .tax_category
+                .as_deref()
+                .unwrap_or(timada_catalog::TAX_CATEGORY_STANDARD),
+        )
+        .copied()
+        .unwrap_or(0);
+    let shop = catalog.load_sale_costs().await?.costs;
+    for (variant_id, change) in priced {
+        let Ok(price_cents) = parse_amount(&change.after) else {
+            continue;
+        };
+        let margin = timada_catalog::Margin::of(
+            price_cents,
+            &currency,
+            vat_bps,
+            costs.unit_costs(variant_id),
+            shop.as_ref(),
+        );
+        let Some(margin) = margin else {
+            continue;
+        };
+        let left = format_amount(margin.margin_cents().unsigned_abs());
+        let what = match variant_id {
+            Some(variant_id) => format!("the variant {variant_id}"),
+            None => "it".to_owned(),
+        };
+        if margin.margin_cents() < 0 {
+            says.warnings.push(format!(
+                "Below break-even: at {} {currency}, a sale of {what} loses {left} {currency} once its cost, its VAT, sending it and the payment fee are taken off.",
+                change.after
+            ));
+        } else {
+            says.facts.push((
+                format!("What a sale of {what} leaves at {}", change.after),
+                format!("{left} {currency}"),
+            ));
+        }
+    }
+    Ok(says)
+}
+
 /// Prepares `draft` in the shop `tenant_id` at `now` (unix seconds): reads
 /// what the subject holds, which the proposal is recorded against, and
 /// leaves out the fields that would not change. The new proposal's id.
@@ -470,6 +572,19 @@ pub async fn prepare(
     draft: Draft,
     now: u64,
 ) -> Result<String, Refusal> {
+    let (id, _) = prepare_marked(store, tenant_id, actor, draft, now).await?;
+    Ok(id)
+}
+
+/// [`prepare`], and what the new proposal is marked with for the person
+/// who answers it.
+pub async fn prepare_marked(
+    store: &Executor,
+    tenant_id: &str,
+    actor: &str,
+    draft: Draft,
+    now: u64,
+) -> Result<(String, Vec<String>), Refusal> {
     if permissions_of(&draft.kind).is_none() {
         return Err(Refusal::NoApplier);
     }
@@ -490,6 +605,12 @@ pub async fn prepare(
         });
     }
     whole(&draft.kind, &draft.subject_id, &changes)?;
+    let (mut warnings, mut facts) = (draft.warnings, draft.facts);
+    if draft.kind == KIND_PRODUCT {
+        let says = priced(store, tenant_id, &draft.subject_id, &changes).await?;
+        warnings.extend(says.warnings);
+        facts.extend(says.facts);
+    }
     let id = Proposals::new(store.clone(), tenant_id)
         .prepare(
             actor,
@@ -501,11 +622,17 @@ pub async fn prepare(
                 reason: draft.reason,
                 source: draft.source,
                 valid_until: draft.valid_until,
+                batch_id: draft.batch_id,
+                warnings: warnings.clone(),
+                facts: facts
+                    .into_iter()
+                    .map(|(label, value)| Fact { label, value })
+                    .collect(),
             },
             now,
         )
         .await?;
-    Ok(id)
+    Ok((id, warnings))
 }
 
 /// Says yes, for `actor`, to the proposal `proposal_id` of the shop

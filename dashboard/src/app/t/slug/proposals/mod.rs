@@ -4,7 +4,11 @@
 //! (and editing what it would write) or to several at once from the list;
 //! a change to the catalog also asks for `products:manage`, as typing it
 //! would. The list is grouped by what prepared the changes, and a second
-//! tab keeps what was answered, and by whom.
+//! tab keeps what was answered, and by whom. The proposals one call
+//! prepared together (a batch) are also read and answered together, their
+//! reason said once (`?batch=`). One that is marked (a price that loses
+//! money) is never approved along with every other shown: it is ticked, or
+//! opened.
 //!
 //! The lists come from the shared read model (a moment behind); a member
 //! about to answer reads the proposal from its stream. Approving records
@@ -20,8 +24,8 @@ use std::collections::HashMap;
 use timada_core::page::{Cursor, PageFrom};
 use timada_proposals::aggregator::Change;
 use timada_proposals::{
-    KIND_CATEGORY, KIND_PRODUCT, ProposalRow, ProposalState, ProposalStatus, answered_proposals,
-    waiting_proposals, waiting_sources,
+    BatchRow, KIND_CATEGORY, KIND_PRODUCT, ProposalRow, ProposalState, ProposalStatus,
+    answered_proposals, waiting_batches, waiting_in_batch, waiting_proposals, waiting_sources,
 };
 use timada_tenancy::{PERMISSION_PROPOSALS_APPROVE, PERMISSION_PROPOSALS_PREPARE};
 use topcoat::{
@@ -47,6 +51,8 @@ use crate::ui::{
 };
 
 const PAGE_SIZE: i64 = 50;
+/// How many batches the list names.
+const BATCHES: i64 = 20;
 /// The `view` of the tab of what was answered.
 const HISTORY: &str = "history";
 /// How much of a value a list shows.
@@ -63,6 +69,8 @@ pub const SHOWN_PREFIX: &str = "shown:";
 struct ProposalsQuery {
     /// `history` for what was answered; what waits otherwise.
     view: Option<String>,
+    /// The batch to read alone: what of it still waits.
+    batch: Option<String>,
     /// The cursor of the row the page starts after (older ones).
     after: Option<String>,
     /// The cursor of the row the page ends before (newer ones).
@@ -76,6 +84,8 @@ struct ProposalsLink<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     view: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    batch: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     after: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<&'a str>,
@@ -85,6 +95,33 @@ struct ProposalsLink<'a> {
 pub fn proposals_url(cx: &Cx, slug: &str, error: Option<&str>, message: Option<&str>) -> String {
     href!(index, slug: slug.to_owned())
         .query(Flash { error, message })
+        .resolve(cx)
+}
+
+#[derive(serde::Serialize)]
+struct BatchLink<'a> {
+    batch: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+}
+
+/// What still waits of the batch `batch_id`, with a flash error code or
+/// message.
+pub fn batch_url(
+    cx: &Cx,
+    slug: &str,
+    batch_id: &str,
+    error: Option<&str>,
+    message: Option<&str>,
+) -> String {
+    href!(index, slug: slug.to_owned())
+        .query(BatchLink {
+            batch: batch_id,
+            error,
+            message,
+        })
         .resolve(cx)
 }
 
@@ -324,6 +361,35 @@ struct Row {
     expired: bool,
     /// Who answered and what came of it, for the history.
     outcome: String,
+    /// What a person should see before approving it.
+    warnings: Vec<String>,
+    /// What it says beside its changes: a label, its value.
+    facts: Vec<(String, String)>,
+    /// Where the batch it was prepared in is read, when it was in one.
+    batch: Option<String>,
+}
+
+/// A batch that holds something waiting, as the list names it.
+struct Batch {
+    id: String,
+    href: String,
+    waiting: i64,
+    source: String,
+    reason: String,
+    prepared_by: String,
+    at: i64,
+}
+
+fn batch_of(cx: &Cx, slug: &str, row: &BatchRow, names: &HashMap<String, String>) -> Batch {
+    Batch {
+        id: row.batch_id.clone(),
+        href: batch_url(cx, slug, &row.batch_id, None, None),
+        waiting: row.waiting,
+        source: source_label(&row.source),
+        reason: row.reason.clone(),
+        prepared_by: name_of(names, &row.prepared_by),
+        at: row.prepared_at,
+    }
 }
 
 /// The rows of what waits that one thing prepared.
@@ -366,6 +432,14 @@ fn row_of(cx: &Cx, slug: &str, row: &ProposalRow, names: &HashMap<String, String
         tone,
         expired,
         outcome,
+        warnings: row.warnings.0.clone(),
+        facts: row
+            .facts
+            .0
+            .iter()
+            .map(|fact| (fact.label.clone(), fact.value.clone()))
+            .collect(),
+        batch: (!row.batch_id.is_empty()).then(|| batch_url(cx, slug, &row.batch_id, None, None)),
     }
 }
 
@@ -380,12 +454,32 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let after = query.after.as_deref().and_then(Cursor::parse);
     let before = query.before.as_deref().and_then(Cursor::parse);
     let from = PageFrom::of(after.as_ref(), before.as_ref());
-    let listed = if history {
+    // One batch alone: what of it still waits, whole.
+    let batch_id = query
+        .batch
+        .as_deref()
+        .filter(|id| !id.is_empty() && !history);
+    let listed = if let Some(batch_id) = batch_id {
+        waiting_in_batch(db, &tenant.id, batch_id)
+            .await
+            .map(|rows| timada_core::page::Page {
+                rows,
+                newer: None,
+                older: None,
+            })
+    } else if history {
         answered_proposals(db, &tenant.id, from, PAGE_SIZE).await
     } else {
         waiting_proposals(db, &tenant.id, from, PAGE_SIZE).await
     }
     .map_err(topcoat::Error::from_anyhow)?;
+    let batch_rows = if history || batch_id.is_some() {
+        Vec::new()
+    } else {
+        waiting_batches(db, &tenant.id, BATCHES)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+    };
     let sources = waiting_sources(db, &tenant.id)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
@@ -396,11 +490,29 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .rows
             .iter()
             .flat_map(|row| [row.prepared_by.clone(), row.answered_by.clone()])
+            .chain(batch_rows.iter().map(|batch| batch.prepared_by.clone()))
             .filter(|id| !id.is_empty())
             .collect(),
     )
     .await?;
     let slug = tenant.slug.clone();
+    let batches: Vec<Batch> = batch_rows
+        .iter()
+        .map(|row| batch_of(cx, &slug, row, &names))
+        .collect();
+    // What the batch read alone says once for all its rows.
+    let reading = batch_id.map(|id| {
+        let first = listed.rows.first();
+        (
+            id.to_owned(),
+            first.map(|row| row.reason.clone()).unwrap_or_default(),
+            listed
+                .rows
+                .iter()
+                .filter(|row| !row.warnings.0.is_empty())
+                .count(),
+        )
+    });
     let rows: Vec<(String, Row)> = listed
         .rows
         .iter()
@@ -433,6 +545,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         href!(index, slug: slug.clone())
             .query(ProposalsLink {
                 view: view_param,
+                batch: None,
                 after,
                 before,
             })
@@ -458,6 +571,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             href: href!(index, slug: slug.clone())
                 .query(ProposalsLink {
                     view: Some(HISTORY),
+                    batch: None,
                     after: None,
                     before: None,
                 })
@@ -467,7 +581,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         },
     ];
     let title = format!("Proposals · {}", tenant.name);
-    let summary = if history {
+    let summary = if reading.is_some() {
+        "In the order they were prepared".to_owned()
+    } else if history {
         "Latest answered first".to_owned()
     } else {
         "Latest prepared first".to_owned()
@@ -487,9 +603,55 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             page_tabs(label: "Proposals", tabs: &tabs)
 
             if !history {
-                if groups.is_empty() {
+                if let Some((id, reason, marked)) = &reading {
+                    section_card(
+                        title: Some("One batch"),
+                        description: Some("Prepared together, for one reason. Answer them one by one, the ones you tick, or all at once."),
+                        attrs: attributes! { data-proposal-batch=(id) },
+                        if groups.is_empty() {
+                            <p class="text-sm text-muted-foreground" data-proposals-empty="">"Nothing of this batch waits any more."</p>
+                        } else {
+                            <p class="whitespace-pre-line text-sm" data-proposal-batch-reason="">(reason)</p>
+                        }
+                        if *marked > 0 {
+                            <p class="mt-2 text-sm text-destructive" data-proposal-batch-marked=(*marked)>(marked) " marked: “Approve all shown” leaves those out. Tick them, or open them, to approve them."</p>
+                        }
+                        <p class="mt-4"><a class=(LINK) href=(href!(index, slug: slug.clone()).resolve(cx))>"Everything that waits"</a></p>
+                    )
+                } else if groups.is_empty() {
                     section_card(
                         <p class="text-sm text-muted-foreground" data-proposals-empty="">"Nothing waits for an answer."</p>
+                    )
+                }
+                if !batches.is_empty() {
+                    section_card(
+                        title: Some("Batches"),
+                        description: Some("Changes prepared together, for one reason: read and answer each batch as a whole."),
+                        table(
+                            table_header(
+                                table_row(
+                                    table_head("Prepared")
+                                    table_head("Why")
+                                    table_head("Waiting")
+                                    table_head(<span class="sr-only">"Read"</span>)
+                                )
+                            )
+                            table_body(
+                                for batch in &batches {
+                                    table_row(
+                                        attrs: attributes! { data-proposal-batch-row=(&batch.id) },
+                                        table_cell(
+                                            attrs: attributes! { class="align-top text-sm" },
+                                            <span class="block">(&batch.prepared_by) " · " (&batch.source)</span>
+                                            <time class="text-muted-foreground" datetime=(batch.at)>(format_time(batch.at as u64))</time>
+                                        )
+                                        table_cell(attrs: attributes! { class="whitespace-normal align-top text-sm" }, (excerpt(&batch.reason)))
+                                        table_cell(attrs: attributes! { class="align-top" data-proposal-batch-waiting=(batch.waiting) }, (batch.waiting))
+                                        table_cell(attrs: attributes! { class="align-top" }, <a class=(LINK) href=(&batch.href)>"Read the batch"</a>)
+                                    )
+                                }
+                            )
+                        )
                     )
                 }
                 for group in &groups {
@@ -497,6 +659,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         title: Some(&group.label),
                         attrs: attributes! { data-proposal-group=(&group.source) data-proposal-waiting=(group.waiting) },
                         <form method="post" action=(&answer_url)>
+                            if let Some((id, ..)) = &reading {
+                                <input type="hidden" name="batch" value=(id)>
+                            }
                             table(
                                 table_header(
                                     table_row(
@@ -529,8 +694,27 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                                 <a class=(LINK) href=(&row.href)>(&row.subject)</a>
                                                 <span class="block text-sm text-muted-foreground">(row.kind)</span>
                                             )
-                                            table_cell(attrs: attributes! { class="whitespace-normal align-top" }, change_list(changes: &row.changes))
-                                            table_cell(attrs: attributes! { class="whitespace-normal align-top text-sm" }, (&row.reason))
+                                            table_cell(
+                                                attrs: attributes! { class="whitespace-normal align-top" },
+                                                change_list(changes: &row.changes)
+                                                for (label, value) in &row.facts {
+                                                    <p class="mt-2 text-sm text-muted-foreground" data-proposal-fact="">(label) ": " (value)</p>
+                                                }
+                                                for warning in &row.warnings {
+                                                    <p class="mt-2 text-sm text-destructive" data-proposal-warning="">(warning)</p>
+                                                }
+                                            )
+                                            table_cell(
+                                                attrs: attributes! { class="whitespace-normal align-top text-sm" },
+                                                if reading.is_none() {
+                                                    (&row.reason)
+                                                    if let Some(batch) = &row.batch {
+                                                        <a class=(format!("{LINK} mt-1 block")) href=(batch)>"Part of a batch"</a>
+                                                    }
+                                                } else {
+                                                    <span class="text-muted-foreground">"As above"</span>
+                                                }
+                                            )
                                             table_cell(
                                                 attrs: attributes! { class="align-top text-sm" },
                                                 <span class="block">(&row.prepared_by)</span>
@@ -605,7 +789,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 }
 
 /// What answering several proposals came to, in a sentence.
-pub fn tally_message(approve: bool, done: usize, out_of_date: usize, left: usize) -> String {
+pub fn tally_message(
+    approve: bool,
+    done: usize,
+    out_of_date: usize,
+    left: usize,
+    marked: usize,
+) -> String {
     let mut parts = Vec::new();
     if done > 0 {
         parts.push(if approve {
@@ -624,6 +814,11 @@ pub fn tally_message(approve: bool, done: usize, out_of_date: usize, left: usize
             "{left} left as they were: answered already, past their date, or not yours to approve."
         ));
     }
+    if marked > 0 {
+        parts.push(format!(
+            "{marked} marked ones were left: tick them, or open them, to approve them."
+        ));
+    }
     parts.join(" ")
 }
 
@@ -634,11 +829,12 @@ mod tests {
     #[test]
     fn a_tally_says_what_happened_to_each() {
         assert_eq!(
-            tally_message(true, 2, 0, 0),
+            tally_message(true, 2, 0, 0, 0),
             "2 approved: the changes are being made."
         );
-        assert_eq!(tally_message(false, 1, 0, 0), "1 refused.");
-        let mixed = tally_message(true, 1, 1, 1);
+        assert_eq!(tally_message(false, 1, 0, 0, 0), "1 refused.");
+        assert!(tally_message(true, 1, 0, 0, 2).ends_with("to approve them."));
+        let mixed = tally_message(true, 1, 1, 1, 0);
         assert!(mixed.contains("1 approved"), "{mixed}");
         assert!(mixed.contains("1 out of date"), "{mixed}");
         assert!(mixed.contains("1 left as they were"), "{mixed}");

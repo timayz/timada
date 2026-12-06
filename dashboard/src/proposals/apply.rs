@@ -361,6 +361,7 @@ mod tests {
             reason: "Wording for the keyword.".to_owned(),
             source: SOURCE_PERSON.to_owned(),
             valid_until: None,
+            ..Draft::default()
         }
     }
 
@@ -792,6 +793,7 @@ mod tests {
                     reason: "ROAS 4.1 over 30 days.".to_owned(),
                     source: "bid rule".to_owned(),
                     valid_until: None,
+                    ..Prepare::default()
                 },
                 now(),
             )

@@ -671,6 +671,7 @@ async fn an_agent_prepares_what_a_tuning_round_prepares() {
             reason: "Two steps up.".to_owned(),
             source: crate::tuning::SOURCE.to_owned(),
             valid_until: None,
+            ..Default::default()
         },
         rig.now,
     )
@@ -830,4 +831,187 @@ async fn an_agent_prepares_what_a_tuning_round_prepares() {
         json!({ "device": "mobile", "adjustment": "-55" })
     );
     assert_eq!(campaign["left_alone_until"], Value::Null);
+}
+
+#[tokio::test]
+async fn many_products_are_prepared_in_one_call_as_a_batch() {
+    let rig = Rig::new().await;
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    let mut products = vec![rig.product.clone()];
+    for name in ["Casque", "Bottes"] {
+        let id = catalog
+            .create_product(
+                ALICE,
+                CreateProduct {
+                    name: name.to_owned(),
+                    slug: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        catalog
+            .price_product(ALICE, &id, 5000, "EUR")
+            .await
+            .unwrap();
+        products.push(id);
+    }
+    // The gloves cost the shop 15.00: sold 12.00, each sale loses money.
+    catalog
+        .set_cost(ALICE, &rig.product, Some(1500))
+        .await
+        .unwrap();
+    // The helmet costs 20.00: sold 49.90, a sale leaves 29.90.
+    catalog
+        .set_cost(ALICE, &products[1], Some(2000))
+        .await
+        .unwrap();
+    let (refused, answer) = rig
+        .call(
+            "propose_product_changes",
+            json!({
+                "shop": "acme-moto",
+                "reason": "Prices rounded down to the nearest .90 for the launch.",
+                "changes": [
+                    { "product_id": products[0], "price": "12", "meta_title": "Gants moto été" },
+                    { "product_id": products[1], "price": "49.90" },
+                    { "product_id": products[2], "price": "cheap" },
+                    { "product_id": "nope", "price": "9.90" },
+                    { "product_id": products[1], "meta_description": "Un casque léger." },
+                ],
+            }),
+        )
+        .await;
+    assert!(!refused, "{answer}");
+    let batch = answer["batch_id"].as_str().unwrap();
+    let prepared = answer["prepared"].as_array().unwrap();
+    assert_eq!(prepared.len(), 2, "{answer}");
+    // What the shop would refuse is named, in its words, and left out.
+    let left_out = answer["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 2, "{answer}");
+    assert_eq!(left_out[0]["product_id"], json!(products[2]));
+    assert_eq!(
+        left_out[1],
+        json!({ "product_id": "nope", "why": "what the proposal is about is not there" })
+    );
+
+    // One proposal a product, all of one batch, the reason on each.
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let gloves = proposals
+        .load_proposal(prepared[0]["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(gloves.subject_id, products[0]);
+    assert_eq!(gloves.batch_id, batch);
+    assert_eq!(gloves.source, "agent Claude");
+    assert_eq!(gloves.changes.len(), 2);
+    assert_eq!(gloves.change("price").unwrap().after, "12.00");
+    // Below break-even: prepared, and marked for whoever answers.
+    assert_eq!(gloves.warnings.len(), 1, "{:?}", gloves.warnings);
+    assert!(
+        gloves.warnings[0]
+            .starts_with("Below break-even: at 12.00 EUR, a sale of it loses 3.00 EUR"),
+        "{}",
+        gloves.warnings[0]
+    );
+    assert_eq!(prepared[0]["marked"], json!(gloves.warnings));
+    let helmet = proposals
+        .load_proposal(prepared[1]["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    // Two entries about one product are one proposal.
+    assert_eq!(helmet.changes.len(), 2);
+    assert_eq!(helmet.batch_id, batch);
+    assert!(helmet.warnings.is_empty());
+    // What a price that pays leaves is said beside the change.
+    assert_eq!(helmet.facts.len(), 1);
+    assert_eq!(
+        (
+            helmet.facts[0].label.as_str(),
+            helmet.facts[0].value.as_str()
+        ),
+        ("What a sale of it leaves at 49.90", "29.90 EUR")
+    );
+    assert!(gloves.facts.is_empty());
+    assert_eq!(prepared[1].get("marked"), None);
+    assert_eq!(helmet.reason, gloves.reason);
+
+    // The waiting list has them as one batch, which the agent reads too.
+    timada_proposals::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let batches = timada_proposals::waiting_batches(&rig.db, &rig.shop, 10)
+        .await
+        .unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(
+        (batches[0].batch_id.as_str(), batches[0].waiting),
+        (batch, 2)
+    );
+    let (_, listed) = rig
+        .call("list_proposals", json!({ "shop": "acme-moto" }))
+        .await;
+    let waiting = listed["waiting"].as_array().unwrap();
+    assert!(waiting.iter().all(|row| row["batch_id"] == batch));
+    assert_eq!(
+        waiting
+            .iter()
+            .filter(|row| row["marked"] != json!([]))
+            .count(),
+        1
+    );
+    // Nothing changed in the shop.
+    let product = catalog.load_product(&rig.product).await.unwrap().unwrap();
+    assert_eq!(product.price.unwrap().amount_cents, 1990);
+
+    // One call, one line of the key's log; a hundred products at most.
+    let many: Vec<Value> = (0..101)
+        .map(|n| json!({ "product_id": format!("p{n}"), "price": "1.00" }))
+        .collect();
+    let answer = rig
+        .ask(
+            Some(&rig.token),
+            json!({
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": { "name": "propose_product_changes", "arguments": { "shop": "acme-moto", "reason": "x", "changes": many } },
+            }),
+        )
+        .await;
+    let body = answer.body.unwrap();
+    assert_eq!(body["error"]["code"], -32602, "{body}");
+    // Nothing the shop takes: said, with why, and no batch.
+    let (refused, answer) = rig
+        .call(
+            "propose_product_changes",
+            json!({
+                "shop": "acme-moto", "reason": "x",
+                "changes": [{ "product_id": rig.product, "variant_id": "v1" }, { "product_id": products[1] }],
+            }),
+        )
+        .await;
+    assert!(!refused);
+    assert_eq!(answer["batch_id"], Value::Null);
+    assert_eq!(answer["left_out"].as_array().unwrap().len(), 2);
+
+    // The schema says what an entry of the list holds.
+    let listed = rig
+        .ask(
+            Some(&rig.token),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
+        )
+        .await;
+    let body = listed.body.unwrap();
+    let tool = body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "propose_product_changes")
+        .unwrap();
+    let changes = &tool["inputSchema"]["properties"]["changes"];
+    assert_eq!(changes["type"], "array");
+    assert_eq!(changes["items"]["required"], json!(["product_id"]));
+    assert_eq!(changes["items"]["properties"]["price"]["type"], "string");
 }

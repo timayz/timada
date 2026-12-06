@@ -247,6 +247,7 @@ mod tests {
                     reason: String::new(),
                     source: "writer".to_owned(),
                     valid_until: None,
+                    ..Prepare::default()
                 },
                 crate::auth::now(),
             )

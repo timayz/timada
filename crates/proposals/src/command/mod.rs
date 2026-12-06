@@ -19,14 +19,15 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 use timada_core::Sending;
 
 use crate::aggregator::{
-    Applied, ApplyFailed, Approved, Change, FoundOutOfDate, MailClaimed, MailDeferred, MailFailed,
-    MailSent, MailUndeliverable, Notice, Owed, Prepared, Proposal, Refused,
+    Applied, ApplyFailed, Approved, Change, Fact, FoundOutOfDate, MailClaimed, MailDeferred,
+    MailFailed, MailSent, MailUndeliverable, Notice, Owed, Prepared, Proposal, Refused,
 };
 use crate::error::ProposalError;
 use crate::value_object::{
-    DEFAULT_VALID_SECS, KIND_ADS_NEGATIVE_TERM, KINDS, MAX_CHANGES, MAX_REASON_LEN, MAX_SOURCE_LEN,
-    MAX_SUBJECT_ID_LEN, MAX_SUBJECT_NAME_LEN, MAX_VALID_SECS, MAX_VALUE_LEN, ProposalStatus,
-    checked, is_field_of, new_proposal_id, note,
+    DEFAULT_VALID_SECS, KIND_ADS_NEGATIVE_TERM, KINDS, MAX_CHANGES, MAX_FACT_LABEL_LEN,
+    MAX_FACT_VALUE_LEN, MAX_FACTS, MAX_REASON_LEN, MAX_SOURCE_LEN, MAX_SUBJECT_ID_LEN,
+    MAX_SUBJECT_NAME_LEN, MAX_VALID_SECS, MAX_VALUE_LEN, MAX_WARNING_LEN, MAX_WARNINGS,
+    ProposalStatus, checked, is_field_of, new_proposal_id, note,
 };
 
 /// The command gateway. Cheap to clone when `E` is.
@@ -82,6 +83,12 @@ pub struct ProposalState {
     pub prepared_by: String,
     /// Unix seconds after which it is no longer worth approving.
     pub valid_until: u64,
+    /// The batch it was prepared in; empty for one prepared alone.
+    pub batch_id: String,
+    /// What a person should see before approving it.
+    pub warnings: Vec<String>,
+    /// What it says beside its changes.
+    pub facts: Vec<Fact>,
     pub status: ProposalStatus,
     /// Who approved or refused it; empty while it waits, and for one found
     /// out of date before anyone answered.
@@ -130,6 +137,9 @@ async fn on_prepared(event: Event<Prepared>, proposal: &mut ProposalState) -> an
     proposal.source = event.data.source.clone();
     proposal.prepared_by = event.data.prepared_by.clone();
     proposal.valid_until = event.data.valid_until;
+    proposal.batch_id = event.data.batch_id.clone();
+    proposal.warnings = event.data.warnings.clone();
+    proposal.facts = event.data.facts.clone();
     proposal.status = ProposalStatus::Waiting;
     proposal.prepared_at = event.timestamp;
     proposal.updated_at = event.timestamp;
@@ -290,6 +300,13 @@ pub struct Prepare {
     /// Unix seconds after which it is no longer worth approving; `None`
     /// for [`DEFAULT_VALID_SECS`] from now.
     pub valid_until: Option<u64>,
+    /// The batch it is prepared in ([`new_batch_id`](crate::new_batch_id));
+    /// `None` for one prepared alone.
+    pub batch_id: Option<String>,
+    /// What a person should see before approving it, a sentence each.
+    pub warnings: Vec<String>,
+    /// What it says beside its changes; cut to what a proposal keeps.
+    pub facts: Vec<Fact>,
 }
 
 /// The changes of a proposal as an event keeps them: each field of `kind`
@@ -398,6 +415,29 @@ impl<E: Executor> Command<E> {
         if valid_until <= now || valid_until > now + MAX_VALID_SECS {
             return Err(ProposalError::InvalidValidity);
         }
+        // A batch is named by an id this crate made, never by a text.
+        let batch_id = cmd.batch_id.unwrap_or_default();
+        if !batch_id.is_empty() && ulid::Ulid::from_string(&batch_id).is_err() {
+            return Err(ProposalError::InvalidBatch);
+        }
+        let warnings: Vec<String> = cmd
+            .warnings
+            .iter()
+            .map(|warning| warning.trim().chars().take(MAX_WARNING_LEN).collect())
+            .filter(|warning: &String| !warning.is_empty())
+            .take(MAX_WARNINGS)
+            .collect();
+        let cut = |text: &str, max: usize| -> String { text.trim().chars().take(max).collect() };
+        let facts: Vec<Fact> = cmd
+            .facts
+            .iter()
+            .map(|fact| Fact {
+                label: cut(&fact.label, MAX_FACT_LABEL_LEN),
+                value: cut(&fact.value, MAX_FACT_VALUE_LEN),
+            })
+            .filter(|fact| !fact.label.is_empty() && !fact.value.is_empty())
+            .take(MAX_FACTS)
+            .collect();
         let id = new_proposal_id();
         let mut write = evento::append(&id);
         write
@@ -417,6 +457,9 @@ impl<E: Executor> Command<E> {
                 source,
                 valid_until,
                 prepared_by: actor.to_owned(),
+                batch_id,
+                warnings,
+                facts,
             })
             .tenant(&self.tenant)
             .commit(&self.executor)
