@@ -26,6 +26,7 @@ mod invoicing;
 mod key_vault;
 mod keywords;
 mod launch_path;
+mod live;
 mod mail;
 mod mail_fault;
 mod mailroom;

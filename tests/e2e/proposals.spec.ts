@@ -26,13 +26,10 @@ async function suggestName(page: Page, name: string, why: string) {
   await expect(page.getByRole("status")).toContainText("Prepared: it waits for an answer.");
 }
 
-/// The list is a read model, a moment behind the write: reloads until it
+/// The list is a read model, a moment behind the write: waits until it
 /// shows `count` rows.
 async function waitForRows(page: Page, count: number) {
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-proposal]")).toHaveCount(count, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(page.locator("[data-proposal]")).toHaveCount(count, { timeout: 15_000 });
 }
 
 test("a prepared change waits, is edited, approved and applied", async ({ page }) => {
@@ -81,12 +78,9 @@ test("a prepared change waits, is edited, approved and applied", async ({ page }
   await page.getByLabel("Search engines' title").fill("Blue mug XL");
   await page.getByRole("button", { name: "Approve" }).click();
   await expect(page.getByRole("status")).toContainText("Approved: the change is being made.");
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
-      timeout: 1000,
-    });
-  }).toPass({ timeout: 15_000 });
+  await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
+    timeout: 15_000,
+  });
   await expect(page.locator("[data-proposal-answered-by]")).toContainText("edited before approving");
   // Answered: no form left.
   await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
@@ -99,17 +93,11 @@ test("a prepared change waits, is edited, approved and applied", async ({ page }
 
   // The answered tab keeps it; nothing waits.
   await page.goto(`/t/${slug}/proposals`);
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-proposals-empty]")).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(page.locator("[data-proposals-empty]")).toBeVisible({ timeout: 15_000 });
   await page.locator("[data-page-tabs]").getByRole("link", { name: "Answered" }).click();
   const answered = page.locator("[data-proposal]");
   // The list trails the proposal's own page by a moment.
-  await expect(async () => {
-    await page.reload();
-    await expect(answered).toHaveAttribute("data-proposal-status", "applied", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(answered).toHaveAttribute("data-proposal-status", "applied", { timeout: 15_000 });
   await expect(answered.locator("[data-proposal-change=meta_title] [data-proposal-after]")).toHaveText(
     "Blue mug XL",
   );

@@ -40,20 +40,14 @@ test("the administrator lists, signs out, promotes and deletes users", async ({ 
   await row.getByRole("link", { name: memberName }).click();
   await expect(admin.getByRole("heading", { name: memberName })).toBeVisible();
   // The session is committed after the user, so the read model can list the
-  // member before its session: reload until the row is there.
+  // member before its session: wait for the row.
   const sessions = admin.locator("section", { hasText: "Sessions" }).locator("li");
-  await expect(async () => {
-    await admin.reload();
-    await expect(sessions).toHaveCount(1, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(sessions).toHaveCount(1, { timeout: 15_000 });
 
   // Force sign-out: the member's next request lands on the login page.
   await admin.getByRole("button", { name: "Sign out everywhere" }).click();
   await expect(admin.getByRole("status")).toContainText("Signed out everywhere.");
-  await expect(async () => {
-    await admin.reload();
-    await expect(admin.getByText("No active session.")).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(admin.getByText("No active session.")).toBeVisible({ timeout: 15_000 });
   await memberPage.goto("/auth/account");
   await expect(memberPage).toHaveURL(/\/auth\/login$/);
 

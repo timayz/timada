@@ -225,6 +225,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 <p class="text-sm">"The MCP server answers at " <code data-mcp-address="">(&address)</code> " on this dashboard's own address, over HTTP."</p>
             )
 
+            // The keys and the shops alone are kept current (`live.js`):
+            // reading the whole page again would take away the token shown
+            // once above.
+            <div data-follows="tenancy">
             section_card(
                 title: Some("Your keys"),
                 if keys.is_empty() {
@@ -321,6 +325,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     </form>
                 }
             )
+            </div>
         )
     })
 }

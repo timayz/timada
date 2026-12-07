@@ -161,10 +161,8 @@ test("a buyer's review waits for the merchant, who publishes, trims and takes it
 
     // The merchant finds it waiting, signed with the name it was shipped to.
     const row = page.locator(`[data-review="${reviewId}"]`);
-    await expect(async () => {
-      await page.goto(`/t/${slug}/reviews`);
-      await expect(row).toHaveCount(1, { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/reviews`);
+    await expect(row).toHaveCount(1, { timeout: 15_000 });
     await expect(row).toHaveAttribute("data-review-status", "pending");
     await expect(row).toContainText("Ada L.");
     await row.getByRole("link", { name: "Lovely mug" }).click();
@@ -216,13 +214,11 @@ test("a buyer's review waits for the merchant, who publishes, trims and takes it
     expect(((await late.json()) as { error: string }).error).toBe(
       "review_not_pending",
     );
-    await expect(async () => {
-      await page.goto(mugUrl);
-      await expect(page.locator("[data-product-rating]")).toContainText(
-        "★ 4.0 · 1 published",
-        { timeout: 1000 },
-      );
-    }).toPass({ timeout: 15_000 });
+    await page.goto(mugUrl);
+    await expect(page.locator("[data-product-rating]")).toContainText(
+      "★ 4.0 · 1 published",
+      { timeout: 15_000 },
+    );
     // The next shopper reads it beside the checkout.
     await page.goto(`${SHOP}/p/blue-mug`);
     await addToCart(page);
@@ -248,13 +244,11 @@ test("a buyer's review waits for the merchant, who publishes, trims and takes it
     await expect(async () =>
       expect((await request.get(second)).status()).toBe(404),
     ).toPass({ timeout: 15_000 });
-    await expect(async () => {
-      await page.goto(mugUrl);
-      await expect(page.locator("[data-product-rating]")).toContainText(
-        "No published review",
-        { timeout: 1000 },
-      );
-    }).toPass({ timeout: 15_000 });
+    await page.goto(mugUrl);
+    await expect(page.locator("[data-product-rating]")).toContainText(
+      "No published review",
+      { timeout: 15_000 },
+    );
   } finally {
     await stripe.stop();
   }
@@ -376,10 +370,8 @@ test("a shopper reviews what they bought from the order page, shown once the sho
     const row = page.locator("[data-review-status=pending]", {
       hasText: "Lovely mug",
     });
-    await expect(async () => {
-      await page.goto(`/t/${slug}/reviews`);
-      await expect(row).toHaveCount(1, { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/reviews`);
+    await expect(row).toHaveCount(1, { timeout: 15_000 });
     await row.getByRole("link", { name: "Lovely mug" }).click();
     await expect(page.locator("[data-review-photo]")).toHaveCount(1);
     await expect(page.locator("[data-review-body]")).toHaveText(
@@ -540,14 +532,12 @@ test("a sale abroad is invoiced at the VAT of where the goods go", async ({
         `[data-document="F${year}-${String(number).padStart(6, "0")}"] [data-document-regime]`,
       );
     const expectRegime = async (number: number, regime: string) => {
-      await expect(async () => {
-        await page.goto(`/t/${slug}/invoices`);
-        await expect(regimeOf(number)).toHaveAttribute(
-          "data-document-regime",
-          regime,
-          { timeout: 1000 },
-        );
-      }).toPass({ timeout: 20_000 });
+      await page.goto(`/t/${slug}/invoices`);
+      await expect(regimeOf(number)).toHaveAttribute(
+        "data-document-regime",
+        regime,
+        { timeout: 20_000 },
+      );
     };
 
     // A shop sells to consumers only until its merchant says otherwise: no
@@ -780,14 +770,12 @@ test("a country only a shipping method names is offered, and sold to as an expor
     await confirmPayment(page, request, SHOP, stripe, webhookUrl);
 
     const year = new Date().getUTCFullYear();
-    await expect(async () => {
-      await page.goto(`/t/${slug}/invoices`);
-      await expect(
-        page.locator(
-          `[data-document="F${year}-000001"] [data-document-regime]`,
-        ),
-      ).toHaveAttribute("data-document-regime", "export", { timeout: 1000 });
-    }).toPass({ timeout: 20_000 });
+    await page.goto(`/t/${slug}/invoices`);
+    await expect(
+      page.locator(
+        `[data-document="F${year}-000001"] [data-document-regime]`,
+      ),
+    ).toHaveAttribute("data-document-regime", "export", { timeout: 20_000 });
   } finally {
     await stripe.stop();
   }
@@ -879,15 +867,13 @@ test("a returning shopper signs in with a mailed code and finds their orders and
     );
     expect(receipt.html).toContain("We have received the payment");
     // The merchant's page reads the read model, a moment behind the mails.
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders/${guestOrderId}`);
-      await expect(
-        page.locator('[data-order-mail="order_confirmation"]'),
-      ).toHaveAttribute("data-mailed", "mailed", { timeout: 1000 });
-      await expect(
-        page.locator('[data-order-mail="order_paid"]'),
-      ).toHaveAttribute("data-mailed", "mailed", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders/${guestOrderId}`);
+    await expect(
+      page.locator('[data-order-mail="order_confirmation"]'),
+    ).toHaveAttribute("data-mailed", "mailed", { timeout: 15_000 });
+    await expect(
+      page.locator('[data-order-mail="order_paid"]'),
+    ).toHaveAttribute("data-mailed", "mailed", { timeout: 15_000 });
 
     // Next time, the checkout offers to sign in, and comes back to it.
     await page.goto(`${SHOP}/p/red-plate`);
@@ -1058,13 +1044,10 @@ test("a returning shopper signs in with a mailed code and finds their orders and
       // orders (the guest one too) and no address left.
       await page.goto(`/t/${slug}/customers`);
       const customer = page.locator(`[data-customer="${shopper}"]`);
-      await expect(async () => {
-        await page.reload();
-        await expect(customer.locator("[data-customer-addresses]")).toHaveText(
-          "0",
-          { timeout: 1000 },
-        );
-      }).toPass({ timeout: 15_000 });
+      await expect(customer.locator("[data-customer-addresses]")).toHaveText(
+        "0",
+        { timeout: 15_000 },
+      );
       await expect(customer.locator("[data-customer-orders]")).toHaveText("2");
       await customer.getByRole("link", { name: "2" }).click();
       await expect(page).toHaveURL(new RegExp(`/t/${slug}/orders\\?q=`));
@@ -1094,13 +1077,10 @@ test("a returning shopper signs in with a mailed code and finds their orders and
         "Se connecter",
       );
       await page.goto(`/t/${slug}/customers`);
-      await expect(async () => {
-        await page.reload();
-        await expect(page.locator(`[data-customer="${shopper}"]`)).toHaveCount(
-          0,
-          { timeout: 1000 },
-        );
-      }).toPass({ timeout: 15_000 });
+      await expect(page.locator(`[data-customer="${shopper}"]`)).toHaveCount(
+        0,
+        { timeout: 15_000 },
+      );
       await page.goto(`/t/${slug}/orders?q=${encodeURIComponent(shopper)}`);
       await expect(page.locator("[data-order]")).toHaveCount(2);
 
@@ -1114,19 +1094,13 @@ test("a returning shopper signs in with a mailed code and finds their orders and
       // customers. Gone from the list, signed out of the shop, orders kept.
       await page.goto(`/t/${slug}/customers`);
       const again = page.locator(`[data-customer="${shopper}"]`);
-      await expect(async () => {
-        await page.reload();
-        await expect(again).toHaveCount(1, { timeout: 1000 });
-      }).toPass({ timeout: 15_000 });
+      await expect(again).toHaveCount(1, { timeout: 15_000 });
       await again.getByRole("button", { name: "Delete" }).click();
       await expect(page.getByRole("status")).toContainText("Customer deleted");
-      await expect(async () => {
-        await page.reload();
-        await expect(page.locator(`[data-customer="${shopper}"]`)).toHaveCount(
-          0,
-          { timeout: 1000 },
-        );
-      }).toPass({ timeout: 15_000 });
+      await expect(page.locator(`[data-customer="${shopper}"]`)).toHaveCount(
+        0,
+        { timeout: 15_000 },
+      );
       await device.goto(`${SHOP}/account`);
       await expect(device).toHaveURL(/\/account\/sign-in\?/);
       await page.goto(`/t/${slug}/orders?q=${encodeURIComponent(shopper)}`);
@@ -1208,15 +1182,13 @@ test("a buyer is mailed a link to review a fulfilled order, which opens it on an
     // Not asked while it is only paid; asked once it is fulfilled. The
     // merchant's page reads the read model, a moment behind the payment and
     // the capture that follows it (which the fulfil button waits for).
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders/${orderId}`);
-      await expect(
-        page.locator("[data-order-review-request]"),
-      ).toHaveAttribute("data-order-review-request", "none", { timeout: 1000 });
-      await expect(
-        page.getByRole("button", { name: "Mark as fulfilled" }),
-      ).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders/${orderId}`);
+    await expect(
+      page.locator("[data-order-review-request]"),
+    ).toHaveAttribute("data-order-review-request", "none", { timeout: 15_000 });
+    await expect(
+      page.getByRole("button", { name: "Mark as fulfilled" }),
+    ).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: "Mark as fulfilled" }).click();
     await expect(page.getByRole("status")).toContainText(
       "Order marked as fulfilled.",
@@ -1241,14 +1213,12 @@ test("a buyer is mailed a link to review a fulfilled order, which opens it on an
         new RegExp(`${SHOP}/reviews/[A-Za-z0-9_-]{43}`),
       )![0];
     }).toPass({ timeout: 30_000 });
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders/${orderId}`);
-      await expect(
-        page.locator("[data-order-review-request]"),
-      ).toHaveAttribute("data-order-review-request", "mailed", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders/${orderId}`);
+    await expect(
+      page.locator("[data-order-review-request]"),
+    ).toHaveAttribute("data-order-review-request", "mailed", {
+      timeout: 15_000,
+    });
 
     // Another device, never signed in: the link opens the order's review form.
     const other = await (
@@ -1363,10 +1333,8 @@ test.describe("a French-speaking shopper", () => {
 
       // The merchant sees the language on the order.
       const row = page.locator(`[data-order="${reference}"]`);
-      await expect(async () => {
-        await page.goto(`/t/${slug}/orders`);
-        await expect(row).toHaveCount(1, { timeout: 1000 });
-      }).toPass({ timeout: 15_000 });
+      await page.goto(`/t/${slug}/orders`);
+      await expect(row).toHaveCount(1, { timeout: 15_000 });
       await row.getByRole("link", { name: reference }).click();
       await expect(page.locator("[data-order-language]")).toHaveText("French");
     } finally {

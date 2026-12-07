@@ -265,7 +265,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "merchant_center"),
+            shell: Shell::tenant(&tenant, &nav, "merchant_center").follows("google"),
             page_header(
                 title: "Merchant Center",
                 subtitle: Some("Whether Google accepts your products, for Shopping ads and for the free listings, and why not. Read once a day through the shop's Google account; nothing is changed in Merchant Center."),

@@ -864,7 +864,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::page("research"),
+            shell: Shell::page("research").follows("research"),
             page_header(
                 title: &study.name,
                 subtitle: Some(&place),

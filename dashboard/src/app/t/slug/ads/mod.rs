@@ -410,7 +410,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "ads"),
+            shell: Shell::tenant(&tenant, &nav, "ads").follows("google"),
             page_header(
                 title: "Google Ads",
                 subtitle: Some("What your campaigns cost and brought, as Google Ads counts it. Read once a day through the shop's Google account."),

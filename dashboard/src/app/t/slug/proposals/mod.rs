@@ -610,7 +610,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "proposals"),
+            shell: Shell::tenant(&tenant, &nav, "proposals").follows("proposals"),
             page_header(
                 title: "Proposals",
                 subtitle: Some("Changes prepared for the shop by a rule, a writer, an agent or a member. Nothing is applied until someone approves it."),

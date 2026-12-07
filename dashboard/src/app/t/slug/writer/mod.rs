@@ -288,7 +288,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "writer"),
+            shell: Shell::tenant(&tenant, &nav, "writer").follows("writer proposals"),
             page_header(
                 title: "Text drafts",
                 subtitle: Some("First drafts of names, descriptions and what search engines show, written by a model from what the shop knows of a product. Each waits under Proposals: nothing is published until someone approves it."),

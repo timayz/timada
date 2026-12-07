@@ -101,7 +101,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "invoices"),
+            shell: Shell::tenant(&tenant, &nav, "invoices").follows("invoicing"),
             page_header(title: "Invoices", subtitle: Some("The invoices and credit notes the shop issued."))
 
             section_card(

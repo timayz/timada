@@ -110,12 +110,10 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     }
 
     // Ready once Merchant Center was read: the form, with its defaults.
-    await expect(async () => {
-      await page.goto(`/t/${shop.slug}/ads/campaigns`);
-      await expect(check("products")).toHaveAttribute("data-met", "true", { timeout: 1000 });
-      await expect(check("categories")).toHaveAttribute("data-met", "true", { timeout: 1000 });
-      await expect(check("launch")).toHaveAttribute("data-met", "true", { timeout: 1000 });
-    }).toPass({ timeout: 30_000 });
+    await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    await expect(check("products")).toHaveAttribute("data-met", "true", { timeout: 30_000 });
+    await expect(check("categories")).toHaveAttribute("data-met", "true", { timeout: 30_000 });
+    await expect(check("launch")).toHaveAttribute("data-met", "true", { timeout: 30_000 });
     for (const key of ["account", "conversion", "label"]) {
       await expect(check(key)).toHaveAttribute("data-met", "true");
     }
@@ -148,10 +146,8 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     await expect(answer.getByLabel("Ad groups")).toHaveValue(`${categoryId} Arbres a chat`);
 
     // While it waits, the campaign's page leads to it in place of a form.
-    await expect(async () => {
-      await page.goto(`/t/${shop.slug}/ads/campaigns`);
-      await expect(shopping.locator("[data-campaign-waiting]")).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    await expect(shopping.locator("[data-campaign-waiting]")).toBeVisible({ timeout: 15_000 });
     await expect(shopping.locator("[data-campaign-form]")).toHaveCount(0);
     await shopping.getByRole("link", { name: "read the proposal" }).click();
     await expect(page).toHaveURL(proposalUrl);
@@ -160,12 +156,10 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     await answer.getByLabel("Starting bid").fill("0,35");
     await page.getByRole("button", { name: "Approve" }).click();
     await expect(page.getByRole("status")).toContainText("Approved");
-    await expect(async () => {
-      await page.goto(proposalUrl);
-      await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 30_000 });
+    await page.goto(proposalUrl);
+    await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
+      timeout: 30_000,
+    });
     expect(google.adsMutations).toHaveLength(1);
     expect(google.adsCampaigns).toHaveLength(1);
     const created = google.adsCampaigns[0];
@@ -195,12 +189,10 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     await expect(shopping.locator("[data-campaign-settling]")).toHaveCount(0);
     await shopping.getByRole("button", { name: "Set it running" }).click();
     await expect(page.getByRole("status")).toContainText("Google Ads is being told to run the campaign.");
-    await expect(async () => {
-      await page.goto(`/t/${shop.slug}/ads/campaigns`);
-      await expect(shopping.locator("[data-campaign-status]")).toHaveAttribute("data-campaign-status", "live", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 30_000 });
+    await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    await expect(shopping.locator("[data-campaign-status]")).toHaveAttribute("data-campaign-status", "live", {
+      timeout: 30_000,
+    });
     expect(created.status).toBe("ENABLED");
     await expect(shopping.locator("[data-campaign-settling]")).toContainText("Leave it as it is for its first 21 days");
     await expect(shopping.getByRole("button", { name: "Set it running" })).toHaveCount(0);
@@ -251,22 +243,18 @@ test("a campaign Google Ads refuses says why on its proposal", async ({ page }) 
     await expect(page.getByRole("status")).toContainText("The campaign is prepared.");
     const proposalUrl = page.url().split("?")[0];
     await page.getByRole("button", { name: "Approve" }).click();
-    await expect(async () => {
-      await page.goto(proposalUrl);
-      await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "failed", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 30_000 });
+    await page.goto(proposalUrl);
+    await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "failed", {
+      timeout: 30_000,
+    });
     await expect(page.locator("[data-proposal-outcome]")).toContainText(
       "Google Ads refused it: Merchant ID is either not found or not linked to the Google Ads customer.",
     );
     expect(google.adsCampaigns).toHaveLength(0);
 
     // Nothing was created: the page offers the form again.
-    await expect(async () => {
-      await page.goto(`/t/${shop.slug}/ads/campaigns`);
-      await expect(form).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    await expect(form).toBeVisible({ timeout: 15_000 });
   } finally {
     await google.stop();
   }

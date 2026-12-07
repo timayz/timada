@@ -416,7 +416,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "aliexpress"),
+            shell: Shell::tenant(&tenant, &nav, "aliexpress").follows("aliexpress catalog"),
             page_header(title: "AliExpress", subtitle: Some("Import products from AliExpress with the company's buyer account, and keep their price and stock in step."))
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 

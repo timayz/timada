@@ -115,10 +115,7 @@ test("a merchant imports an AliExpress product and keeps it in step", async ({ p
     await page.getByRole("button", { name: "Import", exact: true }).click();
     await expect(page.getByRole("status")).toContainText("Import started");
     const row = page.locator(`[data-aliexpress-link="${PRODUCT_ID}"]`);
-    await expect(async () => {
-      await page.reload();
-      await expect(row).toHaveAttribute("data-link-status", "linked", { timeout: 1000 });
-    }).toPass({ timeout: 20_000 });
+    await expect(row).toHaveAttribute("data-link-status", "linked", { timeout: 20_000 });
 
     // A draft with both colours, their pictures and stock, priced by the
     // rule: rose costs 4.31, in the band; blue 5.50, above it, holds the 15.00
@@ -186,23 +183,15 @@ test("a merchant imports an AliExpress product and keeps it in step", async ({ p
     await page.goto(productUrl);
     await page.getByRole("button", { name: "Archive" }).click();
     await expect(page.getByRole("status")).toContainText("Product archived.");
-    await expect(async () => {
-      await page.goto(`${productUrl}?tab=aliexpress`);
-      await expect(page.locator("[data-product-aliexpress]")).toHaveCount(0, { timeout: 1000 });
-    }).toPass({ timeout: 10_000 });
+    await page.goto(`${productUrl}?tab=aliexpress`);
+    await expect(page.locator("[data-product-aliexpress]")).toHaveCount(0, { timeout: 10_000 });
     await page.goto(`/t/${slug}/aliexpress`);
-    await expect(async () => {
-      await page.reload();
-      await expect(row).toHaveAttribute("data-link-status", "unlinked", { timeout: 1000 });
-    }).toPass({ timeout: 10_000 });
+    await expect(row).toHaveAttribute("data-link-status", "unlinked", { timeout: 10_000 });
     aliexpress.offline = false;
     await page.getByLabel("AliExpress product").fill(PRODUCT_ID);
     await page.getByRole("button", { name: "Import", exact: true }).click();
     await expect(page.getByRole("status")).toContainText("Import started");
-    await expect(async () => {
-      await page.reload();
-      await expect(row).toHaveAttribute("data-link-status", "linked", { timeout: 1000 });
-    }).toPass({ timeout: 20_000 });
+    await expect(row).toHaveAttribute("data-link-status", "linked", { timeout: 20_000 });
     await row.getByRole("link", { name: "Open" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toContainText("Cat Tunnel Deluxe");
     await expect(page.locator("[data-product-status]")).toHaveAttribute("data-product-status", "draft");
@@ -238,14 +227,12 @@ test("a merchant adds the combinations AliExpress gained as variants, or ignores
 
     // The shop's list says there is something new.
     const slug = new URL(productUrl).pathname.split("/")[2];
-    await expect(async () => {
-      await page.goto(`/t/${slug}/aliexpress`);
-      await expect(page.locator(`[data-aliexpress-link="${PRODUCT_ID}"] [data-link-new]`)).toHaveAttribute(
-        "data-link-new",
-        "2",
-        { timeout: 1000 },
-      );
-    }).toPass({ timeout: 10_000 });
+    await page.goto(`/t/${slug}/aliexpress`);
+    await expect(page.locator(`[data-aliexpress-link="${PRODUCT_ID}"] [data-link-new]`)).toHaveAttribute(
+      "data-link-new",
+      "2",
+      { timeout: 10_000 },
+    );
     await page.goto(`${productUrl}?tab=aliexpress`);
 
     // Grey is ignored, then offered again; green is added.
@@ -349,10 +336,7 @@ async function importedShop(page: Page, aliexpress: FakeAliexpress): Promise<str
   await page.getByLabel("AliExpress product").fill(PRODUCT_ID);
   await page.getByRole("button", { name: "Import", exact: true }).click();
   const row = page.locator(`[data-aliexpress-link="${PRODUCT_ID}"]`);
-  await expect(async () => {
-    await page.reload();
-    await expect(row).toHaveAttribute("data-link-status", "linked", { timeout: 1000 });
-  }).toPass({ timeout: 20_000 });
+  await expect(row).toHaveAttribute("data-link-status", "linked", { timeout: 20_000 });
   await row.getByRole("link", { name: "Open" }).click();
   return page.url().split("?")[0];
 }
@@ -375,11 +359,9 @@ test("the dashboard reads imported products again on its own, and renews the acc
     aliexpress.sku("12000037001").stock = 3;
     aliexpress.sku("12000037001").price = "5.00";
     // (A read counts the stock before it prices: wait for both on one page.)
-    await expect(async () => {
-      await page.goto(`${productUrl}?tab=variants`);
-      await expect(rose.locator("[data-stock]")).toHaveAttribute("data-stock", "3", { timeout: 1000 });
-      await expect(rose.getByLabel("Price of Colour: Rose")).toHaveValue("10.00", { timeout: 1000 });
-    }).toPass({ timeout: 30_000 });
+    await page.goto(`${productUrl}?tab=variants`);
+    await expect(rose.locator("[data-stock]")).toHaveAttribute("data-stock", "3", { timeout: 30_000 });
+    await expect(rose.getByLabel("Price of Colour: Rose")).toHaveValue("10.00", { timeout: 30_000 });
     await expect(async () => {
       expect(aliexpress.calls).toContain("/auth/token/refresh");
     }).toPass({ timeout: 15_000 });
@@ -484,14 +466,12 @@ async function buyRoses(
   return page.url().split("/").at(-1)!;
 }
 
-/// Reloads the order's page until its AliExpress card says `status`.
+/// Opens the order's page and waits until its AliExpress card says `status`.
 async function forwardIs(page: Page, url: string, status: string) {
-  await expect(async () => {
-    await page.goto(url);
-    await expect(page.locator("[data-order-aliexpress]")).toHaveAttribute("data-order-aliexpress", status, {
-      timeout: 1000,
-    });
-  }).toPass({ timeout: 20_000 });
+  await page.goto(url);
+  await expect(page.locator("[data-order-aliexpress]")).toHaveAttribute("data-order-aliexpress", status, {
+    timeout: 20_000,
+  });
 }
 
 test("a shopper picks AliExpress's province and the order goes in its words", async ({ page, request }) => {
@@ -558,10 +538,8 @@ test("a shopper picks AliExpress's province and the order goes in its words", as
       await town.selectOption("Albano Laziale");
     })}`;
     // The merchant's page reads the read model, a moment behind the payment.
-    await expect(async () => {
-      await page.goto(url);
-      await expect(page.getByRole("button", { name: "Place on AliExpress" })).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(url);
+    await expect(page.getByRole("button", { name: "Place on AliExpress" })).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: "Place on AliExpress" }).click();
     await forwardIs(page, url, "placed");
     // In AliExpress's words, the shopper's pick, with their town kept for the
@@ -622,18 +600,16 @@ test("a shopper cancels their order until the shop places it on AliExpress", asy
     expect(cancelled.html).toContain("Nothing was charged");
     // The merchant sees it cancelled, its hold given back; it is not placed.
     // The page reads the read model, a moment behind the shopper's cancel.
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders/${first}`);
-      await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "cancelled", {
-        timeout: 1000,
-      });
-      await expect(page.locator("[data-order-payment]")).toHaveAttribute("data-order-payment", "released", {
-        timeout: 1000,
-      });
-      await expect(page.locator('[data-order-mail="order_cancelled"]')).toHaveAttribute("data-mailed", "mailed", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders/${first}`);
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "cancelled", {
+      timeout: 15_000,
+    });
+    await expect(page.locator("[data-order-payment]")).toHaveAttribute("data-order-payment", "released", {
+      timeout: 15_000,
+    });
+    await expect(page.locator('[data-order-mail="order_cancelled"]')).toHaveAttribute("data-mailed", "mailed", {
+      timeout: 15_000,
+    });
     await expect(page.getByRole("button", { name: "Place on AliExpress" })).toHaveCount(0);
     expect(aliexpress.orders).toHaveLength(0);
 
@@ -645,10 +621,8 @@ test("a shopper cancels their order until the shop places it on AliExpress", asy
     const paidMails = await mailCountOf(request, shopper, "Payment received for your ");
     // Stopped while its money is held: no new payment, the keys kept until
     // the merchant forgets them. Saving them again takes payments again.
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders`);
-      await expect(page.locator(`[data-order="${secondReference.trim()}"]`)).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders`);
+    await expect(page.locator(`[data-order="${secondReference.trim()}"]`)).toBeVisible({ timeout: 15_000 });
     await page.goto(`/t/${slug}/payments`);
     await page.getByRole("button", { name: "Stop taking payments" }).click();
     await expect(page.getByRole("status")).toContainText("Payments stopped.");
@@ -663,26 +637,20 @@ test("a shopper cancels their order until the shop places it on AliExpress", asy
     await expect(page.getByRole("status")).toContainText("Stripe connected.");
     await expect(page.locator("[data-payments-stopped]")).toHaveCount(0);
     // The merchant's page reads the read model, a moment behind the payment.
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders/${second}`);
-      await expect(page.getByRole("button", { name: "Place on AliExpress" })).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders/${second}`);
+    await expect(page.getByRole("button", { name: "Place on AliExpress" })).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: "Place on AliExpress" }).click();
     await forwardIs(page, `/t/${slug}/orders/${second}`, "placed");
-    await expect(async () => {
-      await page.goto(secondShopOrder);
-      await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(secondShopOrder);
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid", { timeout: 15_000 });
     await expect(page.locator("[data-order-cancel]")).toHaveCount(0);
     // The money taken, the shopper is mailed with the invoice's link.
     const receipt = await mailTo(request, shopper, "Payment received for your ", paidMails);
     expect(receipt.subject).toContain(secondReference);
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders/${second}`);
-      await expect(page.locator('[data-order-mail="order_paid"]')).toHaveAttribute("data-mailed", "mailed", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders/${second}`);
+    await expect(page.locator('[data-order-mail="order_paid"]')).toHaveAttribute("data-mailed", "mailed", {
+      timeout: 15_000,
+    });
   } finally {
     await stripe.stop();
     await aliexpress.stop();
@@ -719,12 +687,10 @@ test("an order AliExpress may have stays out of the shopper's hands", async ({ p
     // have it, and the shopper can no longer cancel.
     aliexpress.placeAnswers.push("lost", "refused");
     // The merchant's page reads the read model, a moment behind the payment.
-    await expect(async () => {
-      await page.goto(merchantOrder);
-      await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "authorized", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(merchantOrder);
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "authorized", {
+      timeout: 15_000,
+    });
     // Nothing asked of AliExpress yet: the hold is not at risk.
     await expect(page.locator("[data-order-hold-at-risk]")).toHaveCount(0);
     await page.getByRole("button", { name: "Place on AliExpress" }).click();
@@ -735,13 +701,11 @@ test("an order AliExpress may have stays out of the shopper's hands", async ({ p
     // The money is still only held while AliExpress may have the order: the
     // merchant is told to take it before the hold lapses. The order's own
     // row says so, a moment behind the forwarding's.
-    await expect(async () => {
-      await page.goto(merchantOrder);
-      await expect(page.locator("[data-order-hold-at-risk]")).toContainText(
-        "Check AliExpress and take the payment before",
-        { timeout: 1000 },
-      );
-    }).toPass({ timeout: 15_000 });
+    await page.goto(merchantOrder);
+    await expect(page.locator("[data-order-hold-at-risk]")).toContainText(
+      "Check AliExpress and take the payment before",
+      { timeout: 15_000 },
+    );
     await expect(page.locator("[data-order-hold-reminded]")).toHaveCount(0);
     // AliExpress's list may not show it yet: the merchant is asked to rule
     // it out only half an hour later.
@@ -751,12 +715,10 @@ test("an order AliExpress may have stays out of the shopper's hands", async ({ p
     // Placed again, AliExpress refuses outright: the first may be there all
     // the same, so the shopper still cannot cancel.
     await page.getByRole("button", { name: "Place again" }).click();
-    await expect(async () => {
-      await page.goto(merchantOrder);
-      await expect(page.locator("[data-order-aliexpress-error]")).toContainText("AliExpress refused the order", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 20_000 });
+    await page.goto(merchantOrder);
+    await expect(page.locator("[data-order-aliexpress-error]")).toContainText("AliExpress refused the order", {
+      timeout: 20_000,
+    });
     await page.goto(shopperOrder);
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "authorized");
     await expect(page.locator("[data-order-cancel]")).toHaveCount(0);
@@ -781,31 +743,24 @@ test("an order AliExpress may have stays out of the shopper's hands", async ({ p
       headers: { "content-type": "application/json", "stripe-signature": stripeSignature(dropped, "whsec_e2e") },
     });
     expect(told.status()).toBe(204);
-    await expect(async () => {
-      await page.goto(merchantOrder);
-      await expect(page.locator("[data-order-payment]")).toHaveAttribute("data-order-payment", "released", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(merchantOrder);
+    await expect(page.locator("[data-order-payment]")).toHaveAttribute("data-order-payment", "released", {
+      timeout: 15_000,
+    });
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "authorized");
     await expect(page.locator("[data-order-hold-at-risk]")).toHaveCount(0);
     await page.getByLabel("How it was paid (optional)").fill("Bank transfer received");
     await page.getByRole("button", { name: "Settled outside timada" }).click();
     await expect(page.getByRole("status")).toContainText("settled outside timada");
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-order-payment]")).toHaveAttribute("data-order-payment", "settled_outside", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await expect(page.locator("[data-order-payment]")).toHaveAttribute("data-order-payment", "settled_outside", {
+      timeout: 15_000,
+    });
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid");
     await expect(page.locator("[data-order-settled-outside]")).toContainText("Bank transfer received");
     await expect(page.locator("[data-order-settle-outside]")).toHaveCount(0);
     // The invoice follows, with the payment shown as settled outside.
-    await expect(async () => {
-      await page.goto(merchantOrder);
-      await expect(page.locator("[data-order-documents] [data-document]")).toHaveCount(1, { timeout: 1000 });
-    }).toPass({ timeout: 20_000 });
+    await page.goto(merchantOrder);
+    await expect(page.locator("[data-order-documents] [data-document]")).toHaveCount(1, { timeout: 20_000 });
     await expect(page.locator("[data-order-documents] [data-document]")).toContainText("invoice");
     // No "payment taken" mail: nothing was taken from the card.
     await expect(page.locator("[data-order-mail='order_paid']")).toHaveCount(0);
@@ -849,12 +804,10 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     aliexpress.freight = [{ service_name: "YANWEN_JYT", cents: 120, tracking: false }];
     const first = `/t/${slug}/orders/${await buyRoses(page, request, stripe, webhookUrl, 1)}`;
     // The merchant's page reads the read model, a moment behind the payment.
-    await expect(async () => {
-      await page.goto(first);
-      await expect(page.locator("[data-order-aliexpress]")).toHaveAttribute("data-order-aliexpress", "none", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(first);
+    await expect(page.locator("[data-order-aliexpress]")).toHaveAttribute("data-order-aliexpress", "none", {
+      timeout: 15_000,
+    });
     await page.getByRole("button", { name: "Place on AliExpress" }).click();
     await expect(page.getByRole("status")).toContainText("The order is being placed on AliExpress.");
     await forwardIs(page, first, "failed");
@@ -922,10 +875,8 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     expect(auto.tryToPay).toBe(true);
     expect(auto.items[0].product_count).toBe(2);
     // Placed on AliExpress: the shopper's money is taken, and invoiced.
-    await expect(async () => {
-      await page.goto(second);
-      await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(second);
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid", { timeout: 15_000 });
     expect(stripe.lastIntent()!.captured).toBe(true);
 
     // AliExpress pushes the order's new status to the platform's webhook
@@ -953,23 +904,18 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     expect(malformed.status()).toBe(400);
     // The order is fulfilled before its forward is closed, but the page reads
     // each from its own read model, and either may be the one behind.
-    await expect(async () => {
-      await page.goto(second);
-      await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "fulfilled", {
-        timeout: 1000,
-      });
-      await expect(page.locator("[data-order-aliexpress-tracking]")).toHaveText("LP00123456FR", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(second);
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "fulfilled", {
+      timeout: 15_000,
+    });
+    await expect(page.locator("[data-order-aliexpress-tracking]")).toHaveText("LP00123456FR", { timeout: 15_000 });
     await expect(page.locator("[data-order-tracking]")).toHaveText("LP00123456FR");
     // No carrier page: Cainiao's would name the supplier.
     await expect(page.locator("[data-order-tracking] a")).toHaveCount(0);
     // The shopper is mailed the shipment (the page reads the read model, a moment behind).
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator('[data-order-mail="order_shipped"]')).toHaveAttribute("data-mailed", "mailed", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await expect(page.locator('[data-order-mail="order_shipped"]')).toHaveAttribute("data-mailed", "mailed", {
+      timeout: 15_000,
+    });
     // The sweep asks AliExpress where the parcel is, and the shopper's order
     // page tells how far it is and lists its steps, latest first, in the
     // language the shopper ordered in: asked for in English, which the
@@ -1050,10 +996,8 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     // a parcel needs a look, and the list of those says which and why.
     aliexpress.failDelivery(auto.id);
     const watched = page.locator('[data-watched-parcel="LP00123456FR"]');
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders?parcels=watch`);
-      await expect(watched).toHaveAttribute("data-parcel-status", "failed_attempt", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders?parcels=watch`);
+    await expect(watched).toHaveAttribute("data-parcel-status", "failed_attempt", { timeout: 15_000 });
     await expect(watched.locator('[data-parcel-why="trouble"]')).toHaveText("In trouble");
     await expect(watched.locator('[data-parcel-why="late"]')).toHaveCount(0);
     await watched.getByRole("link").click();
@@ -1082,22 +1026,18 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     const deliveredMail = await mailTo(request, shopper, "Delivered: your ", deliveredMails);
     expect(deliveredMail.html).toContain("LP00123456FR");
     expect(deliveredMail.html).toContain("The carrier says: Package delivered");
-    await expect(async () => {
-      await page.goto(second);
-      await expect(page.locator('[data-order-parcel="LP00123456FR"] [data-parcel-mail="parcel_delivered"]')).toHaveAttribute(
-        "data-mailed",
-        "mailed",
-        { timeout: 1000 },
-      );
-    }).toPass({ timeout: 15_000 });
+    await page.goto(second);
+    await expect(page.locator('[data-order-parcel="LP00123456FR"] [data-parcel-mail="parcel_delivered"]')).toHaveAttribute(
+      "data-mailed",
+      "mailed",
+      { timeout: 15_000 },
+    );
     await expect(page.locator('[data-order-parcel="LP00123456FR"]')).toHaveAttribute("data-parcel-status", "delivered");
     expect(await mailCountOf(request, shopper, "Delivered: your ")).toBe(deliveredMails + 1);
     expect(await mailCountOf(request, shopper, "On its way: your ")).toBe(1);
     // Delivered, it needs no look any more.
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders?parcels=watch`);
-      await expect(page.locator("[data-parcels-watch]")).toContainText("No parcel needs a look.", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders?parcels=watch`);
+    await expect(page.locator("[data-parcels-watch]")).toContainText("No parcel needs a look.", { timeout: 15_000 });
     await page.goto(`/t/${slug}/orders`);
     await expect(page.locator("[data-parcels-to-watch]")).toHaveCount(0);
     // Its mail links to the same page, which now says the parcel is there
@@ -1115,17 +1055,13 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     const third = `/t/${slug}/orders/${await buyRoses(page, request, stripe, webhookUrl, 1)}`;
     const thirdIntent = stripe.lastIntent()!;
     await forwardIs(page, third, "placed");
-    await expect(async () => {
-      await page.goto(third);
-      await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(third);
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid", { timeout: 15_000 });
     const closing = aliexpress.orders[2];
     aliexpress.close(closing.id);
     expect((await aliexpress.push(request, pushUrl, closing.id, "OrderClosed")).status()).toBe(200);
-    await expect(async () => {
-      await page.goto(third);
-      await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "cancelled", { timeout: 1000 });
-    }).toPass({ timeout: 20_000 });
+    await page.goto(third);
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "cancelled", { timeout: 20_000 });
     await expect(page.locator("[data-order-cancel-reason]")).toHaveText("AliExpress closed the order without shipping it.");
     await expect(page.locator(`[data-order-aliexpress-order="${closing.id}"]`)).toContainText("closed by AliExpress");
     expect(stripe.refunds.at(-1)).toEqual({ payment_intent: thirdIntent.id, amount: thirdIntent.amount });
@@ -1202,10 +1138,8 @@ test("a merchant picks the warehouse a product ships from, and shoppers never se
     const order = `/t/${slug}/orders/${await buyRoses(page, request, stripe, webhookUrl, 1)}`;
     const line = page.locator('[data-order-line="Cat Tunnel Deluxe"]');
     // The merchant's page reads the read model, a moment behind the payment.
-    await expect(async () => {
-      await page.goto(order);
-      await expect(line).toContainText("Rose", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(order);
+    await expect(line).toContainText("Rose", { timeout: 15_000 });
     await expect(line).not.toContainText("France");
     await page.getByRole("button", { name: "Place on AliExpress" }).click();
     await forwardIs(page, order, "placed");
@@ -1343,10 +1277,8 @@ test("a small move in what AliExpress asks leaves a price alone, by the shop's t
 
     // Past the tolerance, the sweep follows on its own.
     aliexpress.sku("12000037001").price = "5.00";
-    await expect(async () => {
-      await page.goto(`${productUrl}?tab=variants`);
-      await expect(price).toHaveValue("10.00", { timeout: 1000 });
-    }).toPass({ timeout: 20_000 });
+    await page.goto(`${productUrl}?tab=variants`);
+    await expect(price).toHaveValue("10.00", { timeout: 20_000 });
   } finally {
     await aliexpress.stop();
   }
@@ -1379,10 +1311,7 @@ test("an assistant proposes an import, and the approved item lands as a draft in
 
     await page.goto("/auth/agent-keys");
     const form = page.locator("[data-agent-key-form]");
-    await expect(async () => {
-      await page.reload();
-      await expect(form).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await expect(form).toBeVisible({ timeout: 15_000 });
     await form.getByLabel("Label").fill("Claude");
     const grants = form.locator("[data-agent-key-shop]").filter({ hasText: name });
     await grants.getByRole("checkbox", { name: /^products:read/ }).check();

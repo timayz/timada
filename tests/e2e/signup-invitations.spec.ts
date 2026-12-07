@@ -89,10 +89,7 @@ test("root invites an address, whose link creates its account once", async ({ br
   // The pending list is a read model: it may lag a moment, and says the
   // link was mailed once the mailroom sent it.
   const pending = root.locator(`[data-invitation-email="${email}"]`);
-  await expect(async () => {
-    await root.reload();
-    await expect(pending.locator("[data-invitation-mail=sent]")).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(pending.locator("[data-invitation-mail=sent]")).toBeVisible({ timeout: 15_000 });
 
   const guestContext = await browser.newContext();
   const guest = await guestContext.newPage();
@@ -134,10 +131,7 @@ test("a withdrawn invitation creates nothing, and an account is not invited agai
   await expect(guest.locator("[data-account-invitation=open]")).toBeVisible();
 
   const pending = root.locator(`[data-invitation-email="${email}"]`);
-  await expect(async () => {
-    await root.reload();
-    await expect(pending).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(pending).toBeVisible({ timeout: 15_000 });
   await pending.getByRole("button", { name: "Withdraw" }).click();
   await expect(root.getByRole("status")).toContainText("Invitation withdrawn.");
 
