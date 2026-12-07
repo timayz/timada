@@ -149,7 +149,7 @@ Each mail has its own variables, all listed in the editor:
 | Payment taken | the order confirmation's, without `payment_held` |
 | Order cancelled | the order confirmation's, with `refunded` instead of `payment_held` |
 | Order shipped | the order confirmation's, with `tracking` and `tracking_url` instead of `payment_held` |
-| Parcel out for delivery, ready to collect, delivered, in trouble | the order confirmation's, with `parcel.number` and `parcel.news` instead of `payment_held` |
+| Parcel out for delivery, ready to collect, delivered, in trouble, on its way | the order confirmation's, with `parcel.number`, `parcel.news` and `parcel.steps` (`date`, `text`) instead of `payment_held` |
 | Review request | `shop.*`, `order.reference`, `products`, `link`, `valid_days` |
 
 The order mails follow the order. The confirmation goes out once the
@@ -172,8 +172,8 @@ and the order's page in the back office says when each went out, or why it has n
 The four parcel mails follow the parcels AliExpress ships (see `docs/aliexpress.md`),
 each time their carrier has news: one goes out when a parcel is out for delivery,
 waits at a pick-up point, is delivered, or is in trouble (a delivery that failed, a
-parcel going back, held or lost). Nothing is mailed about a parcel announced or on
-its way, which the shipping mail said. A shop sends them all unless it unticks them
+parcel going back, held or lost). Nothing is mailed about a parcel only announced,
+which the shipping mail said; one on its way has the fifth mail below. A shop sends them all unless it unticks them
 under "Parcel news" on the mail page (`Tenant::ParcelMailsSet` records the ones off,
 so a parcel mail a later build adds goes out too). Until the shop words them its way,
 they go out in the built-in wording, which exists in French as well as English for
@@ -187,6 +187,17 @@ when it said it in the language the mail goes out in, and empty otherwise. The
 order's page in the back office lists, under each parcel, the mails that told of it.
 On the store they are mails of the order like the others (`timada-orders/OrderMail`),
 named by their key and the parcel (`parcel_delivered/LP00123456FR`).
+
+A fifth parcel mail, "Parcel on its way: daily news" (`parcel_update`), tells the
+shopper of a parcel still on its way each time its carrier has news, at most once a
+day per parcel: the first news goes out at once, and news that follows waits until the
+last such mail is a day old (`PARCEL_UPDATE_EVERY_SECS`), then goes as one mail. A
+parcel that got further meanwhile (out for delivery, delivered, in trouble) gets that
+mail instead, and the update is dropped. `parcel.steps` lists the parcel's five latest
+steps that the carrier worded in the mail's language, the newest first, each with its
+day written out when it has one; it is there for the other parcel mails too. On the
+store such a mail is named by the day it went out as well
+(`parcel_update@20794/LP00123456FR`).
 
 In the shipping mail and the four parcel mails, `link` is the page that says where
 the order's parcels are (`/orders/{order_id}/tracking?key=…` on the storefront): how
