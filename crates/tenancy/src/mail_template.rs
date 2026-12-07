@@ -291,8 +291,8 @@ impl ShopMailKind {
         Self::NewsletterConfirmation,
     ];
 
-    /// The mails about a parcel's journey: none goes out until the shop
-    /// turns it on ([`TenantState::sends_parcel_mail`](crate::TenantState::sends_parcel_mail)).
+    /// The mails about a parcel's journey: each goes out unless the shop
+    /// turns it off ([`TenantState::sends_parcel_mail`](crate::TenantState::sends_parcel_mail)).
     pub const PARCEL_MAILS: [Self; 4] = [
         Self::ParcelOutForDelivery,
         Self::ParcelToCollect,
@@ -504,6 +504,45 @@ impl ShopMailKind {
             Self::Newsletter => "News from {{ shop.name }}",
             Self::AutomationOrder => "About your {{ shop.name }} order {{ order.reference }}",
             Self::AutomationCustomer => "A word from {{ shop.name }}",
+        }
+    }
+
+    /// The built-in subject of a mail that goes out in `language`: in it
+    /// when this build words the mail in it (the parcel mails, in French),
+    /// in English otherwise.
+    pub fn default_subject_in(self, language: &str) -> &'static str {
+        match (self, language) {
+            (Self::ParcelOutForDelivery, "fr") => {
+                "En cours de livraison : votre commande {{ order.reference }} chez {{ shop.name }}"
+            }
+            (Self::ParcelToCollect, "fr") => {
+                "À retirer : votre commande {{ order.reference }} chez {{ shop.name }}"
+            }
+            (Self::ParcelDelivered, "fr") => {
+                "Livrée : votre commande {{ order.reference }} chez {{ shop.name }}"
+            }
+            (Self::ParcelProblem, "fr") => {
+                "Un problème de livraison pour votre commande {{ order.reference }} chez {{ shop.name }}"
+            }
+            _ => self.default_subject(),
+        }
+    }
+
+    /// The built-in body of a mail that goes out in `language` (see
+    /// [`default_subject_in`](Self::default_subject_in)).
+    pub fn default_html_in(self, language: &str) -> &'static str {
+        match (self, language) {
+            (Self::ParcelOutForDelivery, "fr") => {
+                include_str!("mail_templates/parcel_out_for_delivery.fr.html")
+            }
+            (Self::ParcelToCollect, "fr") => {
+                include_str!("mail_templates/parcel_to_collect.fr.html")
+            }
+            (Self::ParcelDelivered, "fr") => {
+                include_str!("mail_templates/parcel_delivered.fr.html")
+            }
+            (Self::ParcelProblem, "fr") => include_str!("mail_templates/parcel_problem.fr.html"),
+            _ => self.default_html(),
         }
     }
 
@@ -1346,6 +1385,27 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{kind:?}: {err}"));
             assert_eq!(ShopMailKind::from_key(kind.key()), Some(kind));
         }
+    }
+
+    /// The parcel mails are worded in French too, and that wording passes
+    /// what a merchant's would; every other mail falls back to English.
+    #[test]
+    fn the_parcel_mails_have_a_french_wording_that_validates() {
+        for kind in ShopMailKind::PARCEL_MAILS {
+            let (subject, html) = (kind.default_subject_in("fr"), kind.default_html_in("fr"));
+            assert_ne!(subject, kind.default_subject(), "{kind:?}");
+            assert_ne!(html, kind.default_html(), "{kind:?}");
+            validate(kind, subject, html).unwrap_or_else(|err| panic!("{kind:?}: {err}"));
+            let rendered = render(subject, html, None, &kind.check_sample(true)).unwrap();
+            for text in ["Le transporteur indique", "Voir où se trouve votre colis"] {
+                assert!(rendered.html.contains(text), "{kind:?}: no {text:?}");
+            }
+            assert_eq!(kind.default_subject_in("de"), kind.default_subject());
+            assert_eq!(kind.default_html_in("en"), kind.default_html());
+        }
+        let shipped = ShopMailKind::OrderShipped;
+        assert_eq!(shipped.default_subject_in("fr"), shipped.default_subject());
+        assert_eq!(shipped.default_html_in("fr"), shipped.default_html());
     }
 
     #[test]

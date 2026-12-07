@@ -545,7 +545,7 @@ fn languages(default: &str, others: &[&str]) -> SetMailLanguages {
 }
 
 #[tokio::test]
-async fn a_shop_turns_on_the_parcel_mails_it_sends() {
+async fn a_shop_turns_off_the_parcel_mails_it_does_not_send() {
     let cmd = command().await;
     let alice = new_id();
     let bob = new_id();
@@ -553,14 +553,16 @@ async fn a_shop_turns_on_the_parcel_mails_it_sends() {
     let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
     for kind in ShopMailKind::PARCEL_MAILS {
         assert!(
-            !state.sends_parcel_mail(kind),
-            "{kind:?}: none until picked"
+            state.sends_parcel_mail(kind),
+            "{kind:?}: all until one is off"
         );
     }
+    // Only a parcel's mail is one of them.
+    assert!(!state.sends_parcel_mail(ShopMailKind::OrderShipped));
     let picks =
         |keys: &[&str]| -> Vec<String> { keys.iter().map(|key| (*key).to_owned()).collect() };
 
-    // Kept in the mails' own order, a repeat dropped.
+    // The ones left out are off, kept in the mails' own order.
     cmd.set_parcel_mails(
         &alice,
         &tenant.id,
@@ -569,11 +571,12 @@ async fn a_shop_turns_on_the_parcel_mails_it_sends() {
     .await
     .unwrap();
     let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
-    assert_eq!(state.parcel_mails, ["parcel_delivered", "parcel_problem"]);
+    assert_eq!(
+        state.parcel_mails_off,
+        ["parcel_out_for_delivery", "parcel_to_collect"]
+    );
     assert!(state.sends_parcel_mail(ShopMailKind::ParcelDelivered));
     assert!(!state.sends_parcel_mail(ShopMailKind::ParcelOutForDelivery));
-    // Only a parcel's mail is one to turn on.
-    assert!(!state.sends_parcel_mail(ShopMailKind::OrderShipped));
     let err = cmd
         .set_parcel_mails(&alice, &tenant.id, &picks(&["order_shipped"]))
         .await
@@ -592,7 +595,11 @@ async fn a_shop_turns_on_the_parcel_mails_it_sends() {
     assert_eq!(again.aggregate_version, state.aggregate_version);
     cmd.set_parcel_mails(&alice, &tenant.id, &[]).await.unwrap();
     let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
-    assert!(state.parcel_mails.is_empty());
+    assert!(
+        ShopMailKind::PARCEL_MAILS
+            .iter()
+            .all(|kind| !state.sends_parcel_mail(*kind))
+    );
 
     cmd.define_role(&alice, &tenant.id, role("clerk", "orders:manage"))
         .await

@@ -165,8 +165,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             template.text.clone().unwrap_or_default(),
         ),
         None => (
-            page.kind.default_subject().to_owned(),
-            page.kind.default_html().to_owned(),
+            page.kind.default_subject_in(&page.language).to_owned(),
+            page.kind.default_html_in(&page.language).to_owned(),
             String::new(),
         ),
     };

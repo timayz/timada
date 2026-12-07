@@ -341,8 +341,9 @@ impl<E: Executor> super::Command<E> {
 
     /// Picks the mails about a parcel's journey the shop sends its shoppers
     /// ([`ShopMailKind::PARCEL_MAILS`] keys), whole: the ones left out stop
-    /// going out. A key that is none of them is refused (`UnknownMail`);
-    /// repeats are dropped. The same picks are a no-op. Needs `mail:manage`.
+    /// going out, and are what is recorded, so a shop that never picked
+    /// sends them all. A key that is none of them is refused
+    /// (`UnknownMail`). The same picks are a no-op. Needs `mail:manage`.
     pub async fn set_parcel_mails(
         &self,
         actor_user_id: &str,
@@ -357,25 +358,25 @@ impl<E: Executor> super::Command<E> {
         }) {
             return Err(TenancyError::UnknownMail);
         }
-        // In the mails' own order, whatever order they were ticked in.
-        let mails: Vec<String> = ShopMailKind::PARCEL_MAILS
-            .iter()
-            .map(|kind| kind.key())
-            .filter(|key| mails.iter().any(|mail| mail == key))
-            .map(str::to_owned)
-            .collect();
         let tenant = self.require_active(tenant_id).await?;
         if !tenant.can(actor_user_id, PERMISSION_MAIL_MANAGE) {
             return Err(TenancyError::Forbidden);
         }
-        if tenant.parcel_mails == mails {
+        // The ones left out, in the mails' own order.
+        let off: Vec<String> = ShopMailKind::PARCEL_MAILS
+            .iter()
+            .map(|kind| kind.key())
+            .filter(|key| !mails.iter().any(|mail| mail == key))
+            .map(str::to_owned)
+            .collect();
+        if tenant.parcel_mails_off == off {
             return Ok(());
         }
         tenant
             .write()?
             .routing_key_opt(routing_key)
             .event(&ParcelMailsSet {
-                mails,
+                off,
                 set_by: actor_user_id.to_owned(),
             })
             .commit(&self.0)
