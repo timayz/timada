@@ -565,19 +565,33 @@ one of them changed (`live.rs`, `app/ui/live.js`).
   subscription per open page: each is its own reader of the store, and every write
   would wake every page's.
 - **A topic is a context**: the event's aggregate type without its name
-  (`timada-orders/Order` is `orders`). A change is a topic and the event's tenant,
-  empty for what belongs to no shop (the accounts, the tenants and their members
-  and keys, the studies).
+  (`timada-orders/Order` is `orders`).
+- **A change is a topic and whose the stream is.** A shop's streams are in its
+  tenant. A stream of no shop says whose it is in its first event, which is read
+  once and remembered (`live::owner_of`): a tenant is its shop's and the user's who
+  made it; an invitation, a key, what is read of Google, its shop's; a study, a
+  day's spend, a user's agent keys, their user's. One that does not say (the
+  accounts and their sessions, the companies) is nobody's.
 - **Told once the read models show it.** The read models get the event at the same
   moment and take a while over it, so a page told at once would read what it
   already shows. A change waits until every read model running on the node has
   nothing left to handle (`Worker::caught_up`, asked of each one still behind every
-  50 ms), two seconds at most. With no page open on the node nothing is asked.
+  50 ms), two seconds at most; told then all the same, and again every two seconds
+  until they have caught up, a minute at most. With no page open on the node
+  nothing is asked.
 - **The response** (`GET /live` and `GET /t/{slug}/live`, `?topics=`) is server-sent
-  events from one channel all the node's open pages share. A shop's page hears its
-  shop and what belongs to none; the accounts' own streams are told to an
-  administrator only. The event carries the topic and nothing else: the page then
-  asks for itself again, with the member's own permissions.
+  events from one channel all the node's open pages share. A shop's page is told of
+  that shop's streams and no other's. A page of no shop is told of the user's own
+  and of their shops'; an administrator's, whose pages show every tenant, user and
+  study, of everything, nobody's streams included. The event carries the topic and
+  nothing else: the page then asks for itself again, with the member's own
+  permissions.
+- **With several nodes** the node a page listens on is not the one that answers
+  when it asks for itself again, and that one may be a moment behind. Each event
+  told carries, as its id, the stamp of the newest event the telling node has
+  heard; the page hands it back (`Timada-Told-After`), and the node that answers
+  waits until it has heard as much and its read models have nothing left to handle
+  (`Hub::shown_after`, three seconds at most) before it renders.
 - **A page that loads right after a change** may be rendered before the read models
   show it and start listening after it was told. A response opened within ten
   seconds of a change its page asked for waits for the read models, then tells the

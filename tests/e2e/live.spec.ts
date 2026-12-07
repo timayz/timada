@@ -7,8 +7,8 @@ import { createTenant, uniqueTenant } from "./tenants";
 // page again in the background and puts what differs in place. The other
 // specs rely on it wherever they wait on a page without loading it again;
 // this one checks what they do not: that the page was not loaded, that a
-// form being filled is left alone, and that nothing is told to a page of
-// another shop.
+// form being filled is left alone, and that a page is told nothing of
+// another shop or of another user.
 
 /// Marks the page as it is loaded now: a load would take the mark away.
 async function mark(page: Page) {
@@ -70,6 +70,18 @@ test("a page is told nothing of another shop", async ({ page, browser }) => {
     source.addEventListener("message", (event) => heard.push(event.data));
     return new Promise<string[]>((resolve) => source.addEventListener("open", () => resolve(heard), { once: true }));
   }, `/t/${mine.slug}/live`);
+  // And what a page of no shop is told about the tenants: the user's own.
+  const toldOfTenants = await page.evaluateHandle(() => {
+    const heard: string[] = [];
+    const source = new EventSource("/live?topics=tenancy");
+    source.addEventListener("message", (event) => heard.push(event.data));
+    return new Promise<string[]>((resolve) => source.addEventListener("open", () => resolve(heard), { once: true }));
+  });
+
+  // What is still on its way about this user's own tenant has come by
+  // then: with several nodes, the one listened on hears it a moment late.
+  await page.waitForTimeout(4000);
+  const ownTenantNews = (await toldOfTenants.jsonValue()).length;
 
   const stranger = await (await browser.newContext()).newPage();
   await registerWithEmail(stranger, uniqueEmail("stranger"));
@@ -87,6 +99,8 @@ test("a page is told nothing of another shop", async ({ page, browser }) => {
   await createDiscount(other, mine.slug, "MINE");
   await expect.poll(async () => (await told.jsonValue()).length, { timeout: 15_000 }).toBeGreaterThan(0);
   expect(new Set(await told.jsonValue())).toEqual(new Set(["discounts"]));
+  // The stranger made a tenant meanwhile: not this user's, so not told.
+  expect(await toldOfTenants.jsonValue()).toHaveLength(ownTenantNews);
   await expect(page.locator("[data-discount=MINE]")).toBeVisible();
   await expect(page.locator("[data-discount=THEIRS]")).toHaveCount(0);
 

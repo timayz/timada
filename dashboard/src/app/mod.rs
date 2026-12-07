@@ -204,6 +204,9 @@ pub fn router(services: Services) -> Router {
         // before the cookie layer, so it runs inside it and what it adds is
         // written on the response.
         .layer(crate::reads::MarkWrites)
+        // A page told of a change by another node is rendered once this
+        // one shows as much (`live.rs`).
+        .layer(live::ShownFirst)
         .layer(CookieLayer::new())
         .with(SessionLifetime(Duration::from_secs(
             config.auth.session_lifetime_secs,

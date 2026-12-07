@@ -15,18 +15,18 @@ use super::require_tenant;
 use crate::app::live::{LiveQuery, response};
 use crate::live::Wanted;
 
-/// Tells the page of the shop's changes, and of what belongs to no shop
-/// (its members, its keys). It says that something changed under a topic
-/// and never what: the page reads itself again, with the member's own
-/// permissions.
+/// Tells the page of the shop's changes and of no other's: its own
+/// streams, and those of no shop that say they are this shop's (its
+/// members, its invitations, its keys, what is read of Google for it). It
+/// says that something changed under a topic and never what: the page
+/// reads itself again, with the member's own permissions.
 #[route(GET)]
 pub async fn live(cx: &Cx) -> Result<Sse<impl Stream<Item = Result<Event>> + Send + use<>>> {
     let access = require_tenant(cx).await?;
     let query = query_params::<LiveQuery>(cx)?;
-    let wanted = Wanted::new(
-        Some(access.tenant.id.clone()),
+    let wanted = Wanted::shop(
+        access.tenant.id.clone(),
         query.topics.as_deref().unwrap_or_default(),
-        false,
     );
     Ok(response(cx, wanted))
 }

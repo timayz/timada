@@ -15,6 +15,11 @@ let reading = false;
 let wanted = false;
 let timer = null;
 let last = -EVERY;
+// Up to which event the server said it had shown the store, the last
+// time it told this page of a change. Handed back with the next read: the
+// node that answers may not be the one that told, and waits until it has
+// shown as much.
+let after = "";
 // A page already read whose parts could not all be put in place yet.
 let held = null;
 // A form was sent a moment ago: the browser is on its way to another page,
@@ -172,7 +177,11 @@ async function read() {
   reading = true;
   wanted = false;
   try {
-    const response = await fetch(location.href, { headers: { Accept: "text/html" } });
+    const headers = { Accept: "text/html" };
+    if (after) {
+      headers["Timada-Told-After"] = after;
+    }
+    const response = await fetch(location.href, { headers });
     if (response.ok && !response.redirected) {
       show(new DOMParser().parseFromString(await response.text(), "text/html"));
     }
@@ -220,7 +229,10 @@ let source = null;
 function listen() {
   let opened = false;
   source = new EventSource(`${at}?topics=${encodeURIComponent(topics.join(","))}`);
-  source.addEventListener("message", soon);
+  source.addEventListener("message", (event) => {
+    after = event.lastEventId || after;
+    soon();
+  });
   // A connection that comes back may have missed changes.
   source.addEventListener("open", () => {
     if (opened) {
