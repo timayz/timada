@@ -115,7 +115,7 @@ pub enum Kind {
 
 impl Kind {
     /// The order mails, one per template the shop sends about an order.
-    pub const ORDER_MAILS: [ShopMailKind; 8] = [
+    pub const ORDER_MAILS: [ShopMailKind; 9] = [
         ShopMailKind::OrderConfirmation,
         ShopMailKind::OrderPaid,
         ShopMailKind::OrderShipped,
@@ -124,6 +124,7 @@ impl Kind {
         ShopMailKind::ParcelToCollect,
         ShopMailKind::ParcelDelivered,
         ShopMailKind::ParcelProblem,
+        ShopMailKind::ParcelUpdate,
     ];
 
     /// The column's value: an order mail's is its template's key.
@@ -501,6 +502,7 @@ impl Mailroom {
                 Ok(Outcome::Sent) => sent += 1,
                 Ok(Outcome::Recorded) => {}
                 Ok(Outcome::Left) => self.put_off(owed, at, at + LOOK_AGAIN_SECS).await,
+                Ok(Outcome::Later(until)) => self.put_off(owed, at, until).await,
                 Ok(Outcome::Dropped) => self.forget(owed).await,
                 Ok(Outcome::Deferred) => {
                     tracing::warn!(lane = %lane.0, "a shop's mail server failed a send: its other mails wait for the retry");
@@ -611,6 +613,9 @@ pub enum Outcome {
     /// Nothing claimed: another node is sending, the next try is not due,
     /// or the stream settled or moved on already.
     Left,
+    /// Nothing to send before this time (unix seconds), by the mail's own
+    /// rule: the row waits until then.
+    Later(u64),
     /// Nothing to send after all, and nothing to record on the stream (the
     /// mail is not the shopper's to get): the row goes.
     Dropped,

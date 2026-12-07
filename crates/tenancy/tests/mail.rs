@@ -573,7 +573,11 @@ async fn a_shop_turns_off_the_parcel_mails_it_does_not_send() {
     let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
     assert_eq!(
         state.parcel_mails_off,
-        ["parcel_out_for_delivery", "parcel_to_collect"]
+        [
+            "parcel_out_for_delivery",
+            "parcel_to_collect",
+            "parcel_update"
+        ]
     );
     assert!(state.sends_parcel_mail(ShopMailKind::ParcelDelivered));
     assert!(!state.sends_parcel_mail(ShopMailKind::ParcelOutForDelivery));
