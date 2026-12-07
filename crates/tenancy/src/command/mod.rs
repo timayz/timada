@@ -124,10 +124,10 @@ pub struct TenantState {
     pub mail_template_history: Vec<MailTemplateChange>,
     /// The look all the shop's mails share, once set.
     pub mail_branding: Option<MailBranding>,
-    /// The mails about a parcel's journey the shop sends, by
+    /// The mails about a parcel's journey the shop turned off, by
     /// [`ShopMailKind`](crate::ShopMailKind) key; none until it turns one
-    /// on. Read it through [`TenantState::sends_parcel_mail`].
-    pub parcel_mails: Vec<String>,
+    /// off. Read it through [`TenantState::sends_parcel_mail`].
+    pub parcel_mails_off: Vec<String>,
     /// How much disk the tenant's pictures may take, in bytes, when the
     /// platform set it apart from its default.
     pub media_quota_bytes: Option<u64>,
@@ -411,8 +411,8 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
         .handler(on_mail_branding_set())
         .handler(on_mail_branding_cleared())
         .handler(on_parcel_mails_set())
-        // The state gained `parcel_mails`.
-        .revision(1)
+        // The state gained `parcel_mails`, then kept the ones off instead.
+        .revision(2)
         .strict()
 }
 
@@ -777,9 +777,9 @@ impl TenantState {
     }
 
     /// Whether the shop tells its shoppers of this step of a parcel's
-    /// journey: only once it turned the mail on.
+    /// journey: unless it turned the mail off.
     pub fn sends_parcel_mail(&self, kind: crate::ShopMailKind) -> bool {
-        self.parcel_mails.iter().any(|mail| mail == kind.key())
+        kind.is_parcel_mail() && !self.parcel_mails_off.iter().any(|mail| mail == kind.key())
     }
 
     /// The merchant's wording of `kind` in `language`, when not the
@@ -954,7 +954,7 @@ async fn on_parcel_mails_set(
     event: Event<ParcelMailsSet>,
     tenant: &mut TenantState,
 ) -> anyhow::Result<()> {
-    tenant.parcel_mails = event.data.mails.to_owned();
+    tenant.parcel_mails_off = event.data.off.to_owned();
     Ok(())
 }
 
