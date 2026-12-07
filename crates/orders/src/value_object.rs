@@ -648,15 +648,27 @@ pub fn parcel_mail(mail: &str, number: &str) -> String {
     format!("{mail}/{number}")
 }
 
+/// The name of a mail about a parcel that may go out again another day
+/// (`parcel_update`): the mail `mail` about the parcel `number`, of the day
+/// `day` (days since the epoch). One such mail per parcel and day.
+pub fn daily_parcel_mail(mail: &str, number: &str, day: u64) -> String {
+    format!("{mail}@{day}/{number}")
+}
+
 /// A mail's name on an order's mail stream, apart: its key and, for a mail
-/// about one parcel ([`parcel_mail`]), the parcel's number. No key holds a
-/// `/`.
+/// about one parcel ([`parcel_mail`], [`daily_parcel_mail`]), the parcel's
+/// number. No key holds a `/` or a `@`.
 pub fn parcel_of_mail(mail: &str) -> (&str, Option<&str>) {
-    match mail.split_once('/') {
+    let (key, number) = match mail.split_once('/') {
         Some((key, number)) => (key, Some(number)),
         None => (mail, None),
-    }
+    };
+    (key.split_once('@').map_or(key, |(key, _)| key), number)
 }
+
+/// How long a parcel's shopper is left alone after a mail of news of it on
+/// its way before the next one.
+pub const PARCEL_UPDATE_EVERY_SECS: u64 = 24 * 60 * 60;
 
 /// How long after the event that owes it a mail about an order is still
 /// worth sending: a day. Longer than the retry schedule of a send

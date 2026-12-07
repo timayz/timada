@@ -27,7 +27,7 @@ use timada_tenancy::{
     AddressVars, AutomationCustomerVars, AutomationDiscountVars, AutomationOrderVars, DeliveryVars,
     DiscountVars, LineVars, MailVars, NewProductVars, NewsletterConfirmationVars, NewsletterVars,
     OrderCancelledVars, OrderConfirmationVars, OrderPaidVars, OrderShippedVars, OrderVars,
-    ParcelNewsVars, ParcelVars, RenderedMail, ReviewOrderVars, ReviewRequestVars,
+    ParcelNewsVars, ParcelStepVars, ParcelVars, RenderedMail, ReviewOrderVars, ReviewRequestVars,
     ShippingMethodVars, ShopMailKind, ShopVars, ShopperCodeVars, TenantState, render, render_text,
 };
 
@@ -669,6 +669,49 @@ pub async fn send_order_shipped(
     send_order_mail(cx, shop, order, &vars).await
 }
 
+/// How many of a parcel's latest steps its mails list.
+const PARCEL_STEPS_TOLD: usize = 5;
+
+/// A day (UTC) written out for a shopper who reads `language`: `1er mars
+/// 2026` in French, `1 March 2026` otherwise.
+fn long_date(at: u64, language: &str) -> String {
+    const FRENCH: [&str; 12] = [
+        "janvier",
+        "février",
+        "mars",
+        "avril",
+        "mai",
+        "juin",
+        "juillet",
+        "août",
+        "septembre",
+        "octobre",
+        "novembre",
+        "décembre",
+    ];
+    const ENGLISH: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let (year, month, day) = timada_core::civil::civil_date(at);
+    let index = (month.clamp(1, 12) - 1) as usize;
+    match language {
+        "fr" if day == 1 => format!("1er {} {year}", FRENCH[index]),
+        "fr" => format!("{day} {} {year}", FRENCH[index]),
+        _ => format!("{day} {} {year}", ENGLISH[index]),
+    }
+}
+
 /// Mails the shopper the news `kind` (one of
 /// [`ShopMailKind::PARCEL_MAILS`]) of one parcel of their order, with what
 /// the carrier last said when it said it in the language the mail goes out
@@ -700,6 +743,17 @@ pub async fn send_parcel_news(
         parcel: ParcelVars {
             number: parcel.number.clone(),
             news,
+            steps: told
+                .steps
+                .iter()
+                .rev()
+                .filter_map(|step| {
+                    let text = told.wording_in(step, language)?.to_owned();
+                    let date = (step.at > 0).then(|| long_date(step.at, language));
+                    Some(ParcelStepVars { date, text })
+                })
+                .take(PARCEL_STEPS_TOLD)
+                .collect(),
         },
     }));
     send_order_mail(cx, shop, order, &vars).await

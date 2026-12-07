@@ -52,8 +52,8 @@ pub enum ShopMailKind {
     /// An order left: its parcel number and where to follow it.
     OrderShipped,
     /// A parcel is with the courier who brings it to the door. Like the
-    /// three after it, one of [`PARCEL_MAILS`](Self::PARCEL_MAILS): sent
-    /// once per parcel, and only by a shop that turned it on.
+    /// four after it, one of [`PARCEL_MAILS`](Self::PARCEL_MAILS): sent
+    /// unless the shop turned it off, once per parcel (but for the last).
     ParcelOutForDelivery,
     /// A parcel waits for the shopper at a pick-up point.
     ParcelToCollect,
@@ -62,6 +62,8 @@ pub enum ShopMailKind {
     /// A parcel could not be handed over, is going back, or is held or
     /// lost.
     ParcelProblem,
+    /// A parcel on its way has news: its latest steps, at most once a day.
+    ParcelUpdate,
     ReviewRequest,
     NewsletterConfirmation,
     /// A campaign of the shop's newsletter. Not one of [`ALL`](Self::ALL):
@@ -202,7 +204,7 @@ const TRACKING_VARIABLES: [MailVariable; 2] = [
     },
 ];
 
-const PARCEL_VARIABLES: [MailVariable; 2] = [
+const PARCEL_VARIABLES: [MailVariable; 3] = [
     MailVariable {
         name: "parcel.number",
         description: "The parcel's number.",
@@ -211,6 +213,10 @@ const PARCEL_VARIABLES: [MailVariable; 2] = [
         name: "parcel.news",
         description: "What the carrier last said of the parcel, when it said it in the mail's \
                       language. Check it with {% if parcel.news %}.",
+    },
+    MailVariable {
+        name: "parcel.steps",
+        description: "The parcel's latest steps that its carrier worded in the mail's language,                       the newest first, five at most, a list that may be empty:                       {% for step in parcel.steps %} {{ step.date }} {{ step.text }} {% endfor %}.                       A step's date may be missing.",
     },
 ];
 
@@ -277,7 +283,7 @@ const AUTOMATION_CUSTOMER_VARIABLES: [MailVariable; 2] =
     [AUTOMATION_UNSUBSCRIBE, AUTOMATION_DISCOUNT];
 
 impl ShopMailKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::ShopperCode,
         Self::OrderConfirmation,
         Self::OrderPaid,
@@ -287,17 +293,19 @@ impl ShopMailKind {
         Self::ParcelToCollect,
         Self::ParcelDelivered,
         Self::ParcelProblem,
+        Self::ParcelUpdate,
         Self::ReviewRequest,
         Self::NewsletterConfirmation,
     ];
 
     /// The mails about a parcel's journey: each goes out unless the shop
     /// turns it off ([`TenantState::sends_parcel_mail`](crate::TenantState::sends_parcel_mail)).
-    pub const PARCEL_MAILS: [Self; 4] = [
+    pub const PARCEL_MAILS: [Self; 5] = [
         Self::ParcelOutForDelivery,
         Self::ParcelToCollect,
         Self::ParcelDelivered,
         Self::ParcelProblem,
+        Self::ParcelUpdate,
     ];
 
     /// Whether it is one of [`PARCEL_MAILS`](Self::PARCEL_MAILS).
@@ -317,6 +325,7 @@ impl ShopMailKind {
             Self::ParcelToCollect => "parcel_to_collect",
             Self::ParcelDelivered => "parcel_delivered",
             Self::ParcelProblem => "parcel_problem",
+            Self::ParcelUpdate => "parcel_update",
             Self::ReviewRequest => "review_request",
             Self::NewsletterConfirmation => "newsletter_confirmation",
             Self::Newsletter => "newsletter",
@@ -340,6 +349,7 @@ impl ShopMailKind {
             Self::ParcelToCollect => "Parcel ready to collect",
             Self::ParcelDelivered => "Parcel delivered",
             Self::ParcelProblem => "Parcel in trouble",
+            Self::ParcelUpdate => "Parcel on its way: daily news",
             Self::ReviewRequest => "Review request",
             Self::NewsletterConfirmation => "Newsletter confirmation",
             Self::Newsletter => "Newsletter",
@@ -366,6 +376,9 @@ impl ShopMailKind {
             Self::ParcelDelivered => "Sent when a parcel is delivered.",
             Self::ParcelProblem => {
                 "Sent when a parcel could not be handed over, is going back, or is held or lost."
+            }
+            Self::ParcelUpdate => {
+                "Sent while a parcel is on its way, when its carrier has news: at most once a day per parcel."
             }
             Self::ReviewRequest => "Sent after an order is fulfilled, asking for a review.",
             Self::NewsletterConfirmation => {
@@ -396,7 +409,8 @@ impl ShopMailKind {
             Self::ParcelOutForDelivery
             | Self::ParcelToCollect
             | Self::ParcelDelivered
-            | Self::ParcelProblem => return order_and(&PARCEL_VARIABLES),
+            | Self::ParcelProblem
+            | Self::ParcelUpdate => return order_and(&PARCEL_VARIABLES),
             Self::ReviewRequest => &REVIEW_REQUEST_VARIABLES,
             Self::NewsletterConfirmation => &NEWSLETTER_CONFIRMATION_VARIABLES,
             Self::Newsletter => &NEWSLETTER_VARIABLES,
@@ -424,6 +438,7 @@ impl ShopMailKind {
             | Self::ParcelToCollect
             | Self::ParcelDelivered
             | Self::ParcelProblem
+            | Self::ParcelUpdate
             | Self::ReviewRequest
             | Self::NewsletterConfirmation => &["link", "shop.logo_url"],
             Self::OrderShipped => &["link", "tracking_url", "shop.logo_url"],
@@ -460,6 +475,7 @@ impl ShopMailKind {
                 | Self::ParcelToCollect
                 | Self::ParcelDelivered
                 | Self::ParcelProblem
+                | Self::ParcelUpdate
                 | Self::AutomationOrder
         ) {
             for field in ["code", "amount"] {
@@ -499,6 +515,7 @@ impl ShopMailKind {
             Self::ParcelProblem => {
                 "A problem with the delivery of your {{ shop.name }} order {{ order.reference }}"
             }
+            Self::ParcelUpdate => "On its way: your {{ shop.name }} order {{ order.reference }}",
             Self::ReviewRequest => "How was your {{ shop.name }} order {{ order.reference }}?",
             Self::NewsletterConfirmation => "Confirm your subscription to {{ shop.name }}'s news",
             Self::Newsletter => "News from {{ shop.name }}",
@@ -524,6 +541,9 @@ impl ShopMailKind {
             (Self::ParcelProblem, "fr") => {
                 "Un problème de livraison pour votre commande {{ order.reference }} chez {{ shop.name }}"
             }
+            (Self::ParcelUpdate, "fr") => {
+                "En route : votre commande {{ order.reference }} chez {{ shop.name }}"
+            }
             _ => self.default_subject(),
         }
     }
@@ -542,6 +562,7 @@ impl ShopMailKind {
                 include_str!("mail_templates/parcel_delivered.fr.html")
             }
             (Self::ParcelProblem, "fr") => include_str!("mail_templates/parcel_problem.fr.html"),
+            (Self::ParcelUpdate, "fr") => include_str!("mail_templates/parcel_update.fr.html"),
             _ => self.default_html(),
         }
     }
@@ -559,6 +580,7 @@ impl ShopMailKind {
             Self::ParcelToCollect => include_str!("mail_templates/parcel_to_collect.html"),
             Self::ParcelDelivered => include_str!("mail_templates/parcel_delivered.html"),
             Self::ParcelProblem => include_str!("mail_templates/parcel_problem.html"),
+            Self::ParcelUpdate => include_str!("mail_templates/parcel_update.html"),
             Self::ReviewRequest => include_str!("mail_templates/review_request.html"),
             Self::NewsletterConfirmation => {
                 include_str!("mail_templates/newsletter_confirmation.html")
@@ -625,7 +647,8 @@ impl ShopMailKind {
             Self::ParcelOutForDelivery
             | Self::ParcelToCollect
             | Self::ParcelDelivered
-            | Self::ParcelProblem => MailVars::ParcelNews(Box::new(ParcelNewsVars {
+            | Self::ParcelProblem
+            | Self::ParcelUpdate => MailVars::ParcelNews(Box::new(ParcelNewsVars {
                 kind: self,
                 shop,
                 order: sample_order(full),
@@ -637,10 +660,25 @@ impl ShopMailKind {
                             Self::ParcelOutForDelivery => "Out for delivery",
                             Self::ParcelToCollect => "Ready for pickup",
                             Self::ParcelDelivered => "Package delivered",
+                            Self::ParcelUpdate => "Arrived at the sorting centre",
                             _ => "Delivery attempted: nobody was home",
                         }
                         .to_owned()
                     }),
+                    steps: if full {
+                        vec![
+                            ParcelStepVars {
+                                date: Some("12 November 2026".to_owned()),
+                                text: "Arrived at the sorting centre".to_owned(),
+                            },
+                            ParcelStepVars {
+                                date: None,
+                                text: "Departed from origin country".to_owned(),
+                            },
+                        ]
+                    } else {
+                        Vec::new()
+                    },
                 },
             })),
             Self::ReviewRequest => MailVars::ReviewRequest(ReviewRequestVars {
@@ -881,6 +919,17 @@ pub struct ParcelVars {
     pub number: String,
     /// What the carrier last said, when it said it in the mail's language.
     pub news: Option<String>,
+    /// Its latest steps worded in the mail's language, the newest first.
+    pub steps: Vec<ParcelStepVars>,
+}
+
+/// One step of a parcel's journey, as a template sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ParcelStepVars {
+    /// Its day, written out in the mail's language, when the carrier gave
+    /// one.
+    pub date: Option<String>,
+    pub text: String,
 }
 
 /// An order, its amounts already worded with their currency.
@@ -1397,7 +1446,11 @@ mod tests {
             assert_ne!(html, kind.default_html(), "{kind:?}");
             validate(kind, subject, html).unwrap_or_else(|err| panic!("{kind:?}: {err}"));
             let rendered = render(subject, html, None, &kind.check_sample(true)).unwrap();
-            for text in ["Le transporteur indique", "Voir où se trouve votre colis"] {
+            let says = match kind {
+                ShopMailKind::ParcelUpdate => "son transporteur donne des nouvelles",
+                _ => "Le transporteur indique",
+            };
+            for text in [says, "Voir où se trouve votre colis"] {
                 assert!(rendered.html.contains(text), "{kind:?}: no {text:?}");
             }
             assert_eq!(kind.default_subject_in("de"), kind.default_subject());
@@ -1584,6 +1637,27 @@ mod tests {
             assert!(!bare.html.contains("View your order"), "{kind:?}");
         }
         assert!(!ShopMailKind::OrderShipped.is_parcel_mail());
+
+        // The update lists the latest steps, each with its day when it has one.
+        let kind = ShopMailKind::ParcelUpdate;
+        for language in ["en", "fr"] {
+            let (subject, html) = (
+                kind.default_subject_in(language),
+                kind.default_html_in(language),
+            );
+            let full = render(subject, html, None, &kind.check_sample(true)).unwrap();
+            for text in [
+                "LP00123456FR",
+                "12 November 2026",
+                "Arrived at the sorting centre",
+                "Departed from origin country",
+            ] {
+                assert!(full.html.contains(text), "{language}: no {text:?}");
+            }
+            let bare = render(subject, html, None, &kind.check_sample(false)).unwrap();
+            assert!(bare.html.contains("LP00123456FR"), "{language}");
+            assert!(!bare.html.contains("<li>"), "{language}: {}", bare.html);
+        }
     }
 
     #[test]

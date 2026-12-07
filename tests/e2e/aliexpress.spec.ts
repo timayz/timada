@@ -1024,6 +1024,16 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(followed).toHaveURL(/\/account\/sign-in/);
     expect((await followed.goto(`${tracking!.slice(0, -1)}${tracking!.endsWith("A") ? "B" : "A"}`))!.status()).toBe(404);
     expect((await followed.goto(`${app.url}/orders/${secondId}/tracking`))!.status()).toBe(404);
+    // On its way, the parcel's news is mailed to its shopper too, at most
+    // once a day: its latest steps, the newest first, and the same link.
+    const updateMail = await mailTo(request, shopper, "On its way: your ");
+    const updateHtml = unescapeSlashes(updateMail.html);
+    expect(updateHtml).toContain("LP00123456FR");
+    expect(updateHtml).toContain("9 November 2026: Departed from origin country");
+    expect(updateHtml.indexOf("Departed from origin country")).toBeLessThan(
+      updateHtml.indexOf("Shipment accepted by carrier"),
+    );
+    expect(updateHtml).toContain(`href="${tracking}"`);
     // The merchant's order page lists the same steps in the carrier's
     // English, with who carries the parcel.
     await page.goto(second);
@@ -1082,6 +1092,7 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     }).toPass({ timeout: 15_000 });
     await expect(page.locator('[data-order-parcel="LP00123456FR"]')).toHaveAttribute("data-parcel-status", "delivered");
     expect(await mailCountOf(request, shopper, "Delivered: your ")).toBe(deliveredMails + 1);
+    expect(await mailCountOf(request, shopper, "On its way: your ")).toBe(1);
     // Delivered, it needs no look any more.
     await expect(async () => {
       await page.goto(`/t/${slug}/orders?parcels=watch`);

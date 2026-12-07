@@ -3,9 +3,10 @@
 //! lives: its confirmation once placed, the payment taken once its invoice
 //! is issued (so the page it links to shows it), its shipment with the
 //! parcel number and where to follow it, and its cancellation, saying
-//! whether money goes back. Then, for a shop that turned them on, the news
+//! whether money goes back. Then, unless the shop turned them off, the news
 //! of each parcel as its carrier tells it: out for delivery, waiting at a
-//! pick-up point, delivered, in trouble, each once per parcel.
+//! pick-up point, delivered, in trouble, each once per parcel, and while it
+//! is on its way its latest steps, at most once a day.
 //!
 //! The order's own events owe the mails; this subscription sees them on
 //! every node and hands each to the node's [`Mailroom`], which sends off the
@@ -37,7 +38,8 @@ use timada_core::Sending;
 use timada_invoicing::aggregator::book::InvoiceIssued;
 use timada_orders::aggregator::{Cancelled, Fulfilled, OrderMail, ParcelFollowed, Placed};
 use timada_orders::{
-    ORDER_MAIL_WINDOW_SECS, ParcelStatus, order_mail_id, parcel_mail, parcel_of_mail,
+    ORDER_MAIL_WINDOW_SECS, PARCEL_UPDATE_EVERY_SECS, ParcelStatus, daily_parcel_mail,
+    order_mail_id, parcel_mail, parcel_of_mail,
 };
 use timada_tenancy::ShopMailKind;
 use topcoat::context::{Cx, context};
@@ -52,6 +54,8 @@ use crate::mailroom::{Change, Kind, Mailroom, Outcome, OwedMail};
 use crate::payments::OrderPayment;
 use crate::seal::ParcelLinks;
 use crate::shop_mail::ShopMail;
+
+const DAY_SECS: u64 = 24 * 60 * 60;
 
 /// The cursor identity of the subscription, in the store.
 pub const SUBSCRIPTION: &str = "timada-dashboard/order-mails";
@@ -163,14 +167,16 @@ async fn on_cancelled<E: Executor>(
 }
 
 /// The mail a parcel that far along is worth, if any: nothing is mailed of
-/// a parcel announced or on its way, which the shipping mail said already.
+/// a parcel only announced, which the shipping mail said already, and one on
+/// its way is worth its news, at most once a day.
 pub(crate) fn parcel_mail_kind(status: ParcelStatus) -> Option<ShopMailKind> {
     match status {
         ParcelStatus::OutForDelivery => Some(ShopMailKind::ParcelOutForDelivery),
         ParcelStatus::ToCollect => Some(ShopMailKind::ParcelToCollect),
         ParcelStatus::Delivered => Some(ShopMailKind::ParcelDelivered),
         ParcelStatus::FailedAttempt | ParcelStatus::Exception => Some(ShopMailKind::ParcelProblem),
-        ParcelStatus::InfoReceived | ParcelStatus::InTransit => None,
+        ParcelStatus::InTransit => Some(ShopMailKind::ParcelUpdate),
+        ParcelStatus::InfoReceived => None,
     }
 }
 
@@ -182,9 +188,11 @@ fn parcel_row(order_id: &str, number: &str) -> String {
 /// A parcel's news owes its shopper the mail of how far it now is, once
 /// per parcel and mail: news the parcel has moved on from owes nothing, and
 /// neither does news of a parcel whose mail already has a stream
-/// (sent, being sent, given up on) owes nothing more, and that stream's own
-/// events keep its row. Whether the shop sends the mail at all is asked
-/// when it is about to go, as the shop may turn it on or off meanwhile.
+/// (sent, being sent, given up on), whose own events keep its row. The
+/// news of a parcel on its way is owed each time, and goes out at most once
+/// a day ([`PARCEL_UPDATE_EVERY_SECS`]): whether it is time is asked when it
+/// is about to go, and so is whether the shop sends the mail at all, as the
+/// shop may turn it on or off meanwhile.
 #[evento::subscription]
 async fn on_parcel_followed<E: Executor>(
     context: &Context<'_, E>,
@@ -215,14 +223,20 @@ async fn on_parcel_followed<E: Executor>(
     if stands != Some(kind) {
         return Ok(());
     }
-    let mail = parcel_mail(kind.key(), &news.number);
-    let begun = timada_orders::order_mail_projection()
-        .load(order_mail_id(&news.order_id, &mail))
-        .tenant(&event.tenant)
-        .execute(context.executor)
-        .await?;
-    if begun.is_some() {
-        return Ok(());
+    // News on the way waits for the last such mail to be a day old.
+    let mut wait = 0;
+    if kind == ShopMailKind::ParcelUpdate {
+        wait = PARCEL_UPDATE_EVERY_SECS;
+    } else {
+        let mail = parcel_mail(kind.key(), &news.number);
+        let begun = timada_orders::order_mail_projection()
+            .load(order_mail_id(&news.order_id, &mail))
+            .tenant(&event.tenant)
+            .execute(context.executor)
+            .await?;
+        if begun.is_some() {
+            return Ok(());
+        }
     }
     let room: Arc<Mailroom> = context.extract();
     room.record(
@@ -231,7 +245,7 @@ async fn on_parcel_followed<E: Executor>(
         &parcel_row(&news.order_id, &news.number),
         Change::Owed {
             version: event.version,
-            expires_at: event.timestamp + ORDER_MAIL_WINDOW_SECS,
+            expires_at: event.timestamp + ORDER_MAIL_WINDOW_SECS + wait,
         },
         crate::auth::now(),
     )
@@ -358,10 +372,34 @@ pub(crate) async fn send(
         }
         None => None,
     };
-    // The mail's name on the order's mail streams.
-    let mail = match number {
-        Some(number) => parcel_mail(kind.key(), number),
-        None => kind.key().to_owned(),
+    // The mail's name on the order's mail streams. The news of a parcel on
+    // its way is named by the day it goes out, and goes out once the last
+    // one (today's or yesterday's) is a day old, if the carrier said
+    // anything since.
+    let mail = match (number, &parcel) {
+        (Some(number), Some(parcel)) if kind == ShopMailKind::ParcelUpdate => {
+            let today = now / DAY_SECS;
+            let mut last_sent = None;
+            for day in [today, today.saturating_sub(1)] {
+                let name = daily_parcel_mail(kind.key(), number, day);
+                let sent_at = orders
+                    .load_order_mail(order_id, &name)
+                    .await?
+                    .and_then(|mail| mail.sent_at);
+                last_sent = last_sent.max(sent_at);
+            }
+            if let Some(sent_at) = last_sent {
+                if parcel.updated_at <= sent_at {
+                    return Ok(Outcome::Dropped);
+                }
+                if now < sent_at + PARCEL_UPDATE_EVERY_SECS {
+                    return Ok(Outcome::Later(sent_at + PARCEL_UPDATE_EVERY_SECS));
+                }
+            }
+            daily_parcel_mail(kind.key(), number, today)
+        }
+        (Some(number), _) => parcel_mail(kind.key(), number),
+        (None, _) => kind.key().to_owned(),
     };
     let mail = mail.as_str();
     let cx = Cx::new().with_shared(room.mail.clone());
@@ -832,11 +870,51 @@ mod tests {
                 );
             }
         };
-        // The confirmation, then nothing for a parcel on its way.
+        // The confirmation, then the news of a parcel on its way.
         assert_eq!(run(&store, &room, now).await, 1);
         tell("LP1", &["Departed from origin country"]).await;
+        assert_eq!(run(&store, &room, now).await, 1);
+        let update = transport.sent()[1].clone();
+        assert_eq!(
+            update.subject(),
+            "On its way: your Acme Tea order K7Q4-MZP2"
+        );
+        let body = format!("{update:?}");
+        assert!(body.contains("Departed from origin country"), "{body}");
+        // The same news seen again (a pass over events read before) is told
+        // already.
         assert_eq!(run(&store, &room, now).await, 0);
-        assert!(rows(&store).await.is_empty());
+        assert!(rows(&store).await.is_empty(), "{:?}", rows(&store).await);
+        // More news the same day waits for the last mail to be a day old,
+        // then goes with the latest steps, the newest first.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let arrived: &[&str] = &["Departed from origin country", "Arrived in France"];
+        tell("LP1", arrived).await;
+        assert_eq!(run(&store, &room, now).await, 0);
+        let waiting = rows(&store).await;
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!(waiting[0].kind, "parcel_update");
+        let due = waiting[0].due_at as u64;
+        assert!(
+            due >= now + PARCEL_UPDATE_EVERY_SECS && due <= now + PARCEL_UPDATE_EVERY_SECS + 60,
+            "{due} against {now}"
+        );
+        assert_eq!(room.sweep(due - 1).await.unwrap(), 0);
+        assert_eq!(room.sweep(due).await.unwrap(), 1);
+        let body = format!("{:?}", transport.sent()[2]);
+        let (newest, oldest) = (
+            body.find("Arrived in France").expect("the newest step"),
+            body.find("Departed from origin country")
+                .expect("the oldest"),
+        );
+        assert!(newest < oldest, "{body}");
+        pass(&store, &room).await;
+        assert!(rows(&store).await.is_empty(), "{:?}", rows(&store).await);
+        let updates = [
+            daily_parcel_mail("parcel_update", "LP1", now / DAY_SECS),
+            daily_parcel_mail("parcel_update", "LP1", due / DAY_SECS),
+        ];
+        assert_ne!(updates[0], updates[1]);
 
         // Out for delivery, in a shop that turned that mail off: dropped.
         let picks = ["parcel_delivered".to_owned(), "parcel_problem".to_owned()];
@@ -847,7 +925,7 @@ mod tests {
         tell("LP1", &["Departed from origin country", "Out for delivery"]).await;
         assert_eq!(run(&store, &room, now).await, 0);
         assert!(rows(&store).await.is_empty());
-        assert_eq!(transport.sent().len(), 1);
+        assert_eq!(transport.sent().len(), 3);
 
         tell(
             "LP1",
@@ -860,13 +938,13 @@ mod tests {
         .await;
         assert_eq!(run(&store, &room, now).await, 1);
         let mails = transport.sent();
-        assert_eq!(mails.len(), 2);
-        assert_eq!(mails[1].to(), [Mailbox::new("ada@example.com").unwrap()]);
+        assert_eq!(mails.len(), 4);
+        assert_eq!(mails[3].to(), [Mailbox::new("ada@example.com").unwrap()]);
         assert_eq!(
-            mails[1].subject(),
+            mails[3].subject(),
             "Delivered: your Acme Tea order K7Q4-MZP2"
         );
-        let body = format!("{:?}", mails[1]);
+        let body = format!("{:?}", mails[3]);
         assert!(body.contains("LP1"), "{body}");
         assert!(
             body.contains("The carrier says: Package delivered"),
@@ -908,7 +986,7 @@ mod tests {
         let subjects: Vec<String> = transport
             .sent()
             .iter()
-            .skip(2)
+            .skip(4)
             .map(|mail| mail.subject().to_owned())
             .collect();
         assert_eq!(
@@ -925,15 +1003,15 @@ mod tests {
             .map(|(mail, _)| mail)
             .collect();
         told.sort();
-        assert_eq!(
-            told,
-            [
-                "order_confirmation",
-                "parcel_delivered/LP1",
-                "parcel_delivered/LP2",
-                "parcel_problem/LP2",
-            ]
-        );
+        let mut expected = vec![
+            "order_confirmation".to_owned(),
+            "parcel_delivered/LP1".to_owned(),
+            "parcel_delivered/LP2".to_owned(),
+            "parcel_problem/LP2".to_owned(),
+        ];
+        expected.extend(updates);
+        expected.sort();
+        assert_eq!(told, expected);
         pass(&store, &room).await;
         assert!(rows(&store).await.is_empty());
     }
