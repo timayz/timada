@@ -7,7 +7,11 @@
 //! saved. A payment that came too late for what the checkout held is given
 //! back, and the page says so instead of waiting.
 
-use timada_storefront::{OrderStatus, menu, order_of_cart, payment_returned, returned_code};
+pub mod live;
+
+use timada_storefront::{
+    OrderStatus, cart_mark, menu, order_of_cart, payment_returned, returned_code,
+};
 use topcoat::{
     Result,
     context::Cx,
@@ -26,8 +30,21 @@ use crate::shopper::{
     remember_purchase, save_checkout_draft,
 };
 
-/// Looks again in two seconds.
-const RELOAD_SCRIPT: &str = "setTimeout(() => location.reload(), 2000);";
+/// Looks again when the payment has moved (`live`), not every two seconds.
+/// A dashboard that does not say (an older one, or it is away for a
+/// moment) is asked as before, and the page looks once more after a while
+/// whatever was said.
+const WAIT_SCRIPT: &str = r#"
+(() => {
+  const again = () => location.reload();
+  const source = new EventSource(document.currentScript.dataset.at);
+  source.addEventListener("message", again);
+  source.addEventListener("error", () => {
+    if (source.readyState === EventSource.CLOSED) setTimeout(again, 2000);
+  });
+  setTimeout(again, 30000);
+})();
+"#;
 
 #[topcoat::router::query_params(error = bad_request)]
 struct CompleteQuery {
@@ -46,7 +63,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     }
     // An order the shop holds every good of is paid for in a moment: shown
     // once it is (or the provider refused), not while it is being taken.
-    let order = order_of_cart(cx, &progress.cart_id).await?.filter(|order| {
+    let placed = order_of_cart(cx, &progress.cart_id).await?;
+    // What the page is drawn with, for the dashboard to say when it moved.
+    let seen = cart_mark(placed.as_ref().map(|order| order.status), false, false);
+    let order = placed.filter(|order| {
         order.status != OrderStatus::Authorized
             || order.supplier.is_some()
             || order.capture_failure.is_some()
@@ -74,6 +94,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     }
     let nav = menu(cx).await?;
     let title = t!(checkout_confirming_title).resolve(cx);
+    #[derive(serde::Serialize)]
+    struct Seen<'a> {
+        seen: &'a str,
+    }
+    let moves = href!(live::live).query(Seen { seen: &seen }).resolve(cx);
 
     Ok(view! {
         document(
@@ -83,7 +108,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 <h1>(t!(checkout_confirming_heading))</h1>
                 <p data-payment-confirming="">(t!(checkout_confirming_text))</p>
                 <p><a href=(href!(index))>(t!(checkout_confirming_again))</a></p>
-                <script>(Unescaped::new_unchecked(RELOAD_SCRIPT))</script>
+                <script data-at=(&moves)>(Unescaped::new_unchecked(WAIT_SCRIPT))</script>
             </div>
         )
     })
