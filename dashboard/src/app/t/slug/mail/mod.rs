@@ -342,7 +342,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("Parcel news"),
-                description: Some("Mail your shoppers when a parcel followed for them gets this far, once per parcel. None goes out until you tick it: the built-in wording is English, so word each one in your shop's languages below first. Nothing is mailed about a parcel on its way: the shipping mail said so."),
+                description: Some("Mail your shoppers when a parcel followed for them gets this far, once per parcel. All go out unless you untick them, in the built-in wording (French or English) until you word them your way below. Nothing is mailed about a parcel on its way: the shipping mail said so."),
                 attrs: attributes! { data-parcel-mails="" },
                 <form method="post" action=(href!(parcel_mails::save, slug: slug.clone())) class="flex flex-col gap-4">
                     <div class="flex flex-col gap-1">

@@ -188,11 +188,12 @@ pub enum Tenant {
     MailBrandingCleared {
         cleared_by: String,
     },
-    /// The mails about a parcel's journey the shop sends its shoppers, by
-    /// [`ShopMailKind`](crate::ShopMailKind) key, whole: one not named goes
-    /// out to no one. A shop that never set them sends none.
+    /// The mails about a parcel's journey the shop does not send its
+    /// shoppers, by [`ShopMailKind`](crate::ShopMailKind) key, whole: every
+    /// other one goes out, so a shop that never set them sends them all,
+    /// and so does a mail this build has not yet.
     ParcelMailsSet {
-        mails: Vec<String>,
+        off: Vec<String>,
         set_by: String,
     },
     /// The shop imports products from AliExpress through the platform's

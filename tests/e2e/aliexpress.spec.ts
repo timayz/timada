@@ -1052,11 +1052,17 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await page.locator("[data-parcels-to-watch] a").click();
     await expect(watched).toBeVisible();
 
-    // The merchant turns on the mail of a delivered parcel, and the parcel
-    // reaches its shopper: they are mailed so, once, with what the carrier
-    // said (the shop mails in English alone), and the order's page says it.
+    // The shopper was mailed the trouble, the shop having turned no parcel
+    // mail off (it mails in English alone).
+    const problemMail = await mailTo(request, shopper, "A problem with the delivery of your ");
+    expect(problemMail.html).toContain("LP00123456FR");
+    expect(problemMail.html).toContain("The carrier says: Delivery attempt failed");
+    // The merchant turns that mail off and leaves the others on. The parcel
+    // then reaches its shopper: they are mailed so, once, with what the
+    // carrier said, and the order's page says it.
     await page.goto(`/t/${slug}/mail`);
-    await page.locator('[data-parcel-mails] [data-parcel-mail="parcel_delivered"] input').check();
+    await expect(page.locator('[data-parcel-mails] [data-parcel-mail="parcel_delivered"] input')).toBeChecked();
+    await page.locator('[data-parcel-mails] [data-parcel-mail="parcel_problem"] input').uncheck();
     await page.getByRole("button", { name: "Save parcel news" }).click();
     await expect(page.getByRole("status")).toContainText("Saved: your shoppers are mailed these steps");
     await expect(page.locator('[data-parcel-mails] [data-parcel-mail="parcel_delivered"] input')).toBeChecked();

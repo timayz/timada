@@ -173,10 +173,13 @@ The four parcel mails follow the parcels AliExpress ships (see `docs/aliexpress.
 each time their carrier has news: one goes out when a parcel is out for delivery,
 waits at a pick-up point, is delivered, or is in trouble (a delivery that failed, a
 parcel going back, held or lost). Nothing is mailed about a parcel announced or on
-its way, which the shipping mail said. A shop sends none of them until it ticks them
-under "Parcel news" on the mail page (`Tenant::ParcelMailsSet`): the built-in wording
-is English, and a shop worded in another language would otherwise start mailing its
-shoppers in English. Each goes out once per parcel, so an order in two parcels may
+its way, which the shipping mail said. A shop sends them all unless it unticks them
+under "Parcel news" on the mail page (`Tenant::ParcelMailsSet` records the ones off,
+so a parcel mail a later build adds goes out too). Until the shop words them its way,
+they go out in the built-in wording, which exists in French as well as English for
+these mails (`ShopMailKind::default_html_in`): French when the mail goes out in
+French (the shopper's language when the shop mails in it, else the shop's default),
+English otherwise. Each goes out once per parcel, so an order in two parcels may
 bring two "delivered" mails, and a parcel in trouble twice brings one. A parcel that
 moved on before its mail left (delivered while "out for delivery" waited on a slow
 server) is not told the older news. `parcel.news` is what the carrier last said,

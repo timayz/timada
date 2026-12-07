@@ -797,7 +797,7 @@ mod tests {
     /// parcel when it gets that far; a shop that did not tells nothing, nor
     /// is anything told of a parcel on its way.
     #[tokio::test]
-    async fn a_parcels_news_is_mailed_once_per_parcel_by_a_shop_that_turned_it_on() {
+    async fn a_parcels_news_is_mailed_once_per_parcel_unless_the_shop_turned_it_off() {
         use timada_orders::{ParcelNews, ParcelStep};
 
         let store = store().await;
@@ -838,17 +838,17 @@ mod tests {
         assert_eq!(run(&store, &room, now).await, 0);
         assert!(rows(&store).await.is_empty());
 
-        // Out for delivery, in a shop that mails no parcel news: dropped.
-        tell("LP1", &["Departed from origin country", "Out for delivery"]).await;
-        assert_eq!(run(&store, &room, now).await, 0);
-        assert!(rows(&store).await.is_empty());
-        assert_eq!(transport.sent().len(), 1);
-
+        // Out for delivery, in a shop that turned that mail off: dropped.
         let picks = ["parcel_delivered".to_owned(), "parcel_problem".to_owned()];
         timada_tenancy::Command(Evento::new(store.clone()))
             .set_parcel_mails("user-alice", &shop.id, &picks)
             .await
             .unwrap();
+        tell("LP1", &["Departed from origin country", "Out for delivery"]).await;
+        assert_eq!(run(&store, &room, now).await, 0);
+        assert!(rows(&store).await.is_empty());
+        assert_eq!(transport.sent().len(), 1);
+
         tell(
             "LP1",
             &[

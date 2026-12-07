@@ -373,7 +373,8 @@ pub async fn send_automation_notice(
 }
 
 /// Sends one of a shop's mails to `to`, in the merchant's wording when the
-/// shop has one and in the built-in one otherwise. The wording is the
+/// shop has one and in the built-in one otherwise (in the mail's language
+/// when the build has it in it, in English otherwise). The wording is the
 /// shopper's `language`'s when the shop mails in it and worded the mail,
 /// else the default language's ([`TenantState::mail_template_for`]). The
 /// mail speaks for the shop, not for the platform: it comes through the
@@ -394,6 +395,18 @@ async fn send_shop_mail(
     vars: &MailVars,
     language: Option<&str>,
 ) -> Result<()> {
+    // The language the mail goes out in, for the built-in wording.
+    let spoken = language
+        .filter(|language| shop.mails_in(language))
+        .unwrap_or_else(|| shop.mail_default_language());
+    let built_in = || {
+        render(
+            kind.default_subject_in(spoken),
+            kind.default_html_in(spoken),
+            None,
+            vars,
+        )
+    };
     let rendered = match shop.mail_template_for(kind, language) {
         Some(template) => match render(&template.subject, &template.html, None, vars) {
             Ok(mut rendered) => {
@@ -420,10 +433,10 @@ async fn send_shop_mail(
                     error = %err,
                     "the shop's mail template failed, sending the built-in one"
                 );
-                render(kind.default_subject(), kind.default_html(), None, vars)
+                built_in()
             }
         },
-        None => render(kind.default_subject(), kind.default_html(), None, vars),
+        None => built_in(),
     }
     .map_err(|err| topcoat::Error::from_anyhow(anyhow::anyhow!("{}: {err}", kind.key())))?;
     send_rendered(cx, shop, to, rendered).await
