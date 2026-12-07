@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { FakeAliexpress, PRODUCT_ID } from "./aliexpress";
 import { mailCountOf, mailTo, registerWithEmail, unescapeSlashes, uniqueEmail } from "./email";
-import { productTab } from "./forms";
+import { opened, productTab } from "./forms";
 import { StorefrontApp, mintKey } from "./storefront";
 import { FakeStripe, fakeStripeJs, stripeSignature } from "./stripe";
 import { createTenant, setLegalIdentity, uniqueTenant } from "./tenants";
@@ -468,7 +468,7 @@ async function buyRoses(
 
 /// Opens the order's page and waits until its AliExpress card says `status`.
 async function forwardIs(page: Page, url: string, status: string) {
-  await page.goto(url);
+  await opened(page, url);
   await expect(page.locator("[data-order-aliexpress]")).toHaveAttribute("data-order-aliexpress", status, {
     timeout: 20_000,
   });
@@ -538,7 +538,7 @@ test("a shopper picks AliExpress's province and the order goes in its words", as
       await town.selectOption("Albano Laziale");
     })}`;
     // The merchant's page reads the read model, a moment behind the payment.
-    await page.goto(url);
+    await opened(page, url);
     await expect(page.getByRole("button", { name: "Place on AliExpress" })).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: "Place on AliExpress" }).click();
     await forwardIs(page, url, "placed");
@@ -600,7 +600,7 @@ test("a shopper cancels their order until the shop places it on AliExpress", asy
     expect(cancelled.html).toContain("Nothing was charged");
     // The merchant sees it cancelled, its hold given back; it is not placed.
     // The page reads the read model, a moment behind the shopper's cancel.
-    await page.goto(`/t/${slug}/orders/${first}`);
+    await opened(page, `/t/${slug}/orders/${first}`);
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "cancelled", {
       timeout: 15_000,
     });
@@ -637,17 +637,17 @@ test("a shopper cancels their order until the shop places it on AliExpress", asy
     await expect(page.getByRole("status")).toContainText("Stripe connected.");
     await expect(page.locator("[data-payments-stopped]")).toHaveCount(0);
     // The merchant's page reads the read model, a moment behind the payment.
-    await page.goto(`/t/${slug}/orders/${second}`);
+    await opened(page, `/t/${slug}/orders/${second}`);
     await expect(page.getByRole("button", { name: "Place on AliExpress" })).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: "Place on AliExpress" }).click();
     await forwardIs(page, `/t/${slug}/orders/${second}`, "placed");
-    await page.goto(secondShopOrder);
+    await opened(page, secondShopOrder);
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid", { timeout: 15_000 });
     await expect(page.locator("[data-order-cancel]")).toHaveCount(0);
     // The money taken, the shopper is mailed with the invoice's link.
     const receipt = await mailTo(request, shopper, "Payment received for your ", paidMails);
     expect(receipt.subject).toContain(secondReference);
-    await page.goto(`/t/${slug}/orders/${second}`);
+    await opened(page, `/t/${slug}/orders/${second}`);
     await expect(page.locator('[data-order-mail="order_paid"]')).toHaveAttribute("data-mailed", "mailed", {
       timeout: 15_000,
     });
@@ -687,7 +687,7 @@ test("an order AliExpress may have stays out of the shopper's hands", async ({ p
     // have it, and the shopper can no longer cancel.
     aliexpress.placeAnswers.push("lost", "refused");
     // The merchant's page reads the read model, a moment behind the payment.
-    await page.goto(merchantOrder);
+    await opened(page, merchantOrder);
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "authorized", {
       timeout: 15_000,
     });
@@ -701,7 +701,7 @@ test("an order AliExpress may have stays out of the shopper's hands", async ({ p
     // The money is still only held while AliExpress may have the order: the
     // merchant is told to take it before the hold lapses. The order's own
     // row says so, a moment behind the forwarding's.
-    await page.goto(merchantOrder);
+    await opened(page, merchantOrder);
     await expect(page.locator("[data-order-hold-at-risk]")).toContainText(
       "Check AliExpress and take the payment before",
       { timeout: 15_000 },
@@ -715,7 +715,7 @@ test("an order AliExpress may have stays out of the shopper's hands", async ({ p
     // Placed again, AliExpress refuses outright: the first may be there all
     // the same, so the shopper still cannot cancel.
     await page.getByRole("button", { name: "Place again" }).click();
-    await page.goto(merchantOrder);
+    await opened(page, merchantOrder);
     await expect(page.locator("[data-order-aliexpress-error]")).toContainText("AliExpress refused the order", {
       timeout: 20_000,
     });
@@ -743,7 +743,7 @@ test("an order AliExpress may have stays out of the shopper's hands", async ({ p
       headers: { "content-type": "application/json", "stripe-signature": stripeSignature(dropped, "whsec_e2e") },
     });
     expect(told.status()).toBe(204);
-    await page.goto(merchantOrder);
+    await opened(page, merchantOrder);
     await expect(page.locator("[data-order-payment]")).toHaveAttribute("data-order-payment", "released", {
       timeout: 15_000,
     });
@@ -759,7 +759,7 @@ test("an order AliExpress may have stays out of the shopper's hands", async ({ p
     await expect(page.locator("[data-order-settled-outside]")).toContainText("Bank transfer received");
     await expect(page.locator("[data-order-settle-outside]")).toHaveCount(0);
     // The invoice follows, with the payment shown as settled outside.
-    await page.goto(merchantOrder);
+    await opened(page, merchantOrder);
     await expect(page.locator("[data-order-documents] [data-document]")).toHaveCount(1, { timeout: 20_000 });
     await expect(page.locator("[data-order-documents] [data-document]")).toContainText("invoice");
     // No "payment taken" mail: nothing was taken from the card.
@@ -804,7 +804,7 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     aliexpress.freight = [{ service_name: "YANWEN_JYT", cents: 120, tracking: false }];
     const first = `/t/${slug}/orders/${await buyRoses(page, request, stripe, webhookUrl, 1)}`;
     // The merchant's page reads the read model, a moment behind the payment.
-    await page.goto(first);
+    await opened(page, first);
     await expect(page.locator("[data-order-aliexpress]")).toHaveAttribute("data-order-aliexpress", "none", {
       timeout: 15_000,
     });
@@ -875,7 +875,7 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     expect(auto.tryToPay).toBe(true);
     expect(auto.items[0].product_count).toBe(2);
     // Placed on AliExpress: the shopper's money is taken, and invoiced.
-    await page.goto(second);
+    await opened(page, second);
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid", { timeout: 15_000 });
     expect(stripe.lastIntent()!.captured).toBe(true);
 
@@ -904,7 +904,7 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     expect(malformed.status()).toBe(400);
     // The order is fulfilled before its forward is closed, but the page reads
     // each from its own read model, and either may be the one behind.
-    await page.goto(second);
+    await opened(page, second);
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "fulfilled", {
       timeout: 15_000,
     });
@@ -1026,7 +1026,7 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     const deliveredMail = await mailTo(request, shopper, "Delivered: your ", deliveredMails);
     expect(deliveredMail.html).toContain("LP00123456FR");
     expect(deliveredMail.html).toContain("The carrier says: Package delivered");
-    await page.goto(second);
+    await opened(page, second);
     await expect(page.locator('[data-order-parcel="LP00123456FR"] [data-parcel-mail="parcel_delivered"]')).toHaveAttribute(
       "data-mailed",
       "mailed",
@@ -1055,12 +1055,12 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     const third = `/t/${slug}/orders/${await buyRoses(page, request, stripe, webhookUrl, 1)}`;
     const thirdIntent = stripe.lastIntent()!;
     await forwardIs(page, third, "placed");
-    await page.goto(third);
+    await opened(page, third);
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid", { timeout: 15_000 });
     const closing = aliexpress.orders[2];
     aliexpress.close(closing.id);
     expect((await aliexpress.push(request, pushUrl, closing.id, "OrderClosed")).status()).toBe(200);
-    await page.goto(third);
+    await opened(page, third);
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "cancelled", { timeout: 20_000 });
     await expect(page.locator("[data-order-cancel-reason]")).toHaveText("AliExpress closed the order without shipping it.");
     await expect(page.locator(`[data-order-aliexpress-order="${closing.id}"]`)).toContainText("closed by AliExpress");
@@ -1138,7 +1138,7 @@ test("a merchant picks the warehouse a product ships from, and shoppers never se
     const order = `/t/${slug}/orders/${await buyRoses(page, request, stripe, webhookUrl, 1)}`;
     const line = page.locator('[data-order-line="Cat Tunnel Deluxe"]');
     // The merchant's page reads the read model, a moment behind the payment.
-    await page.goto(order);
+    await opened(page, order);
     await expect(line).toContainText("Rose", { timeout: 15_000 });
     await expect(line).not.toContainText("France");
     await page.getByRole("button", { name: "Place on AliExpress" }).click();
