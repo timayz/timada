@@ -1125,7 +1125,7 @@ mod tests {
                 .changes
                 .send(Change {
                     whose: Whose::shop("shop-1"),
-                    topic: "orders",
+                    topic: "orders/Order",
                 })
                 .unwrap();
         };
@@ -1133,7 +1133,7 @@ mod tests {
         // Drawn before the order was paid: told at once.
         let mut late = Box::pin(marks(
             &hub,
-            Wanted::shop("shop-1".into(), "orders,invoicing"),
+            Wanted::shop("shop-1".into(), "orders/Order,invoicing"),
             "authorized/0".into(),
             read.clone(),
         ));
@@ -1141,7 +1141,7 @@ mod tests {
 
         let mut page = Box::pin(marks(
             &hub,
-            Wanted::shop("shop-1".into(), "orders,invoicing"),
+            Wanted::shop("shop-1".into(), "orders/Order,invoicing"),
             "paid/0".into(),
             read,
         ));

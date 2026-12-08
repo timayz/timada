@@ -40,5 +40,12 @@ pub async fn live(cx: &Cx) -> Result<Response> {
                 .flatten()
         }
     };
-    response(cx, &access, query.seen.clone(), read).into_response(cx)
+    response(
+        cx,
+        &access,
+        "orders/Order,invoicing",
+        query.seen.clone(),
+        read,
+    )
+    .into_response(cx)
 }
