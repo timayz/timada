@@ -10,6 +10,10 @@ import { createTenant, uniqueTenant } from "./tenants";
 // the shop as it was, and a grant the account withdrew at Google shows as
 // "connect again" until the member does, which keeps the site chosen.
 
+/// How many nodes the suite runs against: three behind the balancer with
+/// `make e2e.cluster`, one otherwise.
+const NODES = Number(process.env.E2E_NODES ?? 1);
+
 test("a shop connects a Google account and chooses its Search Console site", async ({ page }) => {
   const google = new FakeGoogle();
   await google.start();
@@ -68,8 +72,10 @@ test("a shop connects a Google account and chooses its Search Console site", asy
     await expect(page.locator("[data-google-site]")).toHaveText("sc-domain:shop.example");
     // The list is asked of Google only to choose.
     await expect(page.getByRole("radio")).toHaveCount(0);
-    // The access the grant came with served so far.
-    expect(google.renewals).toBe(0);
+    // The access the grant came with served so far on the node that took
+    // the callback. A node keeps its own (docs/google.md), so each other
+    // node that answered a page asked Google for one, once.
+    expect(google.renewals).toBeLessThan(NODES);
 
     await page.getByRole("link", { name: "Change the site" }).click();
     await expect(page.getByRole("radio", { name: "sc-domain:shop.example" })).toBeChecked();
