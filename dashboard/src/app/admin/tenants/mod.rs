@@ -86,7 +86,7 @@ pub async fn tenants(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: "Tenants",
-            shell: Shell::page("admin_tenants"),
+            shell: Shell::page("admin_tenants").follows("tenancy/Tenant"),
             page_header(title: "Tenants", subtitle: Some("Every tenant on the platform."))
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 

@@ -40,7 +40,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: "Companies · Administration",
-            shell: Shell::page("admin_companies"),
+            shell: Shell::page("admin_companies").follows("tenancy/Company"),
             page_header(title: "Companies", subtitle: Some("Every company registered on the platform."))
             notice(error: query.error.as_deref(), message: query.message.as_deref())
             section_card(

@@ -118,11 +118,9 @@ test("the administrator sees a tenant active, suspends and resumes it", async ({
   await admin.getByRole("link", { name: "Tenants" }).click();
   await expect(admin).toHaveURL(/\/admin\/tenants$/);
   const row = admin.getByRole("row", { name });
-  await expect(async () => {
-    await admin.getByLabel("Search tenants").fill(slug);
-    await admin.getByRole("button", { name: "Search" }).click();
-    await expect(row).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await admin.getByLabel("Search tenants").fill(slug);
+  await admin.getByRole("button", { name: "Search" }).click();
+  await expect(row).toBeVisible({ timeout: 15_000 });
   await expect(row.locator("[data-tenant-status]")).toHaveText("Active");
 
   // Suspend: offline for the owner, its storefronts disconnected.
