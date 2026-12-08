@@ -988,6 +988,28 @@ impl OrderStatus {
     }
 }
 
+/// What a shopper's page of an order shows that changes while they look at
+/// it, as one word: where the order stands and how many documents it has
+/// (its invoice, then a credit note per refund). The storefront says which
+/// its page was drawn with, and the dashboard tells it once the order's is
+/// another (`GET /store/orders/{order_id}/live`).
+pub fn order_mark(status: OrderStatus, documents: usize) -> String {
+    format!("{}/{documents}", status.as_str())
+}
+
+/// The same for a cart whose payment the shopper waits on: the order it
+/// became (`None` while it is none), whether its money could not be taken,
+/// and whether the payment was given back
+/// (`GET /store/carts/{cart_id}/live`).
+pub fn cart_mark(order: Option<OrderStatus>, failed: bool, returned: bool) -> String {
+    format!(
+        "{}/{}/{}",
+        order.map_or("none", OrderStatus::as_str),
+        u8::from(failed),
+        u8::from(returned)
+    )
+}
+
 impl fmt::Display for OrderStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

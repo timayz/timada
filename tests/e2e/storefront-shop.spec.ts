@@ -512,13 +512,11 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     );
     expect(intent.captured).toBe(true);
     await expect(page.locator("[data-order-total]")).toHaveText("25,00€");
-    // The dashboard invoices it a moment later; the shopper downloads it.
+    // The dashboard invoices it a moment later: the link shows on the page
+    // without a load, and the shopper downloads it.
     const year = new Date().getUTCFullYear();
     const invoiceLink = page.locator(`[data-document="F${year}-000001"]`);
-    await expect(async () => {
-      await page.reload();
-      await expect(invoiceLink).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await expect(invoiceLink).toBeVisible({ timeout: 15_000 });
     const invoicePdf = await page.request.get(
       new URL((await invoiceLink.getAttribute("href"))!, page.url()).toString(),
     );
@@ -977,10 +975,7 @@ test("a shopper pays less with a discount code, once", async ({
     await expect(page.locator("[data-order-total]")).toHaveText("22,50€");
     const year = new Date().getUTCFullYear();
     const invoiceLink = page.locator(`[data-document="F${year}-000001"]`);
-    await expect(async () => {
-      await page.reload();
-      await expect(invoiceLink).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await expect(invoiceLink).toBeVisible({ timeout: 15_000 });
     await expect(
       page.locator("[data-documents] li", { has: invoiceLink }),
     ).toContainText("22,50");
@@ -1829,10 +1824,7 @@ test("a shopper picks a delivery method that ships to their country, and pays fo
     await expect(page.locator("[data-order-total]")).toHaveText("31,90€");
     const year = new Date().getUTCFullYear();
     const invoiceLink = page.locator(`[data-document="F${year}-000001"]`);
-    await expect(async () => {
-      await page.reload();
-      await expect(invoiceLink).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await expect(invoiceLink).toBeVisible({ timeout: 15_000 });
     await expect(
       page.locator("[data-documents] li", { has: invoiceLink }),
     ).toContainText("31,90");

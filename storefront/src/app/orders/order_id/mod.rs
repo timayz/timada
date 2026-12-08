@@ -6,6 +6,7 @@
 
 pub mod cancel;
 pub mod documents;
+pub mod live;
 pub mod parcel;
 pub mod review;
 pub mod revise;
@@ -13,7 +14,7 @@ pub mod tracking;
 
 use timada_storefront::{
     DocumentKind, MAX_BODY_LEN, MAX_PHOTOS, MAX_TITLE_LEN, OrderStatus, Rendition, ReviewState,
-    ReviewStatus, documents as order_documents, format_amount_fr, menu, order, parcels,
+    ReviewStatus, documents as order_documents, format_amount_fr, menu, order, order_mark, parcels,
     picture_url, review_of, stars, store,
 };
 use topcoat::{
@@ -23,7 +24,7 @@ use topcoat::{
         error::{not_found, redirect},
         href, module_param, page, query_params,
     },
-    view::{View, view},
+    view::{Unescaped, View, view},
 };
 
 use crate::app::account::sign_in::sign_in_url;
@@ -33,6 +34,50 @@ use crate::shopper::holds_order;
 use parcel::parcel_cards;
 
 module_param!(pub order_id);
+
+/// Listens for the order's moves (`live`) while the page is looked at, and
+/// on each asks for the page again and puts in place what differs in the
+/// parts marked `data-follows`. Without it the page stays as it loaded.
+const FOLLOW_SCRIPT: &str = r#"
+(() => {
+  const at = document.currentScript.dataset.at;
+  const parts = (page) => [...page.querySelectorAll("[data-follows]")];
+  let source = null;
+  const show = async () => {
+    try {
+      const response = await fetch(location.href, { headers: { Accept: "text/html" } });
+      if (!response.ok || response.redirected) return;
+      const next = parts(new DOMParser().parseFromString(await response.text(), "text/html"));
+      parts(document).forEach((part, index) => {
+        if (next[index] && part.innerHTML !== next[index].innerHTML) {
+          part.innerHTML = next[index].innerHTML;
+        }
+      });
+    } catch {
+      // Offline: the next move asks again.
+    }
+  };
+  const listen = () => {
+    source = new EventSource(at);
+    source.addEventListener("message", show);
+  };
+  const hush = () => {
+    source?.close();
+    source = null;
+  };
+  if (!document.hidden) listen();
+  // A tab in the background keeps no connection, and looks again when shown.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      hush();
+    } else if (!source) {
+      listen();
+      show();
+    }
+  });
+  addEventListener("pagehide", hush);
+})();
+"#;
 
 #[topcoat::router::query_params(error = bad_request)]
 pub(crate) struct OrderQuery {
@@ -186,6 +231,15 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         OrderStatus::Cancelled => t!(order_status_cancelled),
     };
     let paid = order.is_paid();
+    // Where the page hears the order move, told what it shows now.
+    #[derive(serde::Serialize)]
+    struct Seen<'a> {
+        seen: &'a str,
+    }
+    let seen = order_mark(order.status, documents.len());
+    let moves = href!(live::live, order_id: order_key.clone())
+        .query(Seen { seen: &seen })
+        .resolve(cx);
     let cancellable = order.cancellable_by_shopper();
     // Back from cancelling: what came of it.
     let cancel_notice = query
@@ -384,6 +438,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         </section>
                     }
                 }
+                // Kept as the order stands without a load (`FOLLOW_SCRIPT`):
+                // the invoice is issued a moment after the payment.
+                <div data-follows="">
                 if paid || !documents.is_empty() {
                     <h2>(t!(order_invoice_title))</h2>
                 }
@@ -404,6 +461,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         </li>
                     }
                 </ul>
+                </div>
+                <script data-at=(&moves)>(Unescaped::new_unchecked(FOLLOW_SCRIPT))</script>
             </div>
         )
     })

@@ -537,6 +537,54 @@ impl Hub {
     }
 }
 
+/// How often one thing a storefront follows is read again at most, however
+/// fast the shop's changes come.
+const MARK_EVERY: Duration = Duration::from_secs(1);
+
+/// Follows one thing for a storefront's shopper: an order, or a cart being
+/// paid for. `read` says how it stands now, as one word; the stream gives
+/// that word each time it is no longer `seen`, the one the shopper's page
+/// was drawn with: at once if it already is not, then whenever something
+/// `wanted` keeps changed in the shop and the word with it. The shopper is
+/// told of their own order and nothing of the shop's others. It ends when
+/// the node stops.
+pub fn marks<F, Fut>(
+    hub: &Hub,
+    wanted: Wanted,
+    seen: String,
+    read: F,
+) -> impl Stream<Item = String> + Send + use<F, Fut>
+where
+    F: Fn() -> Fut + Send + 'static,
+    Fut: Future<Output = Option<String>> + Send,
+{
+    use futures_util::StreamExt;
+
+    let changes = Box::pin(hub.changes(wanted));
+    futures_util::stream::unfold(
+        (changes, seen, read, None::<Instant>),
+        |(mut changes, mut seen, read, mut last)| async move {
+            loop {
+                match last {
+                    // The first look needs no change to wait for.
+                    None => {}
+                    Some(at) => {
+                        changes.next().await?;
+                        tokio::time::sleep_until(at + MARK_EVERY).await;
+                    }
+                }
+                last = Some(Instant::now());
+                if let Some(mark) = read().await
+                    && mark != seen
+                {
+                    seen.clone_from(&mark);
+                    return Some((mark, (changes, seen, read, last)));
+                }
+            }
+        },
+    )
+}
+
 /// What a page is told: something changed under `topic`, and the node that
 /// says so has heard the store up to the event stamped `after` (unix
 /// microseconds), which the page hands to the node it asks again
@@ -1056,6 +1104,62 @@ mod tests {
             worker.stop();
             worker.stopped().await;
         }
+    }
+
+    /// A storefront's shopper is told when their own order is no longer
+    /// as their page showed it, at once if it already is not, and nothing
+    /// of the shop's other changes.
+    #[tokio::test]
+    async fn a_shopper_is_told_of_their_own_order_only() {
+        let hub = Hub::new();
+        let stands = Arc::new(Mutex::new("paid/0".to_owned()));
+        let read = {
+            let stands = stands.clone();
+            move || {
+                let now = stands.lock().unwrap().clone();
+                async move { Some(now) }
+            }
+        };
+        let change = || {
+            hub.0
+                .changes
+                .send(Change {
+                    whose: Whose::shop("shop-1"),
+                    topic: "orders/Order",
+                })
+                .unwrap();
+        };
+
+        // Drawn before the order was paid: told at once.
+        let mut late = Box::pin(marks(
+            &hub,
+            Wanted::shop("shop-1".into(), "orders/Order,invoicing"),
+            "authorized/0".into(),
+            read.clone(),
+        ));
+        assert_eq!(late.next().await.as_deref(), Some("paid/0"));
+
+        let mut page = Box::pin(marks(
+            &hub,
+            Wanted::shop("shop-1".into(), "orders/Order,invoicing"),
+            "paid/0".into(),
+            read,
+        ));
+        // Another order of the shop changed: this one did not.
+        change();
+        assert!(
+            tokio::time::timeout(2 * MARK_EVERY, page.next())
+                .await
+                .is_err(),
+            "told of a change that is not its own"
+        );
+        // Its invoice is issued.
+        *stands.lock().unwrap() = "paid/1".to_owned();
+        change();
+        assert_eq!(page.next().await.as_deref(), Some("paid/1"));
+
+        hub.close();
+        assert_eq!(page.next().await, None);
     }
 
     /// A response that fell too far behind reads everything again.

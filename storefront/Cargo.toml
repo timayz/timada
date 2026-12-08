@@ -13,8 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 timada-storefront = { path = "../crates/storefront", version = "0.1.1" }
-topcoat = { version = "=0.12.1", features = ["anyhow", "multipart", "l10n-fluent"] }
+topcoat = { version = "=0.12.1", features = ["anyhow", "multipart", "l10n-fluent", "sse"] }
 tokio.workspace = true
+futures-util.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true

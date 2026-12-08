@@ -451,6 +451,59 @@ pub async fn documents(
     }
 }
 
+/// The [`order_mark`](timada_orders::order_mark) of an order as this node's
+/// file has it, `None` for one the tenant has not: asked each time the node
+/// hears of a change in the shop while a shopper looks at the order's page
+/// (`live.rs`), so never of the cluster.
+pub async fn order_mark(
+    local: &LocalReads,
+    tenant_id: &str,
+    order_id: &str,
+) -> anyhow::Result<Option<String>> {
+    let reads = Command::new(local.0.clone(), tenant_id);
+    let Some(order) = reads.load_order(order_id).await? else {
+        return Ok(None);
+    };
+    let invoicing = timada_invoicing::Command::new(local.0.clone(), tenant_id);
+    let mut documents = usize::from(invoicing.load_invoice_of_order(order_id).await?.is_some());
+    for refund_id in &order.refund_ids {
+        documents += usize::from(
+            invoicing
+                .load_credit_note_of_refund(refund_id)
+                .await?
+                .is_some(),
+        );
+    }
+    Ok(Some(timada_orders::order_mark(order.status, documents)))
+}
+
+/// The [`cart_mark`](timada_orders::cart_mark) of a cart as this node's file
+/// has it, for the shopper waiting on the payment `request_id`; `None` for
+/// a cart the tenant has not.
+pub async fn cart_mark(
+    local: &LocalReads,
+    tenant_id: &str,
+    cart_id: &str,
+    request_id: &str,
+) -> anyhow::Result<Option<String>> {
+    let reads = Command::new(local.0.clone(), tenant_id);
+    let Some(cart) = reads.load_cart(cart_id).await? else {
+        return Ok(None);
+    };
+    let returned = cart.request(request_id).is_some_and(|request| {
+        matches!(
+            request.answer,
+            Some(timada_orders::PaymentAnswer::Returned(_))
+        )
+    });
+    let order = reads.load_order_of_cart(cart_id).await?;
+    Ok(Some(timada_orders::cart_mark(
+        order.as_ref().map(|order| order.status),
+        order.is_some_and(|order| order.capture_failure.is_some()),
+        returned,
+    )))
+}
+
 /// Reads with `read`, handed the orders gateway in `orders`' tenant over
 /// this node's file (`local`), and again over the cluster (`orders`' store)
 /// unless `settled` lets the first answer stand ([`LocalReads::first`]).

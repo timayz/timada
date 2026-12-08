@@ -4,6 +4,7 @@
 pub mod checkout;
 pub mod discount;
 pub mod items;
+pub mod live;
 pub mod order;
 pub mod quantity;
 pub mod requests;

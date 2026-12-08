@@ -8,6 +8,7 @@
 pub mod automations;
 pub mod carts;
 pub mod contact;
+pub mod live;
 pub mod newsletter;
 pub mod orders;
 pub mod places;
