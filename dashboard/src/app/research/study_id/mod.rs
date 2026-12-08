@@ -6,7 +6,9 @@
 //! a site are read from the streams; the keywords, what they come to and
 //! the sites found are the shared read model's, a moment behind. What an
 //! agent of the owner's suggested for the hand checks waits here too, for
-//! the owner to take or dismiss.
+//! the owner to take or dismiss. A keyword of the list opens a look around
+//! it (`look`): what is searched around that keyword, read apart from the
+//! study's own and out of its score.
 
 pub mod checks;
 pub mod competition;
@@ -14,6 +16,7 @@ pub mod delete;
 pub mod drop;
 pub mod fetch;
 pub mod inputs;
+pub mod look;
 pub mod mark;
 pub mod rename;
 pub mod restore;
@@ -37,6 +40,7 @@ use topcoat::{
     view::{View, attributes, view},
 };
 
+use self::look::{LookLine, Offer, looked_keyword};
 use super::research;
 use crate::auth::require_user;
 use crate::cluster::LocalReads;
@@ -470,13 +474,21 @@ struct KeywordLine {
     tone: Tone,
     /// The keyword it counts under.
     variant_of: Option<String>,
+    /// What its cell offers of the look around it.
+    offer: Offer,
     /// Whether its row offers to drop it (`Some(true)`), to bring it back
     /// (`Some(false)`), or neither.
     drops: Option<bool>,
 }
 
 impl KeywordLine {
-    fn of(row: &KeywordRecord, study: &StudyState, judgement: &Judgement) -> Self {
+    fn of(
+        cx: &Cx,
+        row: &KeywordRecord,
+        study: &StudyState,
+        judgement: &Judgement,
+        enabled: bool,
+    ) -> Self {
         let click = row
             .cpc_usd_cents
             .map(|cents| study.inputs.cpc_millis(cents as u64));
@@ -506,6 +518,7 @@ impl KeywordLine {
             status,
             tone,
             variant_of: row.variant_of.clone(),
+            offer: Offer::of(cx, study, &row.keyword, None, enabled),
             drops: if kept || row.outcome == VARIANT {
                 Some(true)
             } else if dropped {
@@ -810,7 +823,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let rows: Vec<KeywordLine> = listed
         .rows
         .iter()
-        .map(|row| KeywordLine::of(row, &study, &judgement))
+        .map(|row| KeywordLine::of(cx, row, &study, &judgement, enabled))
         .collect();
     let tabs: Vec<PageTab> = LISTS
         .iter()
@@ -839,6 +852,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map(|seed| SeedLine::of(seed, now, spending.reuse_secs))
         .collect();
     let fetching = seeds.iter().any(|seed| seed.state == "fetching");
+    let looks: Vec<LookLine> = study
+        .looks
+        .iter()
+        .map(|look| LookLine::of(cx, &study.id, look, now, spending.reuse_secs))
+        .collect();
+    let can_keep = study.seeds.len() < MAX_SEEDS;
     let owed = study.seeds.iter().filter(|seed| seed.is_owed(now)).count();
     let fetch_owed = match owed {
         1 => "Fetch the keywords of 1 seed".to_owned(),
@@ -1185,9 +1204,75 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 }
             )
 
+            if !looks.is_empty() {
+                section_card(
+                    title: Some("Looked around"),
+                    description: Some("The keywords you looked around, apart from the seeds: what is searched around each is read on its own page, and none of it counts in the score until you add it to the study."),
+                    attrs: attributes! { id="looks" data-study-looks=(looks.len()) },
+                    table(
+                        table_header(
+                            table_row(
+                                table_head("Keyword")
+                                table_head("Keywords")
+                                table_head("Fetched")
+                                table_head("Status")
+                                table_head(<span class="sr-only">"Add to the study or forget"</span>)
+                            )
+                        )
+                        table_body(
+                            for look in &looks {
+                                table_row(
+                                    attrs: attributes! { data-look=(&look.keyword) data-look-status=(look.state) },
+                                    table_cell(attrs: attributes! { class="font-medium" },
+                                        <a class=(LINK) href=(&look.url)>(&look.keyword)</a>
+                                    )
+                                    table_cell(attrs: attributes! { class="tabular-nums" },
+                                        if look.fetched.is_some() { (look.keywords) } else { "–" }
+                                    )
+                                    table_cell(
+                                        if let Some(day) = &look.fetched {
+                                            <time datetime=(day)>(day)</time>
+                                        } else {
+                                            <span class="text-muted-foreground">"Never"</span>
+                                        }
+                                    )
+                                    table_cell(
+                                        status_badge(tone: look.tone, (look.label))
+                                        if let Some(error) = &look.error {
+                                            <p class="mt-1 max-w-md text-sm whitespace-normal text-destructive-text" data-look-error="">(error)</p>
+                                        }
+                                    )
+                                    table_cell(
+                                        attrs: attributes! { class="text-right" },
+                                        <div class="flex justify-end gap-2">
+                                            if can_keep && look.state == "fetched" {
+                                                <form method="post" action=(href!(look::keep::keep, study_id: id.clone()))>
+                                                    <input type="hidden" name="keyword" value=(&look.keyword)>
+                                                    button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" },
+                                                        "Add to the study"
+                                                        <span class="sr-only">": " (&look.keyword)</span>
+                                                    )
+                                                </form>
+                                            }
+                                            <form method="post" action=(href!(look::forget::forget, study_id: id.clone()))>
+                                                <input type="hidden" name="keyword" value=(&look.keyword)>
+                                                button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" },
+                                                    "Forget"
+                                                    <span class="sr-only">": " (&look.keyword)</span>
+                                                )
+                                            </form>
+                                        </div>
+                                    )
+                                )
+                            }
+                        )
+                    )
+                )
+            }
+
             section_card(
                 title: Some(&keywords_title),
-                description: Some("As the last fetch of each seed gave them, the most searched first, with what the score made of each. A figure the source has nothing for stays empty. The cost per click is the source's, in US dollars; the price / CPC is the sale's price over it."),
+                description: Some("As the last fetch of each seed gave them, the most searched first, with what the score made of each. A figure the source has nothing for stays empty. The cost per click is the source's, in US dollars; the price / CPC is the sale's price over it. A keyword opens a look at what is searched around it, apart from the study: one paid call to the keyword source, unless it was fetched not long ago."),
                 attrs: attributes! { id="keywords" data-study-keywords=(total) },
                 <div class="px-6">
                     page_tabs(label: "Keyword lists", tabs: &tabs)
@@ -1214,7 +1299,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             table_row(
                                 attrs: attributes! { data-keyword=(&row.keyword) data-outcome=(&row.outcome) },
                                 table_cell(attrs: attributes! { class="font-medium" },
-                                    (&row.keyword)
+                                    looked_keyword(study_id: &id, keyword: &row.keyword, offer: &row.offer)
                                     if let Some(of) = &row.variant_of {
                                         <p class="text-xs font-normal text-muted-foreground" data-variant-of=(of)>"Counts under " (of)</p>
                                     }

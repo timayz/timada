@@ -8,11 +8,14 @@
 //! stream, never these. `research_checks` keeps the first results of each
 //! keyword searched, `research_domain_marks` what each user said of a site,
 //! and `research_domains` what the two come to for a study's main keywords.
+//! `research_look_keywords` keeps what each look of a study gave, beside
+//! its own keywords and out of the score.
 //! A study's category tree is its stream's; the figures of the keywords it
 //! is made of are looked up in `research_keywords`.
 
 mod competition;
 mod keywords;
+mod looks;
 mod migrations;
 mod read_model;
 mod spend;
@@ -21,6 +24,7 @@ mod tree;
 
 pub use competition::*;
 pub use keywords::*;
+pub use looks::*;
 pub use migrations::*;
 pub use read_model::*;
 pub use spend::*;
@@ -73,6 +77,30 @@ mod tests {
                 plan.iter().all(|step| step.starts_with("SEARCH")
                     && step.contains("research_keywords_outcome")
                     && !step.contains("TEMP B-TREE")),
+                "{plan:#?}"
+            );
+        }
+        for down in [true, false] {
+            let plan = plan(
+                &db,
+                &super::looks::look_statement(down),
+                ("study", "look", 0, "", 10),
+            )
+            .await;
+            assert!(
+                plan.iter().all(|step| step.starts_with("SEARCH")
+                    && step.contains("research_look_keywords_volume")
+                    && !step.contains("TEMP B-TREE")),
+                "{plan:#?}"
+            );
+        }
+        let forgotten = [
+            plan(&db, super::read_model::DELETE_LOOK, ("study", "look")).await,
+            plan(&db, super::read_model::DELETE_LOOKS, ("study",)).await,
+        ];
+        for plan in forgotten {
+            assert!(
+                plan.iter().all(|step| step.starts_with("SEARCH")),
                 "{plan:#?}"
             );
         }
