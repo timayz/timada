@@ -564,8 +564,11 @@ one of them changed (`live.rs`, `app/ui/live.js`).
   type, so a new aggregate is followed without a line here. There is never a
   subscription per open page: each is its own reader of the store, and every write
   would wake every page's.
-- **A topic is a context**: the event's aggregate type without its name
-  (`timada-orders/Order` is `orders`).
+- **A topic is a kind of stream**: the event's aggregate type without the platform's
+  prefix (`timada-orders/Order` is `orders/Order`). A page asks for a context
+  (`orders`, every stream of it) or for one kind (`orders/Order`): the page of a
+  product, which only shows whether it was ever ordered, is not read again for every
+  cart of the shop.
 - **A change is a topic and whose the stream is.** A shop's streams are in its
   tenant. A stream of no shop says whose it is in its first event, which is read
   once and remembered (`live::owner_of`): a tenant is its shop's and the user's who

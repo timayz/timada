@@ -175,7 +175,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "feed").follows("catalog orders"),
+            shell: Shell::tenant(&tenant, &nav, "feed").follows("catalog orders/Storefront orders/ShippingMethods orders/ShippingNames"),
             page_header(
                 title: "Shopping feed",
                 subtitle: Some("The shop's products as Google Merchant Center, Meta and TikTok read them, for Shopping ads, free listings and catalogue ads, and its reviews for the stars on Shopping listings."),

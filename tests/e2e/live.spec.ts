@@ -98,7 +98,8 @@ test("a page is told nothing of another shop", async ({ page, browser }) => {
   const other = await page.context().newPage();
   await createDiscount(other, mine.slug, "MINE");
   await expect.poll(async () => (await told.jsonValue()).length, { timeout: 15_000 }).toBeGreaterThan(0);
-  expect(new Set(await told.jsonValue())).toEqual(new Set(["discounts"]));
+  // Each says which kind of stream changed: `discounts/Discount`.
+  expect((await told.jsonValue()).filter((topic) => !topic.startsWith("discounts/"))).toEqual([]);
   // The stranger made a tenant meanwhile: not this user's, so not told.
   expect(await toldOfTenants.jsonValue()).toHaveLength(ownTenantNews);
   await expect(page.locator("[data-discount=MINE]")).toBeVisible();
