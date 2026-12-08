@@ -109,6 +109,10 @@ fn waits_for(test: Test) -> &'static str {
 /// dropped, its score and what the score still waits for.
 pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refused> {
     let study = owned(caller, needed(arguments, "study_id")?).await?;
+    // The seeds are the stream's and the score is the read model's, a
+    // moment behind: asked right after a fetch, on this node or another,
+    // it would say « fetched » beside no keyword scored (#843).
+    caller.read_models_shown().await;
     let db = caller.db;
     let row = study_row(db, &study.id).await?;
     let tally = row.as_ref().map(|row| row.tally()).unwrap_or_default();

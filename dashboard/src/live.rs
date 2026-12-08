@@ -429,6 +429,16 @@ impl Hub {
         }
     }
 
+    /// Waits, [`SETTLE_WITHIN`] at most, until this node's read models have
+    /// nothing left to handle: what its store holds now is in their tables.
+    /// For an answer made outside a page (an assistant's call), which was
+    /// told of nothing and cannot say what it was shown: it first reads the
+    /// stream it is about through the cluster, so that this node's store
+    /// holds it, then waits here before it reads the tables.
+    pub async fn shown_now(&self) {
+        self.shown().await;
+    }
+
     fn take_heard(&self) -> HashSet<Change> {
         std::mem::take(&mut *lock(&self.0.heard))
     }
@@ -473,7 +483,7 @@ impl Hub {
             if Instant::now() >= give_up {
                 tracing::debug!(
                     behind = %behind.iter().map(|worker| worker.name()).collect::<Vec<_>>().join(", "),
-                    "the open pages are told before the read models caught up"
+                    "the read models are not waited for any longer: still behind"
                 );
                 return false;
             }
