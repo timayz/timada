@@ -212,17 +212,14 @@ async function testStands(page: Page, key: string, state: string) {
   await expect(page.locator(`[data-test="${key}"]`)).toHaveAttribute("data-test-state", state, { timeout: 20_000 });
 }
 
-/// Opens one of the keyword lists and reloads it until it holds `keywords`,
-/// the most searched first.
+/// Opens one of the keyword lists and waits until it holds `keywords`, the
+/// most searched first.
 async function listHolds(page: Page, list: RegExp, keywords: string[]) {
   await page.getByRole("navigation", { name: "Keyword lists" }).getByRole("link", { name: list }).click();
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-keyword]")).toHaveCount(keywords.length, { timeout: 1000 });
-    for (const [at, keyword] of keywords.entries()) {
-      await expect(page.locator("[data-keyword]").nth(at)).toHaveAttribute("data-keyword", keyword, { timeout: 1000 });
-    }
-  }).toPass({ timeout: 20_000 });
+  await expect(page.locator("[data-keyword]")).toHaveCount(keywords.length, { timeout: 20_000 });
+  for (const [at, keyword] of keywords.entries()) {
+    await expect(page.locator("[data-keyword]").nth(at)).toHaveAttribute("data-keyword", keyword, { timeout: 20_000 });
+  }
 }
 
 test("a study is scored, corrected by its owner and compared", async ({ page, browser }) => {
