@@ -119,6 +119,7 @@ impl Rig {
                     platform_usd_micros: 10_000_000,
                 },
                 reuse_secs: 30 * 86_400,
+                hold_wait: crate::research::HOLD_WAIT,
             },
             writers: None,
             live: None,

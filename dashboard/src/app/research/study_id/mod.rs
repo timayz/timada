@@ -763,15 +763,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let config = &context::<Config>(cx).research;
     let spending = Spending::new(config);
     // What the day's calls cost the user so far, and the cap the next fetch
-    // would pass: read from this node's file, as the saga that decides
-    // reads it again through the cluster.
+    // would pass by it: read from this node's file, as the saga that
+    // decides reads it again through the cluster. What is held for the
+    // fetches on their way is no cap reached: the saga waits for them.
     let (spent, capped) = match source {
         Some(source) => {
             let day = Command(context::<LocalReads>(cx).0.clone())
                 .load_spend_day(&spend_day(now))
                 .await
                 .map_err(topcoat::Error::from_anyhow)?;
-            let capped = day.refusal(spending.caps, &user_id, source.most_usd_micros(), now);
+            let capped = day.spent_refusal(spending.caps, &user_id, source.most_usd_micros());
             (Some(day.charged_to(&user_id)), capped)
         }
         None => (None, None),
