@@ -31,13 +31,13 @@ pub const PRODUCT_FIELD: &str = "product:";
 pub type FoundForm = BTreeMap<String, String>;
 
 /// A field of the form, when it was filled in.
-fn sent<'a>(form: &'a FoundForm, name: &str) -> Option<&'a str> {
+pub fn sent<'a>(form: &'a FoundForm, name: &str) -> Option<&'a str> {
     form.get(name).map(String::as_str).filter(|v| !v.is_empty())
 }
 
 /// Back to the search where the form says it stood, with a flash error code
 /// or message.
-fn back(cx: &Cx, form: &FoundForm, error: Option<&str>, message: Option<&str>) -> SeeOther {
+pub fn back(cx: &Cx, form: &FoundForm, error: Option<&str>, message: Option<&str>) -> SeeOther {
     see_other(
         href!(super::index, slug: slug(cx).to_owned())
             .query(FindLink {
@@ -52,6 +52,7 @@ fn back(cx: &Cx, form: &FoundForm, error: Option<&str>, message: Option<&str>) -
                 within_days: sent(form, "within_days"),
                 ships_from: sent(form, "ships_from"),
                 delivery: sent(form, "delivery"),
+                study: sent(form, "study"),
                 flash: Some(Flash { error, message }),
             })
             .resolve(cx),

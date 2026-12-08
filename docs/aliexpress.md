@@ -143,6 +143,13 @@ Tick results and press *Import the ticked products*: each is imported as above, 
 draft, filed in the category chosen (kept on `ImportFiling`, as a proposal's is).
 Nothing is published.
 
+Opened from a [niche study](keywords.md) (*Count them at AliExpress with* a shop,
+under the study's count of products), the page searches the study's first keyword and
+offers the count AliExpress gives as the study's products at the supplier: *Offer N to
+the study*. The count is the search's own, for the keyword and the AliExpress category
+it is narrowed to; the filters applied here do not change it. It waits on the study as
+a suggestion its owner takes or dismisses, and counts for nothing before.
+
 Searches spend the searches' lane of the day's calls (see *The day's calls*): a page
 of results is a call, a delivery read is a call. When the lane is empty the page says
 in how long to search again; nothing waits, and nothing is taken from the sweeps.

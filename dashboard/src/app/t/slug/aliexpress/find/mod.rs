@@ -6,9 +6,14 @@
 //! category when one is chosen, through the import a product's address goes
 //! through.
 //!
+//! Opened from a niche study (`study`), the count AliExpress gives for the
+//! search can be offered to the study as its "products at the supplier"
+//! ([`offer`]), for its owner to take or dismiss there.
+//!
 //! The page is not kept current on its own: reading it again is a search.
 
 pub mod import;
+pub mod offer;
 
 use std::sync::Arc;
 
@@ -32,7 +37,7 @@ use crate::app::auth::Flash;
 use crate::app::t::slug::{TenantAccess, TenantNav, require_tenant, slug};
 use crate::cluster::Executor;
 use crate::components::alert::{AlertVariant, alert, alert_description};
-use crate::components::button::{ButtonSize, button};
+use crate::components::button::{ButtonSize, ButtonVariant, button};
 use crate::components::checkbox::checkbox;
 use crate::components::field::{field, field_label};
 use crate::components::input::input;
@@ -96,6 +101,8 @@ struct FindQuery {
     ships_from: Option<String>,
     /// `on` to read what delivering each result takes.
     delivery: Option<String>,
+    /// A niche study of the member's the count is for.
+    study: Option<String>,
     error: Option<String>,
     message: Option<String>,
 }
@@ -126,6 +133,8 @@ pub struct FindLink<'a> {
     pub ships_from: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub study: Option<&'a str>,
     #[serde(flatten)]
     pub flash: Option<Flash<'a>>,
 }
@@ -140,6 +149,41 @@ pub fn find_for_category_url(cx: &Cx, slug: &str, category_id: &str, name: &str)
             ..FindLink::default()
         })
         .resolve(cx)
+}
+
+/// The search a study's page opens in a shop: the study's keyword, the
+/// count to be offered back to it.
+pub fn find_for_study_url(cx: &Cx, slug: &str, study_id: &str, keyword: &str) -> String {
+    href!(index, slug: slug.to_owned())
+        .query(FindLink {
+            q: Some(keyword),
+            study: Some(study_id),
+            ..FindLink::default()
+        })
+        .resolve(cx)
+}
+
+/// The search a form says the page stood at, as AliExpress is asked it.
+pub fn search_of(
+    keyword: Option<&str>,
+    ae_category: Option<&str>,
+    sort: Option<&str>,
+    page: Option<u32>,
+) -> SearchQuery {
+    SearchQuery {
+        keyword: keyword
+            .map(str::trim)
+            .unwrap_or_default()
+            .chars()
+            .take(MAX_KEYWORD)
+            .collect(),
+        category_id: ae_category
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .map(str::to_owned),
+        sort: SearchSort::parse(sort.unwrap_or_default()),
+        page: page.unwrap_or(1).max(1),
+    }
 }
 
 /// What was typed, trimmed; `None` when nothing was.
@@ -305,20 +349,36 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let db = context::<Db>(cx);
     let store = context::<Executor>(cx);
     let aliexpress = context::<Arc<Aliexpress>>(cx);
-    let TenantAccess { tenant, .. } = access;
+    let TenantAccess {
+        tenant, user_id, ..
+    } = access;
     let slug = tenant.slug.clone();
+    // The study the count is for, when it is the member's own.
+    let study: Option<(String, String)> = match typed(&query.study) {
+        None => None,
+        Some(study_id) => match crate::app::research::research(cx)
+            .require_owned(study_id, &user_id)
+            .await
+        {
+            Ok(study) => Some((study.id, study.name)),
+            Err(err) if err.is_user_facing() => None,
+            Err(err) => return Err(err.into()),
+        },
+    };
+    let study_id = study.as_ref().map(|(id, _)| id.clone());
 
-    let keyword: String = typed(&query.q)
-        .unwrap_or_default()
-        .chars()
-        .take(MAX_KEYWORD)
-        .collect();
+    let SearchQuery {
+        keyword,
+        category_id: ae_category,
+        sort,
+        page: page_index,
+    } = search_of(
+        query.q.as_deref(),
+        query.ae_category.as_deref(),
+        query.sort.as_deref(),
+        query.page,
+    );
     let category = typed(&query.category).map(str::to_owned);
-    let ae_category = typed(&query.ae_category)
-        .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
-        .map(str::to_owned);
-    let sort = SearchSort::parse(query.sort.as_deref().unwrap_or_default());
-    let page_index = query.page.unwrap_or(1).max(1);
     let filters = filters_of(query);
     let read_delivery = typed(&query.delivery).is_some() || filters.asks_delivery();
     let delivery_param = read_delivery.then_some("on");
@@ -357,6 +417,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 within_days: within_days.as_deref(),
                 ships_from: ships_from.as_deref(),
                 delivery: delivery_param,
+                study: study_id.as_deref(),
                 flash: None,
             })
             .resolve(cx)
@@ -528,7 +589,15 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         ("within_days", within_days.clone()),
         ("ships_from", ships_from.clone()),
         ("delivery", delivery_param.map(str::to_owned)),
+        ("study", study_id.clone()),
     ];
+    // The count a study is offered: AliExpress's own, when it found
+    // anything.
+    let offered = outcome
+        .as_ref()
+        .filter(|outcome| outcome.refused.is_none() && outcome.total > 0)
+        .zip(study.as_ref())
+        .map(|(outcome, (_, name))| (grouped(outcome.total), name.clone()));
     let title = format!("Find products · {}", tenant.name);
 
     Ok(view! {
@@ -566,6 +635,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         }
                         if let Some(ae_category) = &ae_category {
                             <input type="hidden" name="ae_category" value=(ae_category)>
+                        }
+                        if let Some(study_id) = &study_id {
+                            <input type="hidden" name="study" value=(study_id)>
                         }
                         <div class="flex flex-wrap items-end gap-3">
                             field(
@@ -709,6 +781,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         )
                     )
                     pager(page: page_number, pages: pages, previous: previous, next: next)
+                    if let Some((count, study_name)) = &offered {
+                        <form method="post" action=(href!(offer::offer_count, slug: slug.clone())) class="mx-6 flex flex-wrap items-center gap-2 border-t border-border pt-4" data-find-offer="">
+                            for (name, value) in &state {
+                                if let Some(value) = value {
+                                    <input type="hidden" name=(*name) value=(value)>
+                                }
+                            }
+                            button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, (format!("Offer {count} to the study « {study_name} »")))
+                            <p class="basis-full text-sm text-muted-foreground">"As its products at the supplier, for you to take or dismiss on the study's page. The count is AliExpress's, for the keyword and its category: the price, the rating and the delivery asked above do not change it, and it counts what matches, not what is good."</p>
+                        </form>
+                    }
                     if importable {
                         <form method="post" id=(IMPORT_FORM) action=(href!(import::import_found, slug: slug.clone())) class="mx-6 flex flex-wrap items-end gap-2 border-t border-border pt-4">
                             // Where the search stands, so the answer comes back to it.
