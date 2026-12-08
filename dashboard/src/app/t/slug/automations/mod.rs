@@ -121,7 +121,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "automations"),
+            shell: Shell::tenant(&tenant, &nav, "automations").follows("automations"),
             page_header(
                 title: "Automations",
                 subtitle: Some("Scenarios that act on their own when something happens in the shop."),

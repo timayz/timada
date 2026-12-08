@@ -185,7 +185,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "ads"),
+            shell: Shell::tenant(&tenant, &nav, "ads").follows("google proposals"),
             page_header(
                 title: "Tuning",
                 subtitle: Some("A round reads the campaign's last weeks and prepares the changes the same few rules give: you read each with its numbers and approve it. Nothing is changed at Google Ads before."),

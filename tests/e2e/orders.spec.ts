@@ -59,14 +59,11 @@ test("an owner sees the orders and the open carts", async ({ page }) => {
   await expect(page.getByRole("status")).toContainText("Key created.");
   const token = (await page.locator("[data-api-key-token]").textContent())?.trim() ?? "";
   const row = page.locator(`[data-api-key="${token.slice(0, 11)}"]`);
-  await expect(async () => {
-    await page.reload();
-    await expect(row.locator("[data-api-key-scopes]")).toHaveAttribute(
-      "data-api-key-scopes",
-      "store:checkout store:read",
-      { timeout: 1000 },
-    );
-  }).toPass({ timeout: 15_000 });
+  await expect(row.locator("[data-api-key-scopes]")).toHaveAttribute(
+    "data-api-key-scopes",
+    "store:checkout store:read",
+    { timeout: 15_000 },
+  );
 });
 
 test("the orders pages need orders:read", async ({ browser, request }) => {

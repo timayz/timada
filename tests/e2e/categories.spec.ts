@@ -75,10 +75,8 @@ test("an owner builds a category tree and files a product under it", async ({ pa
   await expect(page.getByRole("status")).toContainText("Hidden from the menu.");
   await expect(page.locator("[data-category-menu]")).toHaveAttribute("data-category-menu", "hidden");
   await expect(page.getByLabel("Show in the shop menu")).not.toBeChecked();
-  await expect(async () => {
-    await page.goto(`/t/${slug}/categories`);
-    await expect(page.locator("[data-category=mats] [data-hidden-from-menu]")).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/categories`);
+  await expect(page.locator("[data-category=mats] [data-hidden-from-menu]")).toBeVisible({ timeout: 15_000 });
   await expect(page.locator("[data-category=bedding] [data-hidden-from-menu]")).toHaveCount(0);
   await page.goto(matsUrl);
   await page.getByLabel("Show in the shop menu").check();
@@ -86,12 +84,10 @@ test("an owner builds a category tree and files a product under it", async ({ pa
   await expect(page.getByRole("status")).toContainText("Shown in the menu.");
 
   // The tree shows both, the child indented, with its own count.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/categories`);
-    await expect(page.locator("[data-category=bedding]")).toHaveAttribute("data-category-depth", "0", { timeout: 1000 });
-    await expect(page.locator("[data-category=mats]")).toHaveAttribute("data-category-depth", "1", { timeout: 1000 });
-    await expect(page.locator("[data-category=mats]")).toContainText("Cat mats", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/categories`);
+  await expect(page.locator("[data-category=bedding]")).toHaveAttribute("data-category-depth", "0", { timeout: 15_000 });
+  await expect(page.locator("[data-category=mats]")).toHaveAttribute("data-category-depth", "1", { timeout: 15_000 });
+  await expect(page.locator("[data-category=mats]")).toContainText("Cat mats", { timeout: 15_000 });
 
   // A product joins the category from its own page.
   await page.getByRole("link", { name: "Products", exact: true }).click();
@@ -99,10 +95,8 @@ test("an owner builds a category tree and files a product under it", async ({ pa
   await page.getByRole("button", { name: "Create product" }).click();
   await expect(page.getByRole("status")).toContainText("Product created.");
   const productUrl = page.url().split("?")[0];
-  await expect(async () => {
-    await page.goto(`${productUrl}?tab=categories`);
-    await expect(page.getByLabel("Category")).toContainText("Cat mats", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`${productUrl}?tab=categories`);
+  await expect(page.getByLabel("Category")).toContainText("Cat mats", { timeout: 15_000 });
   await selectByText(page, "Category", "Cat mats");
   await page.getByRole("button", { name: "Add to category" }).click();
   await expect(page.getByRole("status")).toContainText("Added to the category.");
@@ -127,10 +121,8 @@ test("an owner builds a category tree and files a product under it", async ({ pa
 
   // The count reaches the tree. A product in a sub-category counts for its
   // parent too, because the parent's page in the shop lists it.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/categories`);
-    await expect(page.locator("[data-category=mats] [data-category-count]")).toHaveText("1", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/categories`);
+  await expect(page.locator("[data-category=mats] [data-category-count]")).toHaveText("1", { timeout: 15_000 });
   const bedding = page.locator("[data-category=bedding]");
   await expect(bedding.locator("[data-category-count]")).toHaveText("1");
   await expect(bedding.locator("[data-category-direct]")).toHaveAttribute("data-category-direct", "0");
@@ -148,10 +140,8 @@ test("an owner builds a category tree and files a product under it", async ({ pa
   await expect(page.locator("[data-category-direct]")).toContainText("0 products");
 
   // The products list filters by category.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/products`);
-    await expect(page.getByLabel("Category")).toContainText("Cat mats", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/products`);
+  await expect(page.getByLabel("Category")).toContainText("Cat mats", { timeout: 15_000 });
   // A draft: the list shows the published products unless told otherwise.
   await selectByText(page, "Status", "Every status");
   await selectByText(page, "Category", "Cat mats");
@@ -176,10 +166,7 @@ test("an owner builds a category tree and files a product under it", async ({ pa
   await page.getByRole("button", { name: "Move" }).click();
   await expect(page.getByRole("status")).toContainText("Category moved.");
   await page.goto(beddingUrl);
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-category-children]")).toHaveText("0", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(page.locator("[data-category-children]")).toHaveText("0", { timeout: 15_000 });
   await page.getByRole("button", { name: "Archive" }).click();
   await expect(page.getByRole("status")).toContainText("Category archived.");
   await expect(page.locator("[data-category-archived]")).toBeVisible();
@@ -219,11 +206,9 @@ test("a category is kept back as a draft and kept out of ads", async ({ page }) 
     await page.getByRole("button", { name: "Keep back as a draft" }).click();
     await expect(page.getByRole("status")).toContainText("Category kept back as a draft.", { timeout: 1000 });
   }).toPass({ timeout: 15_000 });
-  await expect(async () => {
-    await page.goto(`/t/${slug}/categories`);
-    await expect(page.locator("[data-category=gloves] [data-category-draft]")).toBeVisible({ timeout: 1000 });
-    await expect(page.locator("[data-category=summer-gloves] [data-category-draft]")).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/categories`);
+  await expect(page.locator("[data-category=gloves] [data-category-draft]")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator("[data-category=summer-gloves] [data-category-draft]")).toBeVisible({ timeout: 15_000 });
 
   // And published from the top down.
   await page.goto(summerUrl);
@@ -240,10 +225,8 @@ test("a category is kept back as a draft and kept out of ads", async ({ page }) 
   await page.getByRole("button", { name: "Save ads" }).click();
   await expect(page.getByRole("status")).toContainText("Kept out of ads.");
   await expect(page.locator("[data-category-ads]")).toHaveAttribute("data-category-ads", "out");
-  await expect(async () => {
-    await page.goto(`/t/${slug}/categories`);
-    await expect(page.locator("[data-category=gloves] [data-category-out-of-ads]")).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/categories`);
+  await expect(page.locator("[data-category=gloves] [data-category-out-of-ads]")).toBeVisible({ timeout: 15_000 });
 
   await page.goto(`/t/${slug}/feed`);
   await expect(page.locator("[data-feed-ads-label]")).toHaveAttribute("data-feed-ads-label", "");

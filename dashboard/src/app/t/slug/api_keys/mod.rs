@@ -185,6 +185,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 </form>
             )
 
+            // The list alone is kept current (`live.js`): reading the whole
+            // page again would take away the token shown once above.
+            <div data-follows="tenancy">
             section_card(
                 title: Some("Keys"),
                 description: Some("A key reads this tenant's event store and never writes to it. Give a storefront that only shows the catalogue a read-only key, and one that sells store:read with store:checkout, which lets it fill carts and place orders and nothing else. Changing a key's scopes reconnects the stores using it. Revoke a key the moment it may have leaked."),
@@ -251,6 +254,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     )
                 )
             )
+            </div>
 
             section_card(
                 title: Some("Create a key"),

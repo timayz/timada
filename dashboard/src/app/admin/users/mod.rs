@@ -147,7 +147,7 @@ pub async fn users(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: "Users",
-            shell: Shell::page("admin_users"),
+            shell: Shell::page("admin_users").follows("identity"),
             page_header(title: "Users", subtitle: Some("Everyone with an account on the platform."))
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 

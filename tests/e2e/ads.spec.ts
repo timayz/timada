@@ -61,10 +61,7 @@ test("a shop chooses its Google Ads account and reads what its ads cost and brou
 
     // Read off the page: the two days the ads were shown on.
     await page.goto(`/t/${shop.slug}/ads`);
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-ads-days]")).toHaveAttribute("data-ads-days", "2", { timeout: 1000 });
-    }).toPass({ timeout: 30_000 });
+    await expect(page.locator("[data-ads-days]")).toHaveAttribute("data-ads-days", "2", { timeout: 30_000 });
     await expect(page.locator("[data-ads]")).toHaveAttribute("data-ads", "read");
     await expect(page.locator("[data-ads-totals]")).toHaveAttribute("data-ads-totals", "EUR");
     // 12.00 a day for 40 clicks and 40.00 of conversions.
@@ -163,13 +160,10 @@ test("a read Google Ads does not answer says why and when it is tried again", as
     await expect(page.getByRole("status")).toContainText("Google Ads account saved.");
 
     await page.goto(`/t/${shop.slug}/ads`);
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-ads-failure]")).toContainText(
-        "The last read of Google Ads failed: Google is unavailable: Internal error encountered.",
-        { timeout: 1000 },
-      );
-    }).toPass({ timeout: 30_000 });
+    await expect(page.locator("[data-ads-failure]")).toContainText(
+      "The last read of Google Ads failed: Google is unavailable: Internal error encountered.",
+      { timeout: 30_000 },
+    );
     await expect(page.locator("[data-ads-failure]")).toContainText("It is tried again from");
     await expect(page.locator("[data-ads-totals]")).toHaveCount(0);
   } finally {

@@ -13,7 +13,7 @@ license = "BUSL-1.1"
 
 [workspace.dependencies]
 tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "signal", "fs"] }
-topcoat = { version = "=0.12.1", features = ["tailwind", "anyhow", "mail", "mail-smtp", "fs", "multipart"] }
+topcoat = { version = "=0.12.1", features = ["tailwind", "anyhow", "mail", "mail-smtp", "fs", "multipart", "sse"] }
 # The standalone crates, for a library crate (a library names them directly;
 # only an application depends on the facade).
 topcoat-core = { version = "=0.12.1", features = ["anyhow"] }

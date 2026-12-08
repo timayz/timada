@@ -83,7 +83,7 @@ pub async fn user(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::page("admin_users"),
+            shell: Shell::page("admin_users").follows("identity"),
             page_header(
                 title: &user.label,
                 subtitle: Some(&user.account),

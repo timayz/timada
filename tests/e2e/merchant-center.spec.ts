@@ -85,12 +85,9 @@ test("a shop chooses its Merchant Center account and reads where its products st
 
     // Read off the page: three products, one refused for Shopping ads.
     await page.goto(`/t/${shop.slug}/merchant-center`);
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-merchant-products]")).toHaveAttribute("data-merchant-products", "3", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 30_000 });
+    await expect(page.locator("[data-merchant-products]")).toHaveAttribute("data-merchant-products", "3", {
+      timeout: 30_000,
+    });
     await expect(page.locator("[data-merchant]")).toHaveAttribute("data-merchant", "read");
     await expect(page.locator("[data-merchant-all-accepted]")).toHaveAttribute("data-merchant-all-accepted", "no");
     const ads = page.locator('[data-merchant-counts="ads"]');
@@ -146,12 +143,9 @@ test("a shop chooses its Merchant Center account and reads where its products st
     await page.getByRole("button", { name: "Read now" }).click();
     await expect(page.getByRole("status")).toContainText("Merchant Center read: 3 products.");
     expect(google.merchantReads).toBe(before + 1);
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-merchant-all-accepted]")).toHaveAttribute("data-merchant-all-accepted", "yes", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 30_000 });
+    await expect(page.locator("[data-merchant-all-accepted]")).toHaveAttribute("data-merchant-all-accepted", "yes", {
+      timeout: 30_000,
+    });
     await expect(page.locator("[data-merchant-problem]")).toHaveCount(0);
     await expect(page.locator("[data-merchant-account-issue]")).toHaveCount(0);
     await expect(page.getByText("Google holds nothing against any product.")).toBeVisible();

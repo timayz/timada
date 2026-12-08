@@ -867,7 +867,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "products"),
+            shell: Shell::tenant(&tenant, &nav, "products").follows("catalog aliexpress reviews google orders/Order"),
             page_header(
                 title: &product.name,
                 h1_attrs: attributes! { data-product-id=(&product.id) },

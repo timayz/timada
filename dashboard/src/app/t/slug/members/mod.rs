@@ -101,7 +101,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "members"),
+            shell: Shell::tenant(&tenant, &nav, "members").follows("tenancy"),
             page_header(
                 title: "Members",
                 subtitle: Some("Who belongs to the tenant, and the invitations still waiting."),

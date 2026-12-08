@@ -96,6 +96,12 @@ impl Worker {
         }
     }
 
+    /// Whether the subscription has nothing left to handle, now. A store
+    /// that cannot say counts as not.
+    pub async fn caught_up(&self) -> bool {
+        self.handle.lag().await.is_ok_and(|lag| lag.is_caught_up())
+    }
+
     /// Signals the worker to stop, without waiting for it.
     pub fn stop(&self) {
         self.handle.stop();
@@ -158,6 +164,16 @@ impl Workers {
         self.0
             .iter()
             .map(|worker| (worker.name().to_owned(), worker.state()))
+            .collect()
+    }
+
+    /// The workers that run now: not the ones waiting to go on, nor the
+    /// ones that stopped.
+    pub fn running(&self) -> Vec<Arc<Worker>> {
+        self.0
+            .iter()
+            .filter(|worker| worker.state().is_running())
+            .cloned()
             .collect()
     }
 

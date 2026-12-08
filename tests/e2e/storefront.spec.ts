@@ -715,10 +715,8 @@ test("the storefront shows the catalogue in French", async ({
   expect(noticeText).not.toContain("arrive quand");
 
   // The shop reads it in the back office and marks it handled.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/messages`);
-    await expect(page.locator("[data-message]")).toHaveCount(1);
-  }).toPass();
+  await page.goto(`/t/${slug}/messages`);
+  await expect(page.locator("[data-message]")).toHaveCount(1, { timeout: 15_000 });
   const row = page.locator("[data-message]");
   await expect(row).toHaveAttribute("data-message-status", "open");
   await expect(row).toContainText("Ada Lovelace");
@@ -750,10 +748,8 @@ test("the storefront shows the catalogue in French", async ({
   await page.goto(`/t/${slug}/messages?status=handled`);
   await page.getByRole("button", { name: "Erase" }).click();
   await expect(page.getByRole("status")).toContainText("Message erased");
-  await expect(async () => {
-    await page.goto(`/t/${slug}/messages?status=all`);
-    await expect(page.getByText("No message here.")).toBeVisible();
-  }).toPass();
+  await page.goto(`/t/${slug}/messages?status=all`);
+  await expect(page.getByText("No message here.")).toBeVisible({ timeout: 15_000 });
 });
 
 test("a shopper signs up to the newsletter from the footer and confirms from the mail", async ({
@@ -818,10 +814,8 @@ test("a shopper signs up to the newsletter from the footer and confirms from the
 
   // Waiting for confirmation in the back office.
   const row = page.locator(`[data-subscriber="${email}"]`);
-  await expect(async () => {
-    await page.goto(`/t/${slug}/newsletter?status=pending`);
-    await expect(row).toHaveAttribute("data-subscriber-status", "pending");
-  }).toPass();
+  await page.goto(`/t/${slug}/newsletter?status=pending`);
+  await expect(row).toHaveAttribute("data-subscriber-status", "pending", { timeout: 15_000 });
   await expect(row.locator("[data-subscriber-time-zone]")).toHaveText(
     "America/New_York",
   );
@@ -851,10 +845,8 @@ test("a shopper signs up to the newsletter from the footer and confirms from the
     await mailCountOf(request, email, "Confirm your subscription to"),
   ).toBe(1);
 
-  await expect(async () => {
-    await page.goto(`/t/${slug}/newsletter`);
-    await expect(row).toHaveAttribute("data-subscriber-status", "confirmed");
-  }).toPass();
+  await page.goto(`/t/${slug}/newsletter`);
+  await expect(row).toHaveAttribute("data-subscriber-status", "confirmed", { timeout: 15_000 });
   await expect(
     page.getByText("1 subscriber(s) get the shop's news."),
   ).toBeVisible();
@@ -882,10 +874,8 @@ test("a shopper signs up to the newsletter from the footer and confirms from the
     .getByRole("button", { name: "Ne plus recevoir la newsletter" })
     .click();
   await expect(section).toHaveAttribute("data-account-newsletter", "off");
-  await expect(async () => {
-    await page.goto(`/t/${slug}/newsletter?status=unsubscribed`);
-    await expect(row).toHaveAttribute("data-subscriber-status", "unsubscribed");
-  }).toPass();
+  await page.goto(`/t/${slug}/newsletter?status=unsubscribed`);
+  await expect(row).toHaveAttribute("data-subscriber-status", "unsubscribed", { timeout: 15_000 });
   await section.getByRole("button", { name: "Recevoir la newsletter" }).click();
   await expect(section).toHaveAttribute("data-account-newsletter", "on");
   expect(
@@ -893,16 +883,12 @@ test("a shopper signs up to the newsletter from the footer and confirms from the
   ).toBe(1);
 
   // The merchant erases them, as they asked: gone from every list.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/newsletter`);
-    await expect(row).toHaveAttribute("data-subscriber-status", "confirmed");
-  }).toPass();
+  await page.goto(`/t/${slug}/newsletter`);
+  await expect(row).toHaveAttribute("data-subscriber-status", "confirmed", { timeout: 15_000 });
   await row.getByRole("button", { name: "Erase" }).click();
   await expect(page.getByRole("status")).toContainText("Subscriber erased");
-  await expect(async () => {
-    await page.goto(`/t/${slug}/newsletter?status=all`);
-    await expect(page.getByText("No subscriber here.")).toBeVisible();
-  }).toPass();
+  await page.goto(`/t/${slug}/newsletter?status=all`);
+  await expect(page.getByText("No subscriber here.")).toBeVisible({ timeout: 15_000 });
   await shopperContext.close();
 });
 
@@ -1053,10 +1039,8 @@ test("a merchant sends a campaign to the confirmed subscribers, who leave in one
   });
   expect(oneClick.status()).toBe(303);
   expect(oneClick.headers()["location"]).toContain("done=unsubscribed");
-  await expect(async () => {
-    await page.goto(`/t/${slug}/newsletter?status=unsubscribed`);
-    await expect(page.locator(`[data-subscriber="${ada}"]`)).toBeVisible();
-  }).toPass();
+  await page.goto(`/t/${slug}/newsletter?status=unsubscribed`);
+  await expect(page.locator(`[data-subscriber="${ada}"]`)).toBeVisible({ timeout: 15_000 });
   await page.goto(`/t/${slug}/newsletter`);
   await expect(page.locator(`[data-subscriber="${grace}"]`)).toBeVisible();
   await expect(page.locator("[data-subscriber-count]")).toHaveText(
@@ -1631,14 +1615,12 @@ test("the blog lists the merchant's articles, each with its contents and the pro
   await expect(page.getByRole("alert")).toContainText("An article is dated today or before.");
 
   // The back office lists it, a moment behind.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/articles`);
-    await expect(page.locator("[data-article=bien-choisir-son-tapis]")).toHaveAttribute(
-      "data-article-status",
-      "Published",
-      { timeout: 1000 },
-    );
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/articles`);
+  await expect(page.locator("[data-article=bien-choisir-son-tapis]")).toHaveAttribute(
+    "data-article-status",
+    "Published",
+    { timeout: 15_000 },
+  );
 
   // The storefront lists it: its title, its day, its summary and its cover.
   await expect(async () => {
@@ -1953,10 +1935,8 @@ test("the shop is read under an address of its own in each of its languages", as
   };
   await write("fr-FR", "/en/support", ["First name", "Last name", "E-mail", "Send"], "Written under the English address.");
   await write("en-US", "/support-client", ["Prénom", "Nom", "Email", "Envoyer"], "Écrit à l'adresse française.");
-  await expect(async () => {
-    await page.goto(`/t/${slug}/messages`);
-    await expect(page.locator("[data-message]")).toHaveCount(2);
-  }).toPass();
+  await page.goto(`/t/${slug}/messages`);
+  await expect(page.locator("[data-message]")).toHaveCount(2, { timeout: 15_000 });
   const message = (body: string) => page.locator("[data-message]").filter({ hasText: body });
   await expect(message("Written under the English address.").locator("[data-message-language]")).toHaveText("en");
   await expect(message("Écrit à l'adresse française.").locator("[data-message-language]")).toHaveText("fr");

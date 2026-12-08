@@ -32,30 +32,21 @@ import { createTenant, uniqueTenant } from "./tenants";
 // made from the study, or in one of the owner's, where an address already
 // taken is said before anything is created.
 
-/// Reloads the study's page until the seed's fetch stands at `status`.
+/// Waits on the study's page until the seed's fetch stands at `status`.
 async function seedStands(page: Page, seed: string, status: string) {
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator(`[data-seed="${seed}"]`)).toHaveAttribute("data-seed-status", status, { timeout: 1000 });
-  }).toPass({ timeout: 20_000 });
+  await expect(page.locator(`[data-seed="${seed}"]`)).toHaveAttribute("data-seed-status", status, { timeout: 20_000 });
 }
 
-/// Reloads the study's page until it lists `count` keywords: the list comes
+/// Waits on the study's page until it lists `count` keywords: the list comes
 /// from the read model, a moment behind the study's own stream.
 async function keywordsListed(page: Page, count: number) {
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-keyword]")).toHaveCount(count, { timeout: 1000 });
-  }).toPass({ timeout: 20_000 });
+  await expect(page.locator("[data-keyword]")).toHaveCount(count, { timeout: 20_000 });
 }
 
-/// Reloads the study's page until it says the user's fetches cost `micros`
+/// Waits on the study's page until it says the user's fetches cost `micros`
 /// (millionths of a dollar) today.
 async function spentToday(page: Page, micros: number) {
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-spent-today]")).toHaveAttribute("data-spent-today", `${micros}`, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(page.locator("[data-spent-today]")).toHaveAttribute("data-spent-today", `${micros}`, { timeout: 15_000 });
 }
 
 test("a user studies a niche from its keywords", async ({ page, browser }) => {
@@ -164,10 +155,8 @@ test("a user studies a niche from its keywords", async ({ page, browser }) => {
     await expect(page.locator("[data-study-name]")).toHaveText(`${name} bis`);
 
     // The list counts its keywords.
-    await expect(async () => {
-      await page.goto("/research");
-      await expect(page.locator(`[data-study="${name} bis"] [data-study-keywords]`)).toHaveText("15", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto("/research");
+    await expect(page.locator(`[data-study="${name} bis"] [data-study-keywords]`)).toHaveText("15", { timeout: 15_000 });
 
     // Nobody else opens it, or sees it in their list.
     const stranger = await (await browser.newContext()).newPage();
@@ -195,10 +184,7 @@ test("a user studies a niche from its keywords", async ({ page, browser }) => {
     await admin.getByRole("link", { name: "Research spend" }).click();
     await expect(admin).toHaveURL(/\/admin\/research$/);
     const spender = admin.locator("[data-spend-user]", { hasText: researcher });
-    await expect(async () => {
-      await admin.reload();
-      await expect(spender.locator("[data-spend-user-day]")).toHaveAttribute("data-spend-user-day", "37440", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await expect(spender.locator("[data-spend-user-day]")).toHaveAttribute("data-spend-user-day", "37440", { timeout: 15_000 });
     await expect(spender.locator("[data-spend-user-day]")).toHaveText("$0.0374");
     await expect(spender.locator("[data-spend-user-month]")).toHaveAttribute("data-spend-user-month", "37440");
     expect((await stranger.goto("/admin/research"))?.status()).toBe(403);
@@ -207,23 +193,18 @@ test("a user studies a niche from its keywords", async ({ page, browser }) => {
     await page.goto(studyUrl);
     await page.getByRole("button", { name: "Delete the study" }).click();
     await expect(page.getByRole("status")).toContainText("Study deleted.");
-    await expect(async () => {
-      await page.goto("/research");
-      await expect(page.getByText("No study yet")).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto("/research");
+    await expect(page.getByText("No study yet")).toBeVisible({ timeout: 15_000 });
     expect((await page.goto(studyUrl))?.status()).toBe(404);
   } finally {
     await source.stop();
   }
 });
 
-/// Reloads the study's page until the test `key` of its verdict stands at
+/// Waits on the study's page until the test `key` of its verdict stands at
 /// `state`: what the keywords come to is the read model's, a moment behind.
 async function testStands(page: Page, key: string, state: string) {
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator(`[data-test="${key}"]`)).toHaveAttribute("data-test-state", state, { timeout: 1000 });
-  }).toPass({ timeout: 20_000 });
+  await expect(page.locator(`[data-test="${key}"]`)).toHaveAttribute("data-test-state", state, { timeout: 20_000 });
 }
 
 /// Opens one of the keyword lists and reloads it until it holds `keywords`,
@@ -335,10 +316,8 @@ test("a study is scored, corrected by its owner and compared", async ({ page, br
 
     // The list sets the studies side by side.
     const row = page.locator(`[data-study="${name}"]`);
-    await expect(async () => {
-      await page.goto("/research");
-      await expect(row.locator("[data-study-main]")).toHaveText("2", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto("/research");
+    await expect(row.locator("[data-study-main]")).toHaveText("2", { timeout: 15_000 });
     await expect(row).toHaveAttribute("data-study-verdict", "no_go");
     await expect(row.locator("[data-study-long-tail]")).toHaveText("0");
     await expect(row.locator("[data-study-volume]")).toHaveText("15000");
@@ -349,13 +328,10 @@ test("a study is scored, corrected by its owner and compared", async ({ page, br
   }
 });
 
-/// Reloads the study's page until it lists `count` sites found in the first
+/// Waits on the study's page until it lists `count` sites found in the first
 /// results: they come from the read model, a moment behind the searches.
 async function sitesListed(page: Page, count: number) {
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-site]")).toHaveCount(count, { timeout: 1000 });
-  }).toPass({ timeout: 20_000 });
+  await expect(page.locator("[data-site]")).toHaveCount(count, { timeout: 20_000 });
 }
 
 /// Sends the keyword of a row of the tree's page where `to` says: one of
@@ -523,6 +499,8 @@ test("the kept keywords of a study become a category tree", async ({ page, brows
     await listHolds(page, /^Main/, [seed, cheap, best]);
     await page.locator(`[data-keyword="${best}"]`).getByRole("button", { name: "Drop" }).click();
     await expect(page.getByRole("status")).toContainText("Keyword dropped.");
+    // The tree's own part of the page is the picker's: it is as the page
+    // loaded.
     await expect(async () => {
       await page.goto(treeUrl);
       await expect(page.locator(`[data-category="${best}"] [data-category-problem="not_kept"]`)).toBeVisible({ timeout: 1000 });
@@ -560,13 +538,11 @@ async function studyOfThree(page: Page, seed: string) {
   return studyUrl;
 }
 
-/// Reloads the tree's page until what it created in a shop stands at
+/// Opens the tree's page and waits until what it created in a shop stands at
 /// `state`: the categories are created off the page.
 async function creationStands(page: Page, treeUrl: string, state: string) {
-  await expect(async () => {
-    await page.goto(treeUrl);
-    await expect(page.locator("[data-create]")).toHaveAttribute("data-create", state, { timeout: 1000 });
-  }).toPass({ timeout: 30_000 });
+  await page.goto(treeUrl);
+  await expect(page.locator("[data-create]")).toHaveAttribute("data-create", state, { timeout: 30_000 });
 }
 
 test("a study's tree is created as draft categories in a shop", async ({ page }) => {
@@ -626,10 +602,8 @@ test("a study's tree is created as draft categories in a shop", async ({ page })
 
     // The shop is the user's, and holds the tree: nothing published, the
     // parent kept out of ads, its child under it.
-    await expect(async () => {
-      await page.goto(`/t/${shopSlug}/categories`);
-      await expect(page.locator("[data-category]")).toHaveCount(2, { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${shopSlug}/categories`);
+    await expect(page.locator("[data-category]")).toHaveCount(2, { timeout: 15_000 });
     const parent = page.locator(`[data-category="${slugOf(seed)}"]`);
     const child = page.locator(`[data-category="${slugOf(cheap)}"]`);
     await expect(parent).toHaveAttribute("data-category-depth", "0");
@@ -684,10 +658,8 @@ test("a tree is created in a shop of its owner, where a taken address is said fi
     await move(page, `[data-kept="meilleur ${other}"]`, "Parent", "Placed in the tree.");
     // The shops offered come from a read model, which trails the shop's
     // creation: the page is read again until it lists the shop (#776).
-    await expect(async () => {
-      await page.goto(otherTreeUrl);
-      await expect(page.getByLabel("Create in a shop").getByRole("option", { name: handMade })).toBeAttached({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(otherTreeUrl);
+    await expect(page.getByLabel("Create in a shop").getByRole("option", { name: handMade })).toBeAttached({ timeout: 15_000 });
     await page.getByLabel("Create in a shop").selectOption({ label: handMade });
     await page.getByRole("button", { name: "See what would be created" }).click();
     await expect(page).toHaveURL(new RegExp(`shop=${handMadeSlug}`));
@@ -704,10 +676,8 @@ test("a tree is created in a shop of its owner, where a taken address is said fi
     await page.goto(takenUrl);
     await page.getByRole("button", { name: "Archive" }).click();
     await expect(page.getByRole("status")).toContainText("Category archived.");
-    await expect(async () => {
-      await page.goto(otherTreeUrl);
-      await expect(page.locator(`[data-left="${slugOf(other)}"]`)).toHaveAttribute("data-left-state", "ready", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(otherTreeUrl);
+    await expect(page.locator(`[data-left="${slugOf(other)}"]`)).toHaveAttribute("data-left-state", "ready", { timeout: 15_000 });
     await page.getByRole("button", { name: `Create 2 draft categories in ${handMade}` }).click();
     await creationStands(page, otherTreeUrl, "done");
     await expect(page.locator("[data-create]")).toHaveAttribute("data-create-created", "3");
@@ -849,10 +819,7 @@ test("an assistant fetches a study's keywords with a key that may spend, and sug
     const makeKey = async (label: string, spends: boolean) => {
       await page.goto("/auth/agent-keys");
       const form = page.locator("[data-agent-key-form]");
-      await expect(async () => {
-        await page.reload();
-        await expect(form).toBeVisible({ timeout: 1000 });
-      }).toPass({ timeout: 15_000 });
+      await expect(form).toBeVisible({ timeout: 15_000 });
       await form.getByLabel("Label").fill(label);
       const grants = form.locator("[data-agent-key-shop]").filter({ hasText: shop.name });
       await grants.getByRole("checkbox", { name: /^products:read/ }).check();

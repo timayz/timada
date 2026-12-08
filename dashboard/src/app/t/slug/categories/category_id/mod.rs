@@ -230,7 +230,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "categories"),
+            shell: Shell::tenant(&tenant, &nav, "categories").follows("catalog"),
             breadcrumb(
                 attrs: attributes! { class="mb-4" data-breadcrumb="" },
                 breadcrumb_list(

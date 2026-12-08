@@ -314,8 +314,19 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         }
         all_workers.push(worker);
     }
-    let workers = Workers::new(all_workers);
     let read_model_workers = Workers::new(read_model_workers);
+    // What tells the open pages that something they show has changed: one
+    // subscription for the whole node, which hears every write from the
+    // head of the store, and sends it on once the read models above show it
+    // (`live.rs`).
+    let open_pages = crate::live::Hub::new();
+    all_workers
+        .push(workers::start("live pages", crate::live::subscription(&open_pages), &local).await?);
+    let page_changes = tokio::spawn(crate::live::settle(
+        open_pages.clone(),
+        read_model_workers.clone(),
+    ));
+    let workers = Workers::new(all_workers);
     // The sagas of a work group whose node is away are run from here, and handed
     // back when it returns (#709): a node with a work group of its own may be
     // its only one, and a stream keeps the work group it was created in. One of
@@ -618,6 +629,7 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         workers: workers.clone(),
         checkouts,
         readiness,
+        live: open_pages.clone(),
         config,
     });
 
@@ -628,8 +640,15 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
     tracing::info!("open {url}");
 
     // Ctrl+C or SIGTERM starts graceful shutdown; in-flight requests get
-    // `RouterService::shutdown_timeout` to finish.
-    topcoat::serve(listener, router).await?;
+    // `RouterService::shutdown_timeout` to finish. The responses the open
+    // pages listen on never finish by themselves: they are ended first, or
+    // each would hold the node for the whole of that time.
+    topcoat::serve_until(listener, router, async move {
+        shutdown_signal().await;
+        open_pages.close();
+    })
+    .await?;
+    page_changes.abort();
 
     if let Some(store_api) = store_api {
         store_api.shutdown().await;
@@ -670,6 +689,25 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
     cluster.shutdown().await;
     drop(store);
     Ok(())
+}
+
+/// Ctrl+C, or `SIGTERM`: what `topcoat::serve` stops on.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install the Ctrl+C signal handler");
+    };
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install the SIGTERM signal handler")
+            .recv()
+            .await;
+    };
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
 }
 
 /// What the subscriptions are built from.

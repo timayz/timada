@@ -144,7 +144,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "newsletter"),
+            shell: Shell::tenant(&tenant, &nav, "newsletter").follows("newsletter"),
             page_header(
                 title: &campaign.subject,
                 subtitle: Some(status_label(campaign.status)),
@@ -294,7 +294,7 @@ pub async fn submit(cx: &Cx, Form(form): Form<CampaignForm>) -> Result<impl View
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "newsletter"),
+            shell: Shell::tenant(&tenant, &nav, "newsletter").follows("newsletter"),
             page_header(
                 title: &campaign.subject,
                 subtitle: Some(status_label(campaign.status)),

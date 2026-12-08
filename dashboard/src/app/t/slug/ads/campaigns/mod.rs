@@ -249,7 +249,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "ads"),
+            shell: Shell::tenant(&tenant, &nav, "ads").follows("google proposals"),
             page_header(
                 title: "Campaigns",
                 subtitle: Some("What timada creates for you in Google Ads. You fill the settings, read the whole campaign as a proposal and approve it: nothing is sent to Google Ads before."),

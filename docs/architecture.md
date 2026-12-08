@@ -524,7 +524,7 @@ by construction.
    keeps down is said on the cluster page and in `timada_peers_refused`, not taken for
    a node away. No secret travels between the nodes.
 
-Shutdown stops the HTTP server, then the store API, the nodes' port, the sweeps, the
+Shutdown ends the responses the open pages listen on, stops the HTTP server, then the store API, the nodes' port, the sweeps, the
 subscriptions, the node and finally the pools.
 
 ## One write, end to end
@@ -542,13 +542,76 @@ A member renames a product on `/t/{slug}/products/{id}`:
 4. The commit goes through the Accord node and lands in `data/timada.db`, in the
    tenant's stream of that product.
 5. The `catalog` subscription writes the new name and slug into `catalog_products`, under the
-   event's tenant; the next page load shows it. The
+   event's tenant; the next page load shows it, and a page already open on the
+   products shows it without one (see *Pages that follow changes*). The
    same subscription follows the `Category` streams into `catalog_categories`, and
    rewrites a product's rows in `catalog_product_categories` whenever it is filed
    under a category or leaves one.
 6. Every storefront connected to that tenant through the store API is notified at
    once; its `storefront/catalog` subscription updates the local `storefront_products`
    row.
+
+## Pages that follow changes
+
+A page reads the read models, which trail the store by a moment, and much of what
+it shows is done off the page: an import, a mail, an invoice, a read of Google.
+So a page says which parts of the platform its content shows, and is told when
+one of them changed (`live.rs`, `app/ui/live.js`).
+
+- **One subscription per node** (`live::subscription`) hears every event, whichever
+  node took the write. It keeps its cursor in memory, from the head of the store,
+  and writes nothing. Its handlers are built from `events.lock`, one per aggregate
+  type, so a new aggregate is followed without a line here. There is never a
+  subscription per open page: each is its own reader of the store, and every write
+  would wake every page's.
+- **A topic is a kind of stream**: the event's aggregate type without the platform's
+  prefix (`timada-orders/Order` is `orders/Order`). A page asks for a context
+  (`orders`, every stream of it) or for one kind (`orders/Order`): the page of a
+  product, which only shows whether it was ever ordered, is not read again for every
+  cart of the shop.
+- **A change is a topic and whose the stream is.** A shop's streams are in its
+  tenant. A stream of no shop says whose it is in its first event, which is read
+  once and remembered (`live::owner_of`): a tenant is its shop's and the user's who
+  made it; an invitation, a key, what is read of Google, its shop's; a study, a
+  day's spend, a user's agent keys, their user's. One that does not say (the
+  accounts and their sessions, the companies) is nobody's.
+- **Told once the read models show it.** The read models get the event at the same
+  moment and take a while over it, so a page told at once would read what it
+  already shows. A change waits until every read model running on the node has
+  nothing left to handle (`Worker::caught_up`, asked of each one still behind every
+  50 ms), two seconds at most; told then all the same, and again every two seconds
+  until they have caught up, a minute at most. With no page open on the node
+  nothing is asked.
+- **The response** (`GET /live` and `GET /t/{slug}/live`, `?topics=`) is server-sent
+  events from one channel all the node's open pages share. A shop's page is told of
+  that shop's streams and no other's. A page of no shop is told of the user's own
+  and of their shops'; an administrator's, whose pages show every tenant, user and
+  study, of everything, nobody's streams included. The event carries the topic and
+  nothing else: the page then asks for itself again, with the member's own
+  permissions.
+- **With several nodes** the node a page listens on is not the one that answers
+  when it asks for itself again, and that one may be a moment behind. Each event
+  told carries, as its id, the stamp of the newest event the telling node has
+  heard; the page hands it back (`Timada-Told-After`), and the node that answers
+  waits until it has heard as much and its read models have nothing left to handle
+  (`Hub::shown_after`, three seconds at most) before it renders.
+- **A page that loads right after a change** may be rendered before the read models
+  show it and start listening after it was told. A response opened within ten
+  seconds of a change its page asked for waits for the read models, then tells the
+  page to read everything again.
+- **In the page**, `Shell::follows("orders invoicing")` marks the content `data-follows`
+  with its topics (a page whose content a load would lose, a key shown once, marks
+  only its list). On an event the script fetches the page's own address, at most
+  once a second, and puts in place what differs in the marked parts: a part built
+  the same way keeps its nodes and takes the new texts and attributes, one built
+  differently is replaced. A part with a field the user changed or is typing in is
+  left alone until they leave it (`data-follows-held`). A tab in the background holds
+  no connection and reads the page again when it is looked at. Without the script
+  the page stays as it loaded.
+- **On shutdown** the responses are ended first (`Hub::close`): they never finish by
+  themselves, and each would hold the node for the whole grace period.
+
+The storefront's own pages are not told this way: a visitor loads a page later.
 
 ## What a product varies by
 

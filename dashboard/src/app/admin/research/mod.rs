@@ -63,7 +63,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: "Research spend",
-            shell: Shell::page("admin_research"),
+            shell: Shell::page("admin_research").follows("research"),
             page_header(title: "Research spend", subtitle: Some(&subtitle))
 
             section_card(

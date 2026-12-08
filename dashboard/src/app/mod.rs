@@ -7,6 +7,7 @@ pub mod companies;
 pub mod feeds;
 pub mod google;
 pub mod invitations;
+pub mod live;
 pub mod mcp;
 pub mod research;
 pub(crate) mod server_errors;
@@ -128,6 +129,8 @@ pub struct Services {
     pub checkouts: Arc<crate::payments::Checkouts>,
     /// What `/ready` answers the balancer.
     pub readiness: Arc<crate::readiness::Readiness>,
+    /// Where the open pages hear that something they show has changed.
+    pub live: crate::live::Hub,
     pub config: Config,
 }
 
@@ -161,6 +164,7 @@ pub fn router(services: Services) -> Router {
         workers,
         checkouts,
         readiness,
+        live,
         config,
     } = services;
     // The bundle sits next to the binary; `topcoat dev` writes it after every
@@ -200,6 +204,9 @@ pub fn router(services: Services) -> Router {
         // before the cookie layer, so it runs inside it and what it adds is
         // written on the response.
         .layer(crate::reads::MarkWrites)
+        // A page told of a change by another node is rendered once this
+        // one shows as much (`live.rs`).
+        .layer(live::ShownFirst)
         .layer(CookieLayer::new())
         .with(SessionLifetime(Duration::from_secs(
             config.auth.session_lifetime_secs,
@@ -231,6 +238,7 @@ pub fn router(services: Services) -> Router {
         .with(workers)
         .with(checkouts)
         .with(readiness)
+        .with(live)
         .with(limits)
         // The transport behind `topcoat::mail::send`, and who the codes come from.
         .with(mailer.transport)
@@ -288,7 +296,7 @@ pub async fn home(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: "Timada dashboard",
-            shell: Shell::page("dashboard"),
+            shell: Shell::page("dashboard").follows("tenancy"),
             notice(message: query.message.as_deref())
 
             <section class=(class!(CARD, "mb-6 flex-row flex-wrap items-center gap-4 border-primary/20 bg-primary/5 px-6 py-5"))>

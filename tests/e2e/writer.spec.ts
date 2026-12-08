@@ -27,13 +27,10 @@ async function askDraft(page: Page, keyword: string) {
   await expect(page.getByRole("status")).toContainText("Asked: the draft will wait under Proposals");
 }
 
-/// Reloads the writer's page until `count` drafts stand at `status`.
+/// Opens the writer's page and waits until `count` drafts stand at `status`.
 async function draftsStand(page: Page, slug: string, status: string, count: number) {
   await page.goto(`/t/${slug}/writer`);
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator(`[data-draft-status=${status}]`)).toHaveCount(count, { timeout: 1000 });
-  }).toPass({ timeout: 20_000 });
+  await expect(page.locator(`[data-draft-status=${status}]`)).toHaveCount(count, { timeout: 20_000 });
 }
 
 test("a product's texts are drafted, wait as a proposal and are applied once approved", async ({ page }) => {
@@ -95,12 +92,9 @@ test("a product's texts are drafted, wait as a proposal and are applied once app
     await page.getByLabel("Description", { exact: true }).fill("Des gants légers pour rouler l'été.");
     await page.getByRole("button", { name: "Approve" }).click();
     await expect(page.getByRole("status")).toContainText("Approved: the change is being made.");
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
+      timeout: 15_000,
+    });
 
     // The product holds them, and says a machine wrote its name and its
     // description, as the shopping feed has to.
@@ -157,10 +151,8 @@ test("a draft that states what the data does not is marked; a failed one says wh
     // Several at once, from the products list: the two that failed are
     // drafted again, each for its own name.
     // The list is a read model, a moment behind; drafts are not its default.
-    await expect(async () => {
-      await page.goto(`/t/${slug}/products?status=all`);
-      await expect(page.getByLabel("Select Bonnet")).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/products?status=all`);
+    await expect(page.getByLabel("Select Bonnet")).toBeVisible({ timeout: 15_000 });
     await page.getByLabel("Select Casquette").check();
     await page.getByLabel("Select Bonnet").check();
     await page.getByRole("button", { name: "Draft the ticked products' texts" }).click();
@@ -168,12 +160,9 @@ test("a draft that states what the data does not is marked; a failed one says wh
     await draftsStand(page, slug, "drafted", 3);
     expect(writer.calls.map((call) => call.keyword).slice(-2).sort()).toEqual(["Bonnet", "Casquette"]);
     await page.goto(`/t/${slug}/proposals`);
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-proposal-group=writer]")).toHaveAttribute("data-proposal-waiting", "3", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await expect(page.locator("[data-proposal-group=writer]")).toHaveAttribute("data-proposal-waiting", "3", {
+      timeout: 15_000,
+    });
     await expect(page.locator("[data-proposal-group=writer]").getByRole("heading")).toContainText("Writer");
     expect([bagUrl, capUrl, hatUrl]).toHaveLength(3);
   } finally {

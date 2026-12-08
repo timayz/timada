@@ -183,7 +183,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "reviews"),
+            shell: Shell::tenant(&tenant, &nav, "reviews").follows("reviews orders/Storefront"),
             page_header(title: "Reviews", subtitle: Some("What shoppers wrote about the products they bought."))
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 

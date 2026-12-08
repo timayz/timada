@@ -82,7 +82,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: "Research",
-            shell: Shell::page("research"),
+            shell: Shell::page("research").follows("research"),
             page_header(
                 title: "Research",
                 subtitle: Some("A study is a niche you are looking at before opening a shop for it: the keywords people search it by, how often, what a click costs and how hard the first page is to reach."),

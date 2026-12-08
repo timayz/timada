@@ -155,7 +155,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "categories"),
+            shell: Shell::tenant(&tenant, &nav, "categories").follows("catalog"),
             page_header(title: "Categories", subtitle: Some("The tree shoppers browse the catalog by."))
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 

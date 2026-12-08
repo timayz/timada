@@ -71,7 +71,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "carts"),
+            shell: Shell::tenant(&tenant, &nav, "carts").follows("orders"),
             page_header(title: "Open carts", subtitle: Some("What shoppers are filling and have not ordered yet."))
 
             section_card(

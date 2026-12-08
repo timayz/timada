@@ -5,10 +5,8 @@ import { createTenant, uniqueTenant } from "./tenants";
 /// Opens the pages list and waits for `slug` to be on it: the list comes
 /// from a read model, a moment behind the write.
 async function openPages(page: Page, tenant: string, slug: string) {
-  await expect(async () => {
-    await page.goto(`/t/${tenant}/pages`);
-    await expect(page.locator(`[data-page=${slug}]`)).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${tenant}/pages`);
+  await expect(page.locator(`[data-page=${slug}]`)).toBeVisible({ timeout: 15_000 });
 }
 
 // The shop's own pages: an owner writes one in Markdown under
@@ -61,14 +59,12 @@ test("an owner writes, previews and publishes a page", async ({ page }) => {
   await expect(page.locator("[data-page-status]")).toHaveAttribute("data-page-status", "Published");
 
   // The list is a read model, a moment behind: wait for the row to say so.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/pages`);
-    await expect(page.locator("[data-page=mentions-legales]")).toHaveAttribute(
-      "data-page-status",
-      "Published",
-      { timeout: 1000 },
-    );
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/pages`);
+  await expect(page.locator("[data-page=mentions-legales]")).toHaveAttribute(
+    "data-page-status",
+    "Published",
+    { timeout: 15_000 },
+  );
 
   // A second page cannot take the address; the first moves elsewhere.
   await page.getByRole("link", { name: "New page" }).click();
@@ -88,8 +84,6 @@ test("an owner writes, previews and publishes a page", async ({ page }) => {
 
   await page.getByRole("button", { name: "Delete page" }).click();
   await expect(page.getByRole("status")).toContainText("Page deleted");
-  await expect(async () => {
-    await page.goto(`/t/${slug}/pages`);
-    await expect(page.getByText("No page yet.")).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/pages`);
+  await expect(page.getByText("No page yet.")).toBeVisible({ timeout: 15_000 });
 });

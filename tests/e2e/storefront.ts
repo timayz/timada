@@ -57,10 +57,8 @@ async function createProduct(page: Page, slug: string, name: string) {
 /// Files the product at `url` under the category whose menu text contains
 /// `category`, once the category list shows it.
 export async function fileUnder(page: Page, url: string, category: string) {
-  await expect(async () => {
-    await page.goto(`${url}?tab=categories`);
-    await expect(page.getByLabel("Category")).toContainText(category, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`${url}?tab=categories`);
+  await expect(page.getByLabel("Category")).toContainText(category, { timeout: 15_000 });
   const select = page.getByLabel("Category");
   const value = await select.locator("option", { hasText: category }).first().getAttribute("value");
   await select.selectOption(value ?? "");

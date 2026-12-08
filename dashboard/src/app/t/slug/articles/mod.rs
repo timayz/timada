@@ -103,7 +103,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "articles"),
+            shell: Shell::tenant(&tenant, &nav, "articles").follows("pages"),
             page_header(
                 title: "Blog",
                 subtitle: Some("Articles the storefront lists at /blog, the most recent first: guides and news that bring visitors from search engines and lead them to your products."),

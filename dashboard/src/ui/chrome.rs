@@ -50,6 +50,9 @@ use crate::components::sidebar::{
 pub struct Shell<'a> {
     pub current: &'a str,
     pub tenant: Option<(&'a TenantState, &'a TenantNav)>,
+    /// The topics whose changes the page's content shows without a reload
+    /// ([`follows`](Self::follows)); empty for a page that stays as it loaded.
+    pub follows: &'a str,
 }
 
 impl<'a> Shell<'a> {
@@ -57,6 +60,7 @@ impl<'a> Shell<'a> {
         Shell {
             current,
             tenant: None,
+            follows: "",
         }
     }
 
@@ -64,7 +68,20 @@ impl<'a> Shell<'a> {
         Shell {
             current,
             tenant: Some((tenant, nav)),
+            follows: "",
         }
+    }
+
+    /// Keeps the page's content as the server would render it now: when
+    /// something changes under one of `topics` (the parts of the platform,
+    /// separated by spaces: `"orders invoicing"`), `live.js` reads the page
+    /// again and puts what differs in place (`crate::live`). Not for a page
+    /// whose content a reload would lose (a key shown once) or that a
+    /// script of its own redraws: such a page marks the part to keep
+    /// current with `data-follows` itself.
+    pub fn follows(mut self, topics: &'a str) -> Self {
+        self.follows = topics;
+        self
     }
 }
 
@@ -424,9 +441,10 @@ pub fn section_url(cx: &Cx, slug: &str, key: &str) -> String {
     }
 }
 
-/// The `<head>` both documents share.
+/// The `<head>` both documents share. `live` is where a signed-in page
+/// hears that something it shows has changed.
 #[component]
-async fn head(cx: &Cx, title: &str) -> Result<impl View> {
+async fn head(cx: &Cx, title: &str, #[default] live: Option<String>) -> Result<impl View> {
     Ok(view! {
         <head>
             <meta charset="utf-8">
@@ -436,6 +454,10 @@ async fn head(cx: &Cx, title: &str) -> Result<impl View> {
             topcoat::runtime::script()
             <script type="module" src=(asset!("../app/auth/auth.js"))></script>
             <script type="module" src=(asset!("../app/ui/search.js"))></script>
+            if let Some(live) = &live {
+                <meta name="timada-live" content=(live)>
+                <script type="module" src=(asset!("../app/ui/live.js"))></script>
+            }
             topcoat::dev::script()
         </head>
     })
@@ -660,10 +682,16 @@ pub async fn document(
         .tenant
         .filter(|(_, nav)| nav.products)
         .map(|(tenant, _)| section_url(cx, &tenant.slug, "products"));
+    let live = Some(match shell.tenant {
+        Some((tenant, _)) => {
+            href!(crate::app::t::slug::live::live, slug: tenant.slug.clone()).resolve(cx)
+        }
+        None => href!(crate::app::live::live).resolve(cx),
+    });
     Ok(view! {
         <!DOCTYPE html>
         <html lang="en" class=(scheme.html_class())>
-            head(title: title)
+            head(title: title, live: live)
             <body class="min-h-svh bg-background text-foreground">
                 sidebar_provider(
                     sidebar(
@@ -737,7 +765,7 @@ pub async fn document(
                                 user_menu(user: user)
                             </div>
                         </header>
-                        <div class="w-full p-4 md:p-5">
+                        <div class="w-full p-4 md:p-5" data-follows=((!shell.follows.is_empty()).then_some(shell.follows))>
                             (child)
                         </div>
                     )

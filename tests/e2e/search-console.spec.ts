@@ -54,10 +54,7 @@ test("a shop reads its Search Console queries and pages", async ({ page }) => {
 
     // Read off the page: the three days Google has finished.
     await page.goto(`/t/${shop.slug}/search-console`);
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-search-days]")).toHaveAttribute("data-search-days", "3", { timeout: 1000 });
-    }).toPass({ timeout: 30_000 });
+    await expect(page.locator("[data-search-days]")).toHaveAttribute("data-search-days", "3", { timeout: 30_000 });
     await expect(page.locator("[data-search-console]")).toHaveAttribute("data-search-console", "read");
     await expect(page.locator("[data-search-clicks]")).toHaveAttribute("data-search-clicks", `${3 * SEARCH_DAY.clicks}`);
     await expect(page.locator("[data-search-impressions]")).toHaveAttribute(
@@ -141,10 +138,7 @@ test("a read Google does not answer says why and when it is tried again", async 
     await connect(page, shop.slug, "https://blog.shop.example/");
 
     await page.goto(`/t/${shop.slug}/search-console`);
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-search-failure]")).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 30_000 });
+    await expect(page.locator("[data-search-failure]")).toBeVisible({ timeout: 30_000 });
     await expect(page.locator("[data-search-failure]")).toContainText(
       "The last read of Search Console failed: Google is unavailable: Backend Error. It is tried again from",
     );
@@ -193,10 +187,7 @@ test("a shop sees which categories sit on the second page of results", async ({ 
     // Read off the page, once the three days are in.
     await page.goto(`/t/${shop.slug}/search-console/categories`);
     const row = page.locator("[data-ranking-category]");
-    await expect(async () => {
-      await page.reload();
-      await expect(row.locator("[data-impressions]")).toHaveAttribute("data-impressions", "120", { timeout: 1000 });
-    }).toPass({ timeout: 30_000 });
+    await expect(row.locator("[data-impressions]")).toHaveAttribute("data-impressions", "120", { timeout: 30_000 });
 
     // The category by its most shown query, not its best placed: 18, then
     // 14 twice, over 40 impressions each.
