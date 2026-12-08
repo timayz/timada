@@ -127,12 +127,21 @@ fn followed_in(lock: &'static str) -> Vec<(&'static str, &'static str)> {
 }
 
 /// The topic of an aggregate type: the part of the platform it belongs to
-/// (`timada-orders/Order` is `orders`).
+/// and its name (`timada-orders/Order` is `orders/Order`).
 fn topic_of(aggregate_type: &str) -> Option<&str> {
     aggregate_type
-        .strip_prefix("timada-")?
-        .split_once('/')
-        .map(|(topic, _)| topic)
+        .strip_prefix("timada-")
+        .filter(|topic| topic.contains('/'))
+}
+
+/// Whether a page that asked for `asked` is told of a change under `topic`:
+/// it named the topic, or the part of the platform alone (`orders`) for
+/// every stream of it. A page that shows a shop's orders is not read again
+/// for every cart when it asks for `orders/Order`.
+fn covers(asked: &str, topic: &str) -> bool {
+    topic
+        .strip_prefix(asked)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Whose a stream is: a shop's, a user's, both (a tenant is its shop's and
@@ -600,7 +609,8 @@ pub struct Wanted {
 
 impl Wanted {
     /// A page of the shop `tenant_id`: that shop's changes under the topics
-    /// named in `asked` (separated by commas), and nothing else.
+    /// named in `asked` (separated by commas, each a part of the platform
+    /// or one kind of stream in it), and nothing else.
     pub fn shop(tenant_id: String, asked: &str) -> Self {
         Self {
             shops: vec![tenant_id],
@@ -624,7 +634,7 @@ impl Wanted {
 
     fn keeps(&self, change: &Change) -> bool {
         let whose = &change.whose;
-        self.topics.iter().any(|topic| topic == change.topic)
+        self.topics.iter().any(|topic| covers(topic, change.topic))
             && (self.all
                 || (!whose.tenant.is_empty()
                     && self.shops.iter().any(|shop| **shop == *whose.tenant))
@@ -800,8 +810,8 @@ mod tests {
             types.len(),
             "an aggregate type has no topic"
         );
-        assert!(followed.contains(&("timada-orders/Order", "orders")));
-        assert!(followed.contains(&("timada-tenancy/Tenant", "tenancy")));
+        assert!(followed.contains(&("timada-orders/Order", "orders/Order")));
+        assert!(followed.contains(&("timada-tenancy/Tenant", "tenancy/Tenant")));
     }
 
     #[test]
@@ -814,12 +824,32 @@ mod tests {
             topic,
         };
         let shop = Wanted::shop("shop-1".into(), "orders, tenancy,identity");
-        assert!(shop.keeps(&of("shop-1", "", "orders")));
-        assert!(shop.keeps(&of("shop-1", "alice", "tenancy")));
-        assert!(!shop.keeps(&of("shop-2", "", "orders")), "another shop's");
-        assert!(!shop.keeps(&of("shop-1", "", "catalog")), "not asked for");
-        assert!(!shop.keeps(&of("", "", "identity")), "nobody's");
-        assert!(!shop.keeps(&of("", "alice", "tenancy")), "a user's own");
+        assert!(shop.keeps(&of("shop-1", "", "orders/Order")));
+        assert!(shop.keeps(&of("shop-1", "", "orders/Cart")));
+        assert!(shop.keeps(&of("shop-1", "alice", "tenancy/Tenant")));
+        assert!(
+            !shop.keeps(&of("shop-2", "", "orders/Order")),
+            "another shop's"
+        );
+        assert!(
+            !shop.keeps(&of("shop-1", "", "catalog/Product")),
+            "not asked for"
+        );
+        assert!(!shop.keeps(&of("", "", "identity/User")), "nobody's");
+        assert!(
+            !shop.keeps(&of("", "alice", "tenancy/Tenant")),
+            "a user's own"
+        );
+
+        // One kind of stream alone: the shop's carts move without it.
+        let orders = Wanted::shop("shop-1".into(), "orders/Order,catalog");
+        assert!(orders.keeps(&of("shop-1", "", "orders/Order")));
+        assert!(!orders.keeps(&of("shop-1", "", "orders/Cart")), "a cart");
+        assert!(
+            !orders.keeps(&of("shop-1", "", "orders/OrderMail")),
+            "a name that only starts the same"
+        );
+        assert!(orders.keeps(&of("shop-1", "", "catalog/Product")));
 
         let alice = Wanted::user(
             "alice".into(),
@@ -827,26 +857,68 @@ mod tests {
             false,
             "tenancy,research",
         );
-        assert!(alice.keeps(&of("", "alice", "research")));
+        assert!(alice.keeps(&of("", "alice", "research/Study")));
         assert!(
-            alice.keeps(&of("shop-1", "", "tenancy")),
+            alice.keeps(&of("shop-1", "", "tenancy/Tenant")),
             "one of her shops"
         );
         assert!(
-            alice.keeps(&of("shop-9", "alice", "tenancy")),
+            alice.keeps(&of("shop-9", "alice", "tenancy/Tenant")),
             "a shop she just made"
         );
-        assert!(!alice.keeps(&of("", "bob", "research")), "another user's");
         assert!(
-            !alice.keeps(&of("shop-2", "bob", "tenancy")),
+            !alice.keeps(&of("", "bob", "research/Study")),
+            "another user's"
+        );
+        assert!(
+            !alice.keeps(&of("shop-2", "bob", "tenancy/Tenant")),
             "another's shop"
         );
-        assert!(!alice.keeps(&of("", "", "tenancy")), "nobody's");
+        assert!(!alice.keeps(&of("", "", "tenancy/ApiKey")), "nobody's");
 
         let admin = Wanted::user("root".into(), Vec::new(), true, "identity,tenancy");
-        assert!(admin.keeps(&of("", "", "identity")));
-        assert!(admin.keeps(&of("shop-2", "bob", "tenancy")));
-        assert!(!admin.keeps(&of("", "", "orders")), "not asked for");
+        assert!(admin.keeps(&of("", "", "identity/User")));
+        assert!(admin.keeps(&of("shop-2", "bob", "tenancy/Tenant")));
+        assert!(!admin.keeps(&of("", "", "orders/Order")), "not asked for");
+    }
+
+    /// Every topic a page names is one a stream is told under: a misspelt
+    /// one would be asked for and never told.
+    #[test]
+    fn every_topic_a_page_follows_exists() {
+        fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app"),
+            &mut files,
+        );
+        let mut named = 0;
+        for file in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            for marker in [".follows(\"", "data-follows=\""] {
+                for found in source.split(marker).skip(1) {
+                    let asked = found.split('"').next().unwrap();
+                    for topic in asked.split_whitespace() {
+                        named += 1;
+                        assert!(
+                            followed().iter().any(|(_, told)| covers(topic, told)),
+                            "{}: no stream is told under `{topic}`",
+                            file.display()
+                        );
+                    }
+                }
+            }
+        }
+        assert!(named > 60, "{named} topics read");
     }
 
     /// Every stream said to say whose it is exists, and under a platform
@@ -863,7 +935,9 @@ mod tests {
         for aggregate_type in named {
             let topic = topic_of(aggregate_type).unwrap();
             assert!(
-                ["tenancy", "google", "research"].contains(&topic),
+                ["tenancy", "google", "research"]
+                    .iter()
+                    .any(|part| covers(part, topic)),
                 "{aggregate_type}"
             );
         }
@@ -934,7 +1008,7 @@ mod tests {
             Box::pin(hub.changes(Wanted::user("alice".into(), Vec::new(), false, "orders")));
         create(&store, "Acme").await;
         let first = told(&mut wanted).await.expect("the change is told");
-        assert_eq!(first.topic, "tenancy");
+        assert_eq!(first.topic, "tenancy/Tenant");
         assert!(
             slow.0.load(Ordering::SeqCst),
             "told before the read model had the event"
@@ -1099,7 +1173,7 @@ mod tests {
                 .changes
                 .send(Change {
                     whose: Whose::default(),
-                    topic: "orders",
+                    topic: "orders/Order",
                 })
                 .unwrap();
         }
