@@ -53,6 +53,9 @@ pub struct Shell<'a> {
     /// The topics whose changes the page's content shows without a reload
     /// ([`follows`](Self::follows)); empty for a page that stays as it loaded.
     pub follows: &'a str,
+    /// Where the page listens for those changes when it is neither the
+    /// shop's address nor the user's ([`listens`](Self::listens)).
+    pub listens: Option<&'a str>,
 }
 
 impl<'a> Shell<'a> {
@@ -61,6 +64,7 @@ impl<'a> Shell<'a> {
             current,
             tenant: None,
             follows: "",
+            listens: None,
         }
     }
 
@@ -69,6 +73,7 @@ impl<'a> Shell<'a> {
             current,
             tenant: Some((tenant, nav)),
             follows: "",
+            listens: None,
         }
     }
 
@@ -81,6 +86,14 @@ impl<'a> Shell<'a> {
     /// current with `data-follows` itself.
     pub fn follows(mut self, topics: &'a str) -> Self {
         self.follows = topics;
+        self
+    }
+
+    /// Has the page listen at `at` instead of the user's own address: a
+    /// company's page is told of every shop selling as the company, the
+    /// user's or not.
+    pub fn listens(mut self, at: &'a str) -> Self {
+        self.listens = Some(at);
         self
     }
 }
@@ -682,11 +695,12 @@ pub async fn document(
         .tenant
         .filter(|(_, nav)| nav.products)
         .map(|(tenant, _)| section_url(cx, &tenant.slug, "products"));
-    let live = Some(match shell.tenant {
-        Some((tenant, _)) => {
+    let live = Some(match (shell.listens, shell.tenant) {
+        (Some(at), _) => at.to_owned(),
+        (None, Some((tenant, _))) => {
             href!(crate::app::t::slug::live::live, slug: tenant.slug.clone()).resolve(cx)
         }
-        None => href!(crate::app::live::live).resolve(cx),
+        (None, None) => href!(crate::app::live::live).resolve(cx),
     });
     Ok(view! {
         <!DOCTYPE html>

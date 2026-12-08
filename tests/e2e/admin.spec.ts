@@ -30,11 +30,9 @@ test("the administrator lists, signs out, promotes and deletes users", async ({ 
   // Search finds the member once the read model has caught up (it follows
   // the event stream with a short delay).
   const row = admin.getByRole("row", { name: memberName });
-  await expect(async () => {
-    await admin.getByLabel("Search users").fill(memberName);
-    await admin.getByRole("button", { name: "Search" }).click();
-    await expect(row).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await admin.getByLabel("Search users").fill(memberName);
+  await admin.getByRole("button", { name: "Search" }).click();
+  await expect(row).toBeVisible({ timeout: 15_000 });
   await expect(row).toContainText("Member");
   await expect(row).toContainText("password, 0 providers, 0 passkeys");
   await row.getByRole("link", { name: memberName }).click();
@@ -71,11 +69,9 @@ test("the administrator lists, signs out, promotes and deletes users", async ({ 
   await admin.getByRole("button", { name: "Delete account" }).click();
   await expect(admin).toHaveURL(/\/admin\/users\?/);
   await expect(admin.getByRole("status")).toContainText("Account deleted.");
-  await expect(async () => {
-    await admin.getByLabel("Search users").fill(memberName);
-    await admin.getByRole("button", { name: "Search" }).click();
-    await expect(admin.getByRole("row", { name: memberName })).toContainText("deleted", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await admin.getByLabel("Search users").fill(memberName);
+  await admin.getByRole("button", { name: "Search" }).click();
+  await expect(admin.getByRole("row", { name: memberName })).toContainText("deleted", { timeout: 15_000 });
 
   // Her password no longer signs in.
   await memberPage.goto("/auth/login");
@@ -116,11 +112,9 @@ test("only root makes administrators, and nobody acts on root", async ({ browser
   /// Opens a user's page from the list, once the read model lists them.
   const openUser = async (page: Page, name: string) => {
     await page.goto("/admin/users");
-    await expect(async () => {
-      await page.getByLabel("Search users").fill(name);
-      await page.getByRole("button", { name: "Search" }).click();
-      await expect(page.getByRole("row", { name })).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.getByLabel("Search users").fill(name);
+    await page.getByRole("button", { name: "Search" }).click();
+    await expect(page.getByRole("row", { name })).toBeVisible({ timeout: 15_000 });
     await page.getByRole("row", { name }).getByRole("link", { name }).click();
     await expect(page.getByRole("heading", { name })).toBeVisible();
   };

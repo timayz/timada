@@ -63,11 +63,12 @@ pub async fn oss(cx: &Cx) -> Result<impl View> {
     let next = link(step(&quarter, true));
     let name = company.name().to_owned();
     let title = format!("One-Stop Shop {quarter} · {name}");
+    let listens = href!(super::live::live, company_id: company.id.clone()).resolve(cx);
 
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::page("companies"),
+            shell: Shell::page("companies").follows("invoicing").listens(&listens),
             page_header(
                 title: "One-Stop Shop return",
                 subtitle: Some(&name),

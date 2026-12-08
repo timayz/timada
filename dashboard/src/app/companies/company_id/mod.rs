@@ -4,6 +4,7 @@
 //! account its tenants buy through.
 
 pub mod aliexpress;
+pub mod live;
 pub mod oss;
 pub mod owners;
 pub mod remove_owner;
@@ -105,11 +106,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let title = format!("{} · Companies", company.name());
     let siren = format!("SIREN {}", company.siren);
     let distance_title = format!("Sales to EU consumers abroad, {year}");
+    let listens = href!(live::live, company_id: id.clone()).resolve(cx);
 
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::page("companies"),
+            shell: Shell::page("companies").follows("tenancy invoicing").listens(&listens),
             page_header(
                 title: &company.name(),
                 subtitle: Some(&siren),

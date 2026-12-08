@@ -204,10 +204,11 @@ macro_rules! shop_named_by {
 /// How a stream of no shop says whose it is, by aggregate type: in its
 /// first event at least, which is read when a later one does not say.
 /// `None` for the streams that are nobody's but the platform's (the
-/// accounts and their sessions, the companies, the claims on a slug or a
-/// number): those are told to the administrators alone.
+/// accounts and their sessions, the claims on a slug or a number): those
+/// are told to the administrators alone.
 fn owner_of(aggregate_type: &str) -> Option<Owner> {
     use timada_google::aggregator as google;
+    use timada_invoicing::aggregator::ledger;
     use timada_research::aggregator as research;
     use timada_tenancy::aggregator as tenancy;
 
@@ -220,6 +221,14 @@ fn owner_of(aggregate_type: &str) -> Option<Owner> {
             })
         },
         "timada-tenancy/Invitation" => shop_named_by!(tenancy::Sent),
+        // The user's who registered it: the pages that list their companies.
+        "timada-tenancy/Company" => |event| {
+            data::<tenancy::company::Created>(event).map(|created| Whose::user(&created.created_by))
+        },
+        // A company's ledger is no shop's; each sale counted in it is one's.
+        "timada-invoicing/DistanceLedger" => {
+            shop_named_by!(ledger::Counted, ledger::Converted)
+        }
         "timada-tenancy/ApiKey" => shop_named_by!(tenancy::api_key::Created),
         "timada-tenancy/AgentKeys" => {
             |event| data::<tenancy::agent::Minted>(event).map(|minted| Whose::user(&minted.user_id))
@@ -931,11 +940,11 @@ mod tests {
             .map(|(aggregate_type, _)| *aggregate_type)
             .filter(|aggregate_type| owner_of(aggregate_type).is_some())
             .collect();
-        assert_eq!(named.len(), 16, "{named:?}");
+        assert_eq!(named.len(), 18, "{named:?}");
         for aggregate_type in named {
             let topic = topic_of(aggregate_type).unwrap();
             assert!(
-                ["tenancy", "google", "research"]
+                ["tenancy", "google", "research", "invoicing"]
                     .iter()
                     .any(|part| covers(part, topic)),
                 "{aggregate_type}"

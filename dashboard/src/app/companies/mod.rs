@@ -48,7 +48,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: "Companies",
-            shell: Shell::page("companies"),
+            shell: Shell::page("companies").follows("tenancy/Company"),
             page_header(
                 title: "Companies",
                 subtitle: Some("A company is who sells in law: its tenants' invoices name it, and they count together towards its VAT obligations."),

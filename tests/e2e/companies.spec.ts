@@ -32,14 +32,12 @@ test("two shops sell as one company, each in its own series", async ({ page, bro
   await expect(page.locator("[data-series]")).toHaveText(`PRO-F${year}-000001…`);
 
   // The company's page lists both, with their codes.
-  await expect(async () => {
-    await page.goto(company.companyUrl);
-    await expect(page.locator(`[data-company-tenant="${pro.slug}"] [data-series-code]`)).toHaveAttribute(
-      "data-series-code",
-      "PRO",
-      { timeout: 1000 },
-    );
-  }).toPass({ timeout: 15_000 });
+  await page.goto(company.companyUrl);
+  await expect(page.locator(`[data-company-tenant="${pro.slug}"] [data-series-code]`)).toHaveAttribute(
+    "data-series-code",
+    "PRO",
+    { timeout: 15_000 },
+  );
   await expect(page.locator(`[data-company-tenant="${shop.slug}"] [data-series-code]`)).toHaveAttribute(
     "data-series-code",
     "",
@@ -56,10 +54,8 @@ test("two shops sell as one company, each in its own series", async ({ page, bro
   await expect(other.getByRole("alert").first()).toContainText("already registered");
 
   const admin = await (await browser.newContext({ storageState: ADMIN_STATE })).newPage();
-  await expect(async () => {
-    await admin.goto("/admin/companies");
-    await expect(admin.locator(`[data-admin-company="${company.siren}"]`)).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await admin.goto("/admin/companies");
+  await expect(admin.locator(`[data-admin-company="${company.siren}"]`)).toBeVisible({ timeout: 15_000 });
   await admin.locator(`[data-admin-company="${company.siren}"]`).getByRole("button", { name: "Release the SIREN" }).click();
   await expect(admin.getByRole("status")).toContainText("SIREN released.");
 

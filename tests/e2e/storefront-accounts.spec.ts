@@ -597,12 +597,10 @@ test("a sale abroad is invoiced at the VAT of where the goods go", async ({
     );
     await buy(BERLIN);
     await expectRegime(4, "oss");
-    await expect(async () => {
-      await page.goto(`${company.companyUrl}/oss`);
-      await expect(
-        page.locator(`[data-oss-row="DE-1900"] [data-oss-vat]`),
-      ).toHaveText("2,00 €", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`${company.companyUrl}/oss`);
+    await expect(
+      page.locator(`[data-oss-row="DE-1900"] [data-oss-vat]`),
+    ).toHaveText("2,00 €", { timeout: 15_000 });
     await page.goto(company.companyUrl);
     await expect(page.locator("[data-eu-distance]")).toContainText("20,92");
 
