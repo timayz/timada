@@ -18,7 +18,8 @@ use evento::Executor;
 use timada_core::unix_now;
 
 use crate::aggregator::{
-    FetchFailed, FetchRequested, FetchStarted, KeywordRow, KeywordsFetched, KeywordsReused, Study,
+    FetchFailed, FetchRequested, FetchStarted, KeywordRow, KeywordsFetched, KeywordsReused,
+    LookFetched, Study,
 };
 use crate::error::ResearchError;
 use crate::value_object::{
@@ -30,7 +31,7 @@ use super::{Command, Step};
 /// The rows as an event keeps them: [`MAX_FETCH_ROWS`] at most, each
 /// keyword on one line of [`MAX_KEYWORD_LEN`] characters at most, a
 /// difficulty within 100, an intent only when it is one this crate knows.
-fn kept_rows(rows: Vec<KeywordRow>) -> Vec<KeywordRow> {
+pub(super) fn kept_rows(rows: Vec<KeywordRow>) -> Vec<KeywordRow> {
     rows.into_iter()
         .filter_map(|row| {
             let keyword: String = row
@@ -64,31 +65,54 @@ pub struct Reusable {
 }
 
 impl<E: Executor> Command<E> {
-    /// What the last paid fetch of `seed` on `study_id` gave, when it was
-    /// made at `since` (unix seconds) or later. The study may be anyone's,
-    /// and deleted: the keywords of a seed are nobody's secret, and the
-    /// stream stays.
+    /// What the last paid fetch of `seed` on `study_id` gave, as a seed
+    /// or for a look, when it was made at `since` (unix seconds) or later.
+    /// The study may be anyone's, and deleted: the keywords of a seed are
+    /// nobody's secret, and the stream stays.
     pub async fn fetched_rows(
         &self,
         study_id: &str,
         seed: &str,
         since: u64,
     ) -> anyhow::Result<Option<Reusable>> {
+        let mut last: Option<Reusable> = None;
+        let mut later = |found: Reusable| {
+            if last
+                .as_ref()
+                .is_none_or(|last| found.fetched_at >= last.fetched_at)
+            {
+                last = Some(found);
+            }
+        };
         let fetches = evento::read::<Study>(study_id)
             .event::<KeywordsFetched>()
             .execute(&self.0)
             .await?;
         for fetch in fetches.iter().rev() {
             let fetched = evento::metadata::Event::<KeywordsFetched>::try_from(fetch)?;
-            if fetched.data.seed != seed {
-                continue;
+            if fetched.data.seed == seed {
+                later(Reusable {
+                    rows: fetched.data.rows,
+                    fetched_at: fetch.timestamp,
+                });
+                break;
             }
-            return Ok((fetch.timestamp >= since).then_some(Reusable {
-                rows: fetched.data.rows,
-                fetched_at: fetch.timestamp,
-            }));
         }
-        Ok(None)
+        let looks = evento::read::<Study>(study_id)
+            .event::<LookFetched>()
+            .execute(&self.0)
+            .await?;
+        for look in looks.iter().rev() {
+            let fetched = evento::metadata::Event::<LookFetched>::try_from(look)?;
+            if fetched.data.keyword == seed {
+                later(Reusable {
+                    rows: fetched.data.rows,
+                    fetched_at: look.timestamp,
+                });
+                break;
+            }
+        }
+        Ok(last.filter(|last| last.fetched_at >= since))
     }
 }
 

@@ -17,6 +17,10 @@
 //! that the searches of one study, some tens of them a few seconds each, do
 //! not keep another study's keywords waiting.
 //!
+//! A look around a keyword, apart from the seeds, is fetched the way a
+//! seed is, by the same subscription: reused or paid for inside the same
+//! caps, and recorded on the study as the look's.
+//!
 //! A failure of the source is the fetch's outcome, not the pass's: it is
 //! recorded on the study with its reason, where the owner reads it and asks
 //! again. Only the store failing fails the pass. A node that stops between
@@ -28,7 +32,9 @@ use evento::{
     metadata::Event,
     subscription::{Context, SubscriptionBuilder},
 };
-use timada_research::aggregator::{FetchRequested, KeywordRow, ResultRow, ResultsRequested};
+use timada_research::aggregator::{
+    FetchRequested, KeywordRow, LookRequested, ResultRow, ResultsRequested,
+};
 use timada_research::{
     Call, Command, FETCH_STALE_SECS, RESEARCH_ACTOR, Reusable, Room, SpendCap, SpendCaps,
     StudyState, last_fetch,
@@ -85,6 +91,7 @@ pub fn subscription<E: Executor>(
         .data(db)
         .data(spending)
         .handler(on_fetch_requested())
+        .handler(on_look_requested())
         // A saga: it follows the node's own work group (the executor's default
         // routing key), so a work group's nodes do its work and the other
         // work groups' nodes leave it to them. The studies live in the
@@ -119,6 +126,125 @@ async fn on_fetch_requested<E: Executor>(
     .await
 }
 
+#[evento::subscription]
+async fn on_look_requested<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<LookRequested>,
+) -> anyhow::Result<()> {
+    let keywords: Keywords = context.extract();
+    let store: Store = context.extract();
+    let db: Db = context.extract();
+    let spending: Spending = context.extract();
+    let now = crate::auth::now();
+    if is_history(now, event.timestamp) {
+        return Ok(());
+    }
+    fetch(
+        &keywords,
+        &store.0,
+        &db,
+        spending,
+        event.aggregate_id.as_str(),
+        Fetched::Look(event.data.keyword.as_str()),
+        &event.data.requested_by,
+        now,
+    )
+    .await
+}
+
+/// What a fetch is recorded as on its study: a seed's keywords, or a
+/// look's, by the keyword the source is asked about.
+#[derive(Debug, Clone, Copy)]
+enum Fetched<'a> {
+    Seed(&'a str),
+    Look(&'a str),
+}
+
+impl Fetched<'_> {
+    fn keyword(&self) -> &str {
+        match self {
+            Self::Seed(keyword) | Self::Look(keyword) => keyword,
+        }
+    }
+
+    /// Takes the fetch on, unless another node did.
+    async fn start(&self, studies: &Command<Evento>, study_id: &str) -> anyhow::Result<bool> {
+        Ok(match self {
+            Self::Seed(seed) => studies.start_fetch(RESEARCH_ACTOR, study_id, seed).await?,
+            Self::Look(keyword) => {
+                studies
+                    .start_look(RESEARCH_ACTOR, study_id, keyword)
+                    .await?
+            }
+        })
+    }
+
+    async fn reuse(
+        &self,
+        studies: &Command<Evento>,
+        study_id: &str,
+        reusable: Reusable,
+        from_study: &str,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Seed(seed) => {
+                studies
+                    .record_reuse(RESEARCH_ACTOR, study_id, seed, reusable, from_study)
+                    .await?
+            }
+            Self::Look(keyword) => {
+                studies
+                    .record_look_reuse(RESEARCH_ACTOR, study_id, keyword, reusable, from_study)
+                    .await?
+            }
+        };
+        Ok(())
+    }
+
+    async fn record(
+        &self,
+        studies: &Command<Evento>,
+        study_id: &str,
+        rows: Vec<KeywordRow>,
+        cost_usd_micros: u64,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Seed(seed) => {
+                studies
+                    .record_keywords(RESEARCH_ACTOR, study_id, seed, rows, cost_usd_micros)
+                    .await?
+            }
+            Self::Look(keyword) => {
+                studies
+                    .record_look(RESEARCH_ACTOR, study_id, keyword, rows, cost_usd_micros)
+                    .await?
+            }
+        };
+        Ok(())
+    }
+
+    async fn fail(
+        &self,
+        studies: &Command<Evento>,
+        study_id: &str,
+        reason: &str,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Seed(seed) => {
+                studies
+                    .record_fetch_failure(RESEARCH_ACTOR, study_id, seed, reason)
+                    .await?
+            }
+            Self::Look(keyword) => {
+                studies
+                    .record_look_failure(RESEARCH_ACTOR, study_id, keyword, reason)
+                    .await?
+            }
+        };
+        Ok(())
+    }
+}
+
 /// Fetches the keywords of `seed` for the study `study_id`, asked for by
 /// `requested_by`, unless another node took the fetch on: reused from a
 /// fetch made not long ago, or paid for within the day's caps, and
@@ -135,27 +261,51 @@ pub async fn fetch_seed(
     requested_by: &str,
     now: u64,
 ) -> anyhow::Result<()> {
+    fetch(
+        keywords,
+        store,
+        db,
+        spending,
+        study_id,
+        Fetched::Seed(seed),
+        requested_by,
+        now,
+    )
+    .await
+}
+
+/// The fetch of a seed's keywords or of a look's, the same but for what it
+/// is recorded as.
+#[allow(clippy::too_many_arguments)]
+async fn fetch(
+    keywords: &Keywords,
+    store: &Evento,
+    db: &Db,
+    spending: Spending,
+    study_id: &str,
+    what: Fetched<'_>,
+    requested_by: &str,
+    now: u64,
+) -> anyhow::Result<()> {
     let studies = Command(store.clone());
+    let seed = what.keyword();
     let Some(study) = studies.load_study(study_id).await? else {
         return Ok(());
     };
-    if !studies.start_fetch(RESEARCH_ACTOR, study_id, seed).await? {
+    if !what.start(&studies, study_id).await? {
         return Ok(());
     }
     if let Some((from_study, reusable)) =
         reusable(&studies, db, &study, seed, spending, now).await?
     {
         let found = reusable.rows.len();
-        studies
-            .record_reuse(RESEARCH_ACTOR, study_id, seed, reusable, &from_study)
+        what.reuse(&studies, study_id, reusable, &from_study)
             .await?;
         tracing::info!(study = %study_id, %seed, from = %from_study, keywords = found, "keywords reused");
         return Ok(());
     }
     let Some(source) = &keywords.0 else {
-        studies
-            .record_fetch_failure(RESEARCH_ACTOR, study_id, seed, NO_SOURCE)
-            .await?;
+        what.fail(&studies, study_id, NO_SOURCE).await?;
         return Ok(());
     };
     // The call is paid by the platform and counted to who asked for it.
@@ -175,8 +325,7 @@ pub async fn fetch_seed(
         Room::Held(hold) => hold,
         Room::Refused { cap, frees_at } => {
             tracing::info!(study = %study_id, %seed, user = %requested_by, ?cap, "keywords not fetched: the day's cap is reached");
-            studies
-                .record_fetch_failure(RESEARCH_ACTOR, study_id, seed, &cap_reached(cap, frees_at))
+            what.fail(&studies, study_id, &cap_reached(cap, frees_at))
                 .await?;
             return Ok(());
         }
@@ -193,23 +342,14 @@ pub async fn fetch_seed(
                 .await?;
             let found = suggestions.rows.len();
             let rows = suggestions.rows.into_iter().map(row_of).collect();
-            studies
-                .record_keywords(
-                    RESEARCH_ACTOR,
-                    study_id,
-                    seed,
-                    rows,
-                    suggestions.cost_usd_micros,
-                )
+            what.record(&studies, study_id, rows, suggestions.cost_usd_micros)
                 .await?;
             tracing::info!(study = %study_id, %seed, keywords = found, cost_usd_micros = suggestions.cost_usd_micros, "keywords fetched");
         }
         Err(err) => {
             let reason = reason_of(study_id, seed, &err);
             studies.release_spend(RESEARCH_ACTOR, &hold).await?;
-            studies
-                .record_fetch_failure(RESEARCH_ACTOR, study_id, seed, &reason)
-                .await?;
+            what.fail(&studies, study_id, &reason).await?;
         }
     }
     Ok(())
@@ -991,6 +1131,77 @@ mod tests {
             FetchStatus::Failed,
             "asked of the caps, which have no room"
         );
+    }
+
+    /// A look is fetched as a seed is: one call, charged to who asked,
+    /// recorded as the look's and never as the study's keywords. A keyword
+    /// fetched not long ago, as a seed or for a look, answers without one.
+    #[tokio::test]
+    async fn a_look_is_fetched_charged_and_answered_by_an_earlier_fetch() {
+        let store = store().await;
+        let source = FakeKeywords::new();
+        source.give(
+            "griffoir mural",
+            vec![keyword("griffoir mural", 1_900, 42, 38)],
+        );
+        let reusing = Spending {
+            caps: OPEN.caps,
+            reuse_secs: 30 * 86_400,
+        };
+        let studies = Command(store.clone());
+        let mine = study(&store, &["griffoir"]).await;
+        studies
+            .request_look(ALICE, &mine.id, "griffoir mural", false)
+            .await
+            .unwrap();
+        pass_within(&store, Some(&source), reusing).await;
+
+        assert_eq!(source.asked().len(), 1);
+        let after = reload(&store, &mine).await;
+        assert_eq!(after.looks[0].status, FetchStatus::Fetched);
+        assert_eq!(after.looks[0].keywords, 1);
+        assert_eq!(after.seeds[0].status, FetchStatus::Never);
+        assert_eq!(after.keywords(), 0);
+        assert_eq!(spent(&store, ALICE).await, (12_120, 0));
+
+        // Bob looks around the same keyword, then makes it a seed: both
+        // are answered by Alice's look.
+        let theirs = study_of(&store, BOB, &["griffoir mural", "litière"]).await;
+        studies
+            .request_look(BOB, &theirs.id, "Griffoir", false)
+            .await
+            .unwrap();
+        studies
+            .request_fetch(BOB, &theirs.id, Some("griffoir mural"))
+            .await
+            .unwrap();
+        pass_within(&store, Some(&source), reusing).await;
+        let after = reload(&store, &theirs).await;
+        assert_eq!(after.seeds[0].status, FetchStatus::Fetched);
+        assert_eq!(after.seeds[0].keywords, 1);
+        assert_eq!(after.looks[0].status, FetchStatus::Fetched);
+        assert_eq!(
+            source.asked().len(),
+            2,
+            "only the look at griffoir was a call"
+        );
+
+        // A look the source fails says why, and gives its room back.
+        source.fail(Some(KeywordError::Refused(
+            "Insufficient Funds.".to_owned(),
+        )));
+        studies
+            .request_look(ALICE, &mine.id, "griffoir carton", false)
+            .await
+            .unwrap();
+        pass_within(&store, Some(&source), reusing).await;
+        let failed = reload(&store, &mine).await;
+        assert_eq!(failed.looks[1].status, FetchStatus::Failed);
+        assert_eq!(
+            failed.looks[1].last_error.as_deref(),
+            Some("The keyword source refused: Insufficient Funds.")
+        );
+        assert_eq!(spent(&store, ALICE).await, (12_120, 0));
     }
 
     /// One pass of the saga that searches.

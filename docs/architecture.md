@@ -1424,6 +1424,16 @@ the page reads them by study, the most searched first, a page at a time off an i
 The write model keeps where each seed's fetch stands and how many rows it gave,
 never the rows.
 
+A keyword of the study's list, or of a look's, opens a look: what is searched around
+that keyword, at `/research/{id}/look?keyword=…`, without a study of its own. It is
+fetched as a seed is, by the same saga (`LookRequested`, `LookStarted`, then
+`LookFetched`, `LookReused` or `LookFailed`), inside the same caps, and a paid look
+answers a later fetch of its keyword as a seed's fetch does. Its rows are kept apart
+(`research_look_keywords`) and the score reads none of them. A study holds 100 looks
+at most; the owner forgets one (`LookForgotten`), or takes it into the study as a seed
+with the rows it has, in one write (`SeedAdded`, `KeywordsReused`, `LookForgotten`):
+nothing is fetched, and the study is scored again.
+
 Who holds the first results of a study's main keywords goes the same way: the page
 writes one `ResultsRequested` per main keyword, which it reads from the read model
 (the score is there, not in the write model), and the `timada-dashboard/first-results`

@@ -39,6 +39,10 @@ pub const MAX_SUGGESTED_SITES: usize = 50;
 pub const MAX_SUGGESTION_REASON_LEN: usize = 1_000;
 pub const MAX_SUGGESTION_SOURCE_LEN: usize = 40;
 
+/// How many looks a study holds: each keeps up to [`MAX_FETCH_ROWS`] rows,
+/// and one forgotten makes room for another.
+pub const MAX_LOOKS: usize = 100;
+
 /// How many events a study takes before it refuses what its owner changes:
 /// a stream holds 65,535, and the fetches still on their way need room.
 pub const MAX_STUDY_EVENTS: u16 = 60_000;

@@ -1,6 +1,6 @@
 //! The subscription that keeps `research_studies`, `research_keywords`,
-//! `research_fetches`, `research_spend` and the three tables of the
-//! competition current.
+//! `research_fetches`, `research_spend`, the three tables of the
+//! competition and `research_look_keywords` current.
 //!
 //! The handler reloads the strict write model of the study and rewrites its
 //! row, so delivery may repeat (the subscription is at-least-once) without
@@ -72,8 +72,14 @@ async fn on_study_event<E: Executor>(
     let decoded = event.decode()?;
     // A paid fetch answers later ones of its seed whatever becomes of the
     // study: its rows stay in the stream.
-    if let StudyEvent::KeywordsFetched(fetched) = &decoded {
-        note_fetch(&db, &study, &fetched.seed, event.timestamp as i64).await?;
+    match &decoded {
+        StudyEvent::KeywordsFetched(fetched) => {
+            note_fetch(&db, &study, &fetched.seed, event.timestamp as i64).await?;
+        }
+        StudyEvent::LookFetched(fetched) => {
+            note_fetch(&db, &study, &fetched.keyword, event.timestamp as i64).await?;
+        }
+        _ => {}
     }
     if study.deleted {
         return delete_study(&db, &study.id).await;
@@ -96,6 +102,32 @@ async fn on_study_event<E: Executor>(
             rows,
         };
         replace_keywords(&db, &fetch).await?;
+    }
+    // A look's rows are kept apart, and are none of the score's.
+    match &decoded {
+        StudyEvent::LookFetched(fetched) => {
+            let look = Look {
+                study_id: &study.id,
+                look: &fetched.keyword,
+                event_id: event.id.to_string(),
+                rows: &fetched.rows,
+            };
+            replace_look(&db, &look).await?;
+        }
+        StudyEvent::LookReused(reused) => {
+            let look = Look {
+                study_id: &study.id,
+                look: &reused.keyword,
+                event_id: event.id.to_string(),
+                rows: &reused.rows,
+            };
+            replace_look(&db, &look).await?;
+        }
+        StudyEvent::LookForgotten(forgotten) => {
+            db.execute(DELETE_LOOK, (study.id.as_str(), forgotten.keyword.as_str()))
+                .await?;
+        }
+        _ => {}
     }
     upsert_study(&db, &study).await?;
     // What the score reads changed: new rows, or what the owner said.
@@ -583,7 +615,8 @@ async fn set_score(db: &Db, study: &StudyState, score: &Score) -> anyhow::Result
     Ok(())
 }
 
-/// Drops a deleted study's row, its keywords and what was found for them.
+/// Drops a deleted study's row, its keywords, what was found for them and
+/// what its looks gave.
 async fn delete_study(db: &Db, study_id: &str) -> anyhow::Result<()> {
     db.write(study_id, |tx, study_id| {
         Box::pin(async move {
@@ -602,6 +635,7 @@ async fn delete_study(db: &Db, study_id: &str) -> anyhow::Result<()> {
             )
             .await?;
             execute(tx, DELETE_DOMAINS, (study_id,)).await?;
+            execute(tx, DELETE_LOOKS, (study_id,)).await?;
             execute(
                 tx,
                 "DELETE FROM research_studies WHERE id = ?1",
@@ -681,6 +715,74 @@ async fn replace_keywords(db: &Db, fetch: &Fetch<'_>) -> anyhow::Result<()> {
                 let statement = format!(
                     "INSERT INTO research_keywords (study_id, id, seed, keyword, volume,
                         cpc_usd_cents, difficulty, intent, sort_volume, fetched_at)
+                     VALUES {}",
+                    tuples.join(", ")
+                );
+                execute(tx, &statement, params_from_iter(values)).await?;
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// Drops the rows of one look (`?2`) of a study.
+pub(super) const DELETE_LOOK: &str = "DELETE FROM research_look_keywords
+     INDEXED BY sqlite_autoindex_research_look_keywords_1 WHERE study_id = ?1 AND look = ?2";
+
+/// Drops the rows of every look of a study.
+pub(super) const DELETE_LOOKS: &str = "DELETE FROM research_look_keywords
+     INDEXED BY sqlite_autoindex_research_look_keywords_1 WHERE study_id = ?1";
+
+/// One fetch of a look, as its event recorded it.
+struct Look<'a> {
+    study_id: &'a str,
+    look: &'a str,
+    /// The event's id: with a row's place in the fetch, the row's id, as
+    /// a seed's rows have theirs.
+    event_id: String,
+    rows: &'a [KeywordRow],
+}
+
+/// Replaces the keywords of a look with the rows of its fetch.
+async fn replace_look(db: &Db, look: &Look<'_>) -> anyhow::Result<()> {
+    db.write(look, |tx, look| {
+        Box::pin(async move {
+            execute(tx, DELETE_LOOK, (look.study_id, look.look)).await?;
+            for (chunk_at, chunk) in look.rows.chunks(ROWS_PER_INSERT).enumerate() {
+                let mut values = Vec::with_capacity(chunk.len() * 9);
+                let mut tuples = Vec::with_capacity(chunk.len());
+                for (at, row) in chunk.iter().enumerate() {
+                    let position = chunk_at * ROWS_PER_INSERT + at;
+                    let id = format!("{}{:04}", look.event_id, 9999usize.saturating_sub(position));
+                    let n = at * 9;
+                    tuples.push(format!(
+                        "(?{}, ?{}, ?{}, ?{}, ?{}, ?{}, ?{}, ?{}, ?{})",
+                        n + 1,
+                        n + 2,
+                        n + 3,
+                        n + 4,
+                        n + 5,
+                        n + 6,
+                        n + 7,
+                        n + 8,
+                        n + 9
+                    ));
+                    values.extend([
+                        Value::from(look.study_id),
+                        Value::from(look.look),
+                        Value::from(id),
+                        Value::from(row.keyword.as_str()),
+                        Value::from(row.volume.map(|volume| volume as i64)),
+                        Value::from(row.cpc_usd_cents.map(|cents| cents as i64)),
+                        Value::from(row.difficulty.map(i64::from)),
+                        Value::from(row.intent.clone()),
+                        Value::from(row.volume.unwrap_or(0) as i64),
+                    ]);
+                }
+                let statement = format!(
+                    "INSERT INTO research_look_keywords (study_id, look, id, keyword, volume,
+                        cpc_usd_cents, difficulty, intent, sort_volume)
                      VALUES {}",
                     tuples.join(", ")
                 );

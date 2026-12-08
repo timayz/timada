@@ -270,6 +270,56 @@ pub enum Study {
         reason: String,
         failed_by: String,
     },
+    /// The owner asked what is searched around `keyword`, one the study's
+    /// keywords or another look gave: a look, apart from the seeds. Its
+    /// keywords are read beside the study's and are none of the score's.
+    /// The host fetches them.
+    LookRequested {
+        keyword: String,
+        requested_by: String,
+    },
+    /// One node took the look on, so no other pays for a second call.
+    LookStarted {
+        keyword: String,
+        started_by: String,
+    },
+    /// What the source gave for a look at `keyword`, replacing what an
+    /// earlier fetch of it gave: [`MAX_FETCH_ROWS`](crate::MAX_FETCH_ROWS)
+    /// rows at most, as a seed's are.
+    LookFetched {
+        keyword: String,
+        rows: Vec<KeywordRow>,
+        /// What the source charged for the call, in millionths of a US
+        /// dollar.
+        cost_usd_micros: u64,
+        fetched_by: String,
+    },
+    /// `keyword` was fetched not long ago, as a seed or for a look, in the
+    /// study's country and language: the look's rows are that fetch's, and
+    /// nothing was paid.
+    LookReused {
+        keyword: String,
+        rows: Vec<KeywordRow>,
+        /// The study whose fetch gave the rows.
+        from_study: String,
+        /// Unix seconds of that fetch: how old the rows are.
+        fetched_at: u64,
+        reused_by: String,
+    },
+    /// The source gave nothing; `reason` says why, for the owner. The rows
+    /// of an earlier fetch of the look stay.
+    LookFailed {
+        keyword: String,
+        reason: String,
+        failed_by: String,
+    },
+    /// The look at `keyword` is gone from the study, with its rows: the
+    /// owner forgot it, or took it into the study as a seed (a `SeedAdded`
+    /// and a `KeywordsReused` of its rows are then written with this).
+    LookForgotten {
+        keyword: String,
+        forgotten_by: String,
+    },
     /// Gone for its owner; the stream stays.
     Deleted {
         deleted_by: String,

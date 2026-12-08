@@ -16,6 +16,7 @@ mod checks;
 mod creation;
 mod fetch;
 mod inputs;
+mod looks;
 mod marks;
 mod results;
 mod spend;
@@ -41,8 +42,9 @@ use crate::aggregator::{
     CategoryParked, CategoryPlaced, CategoryPriced, CategoryRefused, CategoryRemoved,
     ChecksDismissed, ChecksSuggested, ChecksTaken, Created, Deleted, FetchFailed, FetchRequested,
     FetchStarted, InputsSet, KeywordDropped, KeywordRestored, KeywordsFetched, KeywordsReused,
-    NicheWordsSet, Renamed, ResultsFailed, ResultsFetched, ResultsRequested, ResultsStarted,
-    SeedAdded, Study, SuggestedSite,
+    LookFailed, LookFetched, LookForgotten, LookRequested, LookReused, LookStarted, NicheWordsSet,
+    Renamed, ResultsFailed, ResultsFetched, ResultsRequested, ResultsStarted, SeedAdded, Study,
+    SuggestedSite,
 };
 use crate::error::ResearchError;
 use crate::score::{Sale, StudyInputs};
@@ -121,6 +123,33 @@ impl CheckState {
     }
 }
 
+/// One keyword the owner looked around, apart from the seeds, and where
+/// the fetch of the look stands.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LookState {
+    pub keyword: String,
+    pub status: FetchStatus,
+    /// Unix seconds of the last `LookRequested`.
+    pub requested_at: u64,
+    /// Unix seconds of the fetch its rows come from: its last one, or the
+    /// earlier one that answered in its place.
+    pub fetched_at: Option<u64>,
+    /// How many rows that fetch gave.
+    pub keywords: u32,
+    /// Why the last fetch gave nothing; cleared by the next request.
+    pub last_error: Option<String>,
+}
+
+impl LookState {
+    /// Whether a fetch of the look is on its way at `now` (unix seconds):
+    /// asked for or taken on, and not so long ago that the node which took
+    /// it on must have stopped.
+    pub fn is_fetching(&self, now: u64) -> bool {
+        matches!(self.status, FetchStatus::Requested | FetchStatus::Fetching)
+            && now.saturating_sub(self.requested_at) < FETCH_STALE_SECS
+    }
+}
+
 /// The write model of a study.
 #[evento::projection(id = id, name = "timada-research/StudyState")]
 #[evento::snapshot(none)]
@@ -137,6 +166,9 @@ pub struct StudyState {
     /// The keywords whose first results were asked for, in the order they
     /// first were.
     pub checks: Vec<CheckState>,
+    /// The keywords looked around apart from the seeds, in the order they
+    /// first were: none of them is the score's.
+    pub looks: Vec<LookState>,
     /// What its fetches and its searches cost in all, in millionths of a US
     /// dollar.
     pub cost_usd_micros: u64,
@@ -202,6 +234,16 @@ impl StudyState {
             .find(|state| state.keyword == keyword)
     }
 
+    /// Where the look at `keyword` stands; `None` when the study holds
+    /// none.
+    pub fn look(&self, keyword: &str) -> Option<&LookState> {
+        self.looks.iter().find(|state| state.keyword == keyword)
+    }
+
+    fn look_mut(&mut self, keyword: &str) -> Option<&mut LookState> {
+        self.looks.iter_mut().find(|state| state.keyword == keyword)
+    }
+
     /// The category of the tree's `keyword` in the study's shop, once it
     /// is created there.
     pub fn created_category(&self, keyword: &str) -> Option<&CreatedCategory> {
@@ -252,6 +294,12 @@ pub fn study_projection<E: Executor>() -> Projection<E, StudyState> {
         .handler(on_checks_suggested())
         .handler(on_checks_taken())
         .handler(on_checks_dismissed())
+        .handler(on_look_requested())
+        .handler(on_look_started())
+        .handler(on_look_fetched())
+        .handler(on_look_reused())
+        .handler(on_look_failed())
+        .handler(on_look_forgotten())
         .strict()
 }
 
@@ -669,6 +717,84 @@ async fn on_checks_dismissed(
     study: &mut StudyState,
 ) -> anyhow::Result<()> {
     study.suggested = None;
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_look_requested(
+    event: Event<LookRequested>,
+    study: &mut StudyState,
+) -> anyhow::Result<()> {
+    if study.look(&event.data.keyword).is_none() {
+        study.looks.push(LookState {
+            keyword: event.data.keyword.to_owned(),
+            ..LookState::default()
+        });
+    }
+    if let Some(look) = study.look_mut(&event.data.keyword) {
+        look.status = FetchStatus::Requested;
+        look.requested_at = event.timestamp;
+        look.last_error = None;
+    }
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_look_started(event: Event<LookStarted>, study: &mut StudyState) -> anyhow::Result<()> {
+    if let Some(look) = study.look_mut(&event.data.keyword) {
+        look.status = FetchStatus::Fetching;
+    }
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_look_fetched(event: Event<LookFetched>, study: &mut StudyState) -> anyhow::Result<()> {
+    if let Some(look) = study.look_mut(&event.data.keyword) {
+        look.status = FetchStatus::Fetched;
+        look.fetched_at = Some(event.timestamp);
+        look.keywords = event.data.rows.len() as u32;
+        look.last_error = None;
+    }
+    study.cost_usd_micros = study
+        .cost_usd_micros
+        .saturating_add(event.data.cost_usd_micros);
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_look_reused(event: Event<LookReused>, study: &mut StudyState) -> anyhow::Result<()> {
+    if let Some(look) = study.look_mut(&event.data.keyword) {
+        look.status = FetchStatus::Fetched;
+        look.fetched_at = Some(event.data.fetched_at);
+        look.keywords = event.data.rows.len() as u32;
+        look.last_error = None;
+    }
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_look_failed(event: Event<LookFailed>, study: &mut StudyState) -> anyhow::Result<()> {
+    if let Some(look) = study.look_mut(&event.data.keyword) {
+        look.status = FetchStatus::Failed;
+        look.last_error = Some(event.data.reason.to_owned());
+    }
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_look_forgotten(
+    event: Event<LookForgotten>,
+    study: &mut StudyState,
+) -> anyhow::Result<()> {
+    study
+        .looks
+        .retain(|look| look.keyword != event.data.keyword);
     study.updated_at = event.timestamp;
     Ok(())
 }

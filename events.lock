@@ -469,6 +469,12 @@ event timada-research/Study::KeywordDropped { keyword: String, dropped_by: Strin
 event timada-research/Study::KeywordRestored { keyword: String, restored_by: String }
 event timada-research/Study::KeywordsFetched { seed: String, rows: Vec<KeywordRow>, cost_usd_micros: u64, fetched_by: String }
 event timada-research/Study::KeywordsReused { seed: String, rows: Vec<KeywordRow>, from_study: String, fetched_at: u64, reused_by: String }
+event timada-research/Study::LookFailed { keyword: String, reason: String, failed_by: String }
+event timada-research/Study::LookFetched { keyword: String, rows: Vec<KeywordRow>, cost_usd_micros: u64, fetched_by: String }
+event timada-research/Study::LookForgotten { keyword: String, forgotten_by: String }
+event timada-research/Study::LookRequested { keyword: String, requested_by: String }
+event timada-research/Study::LookReused { keyword: String, rows: Vec<KeywordRow>, from_study: String, fetched_at: u64, reused_by: String }
+event timada-research/Study::LookStarted { keyword: String, started_by: String }
 event timada-research/Study::NicheWordsSet { words: Vec<String>, set_by: String }
 event timada-research/Study::Renamed { name: String, renamed_by: String }
 event timada-research/Study::ResultsFailed { keyword: String, reason: String, failed_by: String }

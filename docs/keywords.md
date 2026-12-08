@@ -122,6 +122,22 @@ source did not answer. The owner asks again. A fetch whose node stopped in the m
 shows "No answer" after ten minutes and can be asked again too; the rows of that one
 call, if it was made, are lost.
 
+### Looking around a keyword
+
+A keyword in the study's list is a link: one click fetches what is searched around
+it and shows it on a page of its own, without a new study. A keyword of that page
+opens the next look, and so on. A look is one call, as a seed's fetch is: inside the
+same caps, free when the keyword was fetched not long ago (as a seed or for a look,
+by anyone, in the same country and language), and a look the study already holds is
+only gone back to.
+
+The keywords of a look are read beside the study's and are none of the score's: the
+verdict, the lists and the category tree do not know them. The study's page lists its
+looks under *Looked around* (100 at the most). From there or from the look's page the
+owner forgets a look, with its keywords, or adds it to the study: the keyword becomes
+a seed with the keywords the look already has, nothing is fetched, and the study is
+scored again with them.
+
 What each study spent is kept on it (`cost_usd_micros`, summed from its fetches and
 its searches).
 

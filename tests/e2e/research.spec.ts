@@ -32,6 +32,11 @@ import { createTenant, uniqueTenant } from "./tenants";
 // made from the study, or in one of the owner's, where an address already
 // taken is said before anything is created.
 
+// A keyword of the list opens a look at what is searched around it, without
+// a study of its own: fetched off the page as a seed is, read on its own
+// page and out of the score, a keyword of it opening the next look. A look
+// is forgotten, or taken into the study as a seed with the keywords it has.
+
 /// Waits on the study's page until the seed's fetch stands at `status`.
 async function seedStands(page: Page, seed: string, status: string) {
   await expect(page.locator(`[data-seed="${seed}"]`)).toHaveAttribute("data-seed-status", status, { timeout: 20_000 });
@@ -904,6 +909,90 @@ test("an assistant fetches a study's keywords with a key that may spend, and sug
     await expect(page.locator("[data-study-suggested]")).toHaveCount(0);
     await expect(page.getByLabel("Brands to drop, one a line")).toHaveValue("Logitech\nrazer");
     await expect(page.getByLabel("Good products found at the supplier")).toHaveValue("64");
+  } finally {
+    await source.stop();
+  }
+});
+
+test("a keyword is looked around without a study of its own", async ({ page }) => {
+  const source = new FakeDataforseo();
+  await source.start();
+  const tag = Date.now().toString(36);
+  const seed = `transat ${tag}`;
+  const baby = `${seed} pas cher`;
+  const deeper = `meilleur ${baby}`;
+  const lookStands = (status: string) =>
+    expect(page.locator("h1[data-look]")).toHaveAttribute("data-look-status", status, { timeout: 20_000 });
+  try {
+    await registerWithEmail(page, uniqueEmail("looker"));
+    await page.goto("/research/new");
+    await page.getByLabel("Name").fill(`Transats ${tag}`);
+    await page.getByLabel("Seed keywords, one a line").fill(seed);
+    await page.getByRole("button", { name: "Start the study" }).click();
+    await expect(page.getByRole("status")).toContainText("Study started.");
+    const studyUrl = page.url().split("?")[0];
+    await page.getByRole("button", { name: "Fetch the keywords of 1 seed" }).click();
+    await seedStands(page, seed, "fetched");
+    await keywordsListed(page, 5);
+
+    // The seed's own keyword opens nothing: its keywords are the study's.
+    await expect(page.locator(`[data-look-ask="${seed}"]`)).toHaveCount(0);
+    await expect(page.locator("#looks")).toHaveCount(0);
+
+    // One click on a keyword fetches what is searched around it, on a page
+    // of its own.
+    await page.locator(`[data-look-ask="${baby}"]`).click();
+    await expect(page).toHaveURL(/\/look\?keyword=/);
+    await expect(page.locator("h1[data-look]")).toHaveText(baby);
+    await lookStands("fetched");
+    await keywordsListed(page, 5);
+    const around = keywordsFor(baby);
+    await expect(page.locator("[data-keyword]").first()).toHaveAttribute("data-keyword", around[0].keyword);
+    await expect(page.locator(`[data-keyword="${around[1].keyword}"] [data-volume]`)).toHaveText("5400");
+    expect(source.calls).toContainEqual({ keyword: baby, locationCode: 2250, languageCode: "fr" });
+    expect(source.calls).toHaveLength(2);
+    // Its own keyword opens nothing more.
+    await expect(page.locator(`[data-look-ask="${baby}"]`)).toHaveCount(0);
+
+    // A keyword of the look opens the next one.
+    await page.locator(`[data-look-ask="${deeper}"]`).click();
+    await expect(page.locator("h1[data-look]")).toHaveText(deeper);
+    await lookStands("fetched");
+    await keywordsListed(page, 5);
+    expect(source.calls).toHaveLength(3);
+
+    // The study still holds its seed's keywords only, and lists its looks.
+    await page.getByRole("link", { name: /^Back to Transats/ }).click();
+    await expect(page.locator("[data-study-keywords]")).toHaveAttribute("data-study-keywords", "5");
+    await keywordsListed(page, 5);
+    await expect(page.locator("#looks tr[data-look]")).toHaveCount(2);
+    await expect(page.locator(`#looks tr[data-look="${baby}"]`)).toHaveAttribute("data-look-status", "fetched");
+    await spentToday(page, 37440);
+
+    // A keyword looked around already is gone back to, at no cost.
+    await page.locator(`[data-look-open="${baby}"]`).click();
+    await expect(page.locator("h1[data-look]")).toHaveText(baby);
+    await keywordsListed(page, 5);
+    await page.locator(`[data-look-open="${deeper}"]`).click();
+    await expect(page.locator("h1[data-look]")).toHaveText(deeper);
+    expect(source.calls).toHaveLength(3);
+
+    // Forgotten, a look is gone with its keywords.
+    await page.getByRole("button", { name: "Forget this look" }).click();
+    await expect(page.getByRole("status")).toContainText("Look forgotten.");
+    await expect(page.locator("#looks tr[data-look]")).toHaveCount(1);
+    expect((await page.goto(`${studyUrl}/look?keyword=${encodeURIComponent(deeper)}`))?.status()).toBe(404);
+
+    // Taken into the study, a look is a seed with the keywords it has:
+    // nothing is fetched again.
+    await page.goto(`${studyUrl}/look?keyword=${encodeURIComponent(baby)}`);
+    await page.getByRole("button", { name: "Add to the study as a seed" }).click();
+    await expect(page.getByRole("status")).toContainText("The look is a seed of the study now.");
+    await seedStands(page, baby, "fetched");
+    await expect(page.locator(`[data-seed="${baby}"] [data-seed-keywords]`)).toHaveText("5");
+    await expect(page.locator("#looks")).toHaveCount(0);
+    await keywordsListed(page, 10);
+    expect(source.calls).toHaveLength(3);
   } finally {
     await source.stop();
   }

@@ -31,6 +31,9 @@ pub const MIGRATION_APP: &str = "research";
 /// `research_spend`: what a user's calls cost on a day (UTC); `version` is
 /// the day's stream at the last charge counted, so one delivered twice
 /// counts once.
+/// `research_look_keywords`: one row per keyword the last fetch of a look
+/// gave (`look` is the keyword looked around), read by look from the most
+/// searched down as a study's own are. None of them is scored.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[
@@ -144,6 +147,23 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         ALTER TABLE research_studies ADD COLUMN created_count INTEGER NOT NULL DEFAULT 0;
         CREATE INDEX research_studies_shop ON research_studies (tenant_id, created_at DESC);",
         ),
+        Migration::up(
+            "0007_looks",
+            "CREATE TABLE research_look_keywords (
+            study_id TEXT NOT NULL,
+            look TEXT NOT NULL,
+            id TEXT NOT NULL,
+            keyword TEXT NOT NULL,
+            volume INTEGER,
+            cpc_usd_cents INTEGER,
+            difficulty INTEGER,
+            intent TEXT,
+            sort_volume INTEGER NOT NULL,
+            PRIMARY KEY (study_id, look, id)
+        );
+        CREATE INDEX research_look_keywords_volume ON research_look_keywords
+            (study_id, look, sort_volume DESC, id DESC);",
+        ),
     ],
 );
 
@@ -157,4 +177,5 @@ pub const TABLES: &[&str] = &[
     "research_checks",
     "research_domain_marks",
     "research_domains",
+    "research_look_keywords",
 ];
