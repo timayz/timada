@@ -85,6 +85,8 @@ pub struct Deps<'a> {
     /// The writer, and what its drafts may spend in a day.
     pub writers: Option<&'a crate::writer::Writers>,
     pub writing: Option<crate::writer::Spending>,
+    /// What knows how far this node's read models are behind its store.
+    pub live: Option<&'a crate::live::Hub>,
 }
 
 /// Who calls, and what a tool reads with.
@@ -110,6 +112,18 @@ impl Caller<'_> {
     /// What the call cost so far.
     pub fn spent(&self) -> u64 {
         self.spent.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Waits a moment, at most, until this node's read models show what its
+    /// store holds ([`crate::live::Hub::shown_now`]). A call says nothing
+    /// of what its agent was last answered, and any node takes it: a tool
+    /// that answers with a stream and with the rows the read models keep of
+    /// it loads the stream through the cluster first, then waits here, or
+    /// the two halves of its answer may be of different moments.
+    pub async fn read_models_shown(&self) {
+        if let Some(live) = self.deps.live {
+            live.shown_now().await;
+        }
     }
 
     /// Refuses a tool that spends for a key its user did not let spend.
