@@ -173,10 +173,15 @@ the place of what was held. Three things follow:
 - the last calls before a cap are refused while a little of it is left (less than
   0.132 USD), and a cap under 0.132 lets no call through;
 - a call the source failed costs nothing and gives its room back. A node that stopped
-  between holding room and charging keeps it held for ten minutes.
+  between holding room and charging keeps it held for ten minutes;
+- a call that fits under the caps by what was charged, and is kept out only by what is
+  held for the calls on their way (two seeds asked for at once by a user with room
+  for one hold), waits for them, 40 seconds at the most: they are charged far less
+  than was held. If they still hold the room then, the seed fails saying to try again
+  in a moment, not that the cap is reached.
 
 The study's page shows what the user's fetches cost today beside their cap, and a
-warning once the next call would be refused. A day holds room for 20,000 calls at
+warning once the next call would be refused by what was charged. A day holds room for 20,000 calls at
 most, whatever the caps: past it the platform's cap reads as reached.
 
 **What was spent.** *Research spend*, under *Platform* for administrators

@@ -9,7 +9,10 @@
 //! gave then, at no cost. Otherwise room is held for the call in the day's
 //! spending (`timada_research`'s `SpendDay`), which every node writes: a
 //! call that would pass the user's cap or the platform's is not made, and
-//! the fetch fails saying which cap and when it frees.
+//! the fetch fails saying which cap and when it frees. A call only the
+//! calls on their way keep out (two seeds asked for at once, by a user with
+//! room for one hold) waits for them instead ([`HOLD_WAIT`]): they are
+//! charged far less than is held for them.
 //!
 //! Who holds the first results of a study's main keywords is fetched the
 //! same way by a second subscription ([`results_subscription`]): one paid
@@ -26,6 +29,8 @@
 //! again. Only the store failing fails the pass. A node that stops between
 //! taking a fetch on and recording it leaves the seed there, and the owner
 //! may ask again once the request is ten minutes old.
+
+use std::time::{Duration, Instant};
 
 use evento::{
     Evento, Executor,
@@ -54,6 +59,15 @@ pub const RESULTS_SUBSCRIPTION: &str = "timada-dashboard/first-results";
 /// up): left alone, as the owner may ask again from then on.
 const REQUEST_WINDOW_SECS: u64 = FETCH_STALE_SECS;
 
+/// How long a call waits for the room held by the calls on their way: a
+/// little more than the source's timeout, by when they are charged or
+/// released.
+pub const HOLD_WAIT: Duration = Duration::from_secs(40);
+
+/// How long a waiting call leaves between two looks at the day: at first,
+/// and at the most.
+const HOLD_LOOKS: (Duration, Duration) = (Duration::from_millis(200), Duration::from_secs(2));
+
 /// What the owner reads when no source is set.
 const NO_SOURCE: &str = "Keyword research is not set up on this platform.";
 
@@ -64,6 +78,8 @@ pub struct Spending {
     pub caps: SpendCaps,
     /// 0 pays for every fetch.
     pub reuse_secs: u64,
+    /// How long a call waits for the room held by the calls on their way.
+    pub hold_wait: Duration,
 }
 
 impl Spending {
@@ -71,6 +87,7 @@ impl Spending {
         Self {
             caps: config.caps(),
             reuse_secs: config.reuse_secs(),
+            hold_wait: HOLD_WAIT,
         }
     }
 }
@@ -309,24 +326,28 @@ async fn fetch(
         return Ok(());
     };
     // The call is paid by the platform and counted to who asked for it.
-    let room = studies
-        .hold_spend(
-            RESEARCH_ACTOR,
-            Call {
-                user_id: requested_by,
-                study_id,
-                query: seed,
-                most_usd_micros: source.most_usd_micros(),
-            },
-            spending.caps,
-        )
-        .await?;
+    let room = hold_room(
+        &studies,
+        Call {
+            user_id: requested_by,
+            study_id,
+            query: seed,
+            most_usd_micros: source.most_usd_micros(),
+        },
+        spending,
+    )
+    .await?;
     let hold = match room {
         Room::Held(hold) => hold,
         Room::Refused { cap, frees_at } => {
             tracing::info!(study = %study_id, %seed, user = %requested_by, ?cap, "keywords not fetched: the day's cap is reached");
             what.fail(&studies, study_id, &cap_reached(cap, frees_at))
                 .await?;
+            return Ok(());
+        }
+        Room::Taken { cap } => {
+            tracing::info!(study = %study_id, %seed, user = %requested_by, ?cap, "keywords not fetched: the calls on their way hold the room left");
+            what.fail(&studies, study_id, &room_taken(cap)).await?;
             return Ok(());
         }
     };
@@ -399,18 +420,17 @@ async fn on_results_requested<E: Executor>(
             .await?;
         return Ok(());
     };
-    let room = studies
-        .hold_spend(
-            RESEARCH_ACTOR,
-            Call {
-                user_id: &event.data.requested_by,
-                study_id,
-                query: keyword,
-                most_usd_micros: source.most_results_usd_micros(),
-            },
-            spending.caps,
-        )
-        .await?;
+    let room = hold_room(
+        &studies,
+        Call {
+            user_id: &event.data.requested_by,
+            study_id,
+            query: keyword,
+            most_usd_micros: source.most_results_usd_micros(),
+        },
+        spending,
+    )
+    .await?;
     let hold = match room {
         Room::Held(hold) => hold,
         Room::Refused { cap, frees_at } => {
@@ -422,6 +442,13 @@ async fn on_results_requested<E: Executor>(
                     keyword,
                     &cap_reached(cap, frees_at),
                 )
+                .await?;
+            return Ok(());
+        }
+        Room::Taken { cap } => {
+            tracing::info!(study = %study_id, %keyword, user = %event.data.requested_by, ?cap, "first results not fetched: the calls on their way hold the room left");
+            studies
+                .record_results_failure(RESEARCH_ACTOR, study_id, keyword, &room_taken(cap))
                 .await?;
             return Ok(());
         }
@@ -529,6 +556,40 @@ async fn reusable(
     };
     let rows = studies.fetched_rows(&found.study_id, seed, since).await?;
     Ok(rows.map(|rows| (found.study_id, rows)))
+}
+
+/// Holds room today for `call`, waiting for the calls on their way when
+/// only they keep it out: [`Room::Taken`] when they still do after
+/// `spending.hold_wait`.
+async fn hold_room(
+    studies: &Command<Evento>,
+    call: Call<'_>,
+    spending: Spending,
+) -> anyhow::Result<Room> {
+    let since = Instant::now();
+    let (mut look, longest) = HOLD_LOOKS;
+    loop {
+        let room = studies
+            .hold_spend(RESEARCH_ACTOR, call, spending.caps)
+            .await?;
+        if !matches!(room, Room::Taken { .. }) || since.elapsed() >= spending.hold_wait {
+            return Ok(room);
+        }
+        tokio::time::sleep(look).await;
+        look = (look * 2).min(longest);
+    }
+}
+
+/// What the owner reads when the calls on their way still held the room
+/// left under `cap` after the wait.
+pub fn room_taken(cap: SpendCap) -> String {
+    let whose = match cap {
+        SpendCap::User => "Your other fetches under way hold",
+        SpendCap::Platform => "The fetches under way on the platform hold",
+    };
+    format!(
+        "{whose} what is left of the most keyword research may cost in a day. Try again in a moment."
+    )
 }
 
 /// What the owner reads when a fetch would pass `cap`, which frees at
@@ -664,6 +725,7 @@ mod tests {
             platform_usd_micros: 100_000_000,
         },
         reuse_secs: 0,
+        hold_wait: HOLD_WAIT,
     };
 
     #[tokio::test]
@@ -1002,6 +1064,7 @@ mod tests {
                 platform_usd_micros: 100_000_000,
             },
             reuse_secs: 0,
+            hold_wait: HOLD_WAIT,
         };
         let study = study(&store, &["griffoir", "litière", "arbre à chat"]).await;
         let studies = Command(store.clone());
@@ -1051,6 +1114,7 @@ mod tests {
                 platform_usd_micros: 140_000,
             },
             reuse_secs: 0,
+            hold_wait: HOLD_WAIT,
         };
         let studies = Command(store.clone());
         let mine = study(&store, &["griffoir"]).await;
@@ -1071,6 +1135,111 @@ mod tests {
         assert_eq!(spent(&store, BOB).await, (0, 0));
     }
 
+    /// Holds room for a call of Alice's that is on its way, at its most.
+    async fn on_its_way(store: &Evento, caps: SpendCaps) -> timada_research::Hold {
+        let room = Command(store.clone())
+            .hold_spend(
+                RESEARCH_ACTOR,
+                Call {
+                    user_id: ALICE,
+                    study_id: "another",
+                    query: "litière",
+                    most_usd_micros: 132_000,
+                },
+                caps,
+            )
+            .await
+            .unwrap();
+        match room {
+            Room::Held(hold) => hold,
+            other => panic!("no room held: {other:?}"),
+        }
+    }
+
+    /// Two fetches asked for at once by a user with room for one hold: the
+    /// second waits for the first to be charged, far under what was held,
+    /// and is made.
+    #[tokio::test]
+    async fn a_fetch_waits_for_the_room_a_call_on_its_way_holds() {
+        let store = store().await;
+        let source = FakeKeywords::new();
+        let capped = Spending {
+            caps: SpendCaps {
+                user_usd_micros: 150_000,
+                platform_usd_micros: 100_000_000,
+            },
+            reuse_secs: 0,
+            hold_wait: HOLD_WAIT,
+        };
+        let first = on_its_way(&store, capped.caps).await;
+        let study = study(&store, &["griffoir"]).await;
+        let studies = Command(store.clone());
+        studies.request_fetch(ALICE, &study.id, None).await.unwrap();
+        let charging = tokio::spawn({
+            let studies = Command(store.clone());
+            async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                studies
+                    .charge_spend(RESEARCH_ACTOR, &first, 12_000)
+                    .await
+                    .unwrap()
+            }
+        });
+        pass_within(&store, Some(&source), capped).await;
+
+        assert!(charging.await.unwrap());
+        assert_eq!(
+            reload(&store, &study).await.seeds[0].status,
+            FetchStatus::Fetched
+        );
+        assert_eq!(source.asked().len(), 1);
+        assert_eq!(spent(&store, ALICE).await, (24_000, 0));
+    }
+
+    /// The call on its way never settles within the wait: the fetch fails
+    /// saying so, not that the day's cap is reached, and is made when asked
+    /// again once the room is free.
+    #[tokio::test]
+    async fn a_fetch_the_calls_on_their_way_keep_out_says_to_try_again() {
+        let store = store().await;
+        let source = FakeKeywords::new();
+        let capped = Spending {
+            caps: SpendCaps {
+                user_usd_micros: 150_000,
+                platform_usd_micros: 100_000_000,
+            },
+            reuse_secs: 0,
+            hold_wait: Duration::from_millis(300),
+        };
+        let first = on_its_way(&store, capped.caps).await;
+        let study = study(&store, &["griffoir"]).await;
+        let studies = Command(store.clone());
+        studies.request_fetch(ALICE, &study.id, None).await.unwrap();
+        pass_within(&store, Some(&source), capped).await;
+
+        let kept_out = reload(&store, &study).await;
+        assert_eq!(kept_out.seeds[0].status, FetchStatus::Failed);
+        assert_eq!(
+            kept_out.seeds[0].last_error.as_deref(),
+            Some(
+                "Your other fetches under way hold what is left of the most keyword research may cost in a day. Try again in a moment."
+            )
+        );
+        assert!(source.asked().is_empty(), "the call was never made");
+        assert_eq!(spent(&store, ALICE).await, (0, 1));
+
+        studies.release_spend(RESEARCH_ACTOR, &first).await.unwrap();
+        studies
+            .request_fetch(ALICE, &study.id, Some("griffoir"))
+            .await
+            .unwrap();
+        pass_within(&store, Some(&source), capped).await;
+        assert_eq!(
+            reload(&store, &study).await.seeds[0].status,
+            FetchStatus::Fetched
+        );
+    }
+
     /// A seed fetched within the reuse window answers whoever asks for it
     /// again in the same country and language: no call, no cost, even past
     /// a cap.
@@ -1085,6 +1254,7 @@ mod tests {
                 platform_usd_micros: 140_000,
             },
             reuse_secs: 30 * 86_400,
+            hold_wait: HOLD_WAIT,
         };
         let studies = Command(store.clone());
         let mine = study(&store, &["griffoir"]).await;
@@ -1147,6 +1317,7 @@ mod tests {
         let reusing = Spending {
             caps: OPEN.caps,
             reuse_secs: 30 * 86_400,
+            hold_wait: HOLD_WAIT,
         };
         let studies = Command(store.clone());
         let mine = study(&store, &["griffoir"]).await;
@@ -1279,6 +1450,7 @@ mod tests {
                 platform_usd_micros: 100_000_000,
             },
             reuse_secs: 0,
+            hold_wait: HOLD_WAIT,
         };
         let study = study(&store, &["griffoir"]).await;
         let studies = Command(store.clone());

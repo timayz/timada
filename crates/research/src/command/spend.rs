@@ -9,6 +9,11 @@
 //! place. A cap is therefore never passed, and the last calls before it are
 //! refused while a little of it is left.
 //!
+//! A call that only the holds of calls on their way keep out is not
+//! refused for the day: they are charged far less than is held for them, a
+//! moment later, so it is told the room is taken ([`Room::Taken`]) and may
+//! ask again.
+//!
 //! A day is one stream, written against the version it was read at: two
 //! nodes holding room at once cannot both take the last of it, so the count
 //! holds over a cluster. A node that held room and stopped before charging
@@ -109,16 +114,47 @@ impl SpendDayState {
         most_usd_micros: u64,
         now: u64,
     ) -> Option<SpendCap> {
+        self.refusal_over(
+            caps,
+            user_id,
+            most_usd_micros,
+            self.held_at(Some(user_id), now),
+            self.held_at(None, now),
+        )
+    }
+
+    /// The cap the call would pass by what the day was charged alone,
+    /// whatever becomes of the calls on their way: `None` when only their
+    /// holds may be in its way, which waiting for them frees.
+    pub fn spent_refusal(
+        &self,
+        caps: SpendCaps,
+        user_id: &str,
+        most_usd_micros: u64,
+    ) -> Option<SpendCap> {
+        self.refusal_over(caps, user_id, most_usd_micros, 0, 0)
+    }
+
+    /// The cap the call would pass with `held_user` held for the user's
+    /// calls on their way and `held` for everyone's.
+    fn refusal_over(
+        &self,
+        caps: SpendCaps,
+        user_id: &str,
+        most_usd_micros: u64,
+        held_user: u64,
+        held: u64,
+    ) -> Option<SpendCap> {
         let user = self
             .charged_to(user_id)
-            .saturating_add(self.held_at(Some(user_id), now))
+            .saturating_add(held_user)
             .saturating_add(most_usd_micros);
         if user > caps.user_usd_micros {
             return Some(SpendCap::User);
         }
         let platform = self
             .charged()
-            .saturating_add(self.held_at(None, now))
+            .saturating_add(held)
             .saturating_add(most_usd_micros);
         if platform > caps.platform_usd_micros || self.held >= MAX_DAY_HOLDS {
             return Some(SpendCap::Platform);
@@ -196,6 +232,9 @@ pub enum Room {
     Held(Hold),
     /// The call would pass `cap`, which frees at `frees_at` (unix seconds).
     Refused { cap: SpendCap, frees_at: u64 },
+    /// The call would pass `cap` only by what is held for the calls on
+    /// their way: there is room once they are charged or released.
+    Taken { cap: SpendCap },
 }
 
 impl<E: Executor> Command<E> {
@@ -256,7 +295,8 @@ fn empty_day(day: &str) -> SpendDayState {
 #[evento::command]
 impl<E: Executor> Command<E> {
     /// Holds room today for `call`; refused when it would pass one of
-    /// `caps`.
+    /// `caps`, and told the room is taken when only the calls on their way
+    /// keep it out.
     pub async fn hold_spend(
         &self,
         actor: &str,
@@ -268,11 +308,14 @@ impl<E: Executor> Command<E> {
         let day = spend_day(now);
         let id = ulid::Ulid::generate().to_string();
         self.settle_day(&day, routing_key, |state, write| {
-            if let Some(cap) = state.refusal(caps, call.user_id, call.most_usd_micros, now) {
+            if let Some(cap) = state.spent_refusal(caps, call.user_id, call.most_usd_micros) {
                 return Ok(Step::Leave(Room::Refused {
                     cap,
                     frees_at: spend_day_ends(now),
                 }));
+            }
+            if let Some(cap) = state.refusal(caps, call.user_id, call.most_usd_micros, now) {
+                return Ok(Step::Leave(Room::Taken { cap }));
             }
             write.event(&Held {
                 hold: id.clone(),
@@ -410,6 +453,12 @@ mod tests {
             day.refusal(CAPS, "carol", MOST, NOW + 1),
             Some(SpendCap::Platform)
         );
+        // Only what is held is in the way: nothing the day was charged.
+        assert_eq!(day.spent_refusal(CAPS, "alice", MOST), None);
+        assert_eq!(day.spent_refusal(CAPS, "carol", MOST), None);
+        charged(&mut day, "alice", 168_001);
+        assert_eq!(day.spent_refusal(CAPS, "alice", MOST), Some(SpendCap::User));
+        day.users.clear();
         // The nodes that held them stopped: the room is free again.
         let later = NOW + FETCH_STALE_SECS;
         assert_eq!(day.refusal(CAPS, "alice", MOST, later), None);
@@ -428,6 +477,11 @@ mod tests {
         day.held = MAX_DAY_HOLDS;
         assert_eq!(
             day.refusal(caps, "alice", MOST, NOW),
+            Some(SpendCap::Platform)
+        );
+        // No wait frees it: the count is the day's.
+        assert_eq!(
+            day.spent_refusal(caps, "alice", MOST),
             Some(SpendCap::Platform)
         );
     }

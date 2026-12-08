@@ -45,7 +45,7 @@ async fn hold(research: &Research, user_id: &str, caps: SpendCaps) -> Room {
 fn held(room: Room) -> timada_research::Hold {
     match room {
         Room::Held(hold) => hold,
-        Room::Refused { cap, .. } => panic!("refused by {cap:?}"),
+        Room::Refused { cap, .. } | Room::Taken { cap } => panic!("refused by {cap:?}"),
     }
 }
 
@@ -57,12 +57,13 @@ async fn a_call_is_held_charged_what_it_cost_and_counted_against_the_caps() {
     assert_eq!(first.day, spend_day(before));
     let second = held(hold(&research, ALICE, CAPS).await);
 
-    // Two on their way hold all of Alice's day.
-    let Room::Refused { cap, frees_at } = hold(&research, ALICE, CAPS).await else {
-        panic!("a third call was held");
-    };
-    assert_eq!(cap, SpendCap::User);
-    assert_eq!(frees_at, spend_day_ends(before));
+    // Two on their way hold all of Alice's day, until they are settled.
+    assert_eq!(
+        hold(&research, ALICE, CAPS).await,
+        Room::Taken {
+            cap: SpendCap::User
+        }
+    );
 
     // Charged what they cost, far under their most, there is room again.
     for each in [&first, &second] {
@@ -85,6 +86,18 @@ async fn a_call_is_held_charged_what_it_cost_and_counted_against_the_caps() {
     assert_eq!(day.charged(), 25_200);
     assert!(day.holds.is_empty());
     assert_eq!(day.users[ALICE].calls, 2);
+
+    // What was charged leaves no room under a cap of one call: refused for
+    // the day, with nothing on its way.
+    let tight = SpendCaps {
+        user_usd_micros: MOST,
+        ..CAPS
+    };
+    let Room::Refused { cap, frees_at } = hold(&research, ALICE, tight).await else {
+        panic!("a call past the cap was not refused");
+    };
+    assert_eq!(cap, SpendCap::User);
+    assert_eq!(frees_at, spend_day_ends(before));
 
     // A call that gave nothing gives its room back.
     let failed = held(hold(&research, ALICE, CAPS).await);
@@ -113,10 +126,12 @@ async fn the_platforms_cap_is_over_every_user() {
     held(hold(&research, ALICE, CAPS).await);
     held(hold(&research, MALLORY, CAPS).await);
     // Mallory has room of her own left; the platform has none.
-    let Room::Refused { cap, .. } = hold(&research, MALLORY, CAPS).await else {
-        panic!("a fourth call was held");
-    };
-    assert_eq!(cap, SpendCap::Platform);
+    assert_eq!(
+        hold(&research, MALLORY, CAPS).await,
+        Room::Taken {
+            cap: SpendCap::Platform
+        }
+    );
 }
 
 /// Two nodes ask for the last room of the day at once: the day's stream
