@@ -28,6 +28,8 @@ struct Rig {
     keywords: Option<crate::keywords::Keywords>,
     spending: crate::research::Spending,
     writers: Option<crate::writer::Writers>,
+    /// What waits for the node's read models, when a test runs some.
+    live: Option<crate::live::Hub>,
 }
 
 impl Rig {
@@ -119,6 +121,7 @@ impl Rig {
                 reuse_secs: 30 * 86_400,
             },
             writers: None,
+            live: None,
         }
     }
 
@@ -138,6 +141,7 @@ impl Rig {
                         platform_usd_micros: 50_000_000,
                     },
                 }),
+                live: self.live.as_ref(),
                 ..Deps::default()
             },
             authorization.as_deref(),
@@ -1484,6 +1488,64 @@ async fn a_key_that_may_spend_fetches_keywords_within_its_users_cap() {
     let marks = studies.load_marks(BOB).await.unwrap();
     assert_eq!(marks.specialist("gants-moto.example"), Some(true));
     assert_eq!(marks.specialist("amazon.fr"), Some(false));
+}
+
+/// The read models run behind the store, as on a node: a study read right
+/// after its fetch is answered once they show it (#843).
+#[tokio::test]
+async fn a_study_read_right_after_its_fetch_is_scored() {
+    use crate::keywords::fake::{FakeKeywords, keyword};
+    use crate::workers::Workers;
+
+    let mut rig = Rig::new().await;
+    let source = FakeKeywords::new();
+    source.give(
+        "gants moto",
+        vec![
+            keyword("gants moto été", 2_400, 45, 20),
+            keyword("gants moto cuir", 900, 60, 25),
+        ],
+    );
+    rig.keywords = Some(crate::keywords::Keywords(Some(source.clone())));
+    let read_model = crate::workers::start(
+        "research",
+        timada_research::read_model_subscription(rig.db.clone()),
+        &rig.store,
+    )
+    .await
+    .unwrap();
+    let hub = crate::live::Hub::new();
+    tokio::spawn(crate::live::settle(
+        hub.clone(),
+        Workers::new(vec![read_model.clone()]),
+    ));
+    // Until it ran once, the hub knows of no read model to wait for.
+    tokio::task::yield_now().await;
+    rig.live = Some(hub.clone());
+
+    let (token, _) = rig.spender(&[PERMISSION_PRODUCTS_READ]).await;
+    let (refused, fetched) = rig
+        .call_with(
+            &token,
+            "fetch_keywords",
+            json!({ "name": "Gants moto", "country": "fr", "language": "FR", "seeds": ["gants moto"] }),
+        )
+        .await;
+    assert!(!refused, "{fetched}");
+    let (refused, whole) = rig
+        .call_with(
+            &token,
+            "get_study",
+            json!({ "study_id": fetched["study_id"] }),
+        )
+        .await;
+    assert!(!refused, "{whole}");
+    assert_eq!(whole["seeds"][0]["status"], "fetched");
+    assert_eq!(whole["keywords"]["scored"], 2, "{whole}");
+
+    hub.close();
+    read_model.stop();
+    read_model.stopped().await;
 }
 
 #[tokio::test]
