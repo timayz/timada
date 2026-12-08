@@ -37,10 +37,7 @@ test("a user creates a tenant, owns it and renames it", async ({ page }) => {
 
   // The home page lists it (read model, so it may lag a moment).
   await page.goto("/");
-  await expect(async () => {
-    await page.reload();
-    await expect(page.getByRole("link", { name: "Acme Corporation" })).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(page.getByRole("link", { name: "Acme Corporation" })).toBeVisible({ timeout: 15_000 });
 
   // The same name again: the slug is taken, so the new tenant gets a suffix.
   await createTenant(page, name);
@@ -132,10 +129,7 @@ test("the administrator sees a tenant active, suspends and resumes it", async ({
   await row.getByRole("link", { name }).click();
   await expect(admin.getByRole("heading", { name })).toBeVisible();
   // The invitation the owner sent is still waiting (read model, so it may lag).
-  await expect(async () => {
-    await admin.reload();
-    await expect(admin.locator("[data-pending-invitations]")).toHaveText("1 pending invitation", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(admin.locator("[data-pending-invitations]")).toHaveText("1 pending invitation", { timeout: 15_000 });
   await admin.getByLabel("Reason").fill("unpaid invoices");
   await admin.getByRole("button", { name: "Suspend tenant" }).click();
   await expect(admin.getByRole("status")).toContainText("Tenant suspended.");

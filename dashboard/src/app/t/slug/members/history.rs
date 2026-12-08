@@ -81,7 +81,7 @@ pub async fn history(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "members"),
+            shell: Shell::tenant(&tenant, &nav, "members").follows("tenancy"),
             page_header(
                 title: "Members history",
                 subtitle: Some("Who invited, added, moved or removed whom, newest first."),

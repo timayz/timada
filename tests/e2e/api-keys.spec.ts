@@ -24,14 +24,15 @@ test("an owner creates a key, sees its token once and revokes it", async ({ page
   expect(token).toMatch(/^tk_[A-Za-z0-9_-]{43}$/);
   const hint = token.slice(0, 11);
 
-  // Shown once: a reload has no token, only the hint in the list (which
-  // comes from the read model, a moment behind).
+  // The list comes from the read model, a moment behind: the key joins it
+  // without a load, which would take the token away.
   const row = page.locator(`[data-api-key="${hint}"]`);
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-api-key-token]")).toHaveCount(0);
-    await expect(row).toContainText("Web storefront", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(row).toContainText("Web storefront", { timeout: 15_000 });
+  await expect(page.locator("[data-api-key-token]")).toHaveText(token);
+  // Shown once: a reload has no token, only the hint in the list.
+  await page.reload();
+  await expect(page.locator("[data-api-key-token]")).toHaveCount(0);
+  await expect(row).toContainText("Web storefront");
   await expect(row.locator("[data-api-key-status]")).toHaveAttribute("data-api-key-status", "active");
   const scopes = row.locator("[data-api-key-scopes]");
   await expect(scopes).toHaveAttribute("data-api-key-scopes", "store:read");
@@ -42,10 +43,7 @@ test("an owner creates a key, sees its token once and revokes it", async ({ page
   await row.getByRole("checkbox", { name: "store:checkout" }).check();
   await row.getByRole("button", { name: "Save scopes" }).click();
   await expect(page.getByRole("status")).toContainText("Scopes saved.");
-  await expect(async () => {
-    await page.reload();
-    await expect(scopes).toHaveAttribute("data-api-key-scopes", "store:checkout store:read", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(scopes).toHaveAttribute("data-api-key-scopes", "store:checkout store:read", { timeout: 15_000 });
   await row.getByRole("checkbox", { name: "store:read" }).uncheck();
   await row.getByRole("checkbox", { name: "store:checkout" }).uncheck();
   await row.getByRole("button", { name: "Save scopes" }).click();
@@ -58,10 +56,7 @@ test("an owner creates a key, sees its token once and revokes it", async ({ page
 
   await row.getByRole("button", { name: "Revoke" }).click();
   await expect(page.getByRole("status")).toContainText("Key revoked.");
-  await expect(async () => {
-    await page.reload();
-    await expect(row.locator("[data-api-key-status]")).toHaveAttribute("data-api-key-status", "revoked", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(row.locator("[data-api-key-status]")).toHaveAttribute("data-api-key-status", "revoked", { timeout: 15_000 });
   await expect(row.getByRole("button", { name: "Revoke" })).toHaveCount(0);
   await expect(row.getByRole("button", { name: "Save scopes" })).toHaveCount(0);
 });

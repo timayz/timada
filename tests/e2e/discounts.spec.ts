@@ -6,10 +6,8 @@ import { createTenant, uniqueTenant } from "./tenants";
 /// Opens the discount list and waits for `code` to be in it: the list comes
 /// from a read model, a moment behind the write.
 async function openDiscounts(page: Page, tenant: string, code: string) {
-  await expect(async () => {
-    await page.goto(`/t/${tenant}/discounts`);
-    await expect(page.locator(`[data-discount=${code}]`)).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${tenant}/discounts`);
+  await expect(page.locator(`[data-discount=${code}]`)).toBeVisible({ timeout: 15_000 });
 }
 
 // Discount codes: an owner creates them under /t/{slug}/discounts,
@@ -67,10 +65,8 @@ test("an owner creates, deactivates and archives a discount code", async ({ page
   await expect(page.getByRole("button", { name: "Archive" })).toHaveCount(0);
 
   // Archived, it leaves the list and its code is free again.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/discounts`);
-    await expect(page.locator("[data-discount=FIVE-OFF]")).toHaveCount(0, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/discounts`);
+  await expect(page.locator("[data-discount=FIVE-OFF]")).toHaveCount(0, { timeout: 15_000 });
   await page.getByLabel("Code").fill("five-off");
   await page.getByLabel("Percentage or amount").fill("20");
   await page.getByRole("button", { name: "Create discount" }).click();

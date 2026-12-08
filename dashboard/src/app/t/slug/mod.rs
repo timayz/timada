@@ -22,6 +22,7 @@ pub mod invoices;
 pub mod invoicing;
 pub mod languages;
 pub mod launch;
+pub mod live;
 pub mod mail;
 pub mod members;
 pub mod merchant_center;
@@ -505,7 +506,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &tenant.name,
-            shell: Shell::tenant(&tenant, &nav, "home"),
+            shell: Shell::tenant(&tenant, &nav, "home").follows("orders catalog reviews support shoppers invoicing newsletter tenancy proposals launch google"),
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
             if let Some(reason) = &tenant.suspended {

@@ -181,7 +181,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "proposals"),
+            shell: Shell::tenant(&tenant, &nav, "proposals").follows("proposals"),
             page_header(
                 title: &heading,
                 h1_attrs: attributes! { data-proposal-id=(&proposal.id) },

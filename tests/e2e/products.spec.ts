@@ -62,12 +62,10 @@ test("an owner creates, edits, publishes, archives and deletes a product", async
 
   // The list comes from the read model, a moment behind.
   const row = page.locator("[data-product=big-blue-mug]");
-  await expect(async () => {
-    await page.goto(`/t/${slug}/products`);
-    await expect(row).toHaveAttribute("data-product-status", "published", { timeout: 1000 });
-    await expect(row).toContainText("Big Blue Mug", { timeout: 1000 });
-    await expect(row).toContainText("12.50 €", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/products`);
+  await expect(row).toHaveAttribute("data-product-status", "published", { timeout: 15_000 });
+  await expect(row).toContainText("Big Blue Mug", { timeout: 15_000 });
+  await expect(row).toContainText("12.50 €", { timeout: 15_000 });
   await page.getByLabel("Search").fill("nothing-like-it");
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByText("No product matches.")).toBeVisible();
@@ -85,10 +83,8 @@ test("an owner creates, edits, publishes, archives and deletes a product", async
   await expect(page.getByText("big-blue-mug", { exact: true })).toBeVisible();
 
   // The list shows the published products unless asked for another status.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/products`);
-    await expect(page.getByText("No published product yet.")).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/products`);
+  await expect(page.getByText("No published product yet.")).toBeVisible({ timeout: 15_000 });
   await selectByText(page, "Status", "Archived");
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page).toHaveURL(/status=archived/);
@@ -100,10 +96,8 @@ test("an owner creates, edits, publishes, archives and deletes a product", async
   await expect(page).toHaveURL(new RegExp(`/t/${slug}/products\\?`));
   await expect(page.getByRole("status")).toContainText("Product deleted");
   expect((await page.request.get(productUrl)).status()).toBe(404);
-  await expect(async () => {
-    await page.goto(`/t/${slug}/products?status=all`);
-    await expect(page.getByText("No product yet.")).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/products?status=all`);
+  await expect(page.getByText("No product yet.")).toBeVisible({ timeout: 15_000 });
 });
 
 test("the products pages need products:read", async ({ browser, request }) => {
@@ -303,13 +297,11 @@ test("an owner makes a product vary by colour and size, each combination priced"
   await expect(page.locator("[data-product-status]")).toHaveAttribute("data-product-status", "published");
 
   // The list shows the range too, once the read model catches up.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/products`);
-    await expect(page.locator("[data-product=cat-harness] [data-product-price]")).toContainText(
-      "22.90–24.90 €",
-      { timeout: 1000 },
-    );
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/products`);
+  await expect(page.locator("[data-product=cat-harness] [data-product-price]")).toContainText(
+    "22.90–24.90 €",
+    { timeout: 15_000 },
+  );
 });
 
 test("an owner prepares a product for a shopping feed and labels products from the list", async ({ page }) => {
@@ -391,10 +383,8 @@ test("an owner prepares a product for a shopping feed and labels products from t
 
   // From the list, one label on both at once; the list comes back as it
   // stood, and the mug's other label is untouched.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/products?status=all`);
-    await expect(page.locator("[data-product]")).toHaveCount(2, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/products?status=all`);
+  await expect(page.locator("[data-product]")).toHaveCount(2, { timeout: 15_000 });
   await page.getByRole("button", { name: "Label the ticked products" }).click();
   await expect(page).toHaveURL(/status=all.*error=no_product_ticked/);
   await page.getByLabel("Select every product listed").check();
@@ -451,10 +441,7 @@ test("a shop opens its shopping feed at a secret address, moves it and closes it
 
   // Without the shop's address a feed has no link to give: it answers
   // nothing. A request with no session reads it once the address is set.
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-feed-products]")).toHaveAttribute("data-feed-products", "1", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(page.locator("[data-feed-products]")).toHaveAttribute("data-feed-products", "1", { timeout: 15_000 });
   expect((await request.get(first)).status()).toBe(404);
   await page.goto(`/t/${slug}/api-keys`);
   await page.getByLabel("Where shoppers find the shop").fill("https://shop.example");
@@ -704,10 +691,8 @@ test("a shop says what its goods and its sales cost, reads each margin, and its 
 
   // From the list, a cost on every ticked product: at 13.00 the mug loses
   // money, and the feed says so.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/products?status=all`);
-    await expect(page.locator("[data-product]")).toHaveCount(1, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/products?status=all`);
+  await expect(page.locator("[data-product]")).toHaveCount(1, { timeout: 15_000 });
   await page.getByRole("button", { name: "Cost the ticked products" }).click();
   await expect(page).toHaveURL(/status=all.*error=no_product_ticked/);
   await page.getByLabel("Select every product listed").check();

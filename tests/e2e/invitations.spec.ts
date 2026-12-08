@@ -32,10 +32,7 @@ test("an invited address joins through registration and gets its role", async ({
   await owner.goto(`/t/${slug}/members`);
   await invite(owner, guestEmail.toUpperCase(), "Support");
   // The pending list is a read model: it may lag a moment.
-  await expect(async () => {
-    await owner.reload();
-    await expect(owner.locator(`[data-invitation-email="${guestEmail.toLowerCase()}"]`)).toContainText("Support", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(owner.locator(`[data-invitation-email="${guestEmail.toLowerCase()}"]`)).toContainText("Support", { timeout: 15_000 });
 
   // The guest opens the link signed out, creates an account and comes back.
   const guestContext = await browser.newContext();
@@ -64,20 +61,16 @@ test("an invited address joins through registration and gets its role", async ({
   await expect(guest.getByRole("button", { name: "Send invitation" })).toHaveCount(0);
   expect((await guest.goto(`/t/${slug}/roles`))?.status()).toBe(403);
   // ...the members history included (a read model: it may lag a moment).
-  await expect(async () => {
-    await guest.goto(`/t/${slug}/members/history`);
-    await expect(guest.locator("[data-audit-row]", { hasText: "joined as Support" })).toHaveCount(1, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await guest.goto(`/t/${slug}/members/history`);
+  await expect(guest.locator("[data-audit-row]", { hasText: "joined as Support" })).toHaveCount(1, { timeout: 15_000 });
   // The used link now just points the member at the tenant.
   await guest.goto(link);
   await expect(guest.locator("[data-invitation=member]")).toBeVisible();
 
   // The owner promotes the guest to manager: the guest can now invite, on the
   // very next request.
-  await expect(async () => {
-    await owner.goto(`/t/${slug}/members`);
-    await expect(owner.locator("[data-invitation-email]")).toHaveCount(0, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await owner.goto(`/t/${slug}/members`);
+  await expect(owner.locator("[data-invitation-email]")).toHaveCount(0, { timeout: 15_000 });
   const guestRow = owner.getByRole("row", { name: guestEmail.toLowerCase() });
   await guestRow.getByRole("combobox").selectOption({ label: "Manager" });
   await guestRow.getByRole("button", { name: "Change role" }).click();
@@ -98,10 +91,7 @@ test("an invited address joins through registration and gets its role", async ({
   await expect(owner).toHaveURL(new RegExp(`/t/${slug}/members/history`));
   const rows = owner.locator("[data-audit-row]");
   const guestLabel = guestEmail.toLowerCase();
-  await expect(async () => {
-    await owner.reload();
-    await expect(rows.first()).toContainText(`removed ${guestLabel}`, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(rows.first()).toContainText(`removed ${guestLabel}`, { timeout: 15_000 });
   await expect(rows.filter({ hasText: `moved ${guestLabel} to Manager` })).toHaveCount(1);
   await expect(rows.filter({ hasText: /invited third-.* as Support/ })).toContainText(guestLabel);
   await expect(rows.filter({ hasText: `invited ${guestLabel} as Support` })).toHaveCount(1);
@@ -127,10 +117,7 @@ test("a signed-in user accepts directly; withdrawn links are refused; members le
   const otherLink = await inviteLink(owner.request, otherEmail);
 
   // Withdraw the second one.
-  await expect(async () => {
-    await owner.reload();
-    await expect(owner.locator(`[data-invitation-email="${otherEmail}"]`)).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(owner.locator(`[data-invitation-email="${otherEmail}"]`)).toBeVisible({ timeout: 15_000 });
   await owner.locator(`[data-invitation-email="${otherEmail}"]`).getByRole("button", { name: "Withdraw" }).click();
   await expect(owner.getByRole("status")).toContainText("Invitation withdrawn.");
 

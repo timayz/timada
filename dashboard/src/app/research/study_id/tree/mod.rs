@@ -1021,7 +1021,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             section_card(
                 title: Some("In a shop"),
                 description: Some("The tree is created as draft categories: each with its name and its address from its keyword, the keyword as the start of its title for search engines, and the « keep out of ads » mark. Nothing is published: a draft is shown to no shopper until you publish it in the shop."),
-                attrs: attributes! { id="create" data-create=(create_state) data-create-created=(created_lines.len()) data-create-left=(left_lines.len()) },
+                // Kept current while the categories are created off the page
+                // (`live.js`); the rest of the page is `picker.js`'s.
+                attrs: attributes! { id="create" data-follows="research catalog tenancy" data-create=(create_state) data-create-created=(created_lines.len()) data-create-left=(left_lines.len()) },
                 if pending {
                     <p class="px-6 text-sm text-muted-foreground" data-create-pending="">
                         "The categories are being created, which takes a moment. "

@@ -120,12 +120,10 @@ test("the shop browses the categories its products are filed under", async ({
   await page.getByLabel("Name").fill("Bedding");
   await page.getByRole("button", { name: "Create category" }).click();
   await expect(page.getByRole("status")).toContainText("Category created.");
-  await expect(async () => {
-    await page.goto(`/t/${slug}/categories`);
-    await expect(page.locator("[data-category=bedding]")).toBeVisible({
-      timeout: 1000,
-    });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/categories`);
+  await expect(page.locator("[data-category=bedding]")).toBeVisible({
+    timeout: 15_000,
+  });
   await page.getByLabel("Name").fill("Mats");
   const parent = page.getByLabel("Parent");
   await parent.selectOption(
@@ -306,12 +304,10 @@ test("a shopper fills a cart and checks out, refused while the shop takes no pay
   await expect(total).toHaveText("37,50€");
 
   // An open cart shows in the dashboard.
-  await expect(async () => {
-    await page.goto(`/t/${slug}/carts`);
-    await expect(page.locator("[data-cart-items]").first()).toHaveText("3", {
-      timeout: 1000,
-    });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${slug}/carts`);
+  await expect(page.locator("[data-cart-items]").first()).toHaveText("3", {
+    timeout: 15_000,
+  });
 
   // Checkout: one page, the cart beside the form. The shop takes no card
   // payments, so there is no card form.
@@ -543,21 +539,16 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
 
     // The merchant finds it paid and fulfils it.
     const row = page.locator(`[data-order="${reference}"]`);
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders`);
-      await expect(row).toHaveAttribute("data-order-status", "paid", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders`);
+    await expect(row).toHaveAttribute("data-order-status", "paid", {
+      timeout: 15_000,
+    });
     await row.getByRole("link", { name: reference }).click();
     await expect(page.locator("[data-order-payment]")).toContainText(intent.id);
     // The invoice is listed from the invoicing read model, a moment later.
-    await expect(async () => {
-      await page.reload();
-      await expect(
-        page.locator(`[data-order-documents] [data-document="F${year}-000001"]`),
-      ).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await expect(
+      page.locator(`[data-order-documents] [data-document="F${year}-000001"]`),
+    ).toBeVisible({ timeout: 15_000 });
     await expect(page.locator("[data-order-address]")).toContainText(
       "Ada Lovelace",
     );
@@ -572,13 +563,10 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
       "Order marked as fulfilled.",
     );
     // The page reads the read model, a moment behind the action.
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-order-tracking]")).toHaveText(
-        "6A12345",
-        { timeout: 1000 },
-      );
-    }).toPass({ timeout: 15_000 });
+    await expect(page.locator("[data-order-tracking]")).toHaveText(
+      "6A12345",
+      { timeout: 15_000 },
+    );
     // No carrier page given: the number stands alone, linked nowhere.
     await expect(page.locator("[data-order-tracking] a")).toHaveCount(0);
     // The shopper is mailed the shipment, with the number and no tracking
@@ -591,12 +579,9 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     );
     expect(shipped.html).toContain("6A12345");
     expect(shipped.html).not.toContain("Follow your parcel");
-    await expect(async () => {
-      await page.reload();
-      await expect(
-        page.locator('[data-order-mail="order_shipped"]'),
-      ).toHaveAttribute("data-mailed", "mailed", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await expect(
+      page.locator('[data-order-mail="order_shipped"]'),
+    ).toHaveAttribute("data-mailed", "mailed", { timeout: 15_000 });
     await expect(
       page.getByRole("button", { name: "Cancel and refund" }),
     ).toHaveCount(0);
@@ -614,25 +599,20 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     const secondRow = page.locator(`[data-order="${secondReference}"]`);
     // Paid, not merely placed: the money is taken a moment after the order
     // exists, and the read model the list reads trails that again.
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders`);
-      await expect(secondRow).toHaveAttribute("data-order-status", "paid", {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders`);
+    await expect(secondRow).toHaveAttribute("data-order-status", "paid", {
+      timeout: 15_000,
+    });
     await secondRow.getByRole("link", { name: secondReference }).click();
     await page.getByLabel("Reason for cancelling").fill("Out of stock");
     await page.getByRole("button", { name: "Cancel and refund" }).click();
     await expect(page.getByRole("status")).toContainText(
       "Order cancelled and refunded.",
     );
-    await expect(async () => {
-      await page.reload();
-      await expect(page.locator("[data-order-refunded]")).toHaveText(
-        "8.00 €",
-        { timeout: 1000 },
-      );
-    }).toPass({ timeout: 15_000 });
+    await expect(page.locator("[data-order-refunded]")).toHaveText(
+      "8.00 €",
+      { timeout: 15_000 },
+    );
     await expect(page.locator("[data-order-cancel-reason]")).toHaveText(
       "Out of stock",
     );
@@ -644,10 +624,7 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     const creditNote = page.locator(
       `[data-order-documents] [data-document="A${year}-000001"]`,
     );
-    await expect(async () => {
-      await page.reload();
-      await expect(creditNote).toBeVisible({ timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await expect(creditNote).toBeVisible({ timeout: 15_000 });
     await expect(
       page.locator(`[data-order-documents] [data-document="F${year}-000002"]`),
     ).toBeVisible();
@@ -657,12 +634,10 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     expect(creditPdf.headers()["content-type"]).toBe("application/pdf");
 
     // The accountant's list holds all three.
-    await expect(async () => {
-      await page.goto(`/t/${slug}/invoices`);
-      await expect(page.locator("[data-document]")).toHaveCount(3, {
-        timeout: 1000,
-      });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/invoices`);
+    await expect(page.locator("[data-document]")).toHaveCount(3, {
+      timeout: 15_000,
+    });
     await expect(
       page.locator(`[data-document="A${year}-000001"]`),
     ).toContainText("Credit note");
@@ -724,20 +699,16 @@ test("a counted product sells no more than is left, and a cancelled order puts i
     const reference =
       (await page.locator("[data-order-reference]").textContent())?.trim() ??
       "";
-    await expect(async () => {
-      await page.goto(mugUrl);
-      await expect(page.locator("[data-stock]")).toHaveAttribute(
-        "data-stock",
-        "0",
-        { timeout: 1000 },
-      );
-    }).toPass({ timeout: 15_000 });
-    await expect(async () => {
-      await page.goto(`/t/${slug}/products`);
-      await expect(
-        page.locator("[data-product=last-mug] [data-product-stock]"),
-      ).toHaveAttribute("data-product-stock", "sold_out", { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(mugUrl);
+    await expect(page.locator("[data-stock]")).toHaveAttribute(
+      "data-stock",
+      "0",
+      { timeout: 15_000 },
+    );
+    await page.goto(`/t/${slug}/products`);
+    await expect(
+      page.locator("[data-product=last-mug] [data-product-stock]"),
+    ).toHaveAttribute("data-product-stock", "sold_out", { timeout: 15_000 });
     await expect(async () => {
       await page.goto(`${SHOP}/p/last-mug`);
       await expect(page.locator("p.stock")).toHaveAttribute(
@@ -752,10 +723,8 @@ test("a counted product sells no more than is left, and a cancelled order puts i
 
     // Cancelled, the order puts its mug back on the shelf.
     const row = page.locator(`[data-order="${reference}"]`);
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders`);
-      await expect(row).toHaveCount(1, { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders`);
+    await expect(row).toHaveCount(1, { timeout: 15_000 });
     await row.getByRole("link", { name: reference }).click();
     await page
       .getByLabel("Reason for cancelling")
@@ -764,14 +733,12 @@ test("a counted product sells no more than is left, and a cancelled order puts i
     await expect(page.getByRole("status")).toContainText(
       "Order cancelled and refunded.",
     );
-    await expect(async () => {
-      await page.goto(mugUrl);
-      await expect(page.locator("[data-stock]")).toHaveAttribute(
-        "data-stock",
-        "1",
-        { timeout: 1000 },
-      );
-    }).toPass({ timeout: 15_000 });
+    await page.goto(mugUrl);
+    await expect(page.locator("[data-stock]")).toHaveAttribute(
+      "data-stock",
+      "1",
+      { timeout: 15_000 },
+    );
   } finally {
     await stripe.stop();
   }
@@ -1045,10 +1012,8 @@ test("a shopper pays less with a discount code, once", async ({
 
     // The merchant sees the discount on the order and the use on the code.
     const row = page.locator(`[data-order="${reference}"]`);
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders`);
-      await expect(row).toHaveCount(1, { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders`);
+    await expect(row).toHaveCount(1, { timeout: 15_000 });
     await row.getByRole("link", { name: reference }).click();
     await expect(page.locator("[data-order-discount=TEN]")).toContainText(
       "-2.50 €",
@@ -1085,10 +1050,8 @@ test("an order keeps what brought the shopper, as far as they allowed it", async
         (await page.locator("[data-order-reference]").textContent())?.trim() ??
         "";
       const row = page.locator(`[data-order="${reference}"]`);
-      await expect(async () => {
-        await page.goto(`/t/${slug}/orders`);
-        await expect(row).toHaveCount(1, { timeout: 1000 });
-      }).toPass({ timeout: 15_000 });
+      await page.goto(`/t/${slug}/orders`);
+      await expect(row).toHaveCount(1, { timeout: 15_000 });
       await row.getByRole("link", { name: reference }).click();
       await expect(page.locator("[data-order-total]")).toBeVisible();
     };
@@ -1244,10 +1207,8 @@ test("a sale keeps what it cost and shows in the sales report, by product and by
     const reference =
       (await page.locator("[data-order-reference]").textContent())?.trim() ?? "";
     const row = page.locator(`[data-order="${reference}"]`);
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders`);
-      await expect(row).toHaveCount(1, { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders`);
+    await expect(row).toHaveCount(1, { timeout: 15_000 });
     await row.getByRole("link", { name: reference }).click();
 
     // The order says what it left: 12.50 less the 2.08 of VAT in it and
@@ -1881,10 +1842,8 @@ test("a shopper picks a delivery method that ships to their country, and pays fo
 
     // The merchant sees what shipping was paid.
     const row = page.locator(`[data-order="${reference}"]`);
-    await expect(async () => {
-      await page.goto(`/t/${slug}/orders`);
-      await expect(row).toHaveCount(1, { timeout: 1000 });
-    }).toPass({ timeout: 15_000 });
+    await page.goto(`/t/${slug}/orders`);
+    await expect(row).toHaveCount(1, { timeout: 15_000 });
     await row.getByRole("link", { name: reference }).click();
     await expect(page.locator("[data-order-shipping=VIP]")).toContainText(
       "6.90 €",

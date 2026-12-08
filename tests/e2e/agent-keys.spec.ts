@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { registerWithEmail, uniqueEmail } from "./email";
+import { opened } from "./forms";
 import { createTenant, uniqueTenant } from "./tenants";
 
 // An assistant's way into the dashboard: a user makes an agent key for one
@@ -41,10 +42,7 @@ test("a user makes an agent key, an assistant reads and prepares through it, and
 
   // The shops come from a read model, which trails the shop's creation.
   const form = page.locator("[data-agent-key-form]");
-  await expect(async () => {
-    await page.reload();
-    await expect(form).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(form).toBeVisible({ timeout: 15_000 });
 
   // Nothing ticked is no key.
   await form.getByLabel("Label").fill("Claude");
@@ -100,10 +98,8 @@ test("a user makes an agent key, an assistant reads and prepares through it, and
   });
   expect(prepared.refused).toBe(false);
   expect(JSON.parse(prepared.text).status).toBe("waiting");
-  await expect(async () => {
-    await page.goto(`/t/${shop.slug}/proposals`);
-    await expect(page.locator("[data-proposal-status=waiting]").first()).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${shop.slug}/proposals`);
+  await expect(page.locator("[data-proposal-status=waiting]").first()).toBeVisible({ timeout: 15_000 });
   await expect(page.locator("main")).toContainText("Agent Claude");
   await expect(page.locator("main")).toContainText("Gants moto");
   await page.goto(`/t/${shop.slug}/products/${productId}`);
@@ -142,10 +138,7 @@ test("an assistant prepares a batch for many products, and the owner answers it 
 
   await page.goto("/auth/agent-keys");
   const form = page.locator("[data-agent-key-form]");
-  await expect(async () => {
-    await page.reload();
-    await expect(form).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(form).toBeVisible({ timeout: 15_000 });
   await form.getByLabel("Label").fill("Claude");
   const grants = form.locator("[data-agent-key-shop]").filter({ hasText: shop.name });
   await grants.getByRole("checkbox", { name: /^products:read/ }).check();
@@ -179,10 +172,8 @@ test("an assistant prepares a batch for many products, and the owner answers it 
 
   // The list names the batch, with how many of it wait.
   const batch = page.locator(`[data-proposal-batch-row="${said.batch_id}"]`);
-  await expect(async () => {
-    await page.goto(`/t/${shop.slug}/proposals`);
-    await expect(batch.locator("[data-proposal-batch-waiting]")).toHaveAttribute("data-proposal-batch-waiting", "2", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${shop.slug}/proposals`);
+  await expect(batch.locator("[data-proposal-batch-waiting]")).toHaveAttribute("data-proposal-batch-waiting", "2", { timeout: 15_000 });
   await expect(batch).toContainText("Titles for the launch keywords.");
   await expect(page.getByRole("link", { name: "Part of a batch" })).toHaveCount(2);
 
@@ -193,16 +184,11 @@ test("an assistant prepares a batch for many products, and the owner answers it 
   await page.getByRole("button", { name: "Approve all shown" }).click();
   await expect(page.getByRole("status")).toContainText("2 approved");
   await expect(page).toHaveURL(new RegExp(`batch=${said.batch_id}`));
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator("[data-proposals-empty]")).toHaveText("Nothing of this batch waits any more.", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(page.locator("[data-proposals-empty]")).toHaveText("Nothing of this batch waits any more.", { timeout: 15_000 });
 
   // Each product took its own.
-  await expect(async () => {
-    await page.goto(`/t/${shop.slug}/products/${products[1]}`);
-    await expect(page.getByLabel("Search engines' title")).toHaveValue("Casque moto léger", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await opened(page, `/t/${shop.slug}/products/${products[1]}`);
+  await expect(page.getByLabel("Search engines' title")).toHaveValue("Casque moto léger", { timeout: 15_000 });
 });
 
 // A discount an assistant proposes is created only once the owner approves
@@ -214,10 +200,7 @@ test("an assistant proposes a discount code, and the owner approves it into the 
 
   await page.goto("/auth/agent-keys");
   const form = page.locator("[data-agent-key-form]");
-  await expect(async () => {
-    await page.reload();
-    await expect(form).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await expect(form).toBeVisible({ timeout: 15_000 });
   await form.getByLabel("Label").fill("Claude");
   const grants = form.locator("[data-agent-key-shop]").filter({ hasText: shop.name });
   await grants.getByRole("checkbox", { name: /^discounts:read/ }).check();
@@ -248,10 +231,8 @@ test("an assistant proposes a discount code, and the owner approves it into the 
   expect((await call("list_discounts", { shop: shop.slug })).text).toBe('{"discounts":[]}');
 
   // It waits, as a new code, with what it would take off and until when.
-  await expect(async () => {
-    await page.goto(`/t/${shop.slug}/proposals`);
-    await expect(page.locator("[data-proposal-status=waiting]")).toHaveCount(1, { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${shop.slug}/proposals`);
+  await expect(page.locator("[data-proposal-status=waiting]")).toHaveCount(1, { timeout: 15_000 });
   await expect(page.locator("[data-proposal]")).toContainText("New discount code");
   await page.locator("[data-proposal]").getByRole("link", { name: "NOEL10" }).click();
   await expect(page.getByLabel("Percentage off")).toHaveValue("10");
@@ -262,10 +243,8 @@ test("an assistant proposes a discount code, and the owner approves it into the 
   await expect(page.locator("[data-proposal-status]").first()).toHaveAttribute("data-proposal-status", /approved|applied/);
 
   // The shop holds the code, at what the owner left it.
-  await expect(async () => {
-    await page.goto(`/t/${shop.slug}/discounts`);
-    await expect(page.locator("main")).toContainText("NOEL10", { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  await page.goto(`/t/${shop.slug}/discounts`);
+  await expect(page.locator("main")).toContainText("NOEL10", { timeout: 15_000 });
   await expect(page.locator("main")).toContainText("15 %");
   const held = JSON.parse((await call("list_discounts", { shop: shop.slug })).text).discounts;
   expect(held).toHaveLength(1);

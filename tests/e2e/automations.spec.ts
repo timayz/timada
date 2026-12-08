@@ -152,14 +152,11 @@ test("a scenario is drawn by dragging blocks, then saved", async ({ page }) => {
   await expect(step(page, "s2")).toHaveAttribute("data-step-kind", "notify");
   await expect(page.locator("[data-unsaved]")).toHaveCount(0);
 
-  // The list is a read model, a moment behind the save: reload until it
-  // shows it.
+  // The list is a read model, a moment behind the save: it shows it in a
+  // moment.
   await page.getByRole("link", { name: "Back to Automations" }).click();
   const row = page.locator("tr", { hasText: "Big orders" });
-  await expect(async () => {
-    await page.reload();
-    await expect(row).toContainText("When an order is placed", { timeout: 500 });
-  }).toPass();
+  await expect(row).toContainText("When an order is placed", { timeout: 15_000 });
   await expect(row).toContainText("Draft");
 });
 
@@ -552,10 +549,7 @@ test("a published scenario runs: a contact message tells the team", async ({
 
   // The run is listed, finished.
   await page.getByRole("link", { name: "Runs", exact: true }).click();
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator('[data-run="finished"]')).toHaveCount(1, { timeout: 500 });
-  }).toPass();
+  await expect(page.locator('[data-run="finished"]')).toHaveCount(1, { timeout: 15_000 });
   await page.locator('[data-run="finished"] a').first().click();
   await expect(page.locator("[data-run-status]")).toHaveText("Finished");
   await expect(page.locator("[data-run-log]")).toContainText("Notify the team");
@@ -659,10 +653,7 @@ test("a scenario mails the customer, who stops it from the mail's link", async (
   // The next message's run skips the mail, and says why.
   expect((await write()).status()).toBe(201);
   await page.getByRole("link", { name: "Runs", exact: true }).click();
-  await expect(async () => {
-    await page.reload();
-    await expect(page.locator('[data-run="finished"]')).toHaveCount(2, { timeout: 500 });
-  }).toPass();
+  await expect(page.locator('[data-run="finished"]')).toHaveCount(2, { timeout: 15_000 });
   await page.locator('[data-run="finished"] a').first().click();
   await expect(page.locator("[data-run-log]")).toContainText(
     "stopped the shop's automated mails",
@@ -735,10 +726,7 @@ test("a scenario makes a single-use code and mails it", async ({ page, request }
   expect(code, "the mail quotes the code").toBeTruthy();
   // It is one of the shop's discount codes, usable once.
   await page.getByRole("link", { name: "Discounts", exact: true }).click();
-  await expect(async () => {
-    await page.reload();
-    await expect(page.getByText(code!)).toBeVisible({ timeout: 500 });
-  }).toPass();
+  await expect(page.getByText(code!)).toBeVisible({ timeout: 15_000 });
 });
 
 test("a scenario calls a webhook, signed with the step's secret", async ({ page, request }) => {
