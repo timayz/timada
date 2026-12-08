@@ -158,7 +158,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "launch").follows("launch google catalog orders proposals tenancy"),
+            shell: Shell::tenant(&tenant, &nav, "launch").follows("launch google catalog orders proposals tenancy research pages"),
             page_header(
                 title: "Launch path",
                 subtitle: Some("What to get right between a shop with a name and a shop that is advertised, in its order. Each step reads what timada already knows, and asks you only where it cannot."),

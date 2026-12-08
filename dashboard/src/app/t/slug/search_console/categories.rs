@@ -336,7 +336,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "search_console").follows("google"),
+            shell: Shell::tenant(&tenant, &nav, "search_console").follows("google catalog"),
             page_header(
                 title: "Categories in search",
                 subtitle: Some("Where each category stands on Google, by the query its page is shown for the most, as Search Console counts it."),
