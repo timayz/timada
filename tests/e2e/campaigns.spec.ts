@@ -98,14 +98,16 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     await expect(page.getByRole("status")).toContainText("Draft saved.");
     await page.getByRole("button", { name: "Publish" }).click();
     await expect(page.getByRole("status")).toContainText("Published");
+    // The path follows what it reads: the button shows once the page
+    // published a moment ago counts, without a load. (Loading in a loop
+    // around a click given a second lost the run whenever the click took
+    // longer: the word was said, and the button to say it gone.)
     for (const step of ["legal", "consent", "test_order"]) {
-      await expect(async () => {
-        await page.goto(`/t/${shop.slug}/launch`);
-        await page
-          .locator(`[data-launch-step=${step}]`)
-          .getByRole("button", { name: "I checked: it holds" })
-          .click({ timeout: 1000 });
-      }).toPass({ timeout: 15_000 });
+      await page.goto(`/t/${shop.slug}/launch`);
+      await page
+        .locator(`[data-launch-step=${step}]`)
+        .getByRole("button", { name: "I checked: it holds" })
+        .click({ timeout: 15_000 });
       await expect(page.getByRole("status")).toContainText("Noted: it holds.");
     }
 
