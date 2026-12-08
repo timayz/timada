@@ -6,6 +6,7 @@ pub mod budget;
 pub mod forward;
 pub mod payment_reads;
 pub mod proposed;
+pub mod search;
 pub mod subscription;
 pub mod sync;
 #[cfg(test)]
@@ -87,6 +88,8 @@ pub struct Aliexpress {
     /// How many orders a company's account places an hour; 0 for no pace
     /// ([`Self::paced_until`]).
     orders_per_hour: u32,
+    /// What AliExpress answered the members' searches a moment ago.
+    finds: search::Finds,
 }
 
 /// How many reads after pushes run at once on a node: a burst of pushes
@@ -147,6 +150,7 @@ impl Aliexpress {
             import_fee_cents: config.import_fee_cents,
             euro_rates,
             orders_per_hour: config.orders_per_hour,
+            finds: search::Finds::default(),
         }))
     }
 

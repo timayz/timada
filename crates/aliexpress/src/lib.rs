@@ -21,6 +21,7 @@ mod forwarding;
 mod map;
 mod model;
 mod query;
+mod search;
 mod value_object;
 mod webhook;
 
@@ -33,5 +34,6 @@ pub use forwarding::*;
 pub use map::*;
 pub use model::*;
 pub use query::*;
+pub use search::*;
 pub use value_object::*;
 pub use webhook::*;

@@ -364,10 +364,11 @@ dir = "data/shopper-keys"
 # # margin. The default is only the ceiling the dropshipping API was known for
 # # (500 an hour): a few hundred orders a day placed through the app spend most
 # # of it. A sale always reads what it sells, an order placed or pushed is
-# # always read; the nodes spend what is left in three lanes: 60 % on the other
+# # always read; the nodes spend what is left in four lanes: 50 % on the other
 # # products (first what shoppers wanted in the last 30 days, then what is on
 # # sale, then the rest), 10 % on the open orders no push came for, 30 % on the
-# # parcels. 0: nothing but what sales and members ask for.
+# # parcels, 10 % on the members' searches by keyword. 0: nothing but what
+# # sales and members ask for, and searches without a limit.
 # calls_per_day = 12000
 # # How recent, in seconds, a read of a product must be for a payment to go by
 # # it instead of reading the product again. Longer spends fewer calls on what
