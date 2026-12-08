@@ -6,9 +6,10 @@
 //! The page reads the read models (the order whole, its cart's refused
 //! returns, its mails, its review request, its AliExpress forward) and the
 //! parcels as this node last recorded them, which
-//! trail an action by a moment: a browser test that acts on the order
-//! reload-polls what it asserts. The actions themselves load the order's
-//! own stream, as every command does.
+//! trail an action by a moment; the page follows them and shows the action
+//! once they have it. An order they do not have yet is read from its own
+//! stream ([`shown_order`]). The actions themselves load the order's own
+//! stream, as every command does.
 
 pub mod aliexpress;
 pub mod cancel;
@@ -84,12 +85,31 @@ pub fn order_url(
         .resolve(cx)
 }
 
-/// The order named in the URL, as the read model has it, or 404: what the
-/// page shows. What an action decides from is the order's own stream, which
-/// the command loads ([`act`]).
+/// The order named in the URL, as the read model has it: what the page
+/// shows. What an action decides from is the order's own stream, which the
+/// command loads ([`act`]).
+///
+/// An order the read model has not is asked of its stream before the page
+/// says there is none (#838): one placed a moment ago, which a merchant
+/// opens from a mail or another tab, is in the store before its row is
+/// written, and a page that is not found follows nothing. The row is the
+/// stream's state whole, so the page is the same either way, and reads
+/// itself again once the read models have the order (`follows`). A wrong
+/// id costs that one more read; a suspended shop, which has no store, is
+/// shown the orders the read model has.
 async fn shown_order(cx: &Cx, access: &TenantAccess) -> Result<OrderState> {
     let id = order_id(cx);
-    order_state(context::<Db>(cx), access.tenant_id(), id)
+    let shown = order_state(context::<Db>(cx), access.tenant_id(), id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    if let Some(order) = shown {
+        return Ok(order);
+    }
+    let Ok(orders) = orders(access) else {
+        return Err(not_found().into());
+    };
+    orders
+        .load_order(id)
         .await
         .map_err(topcoat::Error::from_anyhow)?
         .ok_or_else(|| not_found().into())

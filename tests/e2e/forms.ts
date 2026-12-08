@@ -20,13 +20,3 @@ export async function selectByText(page: Page, label: string, text: string) {
     .getAttribute("value");
   await select.selectOption(value ?? "");
 }
-
-/// Opens the page of something made a moment ago off this page (an order a
-/// shopper just placed, a proposal an agent just prepared): until the read
-/// model has it there is no such page, and a page that is not there
-/// follows nothing.
-export async function opened(page: Page, url: string) {
-  await expect(async () => {
-    expect((await page.goto(url))?.status()).toBe(200);
-  }).toPass({ timeout: 15_000 });
-}

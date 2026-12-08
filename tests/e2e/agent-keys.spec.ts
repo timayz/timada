@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import { registerWithEmail, uniqueEmail } from "./email";
-import { opened } from "./forms";
 import { createTenant, uniqueTenant } from "./tenants";
 
 // An assistant's way into the dashboard: a user makes an agent key for one
@@ -187,7 +186,7 @@ test("an assistant prepares a batch for many products, and the owner answers it 
   await expect(page.locator("[data-proposals-empty]")).toHaveText("Nothing of this batch waits any more.", { timeout: 15_000 });
 
   // Each product took its own.
-  await opened(page, `/t/${shop.slug}/products/${products[1]}`);
+  await page.goto(`/t/${shop.slug}/products/${products[1]}`);
   await expect(page.getByLabel("Search engines' title")).toHaveValue("Casque moto léger", { timeout: 15_000 });
 });
 

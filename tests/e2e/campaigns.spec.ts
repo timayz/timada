@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { registerWithEmail, uniqueEmail } from "./email";
 import { FakeGoogle } from "./google";
-import { opened, productTab } from "./forms";
+import { productTab } from "./forms";
 import { addShippingMethod } from "./shop";
 import { publishProduct } from "./storefront";
 import { setLegalIdentity } from "./tenants";
@@ -158,7 +158,7 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     await answer.getByLabel("Starting bid").fill("0,35");
     await page.getByRole("button", { name: "Approve" }).click();
     await expect(page.getByRole("status")).toContainText("Approved");
-    await opened(page, proposalUrl);
+    await page.goto(proposalUrl);
     await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
       timeout: 30_000,
     });
@@ -245,7 +245,7 @@ test("a campaign Google Ads refuses says why on its proposal", async ({ page }) 
     await expect(page.getByRole("status")).toContainText("The campaign is prepared.");
     const proposalUrl = page.url().split("?")[0];
     await page.getByRole("button", { name: "Approve" }).click();
-    await opened(page, proposalUrl);
+    await page.goto(proposalUrl);
     await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "failed", {
       timeout: 30_000,
     });

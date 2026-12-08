@@ -26,7 +26,6 @@ import {
 import { StorefrontApp, PNG, mintKey, publishProduct } from "./storefront";
 import { FakeStripe, fakeStripeJs } from "./stripe";
 import { createTenant, setLegalIdentity, uniqueTenant } from "./tenants";
-import { opened } from "./forms";
 import { FakeVies } from "./vies";
 
 // What happens around an order on the storefront: the buyer's
@@ -868,7 +867,7 @@ test("a returning shopper signs in with a mailed code and finds their orders and
     );
     expect(receipt.html).toContain("We have received the payment");
     // The merchant's page reads the read model, a moment behind the mails.
-    await opened(page, `/t/${slug}/orders/${guestOrderId}`);
+    await page.goto(`/t/${slug}/orders/${guestOrderId}`);
     await expect(
       page.locator('[data-order-mail="order_confirmation"]'),
     ).toHaveAttribute("data-mailed", "mailed", { timeout: 15_000 });
@@ -1182,8 +1181,11 @@ test("a buyer is mailed a link to review a fulfilled order, which opens it on an
 
     // Not asked while it is only paid; asked once it is fulfilled. The
     // merchant's page reads the read model, a moment behind the payment and
-    // the capture that follows it (which the fulfil button waits for).
-    await opened(page, `/t/${slug}/orders/${orderId}`);
+    // the capture that follows it (which the fulfil button waits for). The
+    // order itself is there at once, read from its stream until the read
+    // model has it (#838); an order that does not exist is still not found.
+    expect((await page.goto(`/t/${slug}/orders/${orderId}`))?.status()).toBe(200);
+    expect((await page.request.get(`/t/${slug}/orders/${orderId}x`)).status()).toBe(404);
     await expect(
       page.locator("[data-order-review-request]"),
     ).toHaveAttribute("data-order-review-request", "none", { timeout: 15_000 });
@@ -1214,7 +1216,7 @@ test("a buyer is mailed a link to review a fulfilled order, which opens it on an
         new RegExp(`${SHOP}/reviews/[A-Za-z0-9_-]{43}`),
       )![0];
     }).toPass({ timeout: 30_000 });
-    await opened(page, `/t/${slug}/orders/${orderId}`);
+    await page.goto(`/t/${slug}/orders/${orderId}`);
     await expect(
       page.locator("[data-order-review-request]"),
     ).toHaveAttribute("data-order-review-request", "mailed", {
