@@ -420,7 +420,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::tenant(&tenant, &nav, "orders").follows("orders invoicing aliexpress"),
+            shell: Shell::tenant(&tenant, &nav, "orders").follows("orders invoicing aliexpress reviews"),
             page_header(
                 title: &heading,
                 subtitle: Some(&placed),
