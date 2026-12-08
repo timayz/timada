@@ -68,7 +68,8 @@ pub use timada_orders::wire::{ParcelAnswer, StepAnswer, TrackingAnswer};
 use timada_orders::{CartItem, CartLine, Command, PAYMENT_EXPIRED, PaymentAnswer};
 pub use timada_orders::{
     Checkout, OrderDiscount, OrderError, OrderLine, OrderShipping, OrderState, OrderStatus,
-    PAYMENTS_UNAVAILABLE, ParcelStatus, PaymentSetup, ReturnedPayment, ShippingAddress,
+    PAYMENTS_UNAVAILABLE, ParcelStatus, PaymentSetup, ReturnedPayment, ShippingAddress, cart_mark,
+    order_mark,
 };
 
 use crate::context::{money, store};

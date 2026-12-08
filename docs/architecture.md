@@ -611,7 +611,16 @@ one of them changed (`live.rs`, `app/ui/live.js`).
 - **On shutdown** the responses are ended first (`Hub::close`): they never finish by
   themselves, and each would hold the node for the whole grace period.
 
-The storefront's own pages are not told this way: a visitor loads a page later.
+A storefront's pages are not told this way: a visitor loads a page later. Two are,
+for the shopper who waits: the page Stripe sends them back to, and their order's
+page until its invoice is there. The storefront keeps a response of the dashboard
+open for each (`GET /store/carts/{cart_id}/live`, `GET /store/orders/{order_id}/live`,
+with its key) and passes it on to the page. The page was drawn with a mark (where
+the order stands, how many documents it has: `timada_orders::order_mark`,
+`cart_mark`), which goes along; the dashboard, woken by the shop's orders and
+invoices, reads that one order's mark again (`live::marks`, once a second at most)
+and writes an event when it is another, at once if it already is. So a shopper is
+told of their own order and never that another moved.
 
 ## What a product varies by
 
@@ -1558,7 +1567,8 @@ it takes the store from its peers (`rejoin`).
   a node's own file and a read through the cluster differ. The storefronts the specs
   start connect to node 0's store API, and their `/store/*` calls go through Traefik.
   The run fails when a node dies or is not ready at the end, as the other two would
-  otherwise carry the suite without it. To pass on both setups, a spec reloads the page
-  while it waits for something, and asserts on one load what belongs together: the next
-  load may come from a node further behind.
+  otherwise carry the suite without it. To pass on both setups, a spec waits on a page
+  that follows what it waits for (*Pages that follow changes*), and where the page
+  does not, loads it again while it waits and asserts on one load what belongs
+  together: the next load may come from a node further behind.
 - `make check` runs tests, clippy with warnings denied, rustfmt and cargo-machete.
