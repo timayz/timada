@@ -1,9 +1,9 @@
 use evento::WriteError;
 
 use crate::value_object::{
-    MAX_CHECKED_KEYWORDS, MAX_HAND_SET, MAX_LISTED_WORDS, MAX_MARKS, MAX_NAME_LEN, MAX_NICHE_WORDS,
-    MAX_PARKED, MAX_REFUSED, MAX_SEED_LEN, MAX_SEEDS, MAX_SUGGESTED_SITES, MAX_TREE_CATEGORIES,
-    MAX_WORD_LEN,
+    MAX_CHECKED_KEYWORDS, MAX_HAND_SET, MAX_LISTED_WORDS, MAX_LOOKS, MAX_MARKS, MAX_NAME_LEN,
+    MAX_NICHE_WORDS, MAX_PARKED, MAX_REFUSED, MAX_SEED_LEN, MAX_SEEDS, MAX_SUGGESTED_SITES,
+    MAX_TREE_CATEGORIES, MAX_WORD_LEN,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -84,6 +84,14 @@ pub enum ResearchError {
     CreationPending,
     #[error("every category that can be created is")]
     NothingToCreate,
+    #[error("this keyword is a seed of the study: its keywords are the study's")]
+    LookOfSeed,
+    #[error("the study has no look at this keyword")]
+    UnknownLook,
+    #[error("the keywords of this look are not there yet")]
+    LookNotFetched,
+    #[error("a study holds at most {MAX_LOOKS} looks: forget one first")]
+    TooManyLooks,
     #[error(transparent)]
     Write(#[from] WriteError),
     #[error(transparent)]
@@ -151,6 +159,10 @@ impl ResearchError {
             Self::AnotherShop => "study_has_another_shop",
             Self::CreationPending => "categories_being_created",
             Self::NothingToCreate => "nothing_to_create",
+            Self::LookOfSeed => "look_of_seed",
+            Self::UnknownLook => "unknown_look",
+            Self::LookNotFetched => "look_not_fetched",
+            Self::TooManyLooks => "too_many_looks",
             Self::Write(err) => return timada_core::write_refusal(err),
             Self::Other(_) => return None,
         })
