@@ -139,6 +139,11 @@ struct Common {
     /// That a shopper at the checkout pays.
     #[arg(long, default_value_t = 0.85)]
     pay: f64,
+    /// Seconds the order's page stays open after paying, on average,
+    /// listening for the order's moves as its script does; 0 to leave at
+    /// once.
+    #[arg(long, default_value_t = 30.0)]
+    linger_secs: f64,
 
     /// A step breaks above this p99 over the pages (GET), in milliseconds.
     #[arg(long, default_value_t = 1000.0)]
@@ -282,6 +287,7 @@ async fn main() -> Result<()> {
             add_to_cart: common.add_to_cart,
             checkout: common.checkout,
             pay: common.pay,
+            linger_secs: common.linger_secs,
         },
     });
     let runner = Runner {
