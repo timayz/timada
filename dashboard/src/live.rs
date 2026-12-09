@@ -67,6 +67,11 @@ const GATHER: Duration = Duration::from_millis(50);
 /// How often the read models still behind a change are asked again.
 const LOOK_EVERY: Duration = Duration::from_millis(50);
 
+/// How often the read models are all asked at most, however many wait to
+/// know ([`Hub::shown`]): asking one is two reads of the store, and a busy
+/// shop would otherwise have them asked without a rest.
+const ROUND_EVERY: Duration = Duration::from_millis(100);
+
 /// How long a change waits for the read models at most. One that stays
 /// behind (a long import, a worker in trouble) does not hold the others'
 /// news for longer: the pages are told, and told again each time this long
@@ -288,6 +293,13 @@ struct Inner {
     /// The stamp up to which the read models were found to show what was
     /// heard, the last time a round found them caught up.
     shown_up_to: AtomicU64,
+    /// Someone waits to know whether the read models show what the store
+    /// holds ([`Hub::shown`]).
+    asked: Notify,
+    /// How many times the read models were asked so far ([`Hub::look`]).
+    rounds: AtomicU64,
+    /// The last time they were asked, and whether all had caught up.
+    looked: watch::Sender<(u64, bool)>,
     /// Set once, when the node stops: every open response ends.
     closed: watch::Sender<bool>,
     /// An event stamped before this (unix microseconds) is not told.
@@ -315,6 +327,9 @@ impl Hub {
             changes: broadcast::channel(BACKLOG).0,
             heard_up_to: watch::channel(0).0,
             shown_up_to: AtomicU64::new(0),
+            asked: Notify::new(),
+            rounds: AtomicU64::new(0),
+            looked: watch::channel((0, false)).0,
             closed: watch::channel(false).0,
             since_micros: since,
         }))
@@ -468,35 +483,73 @@ impl Hub {
     }
 
     /// Waits until the read models that run have nothing left to handle:
-    /// what was heard before is in their tables. Each one still behind is
-    /// asked again every [`LOOK_EVERY`], for [`SETTLE_WITHIN`] at most; a
-    /// worker that does not run is not waited for. `false` when the wait
+    /// what was heard before is in their tables. `false` when the wait
     /// ended with one still behind.
+    ///
+    /// Whoever waits does not ask them: they are asked in one place
+    /// ([`Hub::look`]), once for all who wait, so what a node spends on it
+    /// does not grow with its open pages. The answer taken is that of a
+    /// round begun after the wait started: an earlier one may have asked a
+    /// read model before the change came.
     async fn shown(&self) -> bool {
-        let Some(read_models) = self.0.read_models.get() else {
+        if self.0.read_models.get().is_none() {
             return true;
+        }
+        let round = self.0.rounds.load(Ordering::Acquire) + 1;
+        let mut looked = self.0.looked.subscribe();
+        let mut closed = self.0.closed.subscribe();
+        self.0.asked.notify_one();
+        // The round under way, then the one asked for: longer than that,
+        // nothing looks any more.
+        let within = SETTLE_WITHIN * 2 + ROUND_EVERY * 2;
+        let shown = tokio::select! {
+            _ = closed.wait_for(|closed| *closed) => return false,
+            shown = tokio::time::timeout(within, looked.wait_for(|(at, _)| *at >= round)) => shown,
         };
-        let mut behind: Vec<Arc<Worker>> = read_models.running();
-        let give_up = Instant::now() + SETTLE_WITHIN;
+        matches!(shown, Ok(Ok(looked)) if looked.1)
+    }
+
+    /// Asks the read models whether they have caught up, each time someone
+    /// waits to know ([`Hub::shown`]) and [`ROUND_EVERY`] at most, until
+    /// the node stops. In a round each one still behind is asked again
+    /// every [`LOOK_EVERY`], for [`SETTLE_WITHIN`] at most; a worker that
+    /// does not run is not waited for.
+    async fn look(&self) {
+        let Some(read_models) = self.0.read_models.get() else {
+            return;
+        };
+        let mut closed = self.0.closed.subscribe();
         loop {
-            let mut still = Vec::with_capacity(behind.len());
-            for worker in behind {
-                if !worker.caught_up().await {
-                    still.push(worker);
+            tokio::select! {
+                _ = closed.wait_for(|closed| *closed) => return,
+                () = self.0.asked.notified() => {}
+            }
+            let started = Instant::now();
+            let round = self.0.rounds.fetch_add(1, Ordering::AcqRel) + 1;
+            let mut behind: Vec<Arc<Worker>> = read_models.running();
+            let give_up = started + SETTLE_WITHIN;
+            let shown = loop {
+                let mut still = Vec::with_capacity(behind.len());
+                for worker in behind {
+                    if !worker.caught_up().await {
+                        still.push(worker);
+                    }
                 }
-            }
-            behind = still;
-            if behind.is_empty() {
-                return true;
-            }
-            if Instant::now() >= give_up {
-                tracing::debug!(
-                    behind = %behind.iter().map(|worker| worker.name()).collect::<Vec<_>>().join(", "),
-                    "the read models are not waited for any longer: still behind"
-                );
-                return false;
-            }
-            tokio::time::sleep(LOOK_EVERY).await;
+                behind = still;
+                if behind.is_empty() {
+                    break true;
+                }
+                if Instant::now() >= give_up {
+                    tracing::debug!(
+                        behind = %behind.iter().map(|worker| worker.name()).collect::<Vec<_>>().join(", "),
+                        "the read models are not waited for any longer: still behind"
+                    );
+                    break false;
+                }
+                tokio::time::sleep(LOOK_EVERY).await;
+            };
+            self.0.looked.send_replace((round, shown));
+            tokio::time::sleep_until(started + ROUND_EVERY).await;
         }
     }
 
@@ -747,6 +800,11 @@ pub fn subscription<E: evento::Executor>(hub: &Hub) -> SubscriptionBuilder<E> {
 /// or it was told [`TOLD_AGAIN`] times.
 pub async fn settle(hub: Hub, read_models: Workers) {
     let _ = hub.0.read_models.set(read_models);
+    tokio::join!(hub.look(), send(&hub));
+}
+
+/// The sending half of [`settle`].
+async fn send(hub: &Hub) {
     let mut closed = hub.0.closed.subscribe();
     // What was told before the read models showed it, and how many times.
     let mut early: HashSet<Change> = HashSet::new();
@@ -1069,6 +1127,58 @@ mod tests {
             worker.stop();
             worker.stopped().await;
         }
+    }
+
+    /// However many wait to know whether the read models have caught up,
+    /// they are asked once for all of them, and all are answered.
+    #[tokio::test]
+    async fn the_read_models_are_asked_once_for_all_who_wait() {
+        let store: Executor = Evento::new(Turso::in_memory_concurrent().await.unwrap());
+        let slow = Slow::default();
+        let read_model = crate::workers::start(
+            "slow",
+            SubscriptionBuilder::new("test/slow")
+                .data(slow.clone())
+                .handler(on_created())
+                .any_routing_key(),
+            &store,
+        )
+        .await
+        .unwrap();
+        let hub = Hub::new();
+        tokio::spawn(settle(hub.clone(), Workers::new(vec![read_model.clone()])));
+        // Once the hub has its read models.
+        while hub.0.read_models.get().is_none() {
+            tokio::task::yield_now().await;
+        }
+
+        create(&store, "Acme").await;
+        let waiting: Vec<_> = (0..200)
+            .map(|_| {
+                let hub = hub.clone();
+                tokio::spawn(async move { hub.shown().await })
+            })
+            .collect();
+        for waiter in waiting {
+            assert!(waiter.await.unwrap(), "answered while still behind");
+        }
+        assert!(
+            slow.0.load(Ordering::SeqCst),
+            "answered before the read model had the event"
+        );
+        // The round under way when they came, if any, and theirs.
+        let rounds = hub.0.rounds.load(Ordering::Acquire);
+        assert!(rounds <= 2, "asked {rounds} times for one wait");
+
+        // A wait that starts later is not answered by that round.
+        assert!(hub.shown().await);
+        assert!(hub.0.rounds.load(Ordering::Acquire) > rounds);
+
+        // A node that stops answers whoever still waits.
+        hub.close();
+        assert!(!hub.shown().await);
+        read_model.stop();
+        read_model.stopped().await;
     }
 
     /// A page rendered before the read model had the change starts
