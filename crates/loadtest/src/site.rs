@@ -186,6 +186,20 @@ pub fn checkout_form(body: &str) -> Option<CheckoutForm> {
     })
 }
 
+/// Where a page's script listens for what it shows to move (the
+/// `data-at` of its script); none on a page that only shows what it loaded.
+pub fn listens_at(body: &str) -> Option<String> {
+    static AT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"<script data-at="([^"]+)""#).unwrap());
+    let at = &AT.captures(body)?[1];
+    // As the markup escapes an address.
+    Some(
+        at.replace("&#x2f;", "/")
+            .replace("&#x2F;", "/")
+            .replace("&amp;", "&"),
+    )
+}
+
 /// The `error` an address carries, as the shop's refusals name it.
 pub fn error_of(path: &str) -> Option<&str> {
     let query = path.split_once('?')?.1;
@@ -268,5 +282,15 @@ mod tests {
             Some("out_of_stock")
         );
         assert_eq!(error_of("/p/x#cart"), None);
+    }
+
+    #[test]
+    fn reads_where_a_page_listens() {
+        let body = r#"<p>…</p><script data-at="/orders/abc/live?seen=paid%2F1&amp;x=1">(() => {})();</script>"#;
+        assert_eq!(
+            listens_at(body).as_deref(),
+            Some("/orders/abc/live?seen=paid%2F1&x=1")
+        );
+        assert_eq!(listens_at("<script>1</script>"), None);
     }
 }

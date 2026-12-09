@@ -14,12 +14,16 @@ use rand::seq::IndexedRandom;
 use rand::{Rng, SeedableRng};
 use serde::Deserialize;
 
-use crate::http::{Http, Visitor};
+use crate::http::{Http, Page, Visitor};
 use crate::site::{self, Catalog};
 use crate::stripe::FakeStripe;
 
 /// How long a paid order may take to show before it counts as lost.
 const ORDER_DEADLINE: Duration = Duration::from_secs(60);
+/// The waiting page looks again after this long whatever it was told.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
+/// ... and this long after a look, where nothing tells it.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// The promo code `seed` gives the shop.
 const PROMO_CODE: &str = "BIENVENUE10";
 
@@ -36,6 +40,8 @@ pub struct Mix {
     pub checkout: f64,
     /// That a shopper at the checkout pays.
     pub pay: f64,
+    /// Seconds the order's page stays open once it shows, on average.
+    pub linger_secs: f64,
 }
 
 pub struct Context {
@@ -108,13 +114,20 @@ impl Shopper<'_> {
     }
 
     async fn think(&mut self) {
-        let mean = self.context.mix.think_secs;
+        let pause = self.around(self.context.mix.think_secs);
+        if !pause.is_zero() {
+            tokio::time::sleep(pause).await;
+        }
+    }
+
+    /// A time around `mean` seconds; none for a mean of none.
+    fn around(&mut self, mean: f64) -> Duration {
         if mean <= 0.0 {
-            return;
+            return Duration::ZERO;
         }
         // Exponential, capped: shoppers rarely stare at a page for minutes.
         let secs = (-mean * (1.0 - self.rng.random::<f64>()).ln()).min(mean * 10.0);
-        tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+        Duration::from_secs_f64(secs)
     }
 
     async fn category(&mut self) -> Result<()> {
@@ -361,8 +374,9 @@ impl Shopper<'_> {
         self.await_order(&client_secret).await
     }
 
-    /// Back from Stripe: the page waits for the dashboard, reloading every
-    /// two seconds as its script does, until it sends on to the order.
+    /// Back from Stripe: the page waits for the dashboard, looking again
+    /// when its script would ([`Self::until_told`]), until it sends on to
+    /// the order.
     async fn await_order(&mut self, client_secret: &str) -> Result<()> {
         let metrics = self.context.http.metrics();
         let paid = Instant::now();
@@ -378,7 +392,7 @@ impl Shopper<'_> {
                     metrics.anomaly("order_not_paid", page.path.clone());
                 }
                 metrics.count("order.shown");
-                return Ok(());
+                return self.linger(&page).await;
             }
             if !page.path.starts_with("/checkout/complete") {
                 metrics.anomaly("payment_bounced", format!("sent to {}", page.path));
@@ -391,7 +405,68 @@ impl Shopper<'_> {
                 );
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            self.until_told(&page.body).await;
+        }
+    }
+
+    /// What the waiting page's script does between two looks: it listens
+    /// where the page says, and looks again once told the payment moved,
+    /// two seconds after the response closed, or after half a minute. A
+    /// page that names nowhere to listen (an older storefront) looks every
+    /// two seconds.
+    async fn until_told(&mut self, body: &str) {
+        let metrics = self.context.http.metrics();
+        let Some(at) = site::listens_at(body) else {
+            tokio::time::sleep(LOOK_EVERY).await;
+            return;
+        };
+        // Kept past the wait, so the wait is what ends it.
+        let Ok(mut listening) = self.visitor.listen(&at, LOOK_AGAIN * 2).await else {
+            metrics.count("live.refused");
+            tokio::time::sleep(LOOK_EVERY).await;
+            return;
+        };
+        metrics.count("live.opened");
+        match tokio::time::timeout(LOOK_AGAIN, listening.told()).await {
+            Ok(Some(())) => metrics.count("live.told"),
+            Ok(None) => {
+                metrics.count("live.closed");
+                tokio::time::sleep(LOOK_EVERY).await;
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// The order's page stays open a while, as a shopper reads it: its
+    /// script listens for the order's moves (the invoice, the money taken)
+    /// and reads the page again on each.
+    async fn linger(&mut self, page: &Page) -> Result<()> {
+        let metrics = self.context.http.metrics();
+        let stay = self.around(self.context.mix.linger_secs);
+        let Some(at) = site::listens_at(&page.body) else {
+            return Ok(());
+        };
+        if stay.is_zero() {
+            return Ok(());
+        }
+        let Ok(mut listening) = self.visitor.listen(&at, stay + LOOK_AGAIN).await else {
+            metrics.count("live.refused");
+            return Ok(());
+        };
+        metrics.count("live.opened");
+        let leaves = tokio::time::Instant::now() + stay;
+        loop {
+            match tokio::time::timeout_at(leaves, listening.told()).await {
+                Ok(Some(())) => {
+                    metrics.count("live.told");
+                    self.visitor.get(&page.path).await?;
+                }
+                Ok(None) => {
+                    metrics.count("live.closed");
+                    return Ok(());
+                }
+                Err(_) => return Ok(()),
+            }
         }
     }
 }

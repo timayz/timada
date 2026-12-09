@@ -54,7 +54,13 @@ to sell; changes the cart or tries the promo code now and then; checks out
 (`--checkout`), from France, Belgium or Switzerland, and mostly pays
 (`--pay`). Paying makes the stand-in tell the dashboard through the shop's
 webhook a moment later, retrying on 503 and now and then twice; the shopper
-reloads the return page until it sends on to the order.
+waits on the return page as its script does, listening for the payment to
+move (`/checkout/complete/live`) and looking again when told, until the page
+sends on to the order. The order's page then stays open a while
+(`--linger-secs`, 30 on average, 0 to leave at once), listening for the
+order's moves and reading itself again on each: an open page is a response
+the storefront and a node keep open, which is part of what a shop costs. The
+`live.*` counters say how many were opened, told and closed.
 
 ## Modes
 
