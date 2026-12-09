@@ -614,6 +614,12 @@ one of them changed (`live.rs`, `app/ui/live.js`).
   the page stays as it loaded.
 - **On shutdown** the responses are ended first (`Hub::close`): they never finish by
   themselves, and each would hold the node for the whole grace period.
+- **Behind a proxy** such a response must be let to last. One that bounds how long
+  a whole response may take cuts it at that bound, and the page connects again a
+  few seconds later and reads itself once more, for nothing: Envoy does at 15
+  seconds unless the route says otherwise, so the chart's `HTTPRoute` takes the
+  bound off the paths that end in `/live`. A bound on a response that stays
+  silent is no trouble: the nodes write a comment every 15 seconds.
 
 A storefront's pages are not told this way: a visitor loads a page later. Two are,
 for the shopper who waits: the page Stripe sends them back to, and their order's
