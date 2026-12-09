@@ -994,6 +994,14 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(merchantSteps).toHaveCount(2);
     await expect(merchantSteps.first()).toContainText("Departed from origin country");
 
+    // The shopper leaves the order's page open in another tab: what comes
+    // next of the parcel shows on it without a load (#856).
+    const left = await page.context().newPage();
+    await left.goto(`${app.url}/orders/${secondId}`);
+    const leftParcel = left.locator('[data-order-parcel="LP00123456FR"]');
+    await expect(leftParcel).toHaveAttribute("data-parcel-status", "in_transit");
+    await left.evaluate(() => ((window as any).stayed = true));
+
     // The courier fails to hand the parcel over: the merchant's orders say
     // a parcel needs a look, and the list of those says which and why.
     aliexpress.failDelivery(auto.id);
@@ -1007,6 +1015,7 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await page.goto(`/t/${slug}/orders`);
     await page.locator("[data-parcels-to-watch] a").click();
     await expect(watched).toBeVisible();
+    await expect(leftParcel).toHaveAttribute("data-parcel-status", "failed_attempt", { timeout: 15_000 });
 
     // The shopper was mailed the trouble, the shop having turned no parcel
     // mail off (it mails in English alone).
@@ -1036,6 +1045,11 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     );
     await expect(page.locator('[data-order-parcel="LP00123456FR"]')).toHaveAttribute("data-parcel-status", "delivered");
     expect(await mailCountOf(request, shopper, "Delivered: your ")).toBe(deliveredMails + 1);
+    // The page left open says so too, its four legs done, and was not loaded again.
+    await expect(leftParcel).toHaveAttribute("data-parcel-status", "delivered", { timeout: 15_000 });
+    await expect(leftParcel.locator(".parcel-progress")).toHaveAttribute("data-parcel-progress", "4");
+    expect(await left.evaluate(() => (window as any).stayed), "the open order page was not loaded again").toBe(true);
+    await left.close();
     expect(await mailCountOf(request, shopper, "On its way: your ")).toBe(1);
     // Delivered, it needs no look any more.
     await page.goto(`/t/${slug}/orders?parcels=watch`);

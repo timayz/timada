@@ -989,12 +989,22 @@ impl OrderStatus {
 }
 
 /// What a shopper's page of an order shows that changes while they look at
-/// it, as one word: where the order stands and how many documents it has
-/// (its invoice, then a credit note per refund). The storefront says which
-/// its page was drawn with, and the dashboard tells it once the order's is
-/// another (`GET /store/orders/{order_id}/live`).
-pub fn order_mark(status: OrderStatus, documents: usize) -> String {
-    format!("{}/{documents}", status.as_str())
+/// it, as one word: where the order stands, how many documents it has (its
+/// invoice, then a credit note per refund) and how far its `parcels` are
+/// (for each, in the order they were first heard of, how many steps it has
+/// and when its last news came: [`ParcelState::updated_at`]). The
+/// storefront says which its page was drawn with, and the dashboard tells
+/// it once the order's is another (`GET /store/orders/{order_id}/live`).
+pub fn order_mark(
+    status: OrderStatus,
+    documents: usize,
+    parcels: impl IntoIterator<Item = (usize, u64)>,
+) -> String {
+    let parcels: Vec<String> = parcels
+        .into_iter()
+        .map(|(steps, updated_at)| format!("{steps}.{updated_at}"))
+        .collect();
+    format!("{}/{documents}/{}", status.as_str(), parcels.join(","))
 }
 
 /// The same for a cart whose payment the shopper waits on: the order it

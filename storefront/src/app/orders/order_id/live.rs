@@ -1,6 +1,7 @@
 //! `/orders/{order_id}/live`: what tells the order's open page that the
-//! order has moved, so its invoice shows the moment it is issued. For
-//! whoever may see the order; the page's script listens.
+//! order has moved, so its invoice shows the moment it is issued and its
+//! parcels' steps as they are read. For whoever may see the order; the
+//! page's script listens.
 
 use futures_util::{Stream, StreamExt};
 use timada_storefront::order_moves;

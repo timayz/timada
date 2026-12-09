@@ -236,7 +236,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     struct Seen<'a> {
         seen: &'a str,
     }
-    let seen = order_mark(order.status, documents.len());
+    let seen = order_mark(
+        order.status,
+        documents.len(),
+        parcels
+            .iter()
+            .map(|parcel| (parcel.steps.len(), parcel.updated_at)),
+    );
     let moves = href!(live::live, order_id: order_key.clone())
         .query(Seen { seen: &seen })
         .resolve(cx);
@@ -260,6 +266,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             <div class="wrap">
                 <h1>(t!(order_thanks))</h1>
                 <p>(t!(order_recorded_before)) " " <strong data-order-reference="">(&order.reference)</strong> " " (t!(order_recorded_after))</p>
+                // Kept as the order stands without a load (`FOLLOW_SCRIPT`):
+                // it ships, then each of its parcels' steps comes as read.
+                <div data-follows="">
                 <p data-order-status=(order.status.as_str())>(status)</p>
                 if let Some((refused, text)) = cancel_notice {
                     <p class="notice" role=(if refused { "alert" } else { "status" }) data-order-cancel-notice="">(text)</p>
@@ -283,6 +292,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     </p>
                 }
                 parcel_cards(parcels: &parcels)
+                </div>
                 <table class="cart" data-order="">
                     <tbody>
                         for line in &order.lines {
@@ -438,8 +448,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         </section>
                     }
                 }
-                // Kept as the order stands without a load (`FOLLOW_SCRIPT`):
-                // the invoice is issued a moment after the payment.
+                // Kept as the order stands too: the invoice is issued a
+                // moment after the payment.
                 <div data-follows="">
                 if paid || !documents.is_empty() {
                     <h2>(t!(order_invoice_title))</h2>
