@@ -11,6 +11,23 @@ spec:
     - {{ .Values.hostname | quote }}
   # List of rules and filters applied.
   rules:
+    # The responses a page keeps open to be told of a change (`/live`,
+    # `/t/{slug}/live`, `/store/orders/{id}/live`, ...) never finish by
+    # themselves: the gateway's bound on a whole response (15 seconds on
+    # Envoy unless a route says otherwise) would cut each one again and
+    # again. The nodes write to them every 15 seconds and end them when they
+    # stop.
+    - matches:
+        - path:
+            type: RegularExpression
+            value: ".*/live"
+      timeouts:
+        request: 0s
+      backendRefs:
+        - name: timada
+          group: ""
+          port: 3000
+          weight: 1
     - matches:
         - path:
             type: PathPrefix
