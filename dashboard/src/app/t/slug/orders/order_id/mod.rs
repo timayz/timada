@@ -3,13 +3,12 @@
 //! it, or say the money came in outside timada once the hold lapsed, and how
 //! its AliExpress items were placed there.
 //!
-//! The page reads the read models (the order whole, its cart's refused
-//! returns, its mails, its review request, its AliExpress forward) and the
-//! parcels as this node last recorded them, which
-//! trail an action by a moment; the page follows them and shows the action
-//! once they have it. An order they do not have yet is read from its own
-//! stream ([`shown_order`]). The actions themselves load the order's own
-//! stream, as every command does.
+//! The page reads the order from its own stream ([`shown_order`]), as the
+//! actions do and every command does. What is around it comes from the read
+//! models (its cart's refused returns, its mails, its review request, its
+//! AliExpress forward) and the parcels as this node last recorded them,
+//! which trail an action by a moment; the page follows them and shows the
+//! action once they have it.
 
 pub mod aliexpress;
 pub mod cancel;
@@ -85,32 +84,24 @@ pub fn order_url(
         .resolve(cx)
 }
 
-/// The order named in the URL, as the read model has it: what the page
-/// shows. What an action decides from is the order's own stream, which the
-/// command loads ([`act`]).
+/// The order named in the URL, as its own stream has it: what the page
+/// shows, and what an action decides from ([`act`]).
 ///
-/// An order the read model has not is asked of its stream before the page
-/// says there is none (#838): one placed a moment ago, which a merchant
-/// opens from a mail or another tab, is in the store before its row is
-/// written, and a page that is not found follows nothing. The row is the
-/// stream's state whole, so the page is the same either way, and reads
-/// itself again once the read models have the order (`follows`). A wrong
-/// id costs that one more read; a suspended shop, which has no store, is
-/// shown the orders the read model has.
+/// Not as the read model has it, which trails the store by a second and
+/// by a different moment on each node: a merchant who saw the order paid
+/// in the list, answered by one node, would open it on another and be
+/// shown the hold still, with the buttons of an order not paid (#855); and
+/// an order placed a moment ago would not be found at all (#838). The row
+/// is the stream's state whole, so the page is the same either way. A
+/// suspended shop, which has no store, is shown the orders the read model
+/// has.
 async fn shown_order(cx: &Cx, access: &TenantAccess) -> Result<OrderState> {
     let id = order_id(cx);
-    let shown = order_state(context::<Db>(cx), access.tenant_id(), id)
-        .await
-        .map_err(topcoat::Error::from_anyhow)?;
-    if let Some(order) = shown {
-        return Ok(order);
-    }
-    let Ok(orders) = orders(access) else {
-        return Err(not_found().into());
+    let shown = match orders(access) {
+        Ok(orders) => orders.load_order(id).await,
+        Err(_) => order_state(context::<Db>(cx), access.tenant_id(), id).await,
     };
-    orders
-        .load_order(id)
-        .await
+    shown
         .map_err(topcoat::Error::from_anyhow)?
         .ok_or_else(|| not_found().into())
 }
