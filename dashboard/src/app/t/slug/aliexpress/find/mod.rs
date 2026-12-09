@@ -389,9 +389,25 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let within_days = filters.within_days.map(|days| days.to_string());
     let ships_from = filters.ships_from.clone();
 
-    let categories = categories_of_tenant(db, &tenant.id)
+    let mut categories: Vec<(String, String)> = categories_of_tenant(db, &tenant.id)
         .await
-        .map_err(topcoat::Error::from_anyhow)?;
+        .map_err(topcoat::Error::from_anyhow)?
+        .into_iter()
+        .map(|row| (row.id, row.name))
+        .collect();
+    // The category the search was opened from may have just been made, and
+    // not be in this node's table of them yet: it is read from its stream
+    // then, so the imports are filed in it all the same.
+    if let Some(id) = &category
+        && !categories.iter().any(|(known, _)| known == id)
+        && let Some(state) = timada_catalog::Command::new(store.clone(), &tenant.id)
+            .load_category(id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+        && !state.archived
+    {
+        categories.push((state.id, state.name));
+    }
     let settings = tenant.aliexpress.clone();
     let currency = settings
         .as_ref()
@@ -805,8 +821,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 select(
                                     attrs: attributes! { id="import-found-category" name="category" class="w-56" },
                                     <option value="">"No category"</option>
-                                    for row in &categories {
-                                        <option value=(&row.id) selected=(category.as_deref() == Some(row.id.as_str()))>(&row.name)</option>
+                                    for (id, name) in &categories {
+                                        <option value=(id) selected=(category.as_deref() == Some(id.as_str()))>(name)</option>
                                     }
                                 )
                             )
