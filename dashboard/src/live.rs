@@ -609,52 +609,132 @@ impl Hub {
     }
 }
 
-/// How often one thing a storefront follows is read again at most, however
-/// fast the shop's changes come.
+/// How often one thing a storefront follows is read again over a store
+/// that does not say when it is written to. The node's own file does.
 const MARK_EVERY: Duration = Duration::from_secs(1);
 
+/// How one thing a storefront follows stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stands {
+    /// As one word (`timada_orders::order_mark`, `cart_mark`).
+    pub mark: String,
+    /// The streams the word was read from beyond those first named, known
+    /// only once it is read: the credit notes of an order's refunds.
+    pub also: Vec<EventFilter>,
+}
+
+impl From<String> for Stands {
+    fn from(mark: String) -> Self {
+        Self {
+            mark,
+            also: Vec::new(),
+        }
+    }
+}
+
 /// Follows one thing for a storefront's shopper: an order, or a cart being
-/// paid for. `read` says how it stands now, as one word; the stream gives
-/// that word each time it is no longer `seen`, the one the shopper's page
-/// was drawn with: at once if it already is not, then whenever something
-/// `wanted` keeps changed in the shop and the word with it. The shopper is
-/// told of their own order and nothing of the shop's others. It ends when
-/// the node stops.
+/// paid for. `read` says how it stands now in `local`, this node's file;
+/// the stream gives its word each time it is no longer `seen`, the one the
+/// shopper's page was drawn with: at once if it already is not, then each
+/// time one of `streams`, the `tenant`'s streams it is read from, is
+/// written to and the word moved with it. The shopper is told of their own
+/// order and nothing of the shop's others. It ends when the node stops.
+///
+/// It is woken by the file's own write signal, not by what the pages hear
+/// ([`Hub::changes`]): that comes from a subscription, which is handed an
+/// event only once no earlier one can still arrive, a second after it was
+/// written, and then waits for the read models, which `read` does not
+/// read. A page that asked again every two seconds would have shown the
+/// order sooner than that (#855).
 pub fn marks<F, Fut>(
     hub: &Hub,
-    wanted: Wanted,
+    local: crate::cluster::Executor,
+    tenant: String,
+    streams: Vec<EventFilter>,
     seen: String,
     read: F,
 ) -> impl Stream<Item = String> + Send + use<F, Fut>
 where
     F: Fn() -> Fut + Send + 'static,
-    Fut: Future<Output = Option<String>> + Send,
+    Fut: Future<Output = Option<Stands>> + Send,
 {
-    use futures_util::StreamExt;
+    use evento::Executor as _;
 
-    let changes = Box::pin(hub.changes(wanted));
-    futures_util::stream::unfold(
-        (changes, seen, read, None::<Instant>),
-        |(mut changes, mut seen, read, mut last)| async move {
-            loop {
-                match last {
-                    // The first look needs no change to wait for.
-                    None => {}
-                    Some(at) => {
-                        changes.next().await?;
-                        tokio::time::sleep_until(at + MARK_EVERY).await;
+    struct Following<F> {
+        local: crate::cluster::Executor,
+        tenant: String,
+        streams: Vec<EventFilter>,
+        also: Vec<EventFilter>,
+        written: Option<watch::Receiver<u64>>,
+        closed: watch::Receiver<bool>,
+        seen: String,
+        read: F,
+        /// The next look waits for no write.
+        look: bool,
+    }
+
+    impl<F> Following<F> {
+        fn watch(&mut self) {
+            let filters = self.streams.iter().chain(&self.also).cloned().collect();
+            self.written = self.local.write_watch_for(&evento::WriteInterest {
+                filters: Some(filters),
+                routing_key: None,
+                tenant: TenantFilter::Only(self.tenant.clone()),
+            });
+        }
+    }
+
+    let mut following = Following {
+        local,
+        tenant,
+        streams,
+        also: Vec::new(),
+        written: None,
+        closed: hub.0.closed.subscribe(),
+        seen,
+        read,
+        look: true,
+    };
+    // Watched before the first look: a write in between wakes the second.
+    following.watch();
+    futures_util::stream::unfold(following, |mut following| async move {
+        loop {
+            if !std::mem::take(&mut following.look) {
+                let written = async {
+                    let told = match following.written.as_mut() {
+                        Some(written) => written.changed().await.is_ok(),
+                        None => false,
+                    };
+                    if !told {
+                        tokio::time::sleep(MARK_EVERY).await;
                     }
+                };
+                tokio::select! {
+                    _ = following.closed.wait_for(|closed| *closed) => return None,
+                    () = written => {}
                 }
-                last = Some(Instant::now());
-                if let Some(mark) = read().await
-                    && mark != seen
-                {
-                    seen.clone_from(&mark);
-                    return Some((mark, (changes, seen, read, last)));
-                }
+            } else if *following.closed.borrow() {
+                return None;
             }
-        },
-    )
+            let stands = (following.read)().await;
+            tracing::trace!(?stands, seen = following.seen, "a shopper's mark is read");
+            let Some(stands) = stands else {
+                continue;
+            };
+            if stands.also != following.also {
+                // More streams to watch: watched first, then read again,
+                // for what was written to them in between.
+                following.also = stands.also;
+                following.watch();
+                following.look = true;
+                continue;
+            }
+            if stands.mark != following.seen {
+                following.seen.clone_from(&stands.mark);
+                return Some((stands.mark, following));
+            }
+        }
+    })
 }
 
 /// What a page is told: something changed under `topic`, and the node that
@@ -1236,59 +1316,91 @@ mod tests {
     }
 
     /// A storefront's shopper is told when their own order is no longer
-    /// as their page showed it, at once if it already is not, and nothing
-    /// of the shop's other changes.
+    /// as their page showed it, at once if it already is not, the moment
+    /// one of its streams is written to, and nothing of the shop's other
+    /// changes.
     #[tokio::test]
     async fn a_shopper_is_told_of_their_own_order_only() {
+        let store: Executor = Evento::new(Turso::in_memory_concurrent().await.unwrap());
         let hub = Hub::new();
-        let stands = Arc::new(Mutex::new("paid/0".to_owned()));
+        let stands = Arc::new(Mutex::new(Stands::from("paid/0".to_owned())));
+        let looks = Arc::new(AtomicU64::new(0));
         let read = {
-            let stands = stands.clone();
+            let (stands, looks) = (stands.clone(), looks.clone());
             move || {
+                looks.fetch_add(1, Ordering::SeqCst);
                 let now = stands.lock().unwrap().clone();
                 async move { Some(now) }
             }
         };
-        let change = || {
-            hub.0
-                .changes
-                .send(Change {
-                    whose: Whose::shop("shop-1"),
-                    topic: "orders/Order",
-                })
-                .unwrap();
+        // Streams of the shop's orders: the shopper's, and another's.
+        let write = |id: &str| {
+            let store = store.clone();
+            let id = id.to_owned();
+            async move {
+                evento::append(id)
+                    .tenant("shop-1")
+                    .original_version(0)
+                    .event(&timada_orders::aggregator::Fulfilled {
+                        tracking: None,
+                        tracking_url: None,
+                        fulfilled_by: "dashboard".into(),
+                    })
+                    .commit(&store)
+                    .await
+                    .unwrap();
+            }
+        };
+        let stream = |id: &str| EventFilter::by_id::<timada_orders::aggregator::Order>(id);
+        let follow = |seen: &str| {
+            Box::pin(marks(
+                &hub,
+                store.clone(),
+                "shop-1".into(),
+                vec![stream("order-1")],
+                seen.into(),
+                read.clone(),
+            ))
         };
 
         // Drawn before the order was paid: told at once.
-        let mut late = Box::pin(marks(
-            &hub,
-            Wanted::shop("shop-1".into(), "orders/Order,invoicing"),
-            "authorized/0".into(),
-            read.clone(),
-        ));
+        let mut late = follow("authorized/0");
         assert_eq!(late.next().await.as_deref(), Some("paid/0"));
 
-        let mut page = Box::pin(marks(
-            &hub,
-            Wanted::shop("shop-1".into(), "orders/Order,invoicing"),
-            "paid/0".into(),
-            read,
-        ));
-        // Another order of the shop changed: this one did not.
-        change();
+        let mut page = follow("paid/0");
+        let quiet = Duration::from_millis(300);
         assert!(
-            tokio::time::timeout(2 * MARK_EVERY, page.next())
-                .await
-                .is_err(),
-            "told of a change that is not its own"
+            tokio::time::timeout(quiet, page.next()).await.is_err(),
+            "told of an order that stands as its page shows it"
         );
-        // Its invoice is issued.
-        *stands.lock().unwrap() = "paid/1".to_owned();
-        change();
-        assert_eq!(page.next().await.as_deref(), Some("paid/1"));
+        // Another order of the shop changed: this one is not even read.
+        let before = looks.load(Ordering::SeqCst);
+        write("order-2").await;
+        assert!(tokio::time::timeout(quiet, page.next()).await.is_err());
+        assert_eq!(looks.load(Ordering::SeqCst), before, "read for another's");
+
+        // It is refunded: the credit note to come is in a stream of its own,
+        // which is followed from then on.
+        *stands.lock().unwrap() = Stands {
+            mark: "refunded/0".into(),
+            also: vec![stream("credit-note-1")],
+        };
+        write("order-1").await;
+        assert_eq!(told_mark(&mut page).await.as_deref(), Some("refunded/0"));
+        stands.lock().unwrap().mark = "refunded/1".into();
+        write("credit-note-1").await;
+        assert_eq!(told_mark(&mut page).await.as_deref(), Some("refunded/1"));
 
         hub.close();
         assert_eq!(page.next().await, None);
+    }
+
+    /// Well within what a store that says nothing of its writes would take
+    /// ([`MARK_EVERY`]): the write itself woke the response.
+    async fn told_mark(page: &mut (impl Stream<Item = String> + Unpin)) -> Option<String> {
+        tokio::time::timeout(MARK_EVERY / 2, page.next())
+            .await
+            .expect("told as soon as written")
     }
 
     /// A response that fell too far behind reads everything again.
