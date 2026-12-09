@@ -18,6 +18,7 @@ use timada_orders::{ParcelNews, ParcelStep};
 use crate::address::AddressTree;
 use crate::forwarding::{choose_service, describe_options};
 use crate::model::{AeOrder, AeProduct, Delivery, FreightOption, Market, Tokens};
+use crate::search::{SearchPage, SearchQuery};
 
 /// AliExpress's own gateway.
 pub const DEFAULT_API_URL: &str = "https://api-sg.aliexpress.com";
@@ -542,6 +543,19 @@ impl Client {
             )
             .await?;
         AeProduct::from_response(product_id, &body)
+    }
+
+    /// A page of what AliExpress finds for a keyword, as the market's
+    /// country buys it: twenty items at most. One call.
+    pub async fn search(
+        &self,
+        query: &SearchQuery,
+        market: &Market,
+    ) -> Result<SearchPage, AeError> {
+        let body = self
+            .call("aliexpress.ds.text.search", query.params(market))
+            .await?;
+        SearchPage::from_response(&body)
     }
 
     /// What delivering `product` to the market's country costs and takes,

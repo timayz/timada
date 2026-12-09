@@ -164,6 +164,8 @@ impl AliexpressSync {
                 Lane::Products => self.read_due(now).await,
                 Lane::Orders => self.check_forwards(now).await,
                 Lane::Parcels => self.follow_parcels(now).await,
+                // No sweep: a member's searches spend it, as they ask.
+                Lane::Search => return,
             };
             match went_through {
                 Ok(0) => tokio::time::sleep(idle).await,

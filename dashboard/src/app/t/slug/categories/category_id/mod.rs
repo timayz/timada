@@ -226,6 +226,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let suggest_child_url = suggest(timada_proposals::KIND_NEW_CATEGORY);
     let can_draft =
         can_propose && !category.archived && context::<crate::writer::Writers>(cx).enabled();
+    // A search at the supplier for what the category is named after, its
+    // imports filed here.
+    let find_url =
+        (nav.aliexpress && tenant.aliexpress.is_some() && !category.archived).then(|| {
+            crate::app::t::slug::aliexpress::find::find_for_category_url(
+                cx,
+                &slug,
+                &category.id,
+                &category.name,
+            )
+        });
 
     Ok(view! {
         document(
@@ -257,6 +268,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 if can_propose && !category.archived {
                     <a class=(LINK) href=(&suggest_url) data-suggest-change="">"Suggest a change"</a>
                     <a class=(LINK) href=(&suggest_child_url) data-suggest-category="">"Suggest a category under it"</a>
+                }
+                if let Some(find) = &find_url {
+                    <a class=(LINK) href=(find) data-find-products="">"Find products on AliExpress"</a>
                 }
                 if can_draft {
                     crate::app::t::slug::writer::draft_form(slug: &slug, kind: timada_proposals::KIND_CATEGORY, subject_id: &category.id)

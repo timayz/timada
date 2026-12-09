@@ -30,6 +30,7 @@ use crate::payments::fake::FakeGateway;
 use crate::payments::{Payments, SuppliedGoods};
 use crate::seal::Sealer;
 
+mod found;
 mod proposed;
 
 const AE_PRODUCT: &str = "1005006123456789";
@@ -58,6 +59,8 @@ struct StandIn {
     reads: AtomicUsize,
     /// How many times delivery was asked about (`aliexpress.ds.freight.query`).
     freights: AtomicUsize,
+    /// How many searches were asked for (`aliexpress.ds.text.search`).
+    searches: AtomicUsize,
     /// What delivering one costs, in cents; free by default.
     delivery_cents: AtomicU64,
     /// The orders placed, each as [`PLACED_AE_ORDER`].
@@ -100,6 +103,7 @@ impl StandIn {
             answer: Notify::new(),
             reads: AtomicUsize::new(0),
             freights: AtomicUsize::new(0),
+            searches: AtomicUsize::new(0),
             delivery_cents: AtomicU64::new(0),
             placed: AtomicUsize::new(0),
             place_answers: Mutex::default(),
@@ -176,6 +180,17 @@ impl StandIn {
                         socket.write_all(answer.as_bytes()).await.unwrap();
                         return;
                     }
+                    // Nor is a member's search.
+                    if String::from_utf8_lossy(line).contains("method=aliexpress.ds.text.search") {
+                        stand_in.searches.fetch_add(1, Ordering::SeqCst);
+                        let body = StandIn::found(&query_value(line, "pageIndex")).to_string();
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        socket.write_all(answer.as_bytes()).await.unwrap();
+                        return;
+                    }
                     // Placing an order is no read either.
                     if String::from_utf8_lossy(line).contains("method=aliexpress.ds.order.create") {
                         stand_in.placed.fetch_add(1, Ordering::SeqCst);
@@ -231,6 +246,54 @@ impl StandIn {
             }
         });
         url
+    }
+
+    /// The answer to `aliexpress.ds.text.search`: on the first page the
+    /// shop's item and two it does not sell, one of them with no combination
+    /// in its address; nothing past it.
+    fn found(page: &str) -> serde_json::Value {
+        let item = |id: &str, title: &str, price: &str, score: &str, sku: &str| {
+            serde_json::json!({
+                "itemId": id,
+                "title": title,
+                "itemMainPic": format!("https://ae-pic.example/{id}.jpg"),
+                "itemUrl": format!("//www.aliexpress.com/item/{id}.html{sku}"),
+                "targetSalePrice": price,
+                "targetOriginalPriceCurrency": "EUR",
+                "orders": "1,000+",
+                "score": score,
+                "evaluateRate": if score.is_empty() { "" } else { "96.0" },
+                "cateId": "15,200003696",
+            })
+        };
+        let products = if page == "1" {
+            vec![
+                item(
+                    AE_PRODUCT,
+                    "Cat Tunnel",
+                    "4.31",
+                    "4.8",
+                    "?skuId=12000037001",
+                ),
+                item(
+                    "1005009000000002",
+                    "Cat Tunnel Mini",
+                    "2.10",
+                    "",
+                    "?skuId=12000039001",
+                ),
+                item("1005009000000003", "Cat Tunnel XL", "19.90", "4.2", ""),
+            ]
+        } else {
+            Vec::new()
+        };
+        serde_json::json!({ "aliexpress_ds_text_search_response": {
+            "code": "00",
+            "data": {
+                "totalCount": if page == "1" { 3 } else { 0 },
+                "products": { "selection_search_product": products },
+            },
+        } })
     }
 
     /// The answer to `aliexpress.ds.freight.query`: AliExpress ships it.
@@ -339,16 +402,26 @@ impl Shop {
     /// cents) when they ship into the EU from outside; the euro buys 4.25
     /// zlotys today.
     async fn charging(duty_cents: u64, fee_cents: u64) -> Self {
-        Self::with(duty_cents, fee_cents, 0).await
+        Self::with(duty_cents, fee_cents, 0, 86_400_000).await
     }
 
     /// The shop, its company's account placing `orders_per_hour` orders an
     /// hour at most.
     async fn pacing(orders_per_hour: u32) -> Self {
-        Self::with(0, 0, orders_per_hour).await
+        Self::with(0, 0, orders_per_hour, 86_400_000).await
     }
 
-    async fn with(duty_cents: u64, fee_cents: u64, orders_per_hour: u32) -> Self {
+    /// The shop, on a platform whose app makes `calls_per_day` calls a day.
+    async fn spending(calls_per_day: u64) -> Self {
+        Self::with(0, 0, 0, calls_per_day).await
+    }
+
+    async fn with(
+        duty_cents: u64,
+        fee_cents: u64,
+        orders_per_hour: u32,
+        calls_per_day: u64,
+    ) -> Self {
         let turso = evento::Turso::in_memory_concurrent().await.unwrap();
         crate::db::migrate_store_read_models(&turso).await.unwrap();
         let db = Db::from(turso.clone());
@@ -369,7 +442,7 @@ impl Shop {
                 sync_every_secs: 3600,
                 order_read_every_secs: 86_400,
                 parcel_read_every_secs: 1,
-                calls_per_day: 86_400_000,
+                calls_per_day,
                 read_fresh_secs: 60,
                 import_duty_cents: duty_cents,
                 import_fee_cents: fee_cents,

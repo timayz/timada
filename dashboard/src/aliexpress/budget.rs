@@ -4,7 +4,10 @@
 //! each from a lane of its own ([`Lane`]): a bucket that fills at this node's
 //! part of the lane's calls, and that what sales and members spent on this
 //! node empties, each lane by its part. A lane that wants more than its part
-//! waits at its own floor; the others go on at theirs.
+//! waits at its own floor; the others go on at theirs. A member's searches
+//! have a lane too, which keeps an hour of calls rather than a minute and
+//! refuses rather than waits ([`CallBudget::take`]): a person looking for
+//! products asks in bursts, and never spends what the sweeps live on.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -15,10 +18,14 @@ use timada_core::Share;
 
 const SECS_PER_DAY: f64 = 86_400.0;
 
-/// How many seconds of calls a lane keeps when it has nothing to read: a
-/// little to go on with, not a burst against AliExpress's limits once there
-/// is.
+/// How many seconds of calls a sweep's lane keeps when it has nothing to
+/// read: a little to go on with, not a burst against AliExpress's limits
+/// once there is.
 const SAVED_SECS: f64 = 60.0;
+
+/// How many seconds of calls the searches' lane keeps: a person searches for
+/// a while, then not at all, so an hour unspent is theirs to spend at once.
+const SEARCH_SAVED_SECS: f64 = 3600.0;
 
 /// How many seconds of calls a sweep looks for at a time: what is due is not
 /// worth looking for more often, and may change by then.
@@ -31,9 +38,9 @@ const MAX_BATCH: i64 = 100;
 /// up may have changed, and with them this node's part.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
-/// What the sweeps spend the day's calls on, each from a part of its own, so
-/// that the parcels of a busy season never starve the products, nor the
-/// products the open orders.
+/// What the day's calls are spent on beyond sales, each from a part of its
+/// own, so that the parcels of a busy season never starve the products, nor
+/// the products the open orders, nor a member's searches any of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lane {
     /// The imported products read again for their price and stock.
@@ -42,22 +49,36 @@ pub enum Lane {
     Orders,
     /// The parcels of the orders shipped, for the shopper's order page.
     Parcels,
+    /// What a member looks for at the supplier: a page of a keyword's
+    /// results, the delivery of one of them (#693).
+    Search,
 }
 
 impl Lane {
-    pub const ALL: [Lane; 3] = [Lane::Products, Lane::Orders, Lane::Parcels];
+    pub const ALL: [Lane; 4] = [Lane::Products, Lane::Orders, Lane::Parcels, Lane::Search];
 
     /// The lane's part of the day's calls, in hundredths. Products take most:
     /// there are far more of them than of open orders and parcels, and what
     /// a shopper pays goes by them. The pushes read the open orders as they
     /// change, so their lane only catches a push that never came. The
     /// parcels are followed less and less as they go quiet
-    /// ([`super::sync`]), so their part carries a season's shipments.
+    /// ([`super::sync`]), so their part carries a season's shipments. The
+    /// searches' part was taken from the products': a page of results is a
+    /// call, and a tenth of the day is 1,200 pages at the default.
     pub const fn percent(self) -> u64 {
         match self {
-            Lane::Products => 60,
+            Lane::Products => 50,
             Lane::Orders => 10,
             Lane::Parcels => 30,
+            Lane::Search => 10,
+        }
+    }
+
+    /// How many seconds of its calls the lane keeps unspent.
+    const fn saved_secs(self) -> f64 {
+        match self {
+            Lane::Search => SEARCH_SAVED_SECS,
+            _ => SAVED_SECS,
         }
     }
 
@@ -70,6 +91,7 @@ impl Lane {
             Lane::Products => 0,
             Lane::Orders => 1,
             Lane::Parcels => 2,
+            Lane::Search => 3,
         }
     }
 }
@@ -84,7 +106,7 @@ pub struct CallBudget {
 struct Buckets {
     /// One per lane. May go below zero: what sales spent, the lane waits
     /// for.
-    tokens: [f64; 3],
+    tokens: [f64; 4],
     at: Instant,
     /// The calls already taken out of the lanes.
     seen: u64,
@@ -97,7 +119,9 @@ impl CallBudget {
             per_day,
             calls: Arc::new(AtomicU64::new(0)),
             buckets: Mutex::new(Buckets {
-                tokens: [1.0; 3],
+                // A sweep starts with one call; a member finds the searches'
+                // lane full, cut to what it may keep at the first look.
+                tokens: [1.0, 1.0, 1.0, f64::MAX],
                 at: Instant::now(),
                 seen: 0,
             }),
@@ -140,7 +164,7 @@ impl CallBudget {
         buckets.at = now;
         for each in Lane::ALL {
             let rate = per_sec * each.part();
-            let saved = (rate * SAVED_SECS).max(1.0);
+            let saved = (rate * each.saved_secs()).max(1.0);
             // A burst of sales costs a lane at most a day.
             let floor = -(rate * SECS_PER_DAY);
             let tokens = &mut buckets.tokens[each.index()];
@@ -159,8 +183,8 @@ impl CallBudget {
     }
 
     /// Takes a call of `lane` now when there is one, without waiting: how
-    /// long until there is otherwise. For what asks on an agent's behalf,
-    /// which is told to come back rather than kept waiting. A budget that
+    /// long until there is otherwise. For what asks on an agent's behalf or
+    /// a member's search, told to come back rather than kept waiting. A budget that
     /// spends nothing on sweeps holds no one back.
     pub fn take(&self, lane: Lane, share: Share) -> Result<(), Duration> {
         if !self.spends() {
@@ -192,8 +216,8 @@ impl CallBudget {
 mod tests {
     use super::*;
 
-    /// 864,000 calls a day, ten a second: six for the products, one for the
-    /// orders, three for the parcels.
+    /// 864,000 calls a day, ten a second: five for the products, one for the
+    /// orders, three for the parcels, one for the searches.
     fn budget() -> CallBudget {
         CallBudget::new(864_000)
     }
@@ -248,7 +272,7 @@ mod tests {
         assert_eq!(budget.reserve(Lane::Parcels, ALONE, start), None);
         let products = budget.reserve(Lane::Products, ALONE, start).unwrap();
         let parcels = budget.reserve(Lane::Parcels, ALONE, start).unwrap();
-        assert_eq!(secs(products), 0.167, "six a second");
+        assert_eq!(secs(products), 0.2, "five a second");
         assert_eq!(secs(parcels), 0.333, "three a second");
     }
 
@@ -296,7 +320,7 @@ mod tests {
         assert_eq!(budget.reserve(Lane::Orders, ALONE, start), None);
 
         // The sweep's read, and a hundred at payments, on this node: ten
-        // of those for the orders' lane, sixty for the products'.
+        // of those for the orders' lane, fifty for the products'.
         budget.calls().fetch_add(101, Ordering::Relaxed);
 
         // They count from what there was: nothing left, and it takes that
@@ -304,7 +328,7 @@ mod tests {
         let orders = budget.reserve(Lane::Orders, ALONE, start).unwrap();
         assert_eq!(orders, Duration::from_secs(11));
         let products = budget.reserve(Lane::Products, ALONE, start).unwrap();
-        assert_eq!(secs(products), 10.0, "sixty of six a second");
+        assert_eq!(secs(products), 10.0, "fifty of five a second");
         assert_eq!(budget.reserve(Lane::Orders, ALONE, start + orders), None);
     }
 
@@ -335,9 +359,9 @@ mod tests {
         budget.calls().fetch_add(1, Ordering::Relaxed);
 
         // The products go on at their own pace: the one to start with, and
-        // six more a second later.
+        // five more a second later.
         let later = start + Duration::from_secs(1);
-        for _ in 0..7 {
+        for _ in 0..6 {
             assert_eq!(budget.reserve(Lane::Products, ALONE, later), None);
         }
         assert!(budget.reserve(Lane::Products, ALONE, later).is_some());
@@ -357,10 +381,10 @@ mod tests {
     #[test]
     fn a_sweep_looks_for_a_few_minutes_of_calls_at_a_time() {
         let budget = CallBudget::new(12_000);
-        assert_eq!(budget.batch(Lane::Products, ALONE), 25);
+        assert_eq!(budget.batch(Lane::Products, ALONE), 20);
         assert_eq!(budget.batch(Lane::Parcels, ALONE), 12);
         assert_eq!(budget.batch(Lane::Orders, ALONE), 4);
-        assert_eq!(budget.batch(Lane::Products, Share { index: 0, of: 3 }), 8);
+        assert_eq!(budget.batch(Lane::Products, Share { index: 0, of: 3 }), 6);
         assert_eq!(
             CallBudget::new(50).batch(Lane::Orders, ALONE),
             1,
@@ -371,6 +395,30 @@ mod tests {
             100,
             "at most"
         );
+    }
+
+    /// A member's searches: an hour of calls to spend at once, from the
+    /// start, then one as each comes due; nothing a sweep waits for.
+    #[test]
+    fn the_searches_keep_an_hour_of_calls_and_leave_the_sweeps_theirs() {
+        // 12,000 calls a day: 1,200 for the searches, fifty an hour.
+        let budget = CallBudget::new(12_000);
+        let start = budget.buckets.lock().unwrap().at;
+        for _ in 0..50 {
+            assert_eq!(budget.reserve(Lane::Search, ALONE, start), None);
+        }
+        let wait = budget.reserve(Lane::Search, ALONE, start).unwrap();
+        assert_eq!(wait, Duration::from_secs(72), "one every 72 seconds");
+        // The fifty calls are made, and counted: each was paid for by its
+        // own lane, so the products still have the one they started with.
+        budget.calls().fetch_add(50, Ordering::Relaxed);
+        assert_eq!(budget.reserve(Lane::Products, ALONE, start), None);
+        // Two idle hours later, an hour's worth again and no more.
+        let later = start + Duration::from_secs(7200);
+        for _ in 0..50 {
+            assert_eq!(budget.reserve(Lane::Search, ALONE, later), None);
+        }
+        assert!(budget.reserve(Lane::Search, ALONE, later).is_some());
     }
 
     #[test]

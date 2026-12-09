@@ -897,8 +897,9 @@ pub struct AliexpressConfig {
     /// How many calls a day the app may make, over every shop and node: read
     /// the app's quota on AliExpress's open platform and set this from it. A
     /// sale always reads what it sells; the nodes spend what is left on the
-    /// other products, the open orders and the parcels, each from a lane of
-    /// its own. 0: nothing but what sales and members ask for.
+    /// other products, the open orders, the parcels and the members'
+    /// searches, each from a lane of its own. 0: nothing but what sales and
+    /// members ask for, and searches without a limit.
     #[serde(default = "default_aliexpress_calls_per_day")]
     pub calls_per_day: u64,
     /// How recent, in seconds, a read of an imported product must be for a
