@@ -107,6 +107,48 @@ stream of its own (`timada-aliexpress/ImportFiling`: `Wanted`, then `Filed` once
 draft is in it), so the import itself is the one above and the draft it makes is filed
 there. A category wanted for an import that failed stands for the item's next import.
 
+## Finding products
+
+*Find products by keyword* on the AliExpress page, or *Find products on AliExpress* on
+a category's page (which searches the category's name and files what is imported
+there), opens `/t/{slug}/aliexpress/find`, for members with `aliexpress:manage`. The
+search goes through the company's account (`aliexpress.ds.text.search`), for the
+shop's country, currency and language.
+
+AliExpress answers **twenty results a page**, whatever is asked, with how many it
+found in all. Each result has its title, picture, price in the shop's currency, how
+many were ordered, its rating when somebody rated it, and whether the shop sells it
+already or is importing it. The match is loose: more words find more results, not
+fewer, and a count is a count of matches, not a judgment of them.
+
+What narrows a search:
+
+| Asked of | By |
+|---|---|
+| AliExpress | the keyword; *Most ordered* in place of its own order; *Only its category* under a result, which searches that one category of AliExpress's alone |
+| the page read, here | a price range, a minimum rating, a delivery within a number of days, a country shipped from |
+
+The filters applied here keep what passes among the twenty results of the page read:
+the next page holds more. A minimum rating leaves out what nobody rated yet.
+
+A result says nothing of its delivery. Ticking *Read what delivering each result
+costs and takes*, or filling a filter on the delivery, asks AliExpress for it, **one
+more call a result** (`aliexpress.ds.freight.query`, for the combination the result's
+address names). AliExpress refuses calls that come together, so they are asked one
+after the other, for twelve seconds at most: what is left is read by the next look at
+the page. A result whose delivery was not read says so and stays in the list; one AliExpress delivers nowhere in the shop's country, or gives no delay or no
+country for, does not pass a filter on them.
+
+Tick results and press *Import the ticked products*: each is imported as above, as a
+draft, filed in the category chosen (kept on `ImportFiling`, as a proposal's is).
+Nothing is published.
+
+Searches spend the searches' lane of the day's calls (see *The day's calls*): a page
+of results is a call, a delivery read is a call. When the lane is empty the page says
+in how long to search again; nothing waits, and nothing is taken from the sweeps.
+What AliExpress answered is kept on the node for a while (a page of results ten
+minutes, a delivery an hour), so going back to a page costs nothing.
+
 ## Keeping in step
 
 A read of AliExpress is one call per product for its combinations
@@ -219,18 +261,24 @@ more calls in all. A burst of sales costs the sweeps at most a day's calls. The
 budget is per node, each counting its own calls, so it holds as long as the nodes
 are about as busy.
 
-What the sweeps spend is split into three lanes, each a part of the day's calls, so
-that one of them wanting more than its part waits at its own floor while the others
-go on at theirs. A season's parcels never take the products' calls, nor the
-products the open orders':
+What is left is split into four lanes, each a part of the day's calls, so that one of
+them wanting more than its part waits at its own floor while the others go on at
+theirs. A season's parcels never take the products' calls, nor the products the open
+orders', nor a member's searches any of them:
 
 | Lane | Part | What it reads |
 |---|---|---|
-| Products | 60 % | the imported products, for their price and stock, one call each (two when the cost moved) |
+| Products | 50 % | the imported products, for their price and stock, one call each (two when the cost moved) |
 | Orders | 10 % | the open orders on AliExpress that no push came for in `order_read_every_secs`, one call per AliExpress order |
 | Parcels | 30 % | where the parcels of the orders shipped are, one call per AliExpress order, two when it has news and the shopper does not read English |
+| Search | 10 % | what members look for (*Finding products*): a page of results, the delivery of a result, one call each |
 
-What sales and members spend comes out of every lane by its part. A lane goes
+The first three are sweeps, each waiting for its lane. The searches' lane is spent by
+members as they ask and never waits: empty, a search is refused with the time to come
+back. It keeps an hour of its calls rather than a minute (fifty at 12,000 a day), as a
+person searches in bursts, and starts full.
+
+What sales and members spend otherwise comes out of every lane by its part. A lane goes
 through what is due a batch at a time (five minutes of its calls, 100 rows at most),
 and sleeps a minute when nothing is. The renewals of the companies' access run on the
 hourly timer (`sync_check_secs`), and the records a node could not write and the

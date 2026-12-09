@@ -2,10 +2,12 @@
 //! with `aliexpress:manage`. The platform's app acts for the AliExpress
 //! account of the company the shop sells as (connected on the company's
 //! page); the merchant chooses what the shop buys in, then imports products
-//! by their number or address: each becomes a draft whose price, stock and
-//! availability are read again from AliExpress.
+//! by their number or address, or found by keyword ([`find`]): each becomes
+//! a draft whose price, stock and availability are read again from
+//! AliExpress.
 
 pub mod configure;
+pub mod find;
 pub mod forwarding;
 pub mod import;
 pub mod products;
@@ -412,6 +414,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map(|settings| settings.language.clone())
         .unwrap_or_else(|| "fr".to_owned());
     let title = format!("AliExpress · {}", tenant.name);
+    let find = href!(find::index, slug: slug.clone()).resolve(cx);
 
     Ok(view! {
         document(
@@ -480,6 +483,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 section_card(
                     title: Some("Import a product"),
                     description: Some("It becomes a draft, priced by the rule, with AliExpress's pictures, options and stock. Check it, then publish it."),
+                    action: Some(("Find products by keyword", find.clone())),
                     <form method="post" action=(href!(import::import, slug: slug.clone())) class="flex max-w-xl flex-wrap items-end gap-2">
                         field(
                             attrs: attributes! { class="min-w-0 flex-1" },

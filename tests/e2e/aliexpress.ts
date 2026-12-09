@@ -11,7 +11,9 @@ import { PNG } from "./storefront";
 // `aliexpress.ds.order.create` are kept, delivered by the services
 // `aliexpress.ds.freight.query` offers, and read back with
 // `aliexpress.trade.ds.order.get` once a spec ships them, or pushed to the
-// dashboard's webhook as AliExpress would. Every call is checked against
+// dashboard's webhook as AliExpress would. `aliexpress.ds.text.search`
+// answers with three items (`found`), one of them that product. Every call
+// is checked against
 // the platform app's secret the way AliExpress signs (HMAC-SHA256 over the
 // path, then the sorted name+value pairs, upper-case hex). config/e2e.toml
 // gives the dashboard the same key and secret and points it at the stand-in,
@@ -26,6 +28,9 @@ export const PRODUCT_ID = "1005006123456789";
 
 type Sku = { id: string; colour: string; price: string; stock: number; shipsFrom?: string };
 type Freight = { service_name: string; cents: number; tracking: boolean };
+/// An item a search finds: `category` is AliExpress's own, `sku` the
+/// combination its address names (none for an item that names none).
+type FoundItem = { id: string; title: string; price: string; score: string; orders: string; category: string; sku?: string };
 /// The number of the next order placed, whichever stand-in takes it:
 /// AliExpress never gives one number twice, and the platform finds a push's
 /// shop by it. Started from the clock, so a worker started again does not
@@ -82,6 +87,16 @@ export class FakeAliexpress {
     { service_name: "CAINIAO_PREMIUM", cents: 990, tracking: true },
     { service_name: "CAINIAO_STANDARD", cents: 0, tracking: true },
   ];
+  /// What a search finds, whatever the keyword: the product a spec imports,
+  /// one nobody rated yet whose address names no combination, and one of
+  /// another of AliExpress's categories.
+  readonly found: FoundItem[] = [
+    { id: PRODUCT_ID, title: "Cat Tunnel Deluxe", price: "4.31", score: "4.8", orders: "1,000+", category: "200003696", sku: "12000037001" },
+    { id: "1005009000000002", title: "Cat Tunnel Mini", price: "2.10", score: "", orders: "", category: "200003696" },
+    { id: "1005009000000003", title: "Dog Tunnel", price: "19.90", score: "4.2", orders: "37", category: "200009999", sku: "12000039001" },
+  ];
+  /// What each search asked, in order.
+  readonly searches: URLSearchParams[] = [];
   /// The orders placed, in order.
   readonly orders: PlacedOrder[] = [];
   /// How the next orders placed are answered, in turn: `lost` takes the
@@ -217,6 +232,41 @@ export class FakeAliexpress {
     }
     if (method === "aliexpress.ds.product.get") {
       json(this.product());
+      return;
+    }
+    if (method === "aliexpress.ds.text.search") {
+      this.searches.push(url.searchParams);
+      const category = url.searchParams.get("categoryId");
+      const first = (url.searchParams.get("pageIndex") ?? "1") === "1";
+      const found = first ? this.found.filter((item) => !category || item.category === category) : [];
+      json({
+        aliexpress_ds_text_search_response: {
+          code: "00",
+          data: {
+            pageIndex: 1,
+            pageSize: 20,
+            totalCount: found.length,
+            products: {
+              selection_search_product: found.map((item) => ({
+                itemId: item.id,
+                title: item.title,
+                // No picture: a page of the suite fetches nothing from outside.
+                itemMainPic: "",
+                itemUrl: `//www.aliexpress.com/item/${item.id}.html${item.sku ? `?skuId=${item.sku}` : ""}`,
+                targetSalePrice: item.price,
+                targetOriginalPriceCurrency: url.searchParams.get("currency"),
+                salePrice: "33.00",
+                salePriceCurrency: "CNY",
+                orders: item.orders,
+                score: item.score,
+                evaluateRate: item.score ? "96.5" : "",
+                cateId: `15,${item.category}`,
+                type: "search",
+              })),
+            },
+          },
+        },
+      });
       return;
     }
     if (method === "aliexpress.ds.freight.query") {

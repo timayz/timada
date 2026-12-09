@@ -1369,3 +1369,107 @@ test("an assistant proposes an import, and the approved item lands as a draft in
     await aliexpress.stop();
   }
 });
+
+test("a merchant finds products by keyword and imports the ticked ones into a category", async ({ page }) => {
+  const aliexpress = new FakeAliexpress();
+  await aliexpress.start();
+  try {
+    const slug = await connectedShop(page, "Ali Find Shop");
+    await page.goto(`/t/${slug}/categories`);
+    await page.getByLabel("Name").fill("Tunnels");
+    await page.getByRole("button", { name: "Create category" }).click();
+    await expect(page).toHaveURL(new RegExp(`/t/${slug}/categories/[0-9A-Z]{26}\\?`));
+    const categoryId = new URL(page.url()).pathname.split("/").at(-1)!;
+
+    // From the category's page, a search for what it is named after, asked
+    // for the shop's market.
+    await page.getByRole("link", { name: "Find products on AliExpress" }).click();
+    await expect(page).toHaveURL(new RegExp(`/t/${slug}/aliexpress/find\\?`));
+    await expect(page.getByLabel("Keyword")).toHaveValue("Tunnels");
+    const results = page.locator("[data-find-results]");
+    await expect(results).toHaveAttribute("data-find-results", "3");
+    await expect(results).toHaveAttribute("data-find-total", "3");
+    const asked = aliexpress.searches.at(-1)!;
+    expect(asked.get("keyWord")).toBe("Tunnels");
+    expect(asked.get("countryCode")).toBe("FR");
+    expect(asked.get("currency")).toBe("EUR");
+    expect(asked.get("local")).toBe("fr_FR");
+    expect(asked.get("categoryId")).toBeNull();
+    const deluxe = page.locator(`[data-found="${PRODUCT_ID}"]`);
+    const mini = page.locator('[data-found="1005009000000002"]');
+    const dog = page.locator('[data-found="1005009000000003"]');
+    await expect(deluxe).toContainText("Cat Tunnel Deluxe");
+    await expect(deluxe.locator("[data-found-price]")).toContainText("4.31");
+    await expect(deluxe).toContainText("1,000+");
+    await expect(deluxe).toContainText("4.8 ★ (96.5 % good)");
+    await expect(deluxe).toHaveAttribute("data-found-held", "no");
+
+    // A minimum rating narrows the page read: what nobody rated goes with
+    // what is rated lower. A price range does too.
+    await page.getByLabel("Rating", { exact: true }).selectOption("4.5");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(results).toHaveAttribute("data-find-results", "1");
+    await expect(results).toContainText("1 of the 3 on this page pass the filters");
+    await expect(deluxe).toBeVisible();
+    await page.getByLabel("Rating", { exact: true }).selectOption("");
+    await page.getByLabel("Price from (EUR)").fill("2");
+    await page.getByLabel("Price to (EUR)").fill("5");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(results).toHaveAttribute("data-find-results", "2");
+    await expect(dog).toHaveCount(0);
+
+    // The delivery is read on request, for a result whose address names a
+    // combination; the other says it was not read.
+    await page.getByLabel("Price from (EUR)").fill("");
+    await page.getByLabel("Price to (EUR)").fill("");
+    await page.getByLabel(/Read what delivering each result to FR costs and takes/).check();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(results).toHaveAttribute("data-find-results", "3");
+    await expect(deluxe.locator("[data-found-delivery]")).toHaveText("Free · 7–12 days · from CN");
+    await expect(mini.locator("[data-found-delivery]")).toHaveText("Not read");
+    await expect(page.locator("[data-find-unread]")).toHaveAttribute("data-find-unread", "1");
+    expect(aliexpress.calls).toContain("aliexpress.ds.freight.query");
+    // A filter on it leaves out what does not pass, and keeps what was not
+    // read.
+    await page.getByLabel("Shipped from (country)").fill("fr");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(results).toHaveAttribute("data-find-results", "1");
+    await expect(mini).toBeVisible();
+    await page.getByLabel("Shipped from (country)").fill("");
+    await page.getByLabel("Delivered within (days)").fill("12");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(results).toHaveAttribute("data-find-results", "3");
+
+    // One of AliExpress's own categories alone: a search of its own.
+    await dog.getByRole("link", { name: "Only its category" }).click();
+    await expect(page.locator("[data-find-ae-category]")).toHaveAttribute("data-find-ae-category", "200009999");
+    await expect(results).toHaveAttribute("data-find-results", "1");
+    expect(aliexpress.searches.at(-1)!.get("categoryId")).toBe("200009999");
+    await page.getByRole("link", { name: "Search every category" }).click();
+    await expect(results).toHaveAttribute("data-find-results", "3");
+
+    // Nothing ticked imports nothing; the ticked result is imported as a
+    // draft, filed in the category the search was opened from.
+    await expect(page.getByLabel("File the drafts in")).toHaveValue(categoryId);
+    await page.getByRole("button", { name: "Import the ticked products" }).click();
+    await expect(page).toHaveURL(/error=no_product_ticked/);
+    await page.getByRole("checkbox", { name: "Select Cat Tunnel Deluxe" }).check();
+    await page.getByRole("button", { name: "Import the ticked products" }).click();
+    await expect(page.getByRole("status")).toContainText("1 import started");
+    await expect(page.getByLabel("Keyword")).toHaveValue("Tunnels");
+    await expect(async () => {
+      await page.reload();
+      await expect(deluxe).toHaveAttribute("data-found-held", "linked", { timeout: 1000 });
+    }).toPass({ timeout: 30_000 });
+    await expect(page.getByRole("checkbox", { name: "Select Cat Tunnel Deluxe" })).toBeDisabled();
+    await expect(mini).toHaveAttribute("data-found-held", "no");
+    await expect(async () => {
+      await page.goto(`/t/${slug}/products?category=${categoryId}&status=all`);
+      await expect(page.locator("[data-product]")).toHaveCount(1, { timeout: 1000 });
+    }).toPass({ timeout: 30_000 });
+    await expect(page.locator("[data-product]")).toContainText("Cat Tunnel Deluxe");
+    await expect(page.locator("[data-product]")).toHaveAttribute("data-product-status", "draft");
+  } finally {
+    await aliexpress.stop();
+  }
+});
