@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { FakeAliexpress, PRODUCT_ID } from "./aliexpress";
+import { FakeDataforseo } from "./dataforseo";
 import { mailCountOf, mailTo, registerWithEmail, unescapeSlashes, uniqueEmail } from "./email";
 import { productTab } from "./forms";
 import { StorefrontApp, mintKey } from "./storefront";
@@ -1470,6 +1471,58 @@ test("a merchant finds products by keyword and imports the ticked ones into a ca
     await expect(page.locator("[data-product]")).toContainText("Cat Tunnel Deluxe");
     await expect(page.locator("[data-product]")).toHaveAttribute("data-product-status", "draft");
   } finally {
+    await aliexpress.stop();
+  }
+});
+
+test("a study's products at the supplier are counted by a search, and taken by its owner", async ({ page }) => {
+  const aliexpress = new FakeAliexpress();
+  await aliexpress.start();
+  // The keyword source says which countries a study may be of.
+  const source = new FakeDataforseo();
+  await source.start();
+  try {
+    const slug = await connectedShop(page, "Ali Count Shop");
+    const seed = `tunnel chat ${Date.now()}`;
+    await page.goto("/research/new");
+    await page.getByLabel("Name").fill("Tunnels for cats");
+    await page.getByLabel("Seed keywords, one a line").fill(seed);
+    await page.getByRole("button", { name: "Start the study" }).click();
+    await expect(page.getByRole("status")).toContainText("Study started.");
+    const studyUrl = page.url().split("?")[0];
+    await expect(page.getByLabel("Good products found at the supplier")).toHaveValue("");
+
+    // The study's page offers the count with the shop whose company has an
+    // account; the search is the study's first keyword.
+    const countAt = page.locator("[data-study-count-at] a");
+    await expect(async () => {
+      await page.goto(studyUrl);
+      await expect(countAt).toHaveCount(1, { timeout: 1000 });
+    }).toPass({ timeout: 15_000 });
+    await countAt.click();
+    await expect(page).toHaveURL(new RegExp(`/t/${slug}/aliexpress/find\\?`));
+    await expect(page.getByLabel("Keyword")).toHaveValue(seed);
+    await expect(page.locator("[data-find-results]")).toHaveAttribute("data-find-total", "3");
+    expect(aliexpress.searches.at(-1)!.get("keyWord")).toBe(seed);
+
+    // Narrowed to one of AliExpress's categories, the count offered is that
+    // search's. It waits on the study, and counts once taken.
+    await page.locator('[data-found="1005009000000002"]').getByRole("link", { name: "Only its category" }).click();
+    await expect(page.locator("[data-find-results]")).toHaveAttribute("data-find-total", "2");
+    await page.getByRole("button", { name: "Offer 2 to the study « Tunnels for cats »" }).click();
+    await expect(page).toHaveURL(new RegExp(`${new URL(studyUrl).pathname}\\?`));
+    await expect(page.getByRole("status")).toContainText("Offered: take it or dismiss it below.");
+    const card = page.locator("[data-study-suggested]");
+    await expect(card).toHaveAttribute("data-study-suggested", "aliexpress_search");
+    await expect(card).toContainText("The count of a search of yours at AliExpress.");
+    await expect(card.locator("[data-suggested-products]")).toHaveAttribute("data-suggested-products", "2");
+    await expect(card.locator("[data-suggested-reason]")).toContainText(`AliExpress finds 2 results for « ${seed} » in its category 200003696, for FR in EUR`);
+    await expect(page.getByLabel("Good products found at the supplier")).toHaveValue("");
+    await card.getByRole("button", { name: "Take these" }).click();
+    await expect(page.getByRole("status")).toContainText("Taken: the study is scored with it.");
+    await expect(page.getByLabel("Good products found at the supplier")).toHaveValue("2");
+  } finally {
+    await source.stop();
     await aliexpress.stop();
   }
 });

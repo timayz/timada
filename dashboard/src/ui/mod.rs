@@ -637,6 +637,10 @@ pub fn describe_error(code: &str) -> &'static str {
             "This order is being placed on AliExpress. If it stays so, look at the account's orders on AliExpress, then place it again."
         }
         "aliexpress_nothing_to_forward" => "No item of this order comes from AliExpress.",
+        "aliexpress_nothing_searched" => "Search for a keyword first.",
+        "aliexpress_nothing_found" => {
+            "AliExpress found nothing for this search: there is no count to offer."
+        }
         "aliexpress_list_catching_up" => {
             "AliExpress's list of orders may not show an order it just took: look there again in half an hour."
         }

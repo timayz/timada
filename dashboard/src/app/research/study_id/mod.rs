@@ -881,6 +881,47 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let place = format!("Searched in {} · {}", study.country, study.language);
 
     let checks_url = href!(checks::checks, study_id: study.id.clone()).resolve(cx);
+    let suggested_how = match study
+        .suggested
+        .as_ref()
+        .map(|suggested| suggested.source.as_str())
+    {
+        Some(crate::aliexpress::search::SOURCE_SEARCH) => {
+            "The count of a search of yours at AliExpress. It does not count until you take it."
+        }
+        _ => {
+            "An assistant read this study and suggests what you check by hand. Nothing of it counts until you take it."
+        }
+    };
+    // The shops whose AliExpress account can count the products for the
+    // study's first keyword.
+    let mut count_at: Vec<(String, String)> = Vec::new();
+    if let Some(seed) = study.seeds.first() {
+        for row in timada_tenancy::tenants_of_user(db, &user_id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+        {
+            if row.suspended {
+                continue;
+            }
+            let shop = crate::app::tenants::tenancy(cx)
+                .load_tenant_by_slug(&row.slug)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?
+                .filter(|shop| {
+                    shop.aliexpress.is_some()
+                        && shop.can(&user_id, timada_tenancy::PERMISSION_ALIEXPRESS_MANAGE)
+                });
+            if let Some(shop) = shop {
+                count_at.push((
+                    shop.name,
+                    crate::app::t::slug::aliexpress::find::find_for_study_url(
+                        cx, &shop.slug, &study.id, &seed.seed,
+                    ),
+                ));
+            }
+        }
+    }
     Ok(view! {
         document(
             title: &title,
@@ -894,7 +935,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if let Some(suggested) = &study.suggested {
                 section_card(
                     title: Some("Suggested for your checks"),
-                    description: Some("An assistant read this study and suggests what you check by hand. Nothing of it counts until you take it."),
+                    description: Some(suggested_how),
                     attrs: attributes! { data-study-suggested=(&suggested.source) },
                     facts(
                         fact(term: "By", (crate::proposals::source_label(&suggested.source)))
@@ -1122,6 +1163,15 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         field_label(attrs: attributes! { for="study-products" }, "Good products found at the supplier")
                         input(attrs: attributes! { id="study-products" name="supplier_products" type="text" inputmode="numeric" aria-describedby="study-products-hint" value=(&form_products) })
                         field_description(attrs: attributes! { id="study-products-hint" }, "Empty until you counted them.")
+                        if !count_at.is_empty() {
+                            <p class="text-sm" data-study-count-at="">
+                                "Count them at AliExpress with "
+                                for (i, (shop, url)) in count_at.iter().enumerate() {
+                                    if i > 0 { ", " }
+                                    <a class=(LINK) href=(url)>(shop)</a>
+                                }
+                            </p>
+                        }
                     )
                     <div class="sm:col-span-2 lg:col-span-3">
                         button(attrs: attributes! { type="submit" }, "Save and score again")

@@ -320,6 +320,13 @@ top of the study's page (`Study::ChecksSuggested`) until its owner takes
 it or dismisses it. Taken, the sites are marked by the saga
 `timada-dashboard/study-checks`, from `ChecksTaken`.
 
+The count of products can also come from a search at AliExpress: under the field, the
+study's page names the owner's shops that buy on AliExpress, and each link opens that
+shop's search on the study's first keyword ([Finding products](aliexpress.md#finding-products)).
+The count offered from there waits on the study the same way, with the search it comes
+from as its reason. It is a count of what AliExpress matches, not of good products: the
+owner narrows the search to a category first, and decides.
+
 ## The report
 
 A study's page shows, under its seeds:
