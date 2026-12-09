@@ -1,9 +1,10 @@
 //! `GET /store/orders/{order_id}/live?seen=`: server-sent events, one each
-//! time the order no longer stands as `seen` says (where it stands and how
-//! many documents it has, `timada_orders::order_mark`): at once if it
-//! already does not, then as it moves. The storefront keeps it open while
-//! a shopper looks at the order's page, so the invoice shows when it is
-//! issued. The shopper is told of this order only.
+//! time the order no longer stands as `seen` says (where it stands, how
+//! many documents it has and how far its parcels are,
+//! `timada_orders::order_mark`): at once if it already does not, then as it
+//! moves. The storefront keeps it open while a shopper looks at the order's
+//! page, so the invoice shows when it is issued and a parcel's step when it
+//! is read. The shopper is told of this order only.
 
 use topcoat::{
     Result,
@@ -43,7 +44,7 @@ pub async fn live(cx: &Cx) -> Result<Response> {
     response(
         cx,
         &access,
-        "orders/Order,invoicing",
+        "orders/Order,orders/Shipment,invoicing",
         query.seen.clone(),
         read,
     )

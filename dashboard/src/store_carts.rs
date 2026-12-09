@@ -454,7 +454,8 @@ pub async fn documents(
 /// The [`order_mark`](timada_orders::order_mark) of an order as this node's
 /// file has it, `None` for one the tenant has not: asked each time the node
 /// hears of a change in the shop while a shopper looks at the order's page
-/// (`live.rs`), so never of the cluster.
+/// (`live.rs`), so never of the cluster. Its parcels count once it is
+/// fulfilled, as its page shows none before.
 pub async fn order_mark(
     local: &LocalReads,
     tenant_id: &str,
@@ -474,7 +475,22 @@ pub async fn order_mark(
                 .is_some(),
         );
     }
-    Ok(Some(timada_orders::order_mark(order.status, documents)))
+    let parcels = if order.status == timada_orders::OrderStatus::Fulfilled {
+        reads
+            .load_shipment(order_id)
+            .await?
+            .map(|shipment| shipment.parcels)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Ok(Some(timada_orders::order_mark(
+        order.status,
+        documents,
+        parcels
+            .iter()
+            .map(|parcel| (parcel.steps.len(), parcel.updated_at)),
+    )))
 }
 
 /// The [`cart_mark`](timada_orders::cart_mark) of a cart as this node's file
@@ -845,5 +861,73 @@ mod tests {
             status(documents(&orders, &behind, "order-none").await),
             StatusCode::NOT_FOUND
         );
+    }
+
+    /// What an open order page is told of moves with the order's parcels
+    /// once it is fulfilled: each new step of one is another mark.
+    #[tokio::test]
+    async fn an_orders_mark_moves_with_its_parcels() {
+        let turso = store().await;
+        let store = Evento::new(turso);
+        let mug = mug_on_sale(&store).await;
+        let cart_id = cart_of(&store, &mug).await;
+        place(&store, &cart_id).await;
+        let order_id = timada_orders::order_id(&cart_id);
+        let orders = gateway(store.clone(), SHOP);
+        let here = LocalReads(store.clone());
+        let mark = || async { order_mark(&here, SHOP, &order_id).await.unwrap() };
+        let news = |steps: u64| timada_orders::ParcelNews {
+            number: "LP1".into(),
+            steps: (0..steps)
+                .map(|step| timada_orders::ParcelStep {
+                    at: 1_794_132_720 + step,
+                    description: format!("Step {step}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+        assert_eq!(mark().await.as_deref(), Some("authorized/0/"));
+        // News that comes before the order is said to have left shows on
+        // no page yet, so it moves nothing.
+        assert!(
+            orders
+                .record_parcel_tracking("dashboard", &order_id, news(1))
+                .await
+                .unwrap()
+        );
+        assert_eq!(mark().await.as_deref(), Some("authorized/0/"));
+
+        evento::append(order_id.clone())
+            .tenant(SHOP)
+            .original_version(1)
+            .event(&timada_orders::aggregator::Fulfilled {
+                tracking: Some("LP1".into()),
+                tracking_url: None,
+                fulfilled_by: "dashboard".into(),
+            })
+            .commit(&store)
+            .await
+            .unwrap();
+        let read = || async {
+            let shipment = orders.load_shipment(&order_id).await.unwrap().unwrap();
+            shipment.parcels[0].updated_at
+        };
+        assert_eq!(
+            mark().await,
+            Some(format!("fulfilled/0/1.{}", read().await))
+        );
+        assert!(
+            orders
+                .record_parcel_tracking("dashboard", &order_id, news(2))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            mark().await,
+            Some(format!("fulfilled/0/2.{}", read().await))
+        );
+        assert_eq!(order_mark(&here, SHOP, "order-none").await.unwrap(), None);
     }
 }
