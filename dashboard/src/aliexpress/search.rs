@@ -34,6 +34,10 @@ pub const SEARCH_KEPT: Duration = Duration::from_secs(10 * 60);
 /// the hour, and the import reads it again anyway.
 pub const DELIVERY_KEPT: Duration = Duration::from_secs(60 * 60);
 
+/// What a count offered to a niche study names as its source
+/// (`ChecksSuggested.source`).
+pub const SOURCE_SEARCH: &str = "aliexpress_search";
+
 /// How many answers of each kind a node keeps at most.
 const KEPT_AT_MOST: usize = 2_000;
 
@@ -264,6 +268,11 @@ impl Aliexpress {
 }
 
 impl Searcher<'_> {
+    /// What the shop buys in.
+    pub fn market(&self) -> &Market {
+        &self.market
+    }
+
     /// A page of what AliExpress finds: the one kept when it was asked for
     /// a moment ago, a call of the searches' lane otherwise.
     pub async fn page(&self, query: &SearchQuery) -> Result<SearchPage, NoSearch> {
