@@ -122,25 +122,50 @@ impl<'a> Visitor<'a> {
         self.send(Method::POST, path, Some(body)).await
     }
 
+    /// Opens the response a page's script listens to (`EventSource`), kept
+    /// for `kept` at most whatever the other requests' timeout. Not timed
+    /// with the pages: it stays open on purpose.
+    pub async fn listen(&mut self, path: &str, kept: Duration) -> Result<Listening> {
+        let response = self
+            .request(Method::GET, path)
+            .timeout(kept)
+            .send()
+            .await
+            .with_context(|| format!("GET {path}"))?;
+        if !response.status().is_success() {
+            bail!("GET {path} answered {}", response.status());
+        }
+        Ok(Listening {
+            response,
+            read: Vec::new(),
+        })
+    }
+
+    /// A request for `path`, with the visitor's cookies.
+    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        let request = self
+            .http
+            .client
+            .request(method, format!("{}{path}", self.http.base));
+        if self.cookies.is_empty() {
+            return request;
+        }
+        let header = self
+            .cookies
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        request.header(COOKIE, header)
+    }
+
     async fn send(&mut self, method: Method, path: &str, form: Option<String>) -> Result<Page> {
         let mut method = method;
         let mut path = path.to_owned();
         let mut form = form;
         for _ in 0..=MAX_REDIRECTS {
             let route = format!("{method} {}", self.http.route_of(&path));
-            let mut request = self
-                .http
-                .client
-                .request(method.clone(), format!("{}{path}", self.http.base));
-            if !self.cookies.is_empty() {
-                let header = self
-                    .cookies
-                    .iter()
-                    .map(|(name, value)| format!("{name}={value}"))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                request = request.header(COOKIE, header);
-            }
+            let mut request = self.request(method.clone(), &path);
             if let Some(body) = form.take() {
                 request = request
                     .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -229,6 +254,41 @@ impl<'a> Visitor<'a> {
     }
 }
 
+/// A response that stays open and says when the page should look again.
+pub struct Listening {
+    response: reqwest::Response,
+    read: Vec<u8>,
+}
+
+impl Listening {
+    /// Waits for the next event that carries data; `None` once the
+    /// response ended or broke.
+    pub async fn told(&mut self) -> Option<()> {
+        loop {
+            match take_event(&mut self.read) {
+                Some(true) => return Some(()),
+                // A comment, sent to keep the response open.
+                Some(false) => continue,
+                None => {}
+            }
+            let chunk = self.response.chunk().await.ok()??;
+            self.read.extend_from_slice(&chunk);
+        }
+    }
+}
+
+/// Takes the next whole event off what was read so far: whether it carries
+/// data, or `None` while no event is whole yet.
+fn take_event(read: &mut Vec<u8>) -> Option<bool> {
+    let end = read.windows(2).position(|pair| pair == b"\n\n")?;
+    let event: Vec<u8> = read.drain(..end + 2).collect();
+    Some(
+        event
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(b"data:")),
+    )
+}
+
 /// The route a path is reported under: its fixed segments, the variable
 /// ones named, the query left out.
 pub fn route_of(path: &str) -> String {
@@ -274,6 +334,17 @@ mod tests {
         assert_eq!(route_of("/orders/abc"), "/orders/{id}");
         assert_eq!(route_of("/checkout/complete?x=1"), "/checkout/complete");
         assert_eq!(route_of("/"), "/");
+    }
+
+    #[test]
+    fn events_are_taken_whole_and_comments_told_apart() {
+        let mut read = b":\n\ndata: moved\n\ndata: mo".to_vec();
+        assert_eq!(take_event(&mut read), Some(false), "a comment");
+        assert_eq!(take_event(&mut read), Some(true));
+        assert_eq!(take_event(&mut read), None, "not whole yet");
+        read.extend_from_slice(b"ved\n\n");
+        assert_eq!(take_event(&mut read), Some(true));
+        assert!(read.is_empty());
     }
 
     #[test]
