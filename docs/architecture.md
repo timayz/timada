@@ -623,12 +623,13 @@ one of them changed (`live.rs`, `app/ui/live.js`).
 
 A storefront's pages are not told this way: a visitor loads a page later. Two are,
 for the shopper who waits: the page Stripe sends them back to, and their order's
-page until its invoice is there. The storefront keeps a response of the dashboard
-open for each (`GET /store/carts/{cart_id}/live`, `GET /store/orders/{order_id}/live`,
-with its key) and passes it on to the page. The page was drawn with a mark (where
-the order stands, how many documents it has: `timada_orders::order_mark`,
-`cart_mark`), which goes along; the dashboard, woken by the shop's orders and
-invoices, reads that one order's mark again (`live::marks`, once a second at most)
+page, for its invoice and then each step of its parcels. The storefront keeps a
+response of the dashboard open for each (`GET /store/carts/{cart_id}/live`,
+`GET /store/orders/{order_id}/live`, with its key) and passes it on to the page.
+The page was drawn with a mark (where the order stands, how many documents it has,
+how far its parcels are: `timada_orders::order_mark`, `cart_mark`), which goes
+along; the dashboard, woken by the shop's orders, parcels and invoices, reads that
+one order's mark again (`live::marks`, once a second at most)
 and writes an event when it is another, at once if it already is. So a shopper is
 told of their own order and never that another moved.
 
