@@ -581,7 +581,11 @@ one of them changed (`live.rs`, `app/ui/live.js`).
   nothing left to handle (`Worker::caught_up`, asked of each one still behind every
   50 ms), two seconds at most; told then all the same, and again every two seconds
   until they have caught up, a minute at most. With no page open on the node
-  nothing is asked.
+  nothing is asked. Whoever waits for the read models (a round of changes, a
+  response that opens, a page asking for itself again) does not ask them itself:
+  they are asked in one place, once for all who wait and ten times a second at
+  most (`Hub::look`), so what a node spends on it does not grow with its open
+  pages.
 - **The response** (`GET /live` and `GET /t/{slug}/live`, `?topics=`) is server-sent
   events from one channel all the node's open pages share. A shop's page is told of
   that shop's streams and no other's. A page of no shop is told of the user's own
