@@ -71,6 +71,9 @@ export class FakeAliexpress {
   /// `tokenLifetime`: a renewal spec connects with a short one, renewed
   /// within seconds with a month-long one.
   connectionTokenLifetime: number | undefined = undefined;
+  /// For how long, in seconds, the tokens a connection gets are renewed:
+  /// two days when unset, as an app in test has it.
+  connectionRefreshLifetime: number | undefined = undefined;
   /// The refresh tokens handed out, in order (each one unique, so a spec can
   /// tell its shop's renewal from another's).
   readonly refreshTokens: string[] = [];
@@ -244,7 +247,7 @@ export class FakeAliexpress {
         access_token: accessToken,
         refresh_token: refreshToken,
         expires_in: connecting ? (this.connectionTokenLifetime ?? this.tokenLifetime) : this.tokenLifetime,
-        refresh_expires_in: 172_800,
+        refresh_expires_in: connecting ? (this.connectionRefreshLifetime ?? 172_800) : 172_800,
         account: "shop@example.org",
         request_id: "e2e",
       });

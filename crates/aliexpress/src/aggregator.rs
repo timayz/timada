@@ -117,8 +117,9 @@ pub mod refresh {
 }
 
 /// The notice, to a company's owners, that AliExpress takes its account's
-/// tokens no more and the account has to be connected again (#789): one
-/// stream per lapse, with the deterministic id
+/// tokens no more and the account has to be connected again (#789), or,
+/// told ahead, that it soon will not renew them: one stream per lapse and
+/// telling, with the deterministic id
 /// [`lapse_notice_id`](crate::lapse_notice_id), so the owners are told once
 /// of each, in the platform's own streams, next to the company. It is
 /// mailed by a subscription on every node of the work group: the node that
@@ -129,11 +130,14 @@ pub mod notice {
     pub enum LapseNotice {
         /// What the stream is about, written with the first claim: the
         /// notice that the company's access lapsed at `lapsed_at` (unix
-        /// seconds), worth sending until `expires_at`.
+        /// seconds), worth sending until `expires_at`. Told `ahead`, it is
+        /// written on its own before any claim, and `lapsed_at` is when
+        /// AliExpress stops renewing the access.
         Owed {
             company_id: String,
             lapsed_at: u64,
             expires_at: u64,
+            ahead: bool,
         },
         /// Node `by` took the sending, until `until` should it never say
         /// how it went.

@@ -1,7 +1,10 @@
 //! Tells a company's owners that AliExpress takes its account's tokens no
 //! more, so nothing is read or ordered for its shops until one of them
 //! connects the account again (#789). A platform mail to each owner, with
-//! a link to the company's page, once per lapse.
+//! a link to the company's page, once per lapse. And tells them ahead, a
+//! day before AliExpress stops renewing the tokens, when that moment is
+//! known: the sweep that renews owes that notice
+//! ([`timada_aliexpress::owe_lapse_ahead`]), and it is mailed the same way.
 //!
 //! The company's `AliexpressLapsed` owes the notice; this subscription
 //! sees it on every node of the work group and hands it to the node's
@@ -22,15 +25,15 @@ use evento::{
 };
 use timada_aliexpress::aggregator::notice::LapseNotice;
 use timada_aliexpress::{
-    LAPSE_NOTICE_WINDOW_SECS, claim_lapse_notice, lapse_notice_projection, load_lapse_notice,
-    record_lapse_notice,
+    LAPSE_NOTICE_WINDOW_SECS, Lapse, claim_lapse_notice, lapse_notice_projection,
+    load_lapse_notice, record_lapse_notice,
 };
 use timada_core::MailOutcome;
 use timada_tenancy::aggregator::company::AliexpressLapsed;
 use topcoat::context::Cx;
 
 use crate::code_mails::claimant;
-use crate::mail::send_aliexpress_lapsed;
+use crate::mail::{send_aliexpress_ending, send_aliexpress_lapsed};
 use crate::mail_fault::{Attempt, attempt};
 use crate::mailroom::{Change, Kind, Mailroom, Outcome, OwedMail};
 use crate::message_notifications::mailboxes;
@@ -71,9 +74,14 @@ async fn on_lapsed<E: Executor>(
     let room: Arc<Mailroom> = context.extract();
     let company_id = event.aggregate_id.as_str();
     let lapsed_at = event.timestamp;
+    let lapse = Lapse {
+        company_id,
+        at: lapsed_at,
+        ahead: false,
+    };
     // The notice is on its way or went out already: the row follows where
     // it stands rather than owing it again.
-    let change = match load_lapse_notice(context.executor, company_id, lapsed_at).await? {
+    let change = match load_lapse_notice(context.executor, lapse).await? {
         Some(notice) => change_of(&notice.sending),
         None => None,
     };
@@ -106,11 +114,21 @@ async fn on_notice_event<E: Executor>(
     else {
         return Ok(());
     };
-    let Some(change) = change_of(&notice.sending) else {
-        return Ok(());
+    let (kind, change) = match change_of(&notice.sending) {
+        Some(change) if notice.ahead => (Kind::AliexpressEnding, change),
+        Some(change) => (Kind::AliexpressLapse, change),
+        // Owed ahead, and no node took it yet.
+        None if notice.ahead => (
+            Kind::AliexpressEnding,
+            Change::Owed {
+                version: event.version,
+                expires_at: notice.expires_at,
+            },
+        ),
+        None => return Ok(()),
     };
     room.record(
-        Kind::AliexpressLapse,
+        kind,
         "",
         &row_key(&notice.company_id, notice.lapsed_at),
         change,
@@ -121,14 +139,25 @@ async fn on_notice_event<E: Executor>(
 
 /// Mails the notice of the lapse `owed` names at `now` (unix seconds),
 /// from the mailroom: finds the owners, claims the notice, mails each of
-/// them where to connect the account again, records how it went.
-pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::Result<Outcome> {
-    let Some((company_id, lapsed_at)) = owed
+/// them where to connect the account again, records how it went. `ahead`
+/// for the notice that the access soon ends.
+pub(crate) async fn send(
+    room: &Mailroom,
+    owed: &OwedMail,
+    ahead: bool,
+    now: u64,
+) -> anyhow::Result<Outcome> {
+    let Some((company_id, at)) = owed
         .stream_id
         .rsplit_once('/')
         .and_then(|(company_id, at)| Some((company_id, at.parse::<u64>().ok()?)))
     else {
         return Ok(Outcome::Dropped);
+    };
+    let lapse = Lapse {
+        company_id,
+        at,
+        ahead,
     };
     let Some(company) = timada_tenancy::Command(room.store.clone())
         .load_company(company_id)
@@ -136,10 +165,13 @@ pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::
     else {
         return Ok(Outcome::Dropped);
     };
-    let still = company
-        .aliexpress
-        .as_ref()
-        .is_some_and(|authorization| authorization.lapsed_at == Some(lapsed_at));
+    let still = company.aliexpress.as_ref().is_some_and(|authorization| {
+        if ahead {
+            authorization.is_live() && authorization.refresh_expires_at == at
+        } else {
+            authorization.lapsed_at == Some(at)
+        }
+    });
     if !still {
         // Connected again, or taken off, before the mail left: nothing to
         // tell any more.
@@ -148,13 +180,12 @@ pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::
     let owners: Vec<String> = company.owners.iter().cloned().collect();
     let recipients = mailboxes(timada_identity::users_by_ids(&room.db, &owners).await?);
     if recipients.is_empty() {
-        tracing::debug!(company = %company_id, "no owner to tell that the AliExpress access lapsed");
+        tracing::debug!(company = %company_id, ahead, "no owner to tell of the AliExpress access");
         return Ok(Outcome::Dropped);
     }
     if !claim_lapse_notice(
         &room.store,
-        company_id,
-        lapsed_at,
+        lapse,
         owed.expires_at.max(0) as u64,
         claimant(room, now),
     )
@@ -164,23 +195,35 @@ pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::
     }
     let cx = Cx::new().with_shared(room.mail.clone());
     let link = company_link(&room.base_url, company_id);
+    let until = timada_core::civil::format_time(at);
     // Each owner in turn; the first the server fails stops the round, the
     // retry mails everyone again. Addresses refused for good are skipped.
     let mut told = 0;
     let mut turned_down = None;
     for to in &recipients {
-        match attempt(send_aliexpress_lapsed(&cx, to, company.name(), &link)).await {
+        let sent = if ahead {
+            attempt(send_aliexpress_ending(
+                &cx,
+                to,
+                company.name(),
+                &until,
+                &link,
+            ))
+            .await
+        } else {
+            attempt(send_aliexpress_lapsed(&cx, to, company.name(), &link)).await
+        };
+        match sent {
             Attempt::Sent => told += 1,
             Attempt::Undeliverable(reason) => {
-                tracing::warn!(company = %company_id, %reason, "an owner's address refused the AliExpress lapse notice");
+                tracing::warn!(company = %company_id, ahead, %reason, "an owner's address refused the AliExpress lapse notice");
                 turned_down.get_or_insert(reason);
             }
             Attempt::NotSent(reason) => {
-                tracing::warn!(company = %company_id, %reason, "AliExpress lapse notice not sent; deferred");
+                tracing::warn!(company = %company_id, ahead, %reason, "AliExpress lapse notice not sent; deferred");
                 record_lapse_notice(
                     &room.store,
-                    company_id,
-                    lapsed_at,
+                    lapse,
                     MailOutcome::NotSent {
                         node: &room.node,
                         reason: &reason,
@@ -194,18 +237,12 @@ pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::
     }
     match turned_down {
         Some(reason) if told == 0 => {
-            record_lapse_notice(
-                &room.store,
-                company_id,
-                lapsed_at,
-                MailOutcome::Undeliverable(&reason),
-            )
-            .await?;
+            record_lapse_notice(&room.store, lapse, MailOutcome::Undeliverable(&reason)).await?;
             Ok(Outcome::Recorded)
         }
         _ => {
-            tracing::info!(company = %company_id, owners = told, "AliExpress lapse notice mailed");
-            record_lapse_notice(&room.store, company_id, lapsed_at, MailOutcome::Sent).await?;
+            tracing::info!(company = %company_id, ahead, owners = told, "AliExpress lapse notice mailed");
+            record_lapse_notice(&room.store, lapse, MailOutcome::Sent).await?;
             Ok(Outcome::Sent)
         }
     }

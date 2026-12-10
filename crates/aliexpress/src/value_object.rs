@@ -8,18 +8,36 @@ pub fn aliexpress_product_id(ae_product_id: &str) -> String {
 /// stopped, and another takes the renewal over. Far beyond a call's timeout.
 pub const TOKEN_CLAIM_STALE_SECS: u64 = 10 * 60;
 
-/// The stream of the notice owed to a company's owners for its access
-/// lapsed at `lapsed_at` (unix seconds).
-pub fn lapse_notice_id(company_id: &str, lapsed_at: u64) -> String {
+/// Which notice a company's owners are owed about its access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lapse<'a> {
+    pub company_id: &'a str,
+    /// Unix seconds: when the access was found lapsed; told `ahead`, when
+    /// AliExpress stops renewing it.
+    pub at: u64,
+    /// Told before the access lapses rather than after.
+    pub ahead: bool,
+}
+
+/// The stream of the notice owed to a company's owners for `lapse`.
+pub fn lapse_notice_id(lapse: Lapse<'_>) -> String {
     evento::hash_ids(vec![
-        "aliexpress-lapse-notice",
-        company_id,
-        &lapsed_at.to_string(),
+        if lapse.ahead {
+            "aliexpress-lapse-ahead-notice"
+        } else {
+            "aliexpress-lapse-notice"
+        },
+        lapse.company_id,
+        &lapse.at.to_string(),
     ])
 }
 
 /// How long the notice of a lapse is worth sending: a day.
 pub const LAPSE_NOTICE_WINDOW_SECS: u64 = 24 * 60 * 60;
+
+/// How long before AliExpress stops renewing a company's access its owners
+/// are told to connect the account again: a day.
+pub const LAPSE_AHEAD_SECS: u64 = 24 * 60 * 60;
 
 /// The tokens a renewal got from AliExpress, sealed for the company, and
 /// when they lapse (unix seconds; `refresh_expires_at` 0 for never).

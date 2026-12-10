@@ -206,6 +206,37 @@ pub async fn send_aliexpress_lapsed(
     Ok(())
 }
 
+/// Tells an owner of `company_name`, ahead, that AliExpress renews the
+/// access its account gave until `until` (a date and time, as text) and no
+/// further, with a link to the page where it is connected again.
+pub async fn send_aliexpress_ending(
+    cx: &Cx,
+    to: &str,
+    company_name: &str,
+    until: &str,
+    link: &str,
+) -> Result<()> {
+    let from = context::<MailSender>(cx).0.clone();
+    let subject = format!("The AliExpress connection of {company_name} ends soon");
+    let mail = Mail::builder()
+        .from(from)
+        .to([Mailbox::new(to)?])
+        .subject(&subject)
+        .html(
+            cx,
+            view! {
+                <p>"AliExpress renews the access the account of " <strong>(company_name)</strong> " gave until " <strong>(until)</strong> " and no further."</p>
+                <p>"Unless an owner connects the account again before then, the access runs out soon after: its shops' imported products are no longer read for price and stock, no order is placed on AliExpress and no parcel is followed."</p>
+                <p><a href=(link)>"Connect the AliExpress account again"</a></p>
+                <p>"Or open this address: " (link)</p>
+            },
+        )
+        .await?
+        .build()?;
+    send(cx, mail).await?;
+    Ok(())
+}
+
 /// Tells an owner of `tenant_name` that Merchant Center turned against
 /// something of the shop's: `refused` products refused that were not,
 /// `issues` new issues on the account, with a link to the page that names

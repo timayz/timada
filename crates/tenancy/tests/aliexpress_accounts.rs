@@ -6,7 +6,8 @@ use timada_core::db::Db;
 use common::*;
 use timada_tenancy::{
     AuthorizeAliexpress, Command, ConfigureAliexpress, LegalIdentity, Pricing, PricingRule,
-    Rounding, TenancyError, aliexpress_accounts_due, aliexpress_accounts_subscription,
+    Rounding, TenancyError, aliexpress_accounts_due, aliexpress_accounts_ending,
+    aliexpress_accounts_subscription,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -175,6 +176,37 @@ async fn a_refresh_token_that_lapsed_is_not_due() {
     catch_up(&executor, &pool).await;
     // No refresh lifetime given (0) is renewable.
     assert_eq!(due(&pool, NOW + DAY).await, vec![forever.clone()]);
+}
+
+/// The owners are told ahead of the access AliExpress stops renewing within
+/// the look-ahead: not one renewed for ever, one still far off, or one
+/// past renewing already.
+#[tokio::test]
+async fn an_account_is_ending_once_its_renewals_stop_within_the_look_ahead() {
+    let (executor, pool) = executor_with_pool().await;
+    let cmd = Command(executor.clone());
+    let owner = new_id();
+    let soon = company(&cmd, &owner, "12002701600092").await;
+    let forever = company(&cmd, &owner, "55208131766522").await;
+    let far = company(&cmd, &owner, "73282932000074").await;
+    let over = company(&cmd, &owner, "44306184100047").await;
+    for (company, refresh_expires_at) in [
+        (&soon, NOW + DAY),
+        (&forever, 0),
+        (&far, NOW + DAY + 1),
+        (&over, NOW),
+    ] {
+        cmd.authorize_aliexpress(&owner, company, tokens(NOW + DAY, refresh_expires_at))
+            .await
+            .unwrap();
+    }
+    catch_up(&executor, &pool).await;
+    assert_eq!(
+        aliexpress_accounts_ending(&pool, NOW + DAY, NOW, 100)
+            .await
+            .unwrap(),
+        vec![(soon.clone(), (NOW + DAY) as u64)]
+    );
 }
 
 #[tokio::test]

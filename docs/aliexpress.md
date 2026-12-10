@@ -240,6 +240,18 @@ mailed once per lapse through the mailroom (`timada-aliexpress/LapseNotice`,
 `dashboard/src/aliexpress/notices.rs`), like the other platform notices. An owner
 connecting the account again (`AliexpressAuthorized`) starts anew.
 
+How long AliExpress renews an access is the app's own setting on its console, not
+the dashboard's: an app in *Test* status gets an access token of a day and a refresh
+token of two, counted from the moment the account said yes, and a renewal does not
+push that second date on. Two days after connecting, nothing renews the access any
+more, and it lapses with its last token (what #789 saw on production, every two
+days). Only the app leaving *Test* lengthens it. So the company's page shows until
+when the access is renewed (*Renewable until*), warns once that moment is within a
+day, and the owners are mailed ahead, once per such date: the renewal sweep owes the
+notice (`aliexpress_accounts_ending`, `owe_lapse_ahead`: a `LapseNotice` owed
+`ahead`), and the same subscription mails it. An access whose renewals do push the
+date on never comes within a day of it, and nobody is told anything.
+
 AliExpress may answer a renewal with an access that lapses when the old one did (the
 same lifetime, counted from the same second). That renews nothing: the company gets
 the new tokens once, the log says so, and AliExpress is asked again once the claim

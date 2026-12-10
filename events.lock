@@ -19,7 +19,7 @@ event timada-aliexpress/LapseNotice::MailDeferred { retry_at: u64, attempts: u32
 event timada-aliexpress/LapseNotice::MailFailed { reason: String, attempts: u32 }
 event timada-aliexpress/LapseNotice::MailSent unit
 event timada-aliexpress/LapseNotice::MailUndeliverable { reason: String }
-event timada-aliexpress/LapseNotice::Owed { company_id: String, lapsed_at: u64, expires_at: u64 }
+event timada-aliexpress/LapseNotice::Owed { company_id: String, lapsed_at: u64, expires_at: u64, ahead: bool }
 event timada-aliexpress/Product::CombinationIgnored { sku_id: String, ignored_by: String }
 event timada-aliexpress/Product::CombinationRestored { sku_id: String, restored_by: String }
 event timada-aliexpress/Product::CombinationsAdded { skus: Vec<SkuLink>, added_by: String }

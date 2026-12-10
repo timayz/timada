@@ -97,7 +97,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let legal = company.identity.clone().unwrap_or_default();
     let exempt_past_threshold = distance.passed && !legal.is_vat_registered();
     let aliexpress_enabled = context::<Arc<Aliexpress>>(cx).enabled();
+    // The access AliExpress stops renewing within a day, or renews no more:
+    // an owner has to connect the account again (#789).
+    let aliexpress_ending = company.aliexpress.as_ref().is_some_and(|authorization| {
+        authorization.is_live()
+            && authorization.refresh_expires_at != 0
+            && authorization.refresh_expires_at
+                <= now().saturating_add(timada_aliexpress::LAPSE_AHEAD_SECS)
+    });
     let aliexpress_state = match &company.aliexpress {
+        Some(authorization) if authorization.is_live() && aliexpress_ending => "ending",
         Some(authorization) if authorization.is_live() => "connected",
         Some(_) => "lapsed",
         None => "none",
@@ -183,7 +192,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             facts(
                                 fact(term: "Account", status_badge(tone: Tone::Success, "Connected") " " <span data-aliexpress-account="">(&authorization.account)</span>)
                                 fact(term: "Access until", <time datetime=(authorization.expires_at)>(format_time(authorization.expires_at))</time>)
+                                if authorization.refresh_expires_at != 0 {
+                                    fact(term: "Renewable until", <time data-aliexpress-renewable-until="" datetime=(authorization.refresh_expires_at)>(format_time(authorization.refresh_expires_at))</time>)
+                                }
                             )
+                            if aliexpress_ending {
+                                <div class="mt-4">
+                                    alert(
+                                        variant: AlertVariant::Warning,
+                                        attrs: attributes! { role="alert" },
+                                        icon(data: icons::WARNING)
+                                        alert_description("AliExpress renews this access until " (format_time(authorization.refresh_expires_at)) " and no further. Connect the account again before then: once the access runs out, nothing is read or ordered for the company's shops.")
+                                    )
+                                </div>
+                            }
                         }
                     } else {
                         <p class="text-sm text-muted-foreground">"Not connected. Each tenant then chooses what it buys in, on its AliExpress page."</p>

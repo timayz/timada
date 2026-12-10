@@ -54,6 +54,30 @@ pub async fn aliexpress_accounts_due(
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
+/// The companies whose access AliExpress stops renewing at or before `by`
+/// and not yet at `now` (Unix seconds), each with that moment, the soonest
+/// first, at most `limit`: those whose owners are to be told ahead.
+pub async fn aliexpress_accounts_ending(
+    db: &Db,
+    by: i64,
+    now: i64,
+    limit: i64,
+) -> anyhow::Result<Vec<(String, u64)>> {
+    let rows: Vec<(String, i64)> = db
+        .fetch_all(
+            "SELECT company_id, refresh_expires_at FROM tenancy_aliexpress_accounts
+             WHERE refresh_expires_at > ?2 AND refresh_expires_at <= ?1
+             ORDER BY refresh_expires_at, company_id
+             LIMIT ?3",
+            (by, now, limit),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, at)| (id, at.max(0) as u64))
+        .collect())
+}
+
 /// Rewrites the company's row from its state: gone once no account is
 /// connected, or its tokens are refused.
 async fn rewrite<E: Executor>(context: &Context<'_, E>, company_id: &str) -> anyhow::Result<()> {

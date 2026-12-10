@@ -446,6 +446,38 @@ test("an access AliExpress ends early is renewed at once, and one it will not re
   }
 });
 
+test("an access AliExpress soon stops renewing says so, and its owners are mailed ahead", async ({ page, request }) => {
+  const aliexpress = new FakeAliexpress();
+  // Renewed for an hour more, no further.
+  aliexpress.connectionRefreshLifetime = 3_600;
+  await aliexpress.start();
+  try {
+    const owner = uniqueEmail("merchant");
+    await registerWithEmail(page, owner);
+    const { name, slug } = uniqueTenant("Ali Ending Shop");
+    await createTenant(page, name);
+    const company = await setLegalIdentity(page, slug);
+    await page.goto(company.companyUrl);
+    await page.getByRole("button", { name: "Connect the AliExpress account" }).click();
+    const account = page.locator("[data-company-aliexpress]");
+    await expect(account).toHaveAttribute("data-company-aliexpress", "ending");
+    await expect(account.locator("[data-aliexpress-renewable-until]")).toBeVisible();
+    await expect(account.getByRole("alert")).toContainText("Connect the account again before then");
+    const mail = await mailTo(request, owner, "The AliExpress connection of");
+    expect(unescapeSlashes(mail.html)).toContain(new URL(page.url()).pathname);
+
+    // Connected again, for two days: nothing to warn of.
+    aliexpress.connectionRefreshLifetime = undefined;
+    await page.getByRole("button", { name: "Connect again" }).click();
+    await expect(page.getByRole("status")).toContainText("AliExpress account connected.");
+    await expect(account).toHaveAttribute("data-company-aliexpress", "connected");
+    await expect(account.getByRole("alert")).toHaveCount(0);
+    expect(aliexpress.badSignatures).toBe(0);
+  } finally {
+    await aliexpress.stop();
+  }
+});
+
 // Order forwarding: the shop's paid orders are bought on AliExpress for the
 // shopper, delivered free by AliExpress itself, and fulfilled with the parcel
 // number once it ships. The storefront runs on a port of its own.

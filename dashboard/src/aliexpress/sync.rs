@@ -229,13 +229,15 @@ impl AliexpressSync {
         Ok(due.len())
     }
 
-    /// Renews the access that lapses soon. The renewals never wait for the
-    /// budget.
+    /// Renews the access that lapses soon, then owes the owners of the
+    /// companies AliExpress soon stops renewing a word ahead. The renewals
+    /// never wait for the budget.
     pub async fn renew(&self, now: u64) -> anyhow::Result<()> {
         if !self.aliexpress.enabled() {
             return Ok(());
         }
-        self.renew_due(now).await
+        self.renew_due(now).await?;
+        self.warn_ending(now).await
     }
 
     /// Records what this node placed on AliExpress and could not record then,
@@ -597,6 +599,30 @@ impl AliexpressSync {
         for company_id in &due {
             if let Err(err) = self.renew_company(company_id, now).await {
                 tracing::error!(company = %company_id, error = %err, "AliExpress access not renewed");
+            }
+        }
+        Ok(())
+    }
+
+    /// Owes the owners of every company whose access AliExpress stops
+    /// renewing within a day ([`timada_aliexpress::LAPSE_AHEAD_SECS`]) the
+    /// word to connect the account again, once per such date: an access
+    /// whose renewals push that date on never comes this close (#789). The
+    /// notices' subscription mails it.
+    async fn warn_ending(&self, now: u64) -> anyhow::Result<()> {
+        let by = now.saturating_add(timada_aliexpress::LAPSE_AHEAD_SECS) as i64;
+        let ending =
+            timada_tenancy::aliexpress_accounts_ending(&self.db, by, now as i64, SWEEP_LIMIT)
+                .await?;
+        for (company_id, lapses_at) in &ending {
+            match timada_aliexpress::owe_lapse_ahead(&self.store, company_id, *lapses_at).await {
+                Ok(true) => {
+                    tracing::info!(company = %company_id, lapses_at, "AliExpress soon stops renewing the access: its owners are told")
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::error!(company = %company_id, error = %err, "the owners are not owed the word that the AliExpress access ends")
+                }
             }
         }
         Ok(())
