@@ -255,7 +255,7 @@ impl Aliexpress {
         let Some(company) = self.company_of(store, tenant).await? else {
             return Ok(Err(NoSearch::NoCompany));
         };
-        let Some(client) = self.client_of(&company)? else {
+        let Some(client) = self.client_of(store, &company)? else {
             return Ok(Err(NoSearch::NotConnected));
         };
         Ok(Ok(Searcher {

@@ -1,6 +1,6 @@
 use evento::{Executor, ProjectionAggregate, WriteError};
 
-use crate::aggregator::company::{AliexpressAuthorized, AliexpressDisconnected};
+use crate::aggregator::company::{AliexpressAuthorized, AliexpressDisconnected, AliexpressLapsed};
 use crate::aggregator::{
     AliexpressConfigured, AliexpressForwardingSet, AliexpressOrderPhoneSet,
     AliexpressPriceToleranceSet, AliexpressPricingSet, AliexpressRemoved,
@@ -164,6 +164,49 @@ impl<E: Executor> super::Command<E> {
                     attempt += 1;
                 }
                 written => return written.map(|()| true),
+            }
+        }
+    }
+
+    /// Records that AliExpress takes the account's tokens no more: it
+    /// refused the access token sealed as `access_token_sealed`, and would
+    /// not renew it. No owner asked, so no ownership applies; `actor` names
+    /// the host's job. Whether it was written: an authorization changed
+    /// since (renewed by another node, or an owner connected again), known
+    /// as lapsed already, or taken off is left alone.
+    pub async fn note_aliexpress_lapsed(
+        &self,
+        actor: &str,
+        company_id: &str,
+        access_token_sealed: &[u8],
+        routing_key: Option<String>,
+    ) -> Result<bool, TenancyError> {
+        let mut attempt = 1;
+        loop {
+            let company = self.require_company(company_id).await?;
+            let current = company.aliexpress_access().is_some_and(|authorization| {
+                authorization.access_token_sealed == access_token_sealed
+            });
+            if !current {
+                return Ok(false);
+            }
+            let written = company
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&AliexpressLapsed {
+                    noticed_by: actor.to_owned(),
+                })
+                .commit(&self.0)
+                .await;
+            match written {
+                // Another write to the company landed first, or this one's
+                // outcome is unknown: read again, the company tells.
+                Err(WriteError::InvalidOriginalVersion | WriteError::Unknown(_))
+                    if attempt < RENEWAL_ATTEMPTS =>
+                {
+                    attempt += 1;
+                }
+                written => return written.map(|_| true).map_err(TenancyError::from),
             }
         }
     }

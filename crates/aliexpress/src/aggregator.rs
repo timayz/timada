@@ -116,6 +116,44 @@ pub mod refresh {
     }
 }
 
+/// The notice, to a company's owners, that AliExpress takes its account's
+/// tokens no more and the account has to be connected again (#789): one
+/// stream per lapse, with the deterministic id
+/// [`lapse_notice_id`](crate::lapse_notice_id), so the owners are told once
+/// of each, in the platform's own streams, next to the company. It is
+/// mailed by a subscription on every node of the work group: the node that
+/// writes the claim first is the one that mails, then records how it went
+/// ([`timada_core::Sending`]).
+pub mod notice {
+    #[evento::aggregate(name = "timada-aliexpress/LapseNotice")]
+    pub enum LapseNotice {
+        /// What the stream is about, written with the first claim: the
+        /// notice that the company's access lapsed at `lapsed_at` (unix
+        /// seconds), worth sending until `expires_at`.
+        Owed {
+            company_id: String,
+            lapsed_at: u64,
+            expires_at: u64,
+        },
+        /// Node `by` took the sending, until `until` should it never say
+        /// how it went.
+        MailClaimed { by: String, until: u64 },
+        /// The notice was handed to the mail server, to every owner.
+        MailSent,
+        /// The mail server refused every owner's address for good.
+        MailUndeliverable { reason: String },
+        /// A send failed for a reason worth a retry, after `attempts` tries
+        /// in all; the next may be made at `retry_at` (unix seconds).
+        MailDeferred {
+            retry_at: u64,
+            attempts: u32,
+            reason: String,
+        },
+        /// Given up on after `attempts` tries.
+        MailFailed { reason: String, attempts: u32 },
+    }
+}
+
 /// A shop's paid order placed on AliExpress: one stream per order, with the
 /// deterministic id [`forward_id`](crate::forward_id), so an order is placed
 /// there once. It lives under the tenant, next to the order.

@@ -232,7 +232,7 @@ pub async fn quote(
     let Some(company) = aliexpress.company_of(store, tenant).await? else {
         return Ok(Err("link the shop to its company first".to_owned()));
     };
-    let Some(client) = aliexpress.client_of(&company)? else {
+    let Some(client) = aliexpress.client_of(store, &company)? else {
         return Ok(Err(
             "connect the company's AliExpress account first".to_owned()
         ));

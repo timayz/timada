@@ -8,6 +8,19 @@ pub fn aliexpress_product_id(ae_product_id: &str) -> String {
 /// stopped, and another takes the renewal over. Far beyond a call's timeout.
 pub const TOKEN_CLAIM_STALE_SECS: u64 = 10 * 60;
 
+/// The stream of the notice owed to a company's owners for its access
+/// lapsed at `lapsed_at` (unix seconds).
+pub fn lapse_notice_id(company_id: &str, lapsed_at: u64) -> String {
+    evento::hash_ids(vec![
+        "aliexpress-lapse-notice",
+        company_id,
+        &lapsed_at.to_string(),
+    ])
+}
+
+/// How long the notice of a lapse is worth sending: a day.
+pub const LAPSE_NOTICE_WINDOW_SECS: u64 = 24 * 60 * 60;
+
 /// The tokens a renewal got from AliExpress, sealed for the company, and
 /// when they lapse (unix seconds; `refresh_expires_at` 0 for never).
 #[derive(Debug, Clone, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]

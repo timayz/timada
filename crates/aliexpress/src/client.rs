@@ -6,8 +6,10 @@
 //! `method`; path methods (`/auth/token/create`) go to `<api>/rest<path>`.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
@@ -24,6 +26,11 @@ use crate::search::{SearchPage, SearchQuery};
 pub const DEFAULT_API_URL: &str = "https://api-sg.aliexpress.com";
 /// Where an AliExpress account says yes to an app.
 pub const DEFAULT_AUTHORIZE_URL: &str = "https://api-sg.aliexpress.com/oauth/authorize";
+
+/// AliExpress's code for an access token it no longer takes: one past its
+/// time, or ended early (the account said yes again elsewhere, or took its
+/// yes back).
+pub const ILLEGAL_ACCESS_TOKEN: &str = "IllegalAccessToken";
 
 /// Why a call came back without what it asked for.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -67,6 +74,20 @@ impl AeError {
         self.retryable || self.code == "response"
     }
 
+    /// Whether AliExpress refused the access token the call was made with
+    /// ([`ILLEGAL_ACCESS_TOKEN`]): nothing the call asked for is at fault,
+    /// and the same call goes through with a token it takes.
+    pub fn access_refused(&self) -> bool {
+        self.code.eq_ignore_ascii_case(ILLEGAL_ACCESS_TOKEN)
+    }
+
+    /// Whether AliExpress itself said no, with a code of its own: not the
+    /// network, a limit, a status of the gateway's or an answer that could
+    /// not be read, any of which may go differently next time.
+    pub fn said_no(&self) -> bool {
+        !self.retryable && !self.code.starts_with("http_") && self.code != "response"
+    }
+
     fn transient(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -77,6 +98,12 @@ impl AeError {
     }
 }
 
+/// Asked for another access token once AliExpress refused the one given
+/// ([`AeError::access_refused`]): the token the account's calls go on
+/// with, or `None` when there is none to be had now.
+pub type Renew =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
+
 /// An app's client: its key and secret, and the token of the account it
 /// acts for once one said yes.
 #[derive(Clone)]
@@ -85,7 +112,11 @@ pub struct Client {
     api_url: String,
     app_key: String,
     app_secret: String,
-    session: Option<String>,
+    /// The account's access token, which a renewal replaces for every call
+    /// this client and its clones make after it.
+    session: Option<Arc<Mutex<String>>>,
+    /// Where another token comes from when AliExpress refuses this one.
+    renew: Option<Renew>,
     /// Counts every call made, when the host keeps count.
     calls: Option<Arc<AtomicU64>>,
 }
@@ -372,7 +403,7 @@ fn seconds(value: Option<&Value>) -> u64 {
         .map(crate::model::text)
         .and_then(|at| at.parse::<u64>().ok())
         .unwrap_or_default();
-    if at >= 100_000_000_000 { at / 1000 } else { at }
+    crate::model::seconds(at)
 }
 
 /// The parcels of one AliExpress order in the answer to
@@ -487,6 +518,7 @@ impl Client {
             app_key: app_key.into(),
             app_secret: app_secret.into(),
             session: None,
+            renew: None,
             calls: None,
         }
     }
@@ -500,7 +532,15 @@ impl Client {
 
     /// The same client acting for the account `access_token` stands for.
     pub fn with_session(mut self, access_token: impl Into<String>) -> Self {
-        self.session = Some(access_token.into());
+        self.session = Some(Arc::new(Mutex::new(access_token.into())));
+        self
+    }
+
+    /// The same client asking `renew` for another token when AliExpress
+    /// refuses the account's ([`ILLEGAL_ACCESS_TOKEN`]), and making the
+    /// refused call again, once, with the one it gets.
+    pub fn renewing_with(mut self, renew: Renew) -> Self {
+        self.renew = Some(renew);
         self
     }
 
@@ -745,11 +785,46 @@ impl Client {
     }
 
     /// [`Self::call`], with longer than the client's usual time to answer.
+    /// A call AliExpress refuses for its access token alone
+    /// ([`AeError::access_refused`]) is made again, once, with the token a
+    /// renewal gives, when the client has where to ask for one
+    /// ([`Self::renewing_with`]); the refusal stands when it has not, or
+    /// when no other token is to be had.
     async fn call_within(
         &self,
         method: &str,
         params: Vec<(&str, String)>,
         timeout: Option<Duration>,
+    ) -> Result<Value, AeError> {
+        let session = self
+            .session
+            .as_ref()
+            .map(|held| held.lock().unwrap_or_else(PoisonError::into_inner).clone());
+        let refused = match self
+            .send(method, &params, timeout, session.as_deref())
+            .await
+        {
+            Err(err) if err.access_refused() => err,
+            answer => return answer,
+        };
+        let (Some(renew), Some(held), Some(used)) = (&self.renew, &self.session, session) else {
+            return Err(refused);
+        };
+        let Some(token) = renew(used.clone()).await.filter(|token| *token != used) else {
+            return Err(refused);
+        };
+        *held.lock().unwrap_or_else(PoisonError::into_inner) = token.clone();
+        self.send(method, &params, timeout, Some(&token)).await
+    }
+
+    /// Signs and sends one call acting for `session`'s account; the
+    /// answer's body, or why there is none.
+    async fn send(
+        &self,
+        method: &str,
+        params: &[(&str, String)],
+        timeout: Option<Duration>,
+        session: Option<&str>,
     ) -> Result<Value, AeError> {
         if let Some(calls) = &self.calls {
             calls.fetch_add(1, Ordering::Relaxed);
@@ -759,16 +834,16 @@ impl Client {
             .map(|elapsed| elapsed.as_millis())
             .unwrap_or_default();
         let mut all: BTreeMap<String, String> = params
-            .into_iter()
+            .iter()
             .filter(|(_, value)| !value.is_empty())
-            .map(|(name, value)| (name.to_owned(), value))
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
             .collect();
         all.insert("app_key".into(), self.app_key.clone());
         all.insert("sign_method".into(), "sha256".into());
         all.insert("timestamp".into(), timestamp.to_string());
         all.insert("simplify".into(), "true".into());
-        if let Some(session) = &self.session {
-            all.insert("session".into(), session.clone());
+        if let Some(session) = session {
+            all.insert("session".into(), session.to_owned());
         }
         let (url, path) = if method.starts_with('/') {
             (format!("{}/rest{method}", self.api_url), Some(method))
@@ -817,7 +892,13 @@ impl Client {
                 .or_else(|| error.get("sub_msg"))
                 .map(crate::model::text)
                 .unwrap_or_default();
-            let code = if sub.is_empty() { code } else { sub };
+            // The token's refusal is the gateway's own word, whatever
+            // detail comes with it.
+            let code = if sub.is_empty() || code.eq_ignore_ascii_case(ILLEGAL_ACCESS_TOKEN) {
+                code
+            } else {
+                sub
+            };
             return Err(AeError::new(code, message));
         }
         // The calls addressed by path answer with a `code` of their own.
@@ -923,6 +1004,25 @@ mod tests {
             "UnsupportedParamMapping",
             ""
         )));
+    }
+
+    #[test]
+    fn a_refused_token_is_told_from_any_other_refusal() {
+        let refused = AeError::new(
+            "IllegalAccessToken",
+            "The specified access token is invalid or expired",
+        );
+        assert!(refused.access_refused());
+        assert!(refused.said_no());
+        assert!(!refused.may_have_placed());
+        let other = AeError::new("IllegalRefreshToken", "refresh token invalid");
+        assert!(!other.access_refused());
+        assert!(other.said_no());
+        // What may go differently next time is no word of AliExpress's.
+        assert!(!AeError::transient("network", "connection refused").said_no());
+        assert!(!AeError::new("ApiCallLimit", "frequency").said_no());
+        assert!(!AeError::new("http_403", "403 Forbidden").said_no());
+        assert!(!AeError::new("response", "no token in the answer").said_no());
     }
 
     #[test]

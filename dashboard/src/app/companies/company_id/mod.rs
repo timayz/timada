@@ -97,10 +97,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let legal = company.identity.clone().unwrap_or_default();
     let exempt_past_threshold = distance.passed && !legal.is_vat_registered();
     let aliexpress_enabled = context::<Arc<Aliexpress>>(cx).enabled();
-    let aliexpress_state = if company.aliexpress.is_some() {
-        "connected"
-    } else {
-        "none"
+    let aliexpress_state = match &company.aliexpress {
+        Some(authorization) if authorization.is_live() => "connected",
+        Some(_) => "lapsed",
+        None => "none",
     };
     let id = company.id.clone();
     let title = format!("{} · Companies", company.name());
@@ -166,10 +166,25 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 description: Some("The AliExpress buyer account the company's tenants import products through and place their orders with."),
                 <div class="mb-4" data-company-aliexpress=(aliexpress_state)>
                     if let Some(authorization) = &company.aliexpress {
-                        facts(
-                            fact(term: "Account", status_badge(tone: Tone::Success, "Connected") " " <span data-aliexpress-account="">(&authorization.account)</span>)
-                            fact(term: "Access until", <time datetime=(authorization.expires_at)>(format_time(authorization.expires_at))</time>)
-                        )
+                        if let Some(lapsed_at) = authorization.lapsed_at {
+                            facts(
+                                fact(term: "Account", status_badge(tone: Tone::Danger, "Access refused") " " <span data-aliexpress-account="">(&authorization.account)</span>)
+                                fact(term: "Refused since", <time datetime=(lapsed_at)>(format_time(lapsed_at))</time>)
+                            )
+                            <div class="mt-4">
+                                alert(
+                                    variant: AlertVariant::Warning,
+                                    attrs: attributes! { role="alert" },
+                                    icon(data: icons::WARNING)
+                                    alert_description("AliExpress no longer accepts the access this account gave, and would not renew it. Nothing is read or ordered for the company's shops until an owner connects the account again.")
+                                )
+                            </div>
+                        } else {
+                            facts(
+                                fact(term: "Account", status_badge(tone: Tone::Success, "Connected") " " <span data-aliexpress-account="">(&authorization.account)</span>)
+                                fact(term: "Access until", <time datetime=(authorization.expires_at)>(format_time(authorization.expires_at))</time>)
+                            )
+                        }
                     } else {
                         <p class="text-sm text-muted-foreground">"Not connected. Each tenant then chooses what it buys in, on its AliExpress page."</p>
                     }

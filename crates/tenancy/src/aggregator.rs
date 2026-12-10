@@ -423,6 +423,13 @@ pub mod company {
         AliexpressDisconnected {
             disconnected_by: String,
         },
+        /// AliExpress takes the account's access token no more, and would
+        /// not renew it either: nothing is asked in the account's name
+        /// until an owner connects it again (#789). `noticed_by` names the
+        /// host's job that found out.
+        AliexpressLapsed {
+            noticed_by: String,
+        },
     }
 }
 

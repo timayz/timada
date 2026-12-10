@@ -175,6 +175,17 @@ pub struct AliexpressAuthorization {
     pub authorized_by: String,
     /// Unix seconds.
     pub authorized_at: u64,
+    /// Unix seconds: since when AliExpress takes these tokens no more,
+    /// neither to act for the account nor to renew them. Nothing is asked
+    /// with them again; an owner connecting the account again starts anew.
+    pub lapsed_at: Option<u64>,
+}
+
+impl AliexpressAuthorization {
+    /// Whether AliExpress still takes the tokens, as far as is known.
+    pub fn is_live(&self) -> bool {
+        self.lapsed_at.is_none()
+    }
 }
 
 /// The shop's logo, a picture in the tenant's media: its renditions are

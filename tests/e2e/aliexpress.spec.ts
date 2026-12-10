@@ -270,8 +270,8 @@ test("a merchant adds the combinations AliExpress gained as variants, or ignores
 
 /// A shop selling as a company whose account is connected to the stand-in,
 /// with its market set; its slug.
-async function connectedShop(page: Page, tenant: string): Promise<string> {
-  await registerWithEmail(page, uniqueEmail("merchant"));
+async function connectedShop(page: Page, tenant: string, owner = uniqueEmail("merchant")): Promise<string> {
+  await registerWithEmail(page, owner);
   const { name, slug } = uniqueTenant(tenant);
   await createTenant(page, name);
   const company = await setLegalIdentity(page, slug);
@@ -331,8 +331,8 @@ test("two shops of one company buy through the same AliExpress account", async (
 
 /// A shop connected to the stand-in with one product imported from it; the
 /// product page's address.
-async function importedShop(page: Page, aliexpress: FakeAliexpress): Promise<string> {
-  await connectedShop(page, "Ali Sync Shop");
+async function importedShop(page: Page, aliexpress: FakeAliexpress, owner?: string): Promise<string> {
+  await connectedShop(page, "Ali Sync Shop", owner);
   expect(aliexpress.calls).toContain("/auth/token/create");
   await page.getByLabel("AliExpress product").fill(PRODUCT_ID);
   await page.getByRole("button", { name: "Import", exact: true }).click();
@@ -384,6 +384,62 @@ test("a connected shop with nothing imported still has its access renewed", asyn
     await expect(async () => {
       expect(aliexpress.renewedWith).toContain(issued);
     }).toPass({ timeout: 15_000 });
+    expect(aliexpress.badSignatures).toBe(0);
+  } finally {
+    await aliexpress.stop();
+  }
+});
+
+test("an access AliExpress ends early is renewed at once, and one it will not renew waits for an owner", async ({
+  page,
+  request,
+}) => {
+  const aliexpress = new FakeAliexpress();
+  await aliexpress.start();
+  try {
+    await importedShop(page, aliexpress);
+    const connection = aliexpress.connections.at(-1)!;
+
+    // AliExpress takes the token no more, a month before its time: the read
+    // renews it and goes through.
+    aliexpress.deadTokens.add(aliexpress.accessOf.get(connection)!);
+    await productTab(page, "AliExpress");
+    await page.getByRole("button", { name: "Sync now" }).click();
+    await expect(page.getByRole("status")).toContainText("Read again from AliExpress.");
+    expect(aliexpress.renewedWith).toContain(connection);
+
+    // Another shop's access ends, and AliExpress refuses to renew it: the
+    // read that finds out fails (this one, or the sweep's just before), and
+    // the next is told the account waits for an owner.
+    await page.context().clearCookies();
+    const owner = uniqueEmail("merchant");
+    const productUrl = await importedShop(page, aliexpress, owner);
+    const slug = new URL(productUrl).pathname.split("/")[2];
+    const refused = aliexpress.connections.at(-1)!;
+    aliexpress.deadTokens.add(aliexpress.accessOf.get(refused)!);
+    aliexpress.refusedRenewals.add(refused);
+    await expect(async () => {
+      await productTab(page, "AliExpress");
+      await page.getByRole("button", { name: "Sync now" }).click();
+      await expect(
+        page.getByRole("alert").filter({ hasText: "Connect the company's AliExpress account first." }),
+      ).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
+
+    // The shop's page says so and leads to the company's, where an owner
+    // connects the account again; the owners are mailed the same.
+    await page.goto(`/t/${slug}/aliexpress`);
+    await expect(page.locator("[data-aliexpress]")).toHaveAttribute("data-aliexpress", "lapsed");
+    await expect(page.getByLabel("AliExpress product")).toHaveCount(0);
+    await page.getByRole("link", { name: "Connect it again on the company's page" }).click();
+    await expect(page.locator("[data-company-aliexpress]")).toHaveAttribute("data-company-aliexpress", "lapsed");
+    await expect(page.locator("[data-company-aliexpress]")).toContainText("Access refused");
+    const mail = await mailTo(request, owner, "Connect the AliExpress account of");
+    expect(unescapeSlashes(mail.html)).toContain(new URL(page.url()).pathname);
+
+    await page.getByRole("button", { name: "Connect again" }).click();
+    await expect(page.getByRole("status")).toContainText("AliExpress account connected.");
+    await expect(page.locator("[data-company-aliexpress]")).toHaveAttribute("data-company-aliexpress", "connected");
     expect(aliexpress.badSignatures).toBe(0);
   } finally {
     await aliexpress.stop();

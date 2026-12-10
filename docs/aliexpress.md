@@ -208,6 +208,38 @@ whether or not its shops have anything imported: the platform keeps which compan
 `timada-aliexpress/TokenRefresh` claim, keyed by company and token). An access
 AliExpress no longer renews means an owner connects again.
 
+The expiry the company keeps is AliExpress's own date when its answer gives one
+(`expire_time`, `refresh_token_valid_time`), else the time of the answer plus how
+long it says the token lasts (`expires_in`); an answer that says neither gets a day,
+never "lapsing now".
+
+That expiry is only the dashboard's reckoning, and AliExpress may end a token before
+it: the account said yes again elsewhere with the same app (another deployment, a
+local dashboard), or took its yes back. It then answers every call
+`IllegalAccessToken` (#789). The client takes that answer as its own case, whatever
+the call was (`AeError::access_refused`): the node renews the token at once through
+the same claim, so one node asks, and makes the refused call again, once, with the
+new token (`Aliexpress::client_of`, `renew_refused`). A node still holding the old
+token finds the company's new one the same way, without a second renewal. When no
+token is to be had now (another node holds the claim, AliExpress does not answer),
+the call fails as it did and the next one tries again.
+
+A token the host itself renewed less than ten minutes ago and AliExpress already
+refuses is not renewed again before those ten minutes are over: two deployments
+sharing one account would end each other's tokens call after call. The log then asks
+whether the account is connected to another deployment of the app.
+
+When the renewal is refused too (a code of AliExpress's own, not the network or a
+limit), when the refresh token is past its date, or when the renewal answers the
+very token AliExpress refuses, nothing more can be done from the platform: the
+company records `AliexpressLapsed`. From then on nothing is asked in the account's
+name (no client is made for it, so the sweeps pass its shops over and no call is
+spent), its renewal is no longer due, and the company's page and its shops'
+AliExpress pages say *Access refused* with where to connect it again. The owners are
+mailed once per lapse through the mailroom (`timada-aliexpress/LapseNotice`,
+`dashboard/src/aliexpress/notices.rs`), like the other platform notices. An owner
+connecting the account again (`AliexpressAuthorized`) starts anew.
+
 AliExpress may answer a renewal with an access that lapses when the old one did (the
 same lifetime, counted from the same second). That renews nothing: the company gets
 the new tokens once, the log says so, and AliExpress is asked again once the claim
