@@ -1,4 +1,4 @@
-.PHONY: start cert cert.install up stop down dev reset migrate seed snapshot.chatounette aliexpress.places keywords storefront storefront.prod storefront.migrate stripe.listen aliexpress.tunnel e2e e2e.cluster loadtest limits wan lint fmt-check fmt test machete l10n check
+.PHONY: start cert cert.install up stop down dev reset migrate seed snapshot.chatounette aliexpress.places keywords storefront storefront.prod storefront.migrate stripe.listen aliexpress.tunnel e2e e2e.cluster loadtest loadtest.compare limits wan lint fmt-check fmt test machete l10n check
 
 # What `make seed` writes and `make storefront` reads: the key and the addresses
 # of the seeded shop. Git ignores it.
@@ -175,6 +175,12 @@ e2e.cluster:
 #   make loadtest ARGS="soak --rate 5 --secs 1800"
 loadtest:
 	scripts/loadtest.sh $(ARGS)
+
+# The same on two branches in turn, each built once in a checkout of its own,
+# every run from the same seeded copy:
+#   make loadtest.compare REFS="main my-branch" ARGS="soak --rate 10 --secs 420"
+loadtest.compare:
+	scripts/loadtest-compare.sh $(REFS) -- $(ARGS)
 
 # What the rate limits cost: a flood of sign-ins on one node, alone and as
 # one of three (docs/sizing.md has the figures).
