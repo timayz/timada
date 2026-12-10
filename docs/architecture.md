@@ -628,10 +628,15 @@ response of the dashboard open for each (`GET /store/carts/{cart_id}/live`,
 `GET /store/orders/{order_id}/live`, with its key) and passes it on to the page.
 The page was drawn with a mark (where the order stands, how many documents it has,
 how far its parcels are: `timada_orders::order_mark`, `cart_mark`), which goes
-along; the dashboard, woken by the shop's orders, parcels and invoices, reads that
-one order's mark again (`live::marks`, once a second at most)
-and writes an event when it is another, at once if it already is. So a shopper is
-told of their own order and never that another moved.
+along; the dashboard reads that one order's mark again (`live::marks`) each time
+one of the streams it is read from (the order, its parcels, its invoice and credit
+notes; the cart and its order) is written to in the node's own file, and writes an
+event when it is another, at once if it already is. So a shopper is told of their
+own order and never that another moved. This response is woken by the store's
+write signal, not by the subscription the dashboard's pages are told from: a
+subscription is handed an event a second after it was written (once no earlier one
+can still arrive), and the mark is read from the store, not from a read model that
+would have to catch up.
 
 ## What a product varies by
 
