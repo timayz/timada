@@ -21,8 +21,8 @@ use timada_proposals::{
     waiting_proposals,
 };
 use timada_tenancy::{
-    PERMISSION_DISCOUNTS_READ, PERMISSION_ORDERS_READ, PERMISSION_PAGES_READ,
-    PERMISSION_PRODUCTS_READ, PERMISSION_PROPOSALS_PREPARE,
+    PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_DISCOUNTS_READ, PERMISSION_ORDERS_READ,
+    PERMISSION_PAGES_READ, PERMISSION_PRODUCTS_READ, PERMISSION_PROPOSALS_PREPARE,
 };
 
 use super::{Caller, Refused};
@@ -280,6 +280,70 @@ pub const TOOLS: &[Tool] = &[
         permissions: &[PERMISSION_DISCOUNTS_READ],
         writes: false,
         arguments: &[SHOP],
+    },
+    Tool {
+        name: "search_supplier",
+        description: "Searches AliExpress with the company's account, as the shop's « Find products » page does: twenty results a page for a keyword, in the shop's market, each with its number, title, picture, price, orders, rating, and whether the shop sells it already (in_shop). The price, the rating and the delivery asked narrow the page read, not the search: ask the next page for more. A page is one call of the part of the day's calls to AliExpress the searches have, and so is each delivery read (delivery, within_days, ships_from): once it is spent the tool says in how long to search again. The same search asked again within ten minutes costs nothing. propose_import takes the numbers found.",
+        permissions: &[PERMISSION_ALIEXPRESS_MANAGE],
+        writes: false,
+        arguments: &[
+            SHOP,
+            (
+                "keyword",
+                "string",
+                false,
+                "What to look for, in the language the shop buys in. Needed unless ae_category is given.",
+            ),
+            (
+                "ae_category",
+                "string",
+                false,
+                "One of AliExpress's own categories, by its number as a result gives it, to search only.",
+            ),
+            (
+                "sort",
+                "string",
+                false,
+                "« orders » for the most ordered first. AliExpress's own order when left out.",
+            ),
+            ("page", "integer", false, "From 1. The first when left out."),
+            (
+                "min_price",
+                "string",
+                false,
+                "The lowest price kept, as 12.50, in the currency the shop buys in.",
+            ),
+            (
+                "max_price",
+                "string",
+                false,
+                "The highest price kept, as 12.50.",
+            ),
+            (
+                "min_rating",
+                "string",
+                false,
+                "The lowest rating kept, in stars, as 4.5. Leaves out what nobody rated yet.",
+            ),
+            (
+                "within_days",
+                "integer",
+                false,
+                "Delivered within this many days at the latest. Reads each result's delivery, and leaves out what AliExpress gives no delay for.",
+            ),
+            (
+                "ships_from",
+                "string",
+                false,
+                "Shipped from this country, by its two letters (CN). Reads each result's delivery, and leaves out what AliExpress gives no country for.",
+            ),
+            (
+                "delivery",
+                "boolean",
+                false,
+                "true to read what delivering each result costs and takes: one more call a result.",
+            ),
+        ],
     },
     Tool {
         name: "propose_product_change",
@@ -1295,6 +1359,10 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "fetch_keywords" => super::studies::fetch(caller, arguments).await?,
         "propose_study_checks" => super::studies::suggest_checks(caller, arguments).await?,
         "draft_text" => super::drafts::draft(caller, tenant_id, arguments).await?,
+        "search_supplier" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            super::supplier::search(caller, shop, arguments).await?
+        }
         "propose_import" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
             super::imports::import(caller, shop, arguments).await?

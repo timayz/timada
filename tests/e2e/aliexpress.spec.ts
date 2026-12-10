@@ -1388,9 +1388,10 @@ test("a small move in what AliExpress asks leaves a price alone, by the shop's t
   }
 });
 
-// An import an assistant proposes: the item is read from AliExpress when the
-// proposal is prepared, so the owner sees what it costs and what the shop's
-// rule makes of it; approved, it is imported as a draft into the category.
+// An import an assistant proposes, from its own search of the supplier: the
+// item is read from AliExpress when the proposal is prepared, so the owner
+// sees what it costs and what the shop's rule makes of it; approved, it is
+// imported as a draft into the category.
 test("an assistant proposes an import, and the approved item lands as a draft in its category", async ({ page }) => {
   const aliexpress = new FakeAliexpress();
   await aliexpress.start();
@@ -1420,6 +1421,7 @@ test("an assistant proposes an import, and the approved item lands as a draft in
     const grants = form.locator("[data-agent-key-shop]").filter({ hasText: name });
     await grants.getByRole("checkbox", { name: /^products:read/ }).check();
     await grants.getByRole("checkbox", { name: /^proposals:prepare/ }).check();
+    await grants.getByRole("checkbox", { name: /^aliexpress:manage/ }).check();
     await form.getByRole("button", { name: "Make the key" }).click();
     const token = (await page.locator("[data-agent-key-token]").textContent())?.trim() ?? "";
     const call = async (tool: string, args: unknown) => {
@@ -1431,9 +1433,22 @@ test("an assistant proposes an import, and the approved item lands as a draft in
       return { refused: result.isError as boolean, text: result.content[0].text as string };
     };
 
+    // The assistant searches the supplier as the shop's page does, for the
+    // shop's market, and proposes what it found there.
+    const searched = await call("search_supplier", { shop: slug, keyword: "cat tunnel", min_rating: "4.5" });
+    expect(searched.refused).toBe(false);
+    const found = JSON.parse(searched.text);
+    expect(aliexpress.searches.at(-1)!.get("keyWord")).toBe("cat tunnel");
+    expect(aliexpress.searches.at(-1)!.get("countryCode")).toBe("FR");
+    expect(found.total).toBe(3);
+    const item = found.results.find((result: { ae_product_id: string }) => result.ae_product_id === PRODUCT_ID);
+    expect(item.title).toBe("Cat Tunnel Deluxe");
+    expect(item.price).toBe("4.31");
+    expect(item.in_shop).toBe("no");
+
     const proposed = await call("propose_import", {
       shop: slug,
-      products: [`https://fr.aliexpress.com/item/${PRODUCT_ID}.html`, "not an item"],
+      products: [item.address, "not an item"],
       category_id: categoryId,
       reason: "It sells elsewhere at three times its cost.",
     });
@@ -1468,6 +1483,9 @@ test("an assistant proposes an import, and the approved item lands as a draft in
     );
     expect(again.prepared).toHaveLength(0);
     expect(again.left_out[0].why).toContain("the shop sells it already");
+    // And the search says so before it is asked.
+    const sold = JSON.parse((await call("search_supplier", { shop: slug, keyword: "cat tunnel" })).text);
+    expect(sold.results.find((result: { ae_product_id: string }) => result.ae_product_id === PRODUCT_ID).in_shop).toBe("linked");
   } finally {
     await aliexpress.stop();
   }

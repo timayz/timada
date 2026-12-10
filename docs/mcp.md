@@ -97,6 +97,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `list_studies` | The niche studies of the key's user | none |
 | `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for, the first results' sites | none |
 | `list_proposals` | What waits for a person on a shop | `proposals:prepare` |
+| `search_supplier` | What AliExpress finds for a keyword, twenty results a page, each with whether the shop sells it already | `aliexpress:manage` |
 
 Amounts are text with two decimals (`19.90`), beside their currency.
 
@@ -168,6 +169,37 @@ owner listed and its count of products replaces theirs, in one write
 moment later. Nothing of it counts before, and a new suggestion replaces
 one that still waits.
 
+### The supplier: a search, then an import
+
+`search_supplier` is the search of the shop's *Find products* page
+([AliExpress](aliexpress.md#finding-products)), with the company's account
+and for the shop's country, currency and language. So it asks what that
+page asks, `aliexpress:manage`, of the key and of its user:
+
+- it takes a `keyword`, or one of AliExpress's categories (`ae_category`),
+  `sort: "orders"` for the most ordered first, and a `page`;
+- `min_price`, `max_price`, `min_rating`, `within_days` and `ships_from`
+  narrow the page read, here, not the search: `total` and `pages` are
+  AliExpress's, `read` is how many the page held before the filters;
+- a result says its number (`ae_product_id`), title, address, picture,
+  price, orders, rating, and `in_shop`: `linked` with the shop's
+  `product_id` for one it sells already, `importing` for one on its way
+  in, `no` otherwise;
+- `delivery: true`, or a filter on the delivery, reads what delivering
+  each result costs and takes, one call each and one after the other. One
+  not read says `"read": false` and stays listed; the same call again
+  reads the rest;
+- a page and a delivery are each a call of the searches' lane of the day's
+  calls, the one the members' own searches spend. Empty, the search is
+  refused with how long to wait; a page whose deliveries ran short says it
+  in `wait_seconds`. Nothing is queued. The same search within ten minutes
+  is answered from what the node kept, at no call;
+- an argument that does not read (a price that is no amount, a country
+  that is not two letters) is refused, where the page would ignore it.
+
+It writes nothing. What it found goes to `propose_import` by number or
+address.
+
 `propose_import` reads each product from AliExpress when it prepares
 its proposal, as the shop's own import would: the proposal says its
 picture, what the supplier charges and for delivery, the price the shop's
@@ -217,9 +249,6 @@ page prepare, of the same kind about the same subject. So:
 
 ## What is not there yet
 
-- A search of the supplier (`search_supplier`): it waits for the search
-  itself (#693). Until then `propose_import` takes the products' numbers
-  or addresses.
 - The first results of a study's keywords (the paid searches behind the
   competition test) are asked for on the study's page only.
 - A call's arguments in the log: it keeps the tool, the shop, what it cost

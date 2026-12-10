@@ -19,7 +19,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use timada_aliexpress::{Client, Market, SearchPage, SearchQuery, SearchResult, choose_service};
+use timada_aliexpress::{
+    Client, LinkStatus, Market, SearchPage, SearchQuery, SearchResult, choose_service,
+};
 use timada_catalog::DeliveryDays;
 use timada_tenancy::TenantState;
 
@@ -230,6 +232,54 @@ impl Filters {
     }
 }
 
+/// Where an item found stands in the shop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// Not the shop's.
+    No,
+    /// On its way in.
+    Importing,
+    /// Sold already, as this product.
+    Linked(Option<String>),
+}
+
+impl Held {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Importing => "importing",
+            Self::Linked(_) => "linked",
+        }
+    }
+
+    /// Where the item `ae_product_id` stands in the shop `links` is of.
+    pub async fn of<E: evento::Executor>(
+        links: &timada_aliexpress::Command<E>,
+        ae_product_id: &str,
+    ) -> anyhow::Result<Self> {
+        Ok(match links.load_link(ae_product_id).await? {
+            Some(link) if link.status == LinkStatus::Linked => Self::Linked(link.product_id),
+            Some(link) if link.status == LinkStatus::Importing => Self::Importing,
+            _ => Self::No,
+        })
+    }
+}
+
+/// A page of a search, narrowed by what was asked of it here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    /// How many items AliExpress finds in all.
+    pub total: u64,
+    /// How many items the page of AliExpress's held, before the filters.
+    pub read: usize,
+    /// What passes, each with what delivering it takes: `None` when that
+    /// was not asked for, or not read.
+    pub rows: Vec<(SearchResult, Option<Delivered>)>,
+    /// In how many seconds the searches' lane has a call again, when it ran
+    /// short reading the deliveries.
+    pub wait: Option<u64>,
+}
+
 /// A shop's way to search: its company's account, for its market.
 pub struct Searcher<'a> {
     aliexpress: &'a Aliexpress,
@@ -307,6 +357,40 @@ impl Searcher<'_> {
                 Err(NoSearch::Refused(err.message))
             }
         }
+    }
+
+    /// A page of what AliExpress finds, narrowed by `filters`; with what
+    /// delivering each item left takes when `read_delivery` asks for it,
+    /// which a filter on the delivery needs.
+    pub async fn listed(
+        &self,
+        query: &SearchQuery,
+        filters: &Filters,
+        read_delivery: bool,
+    ) -> Result<Listed, NoSearch> {
+        let SearchPage { total, results } = self.page(query).await?;
+        let read = results.len();
+        let kept: Vec<&SearchResult> = results
+            .iter()
+            .filter(|result| filters.keeps(result))
+            .collect();
+        let (deliveries, wait) = if read_delivery {
+            self.deliveries(&kept).await
+        } else {
+            (vec![None; kept.len()], None)
+        };
+        let rows = kept
+            .into_iter()
+            .zip(deliveries)
+            .filter(|(_, delivery)| filters.keeps_delivered(delivery.as_ref()))
+            .map(|(result, delivery)| (result.clone(), delivery))
+            .collect();
+        Ok(Listed {
+            total,
+            read,
+            rows,
+            wait,
+        })
     }
 
     /// A call of the searches' lane, or how long until there is one.

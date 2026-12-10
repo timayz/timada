@@ -156,6 +156,10 @@ in how long to search again; nothing waits, and nothing is taken from the sweeps
 What AliExpress answered is kept on the node for a while (a page of results ten
 minutes, a delivery an hour), so going back to a page costs nothing.
 
+An agent makes the same search with `search_supplier` (see
+[the MCP server](mcp.md#the-supplier-a-search-then-an-import)), with a key that holds
+`aliexpress:manage`: the same lane, the same answers kept, the same filters.
+
 ## Keeping in step
 
 A read of AliExpress is one call per product for its combinations
@@ -322,7 +326,7 @@ orders', nor a member's searches any of them:
 | Products | 50 % | the imported products, for their price and stock, one call each (two when the cost moved) |
 | Orders | 10 % | the open orders on AliExpress that no push came for in `order_read_every_secs`, one call per AliExpress order |
 | Parcels | 30 % | where the parcels of the orders shipped are, one call per AliExpress order, two when it has news and the shopper does not read English |
-| Search | 10 % | what members look for (*Finding products*): a page of results, the delivery of a result, one call each |
+| Search | 10 % | what members and their agents look for (*Finding products*): a page of results, the delivery of a result, one call each |
 
 The first three are sweeps, each waiting for its lane. The searches' lane is spent by
 members as they ask and never waits: empty, a search is refused with the time to come

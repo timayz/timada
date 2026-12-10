@@ -29,6 +29,7 @@ mod drafts;
 mod imports;
 mod promotions;
 mod studies;
+mod supplier;
 mod tools;
 
 use std::time::Duration;
@@ -53,7 +54,7 @@ const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const CALLS_A_MINUTE: u32 = 30;
 
 /// What the server tells a client of itself.
-const INSTRUCTIONS: &str = "Reads what a merchant's shops hold on timada (catalog, margins, sales, ads, offers and discounts, Search Console, Merchant Center, launch path, checkpoints, niche studies) and prepares changes as proposals. Nothing you prepare is applied until a person approves it on the dashboard. Start with list_shops: a tool about a shop takes its slug. Two tools cost money (fetch_keywords, draft_text): they work only with a key its user let spend, stay within the daily caps, and say what each call cost.";
+const INSTRUCTIONS: &str = "Reads what a merchant's shops hold on timada (catalog, margins, sales, ads, offers and discounts, Search Console, Merchant Center, launch path, checkpoints, niche studies) and prepares changes as proposals. Nothing you prepare is applied until a person approves it on the dashboard. Start with list_shops: a tool about a shop takes its slug. search_supplier searches AliExpress for products the shop could import, within the day's calls the shop's searches have. Two tools cost money (fetch_keywords, draft_text): they work only with a key its user let spend, stay within the daily caps, and say what each call cost.";
 
 /// Why a call was not answered.
 #[derive(Debug)]
