@@ -42,6 +42,27 @@ LOAD_SNAPSHOT=1 make loadtest ARGS="ramp --max 3"   # once: seed, keep, short ru
 LOAD_REUSE=1 make loadtest ARGS="ramp --keep-going --max 60"
 ```
 
+## Comparing two branches
+
+`make loadtest.compare` (`scripts/loadtest-compare.sh`) runs the rig on two
+refs in turn, first then second, twice over unless `--runs` says otherwise:
+
+```
+make loadtest.compare REFS="main my-branch" ARGS="soak --rate 10 --secs 420"
+```
+
+- Each ref is built once, in a checkout of its own under `data/load-builds`
+  (a git worktree, kept: the next comparison only builds what changed), and
+  the runs take their binaries from there (`LOAD_BIN`). Switching branches in
+  one checkout instead builds the dashboard again before every run, 25 to 50
+  minutes in release each time.
+- The first run seeds and keeps the platform (`LOAD_SNAPSHOT`), the others
+  start from that copy; `LOAD_REUSE=1` starts every run from the copy already
+  in `data/load-snapshot`.
+
+The reports and each run's output stay in `data/load-compare`, and the last
+lines give every run's summary.
+
 ## What a shopper does
 
 Visits arrive at random (a Poisson process) at the step's rate whatever the

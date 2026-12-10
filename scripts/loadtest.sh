@@ -21,6 +21,10 @@
 # so runs compare.
 # Without a copy, LOAD_REUSE=1 starts again over what the last run left.
 #
+# LOAD_BIN names a directory of binaries built elsewhere (another checkout's
+# target/<profile>): nothing is built here then. scripts/loadtest-compare.sh
+# uses it to run two branches in turn, each built once.
+#
 # The nodes' and the storefront's logs, and the report, stay in data/load.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -47,8 +51,18 @@ if [ ! -f seeds/chatounette/catalog.json.gz ]; then
   exit 1
 fi
 
-topcoat asset bundle -p timada-dashboard --profile "$profile"
-cargo build --profile "$profile" -p timada-dashboard -p storefront -p timada-loadtest
+if [ -n "${LOAD_BIN:-}" ]; then
+  bin="$LOAD_BIN"
+  for built in timada-dashboard storefront timada-loadtest; do
+    if [ ! -x "$bin/$built" ]; then
+      echo "no $built in $bin (LOAD_BIN)" >&2
+      exit 1
+    fi
+  done
+else
+  topcoat asset bundle -p timada-dashboard --profile "$profile"
+  cargo build --profile "$profile" -p timada-dashboard -p storefront -p timada-loadtest
+fi
 # The nodes' certificate (config/load-node*.toml).
 scripts/cluster-cert.sh
 
