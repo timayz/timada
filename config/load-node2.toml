@@ -56,6 +56,8 @@ key = "load-only-secrets-key-never-used-outside-the-load-test"
 
 [monitoring]
 log_level = "info,tantivy=warn,turso_core::mvcc=warn"
+# The node's own figures, read during a run (`/metrics`).
+metrics_listen = "127.0.0.1:9102"
 
 [cluster]
 node_id = 2

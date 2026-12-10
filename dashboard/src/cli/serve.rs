@@ -392,9 +392,15 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
             ))
     };
     let metrics = match config.monitoring.metrics_listen {
-        Some(listen) => {
-            Some(crate::metrics::serve(listen, readiness.clone(), &config.database.path).await?)
-        }
+        Some(listen) => Some(
+            crate::metrics::serve(
+                listen,
+                readiness.clone(),
+                &config.database.path,
+                open_pages.clone(),
+            )
+            .await?,
+        ),
         None => None,
     };
     // `snapshot save` asks this server for a copy of the store (#593).
