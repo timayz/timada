@@ -16,6 +16,11 @@
 //! read models have gone past it ([`settle`]), then goes to every open
 //! response ([`Hub::changes`]), each keeping what its page asked for.
 //!
+//! Asking the read models is reads of the store, so only a change some open
+//! page is told of has them asked: what is written to a shop nobody has a
+//! page of open, or under a topic no open page shows, costs the node
+//! nothing more than hearing it (#854).
+//!
 //! A page that loads right after a change may have been rendered before
 //! the read models showed it, and starts listening after it was sent, or
 //! when nobody listened. So a response that opens within [`LATELY`] of a
@@ -285,6 +290,10 @@ struct Inner {
     lately: Mutex<HashMap<Change, Instant>>,
     /// Whose each stream of no shop met so far is, by aggregate type and id.
     owners: Mutex<HashMap<(&'static str, String), Whose>>,
+    /// What each open response asked for ([`Hub::changes`]), by the number
+    /// it was given.
+    pages: Mutex<HashMap<u64, Wanted>>,
+    opened: AtomicU64,
     /// The node's read models, once they run ([`settle`]).
     read_models: OnceLock<Workers>,
     changes: broadcast::Sender<Change>,
@@ -298,6 +307,10 @@ struct Inner {
     asked: Notify,
     /// How many times the read models were asked so far ([`Hub::look`]).
     rounds: AtomicU64,
+    /// How many questions that made, one per read model and per time it was
+    /// asked, and how long they took in all (microseconds).
+    asks: AtomicU64,
+    asking_micros: AtomicU64,
     /// The last time they were asked, and whether all had caught up.
     looked: watch::Sender<(u64, bool)>,
     /// Set once, when the node stops: every open response ends.
@@ -323,21 +336,25 @@ impl Hub {
             wake: Notify::new(),
             lately: Mutex::default(),
             owners: Mutex::default(),
+            pages: Mutex::default(),
+            opened: AtomicU64::new(0),
             read_models: OnceLock::new(),
             changes: broadcast::channel(BACKLOG).0,
             heard_up_to: watch::channel(0).0,
             shown_up_to: AtomicU64::new(0),
             asked: Notify::new(),
             rounds: AtomicU64::new(0),
+            asks: AtomicU64::new(0),
+            asking_micros: AtomicU64::new(0),
             looked: watch::channel((0, false)).0,
             closed: watch::channel(false).0,
             since_micros: since,
         }))
     }
 
-    /// Notes a change to send once the read models show it. With no page
-    /// open on this node it is only remembered as heard, and nothing is
-    /// asked of the read models.
+    /// Notes a change to send once the read models show it. One that no
+    /// page open on this node is told of is only remembered as heard, and
+    /// nothing is asked of the read models for it.
     fn hear(&self, whose: Whose, topic: &'static str) {
         let change = Change { whose, topic };
         {
@@ -352,15 +369,36 @@ impl Hub {
             tenant = %change.whose.tenant,
             user = %change.whose.user,
             topic,
-            pages = self.0.changes.receiver_count(),
+            pages = lock(&self.0.pages).len(),
             "heard"
         );
-        if self.0.changes.receiver_count() == 0 {
+        if !self.wanted(&change) {
             return;
         }
         let new = lock(&self.0.heard).insert(change);
         if new {
             self.0.wake.notify_one();
+        }
+    }
+
+    /// Whether a page open on this node is told of `change`.
+    fn wanted(&self, change: &Change) -> bool {
+        lock(&self.0.pages)
+            .values()
+            .any(|wanted| wanted.keeps(change))
+    }
+
+    /// How many responses are open on this node.
+    pub fn pages(&self) -> usize {
+        lock(&self.0.pages).len()
+    }
+
+    /// What asking the read models has cost this node since it started.
+    pub fn asked(&self) -> Asked {
+        Asked {
+            rounds: self.0.rounds.load(Ordering::Relaxed),
+            asks: self.0.asks.load(Ordering::Relaxed),
+            spent: Duration::from_micros(self.0.asking_micros.load(Ordering::Relaxed)),
         }
     }
 
@@ -530,11 +568,18 @@ impl Hub {
             let give_up = started + SETTLE_WITHIN;
             let shown = loop {
                 let mut still = Vec::with_capacity(behind.len());
+                let asking = Instant::now();
+                let asks = behind.len();
                 for worker in behind {
                     if !worker.caught_up().await {
                         still.push(worker);
                     }
                 }
+                self.0.asks.fetch_add(asks as u64, Ordering::Relaxed);
+                self.0.asking_micros.fetch_add(
+                    u64::try_from(asking.elapsed().as_micros()).unwrap_or(u64::MAX),
+                    Ordering::Relaxed,
+                );
                 behind = still;
                 if behind.is_empty() {
                     break true;
@@ -570,6 +615,12 @@ impl Hub {
         // one way or the other.
         let changes = self.0.changes.subscribe();
         let closed = self.0.closed.subscribe();
+        let page = self.0.opened.fetch_add(1, Ordering::Relaxed);
+        lock(&self.0.pages).insert(page, wanted.clone());
+        let open = Open {
+            hub: self.clone(),
+            page,
+        };
         // How many more times the page is told to read everything, for
         // what it may have been rendered without.
         let catch_up = if self.heard_lately(&wanted) {
@@ -579,8 +630,8 @@ impl Hub {
         };
         let hub = self.clone();
         futures_util::stream::unfold(
-            (changes, closed, wanted, catch_up),
-            move |(mut changes, mut closed, wanted, catch_up)| {
+            (changes, closed, wanted, catch_up, open),
+            move |(mut changes, mut closed, wanted, catch_up, open)| {
                 let hub = hub.clone();
                 async move {
                     if catch_up > 0 {
@@ -589,7 +640,7 @@ impl Hub {
                             shown = hub.shown() => shown,
                         };
                         let left = if shown { 0 } else { catch_up - 1 };
-                        return Some((hub.told(EVERYTHING), (changes, closed, wanted, left)));
+                        return Some((hub.told(EVERYTHING), (changes, closed, wanted, left, open)));
                     }
                     loop {
                         let topic = tokio::select! {
@@ -601,12 +652,37 @@ impl Hub {
                                 Err(broadcast::error::RecvError::Closed) => return None,
                             },
                         };
-                        return Some((hub.told(topic), (changes, closed, wanted, 0)));
+                        return Some((hub.told(topic), (changes, closed, wanted, 0, open)));
                     }
                 }
             },
         )
     }
+}
+
+/// An open response among those the hub hears changes for, until it ends.
+struct Open {
+    hub: Hub,
+    page: u64,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        lock(&self.hub.0.pages).remove(&self.page);
+    }
+}
+
+/// What asking the read models whether they have caught up has cost
+/// ([`Hub::look`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// The times they were asked, for all who waited at once.
+    pub rounds: u64,
+    /// The questions that made: one per read model, and one more each time
+    /// one still behind was asked again.
+    pub asks: u64,
+    /// How long the questions took in all.
+    pub spent: Duration,
 }
 
 /// How often one thing a storefront follows is read again over a store
@@ -922,9 +998,12 @@ async fn send(hub: &Hub) {
             let _ = hub.0.changes.send(change.clone());
         }
         told = if shown { 0 } else { told + 1 };
-        if !shown && told < TOLD_AGAIN && hub.0.changes.receiver_count() > 0 {
+        if !shown && told < TOLD_AGAIN {
+            // Told again to those still there to be told.
+            heard.retain(|change| hub.wanted(change));
             early = heard;
-        } else {
+        }
+        if early.is_empty() {
             told = 0;
         }
     }
@@ -1264,6 +1343,65 @@ mod tests {
     /// A page rendered before the read model had the change starts
     /// listening after the event was heard, with nobody listening then: it
     /// is told to read everything again, once the read model shows it.
+    #[tokio::test]
+    async fn the_read_models_are_asked_for_what_an_open_page_shows_alone() {
+        let store: Executor = Evento::new(Turso::in_memory_concurrent().await.unwrap());
+        let read_model = crate::workers::start(
+            "slow",
+            SubscriptionBuilder::new("test/slow")
+                .data(Slow::default())
+                .handler(on_created())
+                .any_routing_key(),
+            &store,
+        )
+        .await
+        .unwrap();
+        let hub = Hub::new();
+        tokio::spawn(settle(hub.clone(), Workers::new(vec![read_model.clone()])));
+        while hub.0.read_models.get().is_none() {
+            tokio::task::yield_now().await;
+        }
+        let mut page = Box::pin(hub.changes(Wanted::shop("shop-1".into(), "orders/Order")));
+        assert_eq!(hub.pages(), 1);
+
+        // Another shop's order, and this shop's cart: heard, and that is all.
+        hub.hear(Whose::shop("shop-2"), "orders/Order");
+        hub.hear(Whose::shop("shop-1"), "orders/Cart");
+        assert!(
+            lock(&hub.0.heard).is_empty(),
+            "kept for a page that is not told"
+        );
+        tokio::time::sleep(ROUND_EVERY * 3).await;
+        assert_eq!(
+            hub.asked(),
+            Asked::default(),
+            "asked for what no page shows"
+        );
+
+        // The shop's order: asked, then told.
+        hub.hear(Whose::shop("shop-1"), "orders/Order");
+        assert_eq!(next(&mut page).await, Some("orders/Order"));
+        let asked = hub.asked();
+        assert_eq!((asked.rounds, asked.asks), (1, 1));
+
+        // A page that opens after a change it shows was passed over has
+        // the read models asked for itself, and reads everything.
+        let mut late = Box::pin(hub.changes(Wanted::shop("shop-2".into(), "orders")));
+        assert_eq!(next(&mut late).await, Some(EVERYTHING));
+        assert_eq!(hub.asked().rounds, 2);
+
+        // Once the pages are gone nothing is kept for them.
+        drop(page);
+        drop(late);
+        assert_eq!(hub.pages(), 0);
+        hub.hear(Whose::shop("shop-1"), "orders/Order");
+        assert!(lock(&hub.0.heard).is_empty());
+
+        hub.close();
+        read_model.stop();
+        read_model.stopped().await;
+    }
+
     #[tokio::test]
     async fn a_page_that_starts_listening_late_reads_everything_again() {
         let store: Executor = Evento::new(Turso::in_memory_concurrent().await.unwrap());

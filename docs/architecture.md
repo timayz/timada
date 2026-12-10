@@ -293,7 +293,7 @@ by construction.
    with `/metrics` (`metrics.rs`: Prometheus text with the same figures, the
    workers by state, the writes kept for absent nodes, the peers in touch (`timada_peers_in_touch`) and those whose link a
    certificate keeps down (`timada_peers_refused`, which the cluster page says too), the store connections by
-   tenant, the size of the store's three files (`timada_store_bytes`) and evento's counters, every series labelled by node) and `/ready`. The
+   tenant, the size of the store's three files (`timada_store_bytes`), the pages open on the node and what asking the read models for them costs (`timada_live_pages`, `timada_live_rounds_total`, `timada_live_asks_total`, `timada_live_asking_seconds_total`, whose rate is the share of a core spent on it) and evento's counters, every series labelled by node) and `/ready`. The
    `rejoin` command sets the same mark by hand, for a lost store file (delete the
    file first, and run `migrate` after it for `serve` to have a store to start on: an empty journal comes back under the node's own id through evento's
    amnesia fence). A node back before anything was tidied up past it is simply waited
@@ -580,8 +580,11 @@ one of them changed (`live.rs`, `app/ui/live.js`).
   already shows. A change waits until every read model running on the node has
   nothing left to handle (`Worker::caught_up`, asked of each one still behind every
   50 ms), two seconds at most; told then all the same, and again every two seconds
-  until they have caught up, a minute at most. With no page open on the node
-  nothing is asked. Whoever waits for the read models (a round of changes, a
+  until they have caught up, a minute at most. Only a change some page open on
+  the node is told of has them asked: what is written to a shop nobody has a page of
+  open, or under a topic no open page shows, is heard and nothing more (the hub
+  keeps what each open response asked for). `/metrics` gives the rounds, the
+  questions and the time they took. Whoever waits for the read models (a round of changes, a
   response that opens, a page asking for itself again) does not ask them itself:
   they are asked in one place, once for all who wait and ten times a second at
   most (`Hub::look`), so what a node spends on it does not grow with its open

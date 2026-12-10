@@ -6,7 +6,8 @@
 //! The figures are this node's: whether it is ready, how far each read model
 //! trails the store, its workers by state, the writes it keeps for nodes
 //! that are away, the nodes it gave up on, its live store connections by
-//! tenant, the size of the store's files, and the consensus engine's own
+//! tenant, the size of the store's files, the pages open on it and what
+//! telling them costs, and the consensus engine's own
 //! counters (evento's), every series
 //! labelled with the node's id so one scrape of three nodes tells them apart.
 
@@ -24,6 +25,7 @@ use topcoat::router::{
     response::Response,
 };
 
+use crate::live::{Asked, Hub};
 use crate::readiness::{Readiness, Report, ready_route};
 use crate::workers::WorkerState;
 
@@ -45,11 +47,13 @@ impl MetricsServer {
 #[derive(Clone)]
 struct StorePath(Arc<PathBuf>);
 
-/// Serves `/metrics` and `/ready` on `listen`; `store` is the store's file.
+/// Serves `/metrics` and `/ready` on `listen`; `store` is the store's file
+/// and `open_pages` what tells the node's open pages of changes.
 pub async fn serve(
     listen: SocketAddr,
     readiness: Arc<Readiness>,
     store: &Path,
+    open_pages: Hub,
 ) -> Result<MetricsServer> {
     let listener = tokio::net::TcpListener::bind(listen)
         .await
@@ -60,6 +64,7 @@ pub async fn serve(
         .route(RouteFn::new(Method::GET, "/ready", ready_route))
         .with(readiness)
         .with(StorePath(Arc::new(store.to_path_buf())))
+        .with(open_pages)
         .build();
     let (stop, stopped) = oneshot::channel();
     let task = tokio::spawn(async move {
@@ -83,10 +88,10 @@ fn metrics_route(cx: &Cx, _body: Body) -> RouteFuture<'_> {
             .map_err(topcoat::Error::from_anyhow)?;
         let store = context::<StorePath>(cx);
         let mut body = render(readiness, &report);
-        body.push_str(&render_store(
-            &readiness.cluster().health().id.0.to_string(),
-            store_sizes(&store.0),
-        ));
+        let node = readiness.cluster().health().id.0.to_string();
+        body.push_str(&render_store(&node, store_sizes(&store.0)));
+        let open_pages = context::<Hub>(cx);
+        body.push_str(&render_live(&node, open_pages.pages(), open_pages.asked()));
         let mut response = Response::new(Body::from(body));
         response.headers_mut().insert(
             CONTENT_TYPE,
@@ -204,6 +209,36 @@ fn render_store(node: &str, sizes: [u64; 3]) -> String {
     out
 }
 
+/// The pages open on this node (the responses that tell them of changes),
+/// and what asking the read models for them has cost since the node
+/// started: the rounds, the questions they made (one per read model, more
+/// while one is behind) and the time those took, each a read of the store.
+/// The seconds' rate is the share of one core the node spends on it.
+fn render_live(node: &str, pages: usize, asked: Asked) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# TYPE timada_live_pages gauge");
+    let _ = writeln!(out, "timada_live_pages{{node=\"{node}\"}} {pages}");
+    let _ = writeln!(out, "# TYPE timada_live_rounds_total counter");
+    let _ = writeln!(
+        out,
+        "timada_live_rounds_total{{node=\"{node}\"}} {}",
+        asked.rounds
+    );
+    let _ = writeln!(out, "# TYPE timada_live_asks_total counter");
+    let _ = writeln!(
+        out,
+        "timada_live_asks_total{{node=\"{node}\"}} {}",
+        asked.asks
+    );
+    let _ = writeln!(out, "# TYPE timada_live_asking_seconds_total counter");
+    let _ = writeln!(
+        out,
+        "timada_live_asking_seconds_total{{node=\"{node}\"}} {}",
+        asked.spent.as_secs_f64()
+    );
+    out
+}
+
 /// A label value, as the text format wants it.
 fn escape(value: &str) -> String {
     value
@@ -220,6 +255,20 @@ mod tests {
     fn label_values_are_escaped() {
         assert_eq!(escape("plain"), "plain");
         assert_eq!(escape("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+    }
+
+    #[test]
+    fn the_open_pages_and_their_cost_are_given() {
+        let asked = Asked {
+            rounds: 3,
+            asks: 66,
+            spent: std::time::Duration::from_millis(1500),
+        };
+        let out = render_live("2", 4, asked);
+        assert!(out.contains("timada_live_pages{node=\"2\"} 4\n"));
+        assert!(out.contains("timada_live_rounds_total{node=\"2\"} 3\n"));
+        assert!(out.contains("timada_live_asks_total{node=\"2\"} 66\n"));
+        assert!(out.contains("timada_live_asking_seconds_total{node=\"2\"} 1.5\n"));
     }
 
     #[test]
