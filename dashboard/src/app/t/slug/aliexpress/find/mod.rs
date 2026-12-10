@@ -17,9 +17,7 @@ pub mod offer;
 
 use std::sync::Arc;
 
-use timada_aliexpress::{
-    LinkStatus, SEARCH_PAGE_SIZE, SearchPage, SearchQuery, SearchResult, SearchSort,
-};
+use timada_aliexpress::{SEARCH_PAGE_SIZE, SearchQuery, SearchResult, SearchSort};
 use timada_catalog::{categories_of_tenant, format_money};
 use timada_tenancy::PERMISSION_ALIEXPRESS_MANAGE;
 use topcoat::{
@@ -32,7 +30,7 @@ use topcoat::{
 
 use super::aliexpress_url;
 use crate::aliexpress::Aliexpress;
-use crate::aliexpress::search::{Delivered, Filters, NoSearch, wait_label};
+use crate::aliexpress::search::{Delivered, Filters, Held, NoSearch, wait_label};
 use crate::app::auth::Flash;
 use crate::app::t::slug::{TenantAccess, TenantNav, require_tenant, slug};
 use crate::cluster::Executor;
@@ -216,27 +214,6 @@ fn filters_of(query: &FindQuery) -> Filters {
                 country.len() == 2 && country.bytes().all(|b| b.is_ascii_alphabetic())
             })
             .map(str::to_ascii_uppercase),
-    }
-}
-
-/// Where a found item stands in the shop.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Held {
-    /// Not the shop's.
-    No,
-    /// On its way in.
-    Importing,
-    /// Sold already, as this product.
-    Linked(Option<String>),
-}
-
-impl Held {
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::No => "no",
-            Self::Importing => "importing",
-            Self::Linked(_) => "linked",
-        }
     }
 }
 
@@ -454,37 +431,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 sort,
                 page: page_index,
             };
-            match searcher.page(&search).await {
+            match searcher.listed(&search, &filters, read_delivery).await {
                 Err(why) => Some(Outcome::refused(&why)),
-                Ok(SearchPage { total, results }) => {
-                    let pages = total.div_ceil(u64::from(SEARCH_PAGE_SIZE));
-                    let read = results.len();
-                    let listed: Vec<&SearchResult> = results
-                        .iter()
-                        .filter(|result| filters.keeps(result))
-                        .collect();
-                    let (deliveries, wait) = if read_delivery {
-                        searcher.deliveries(&listed).await
-                    } else {
-                        (vec![None; listed.len()], None)
-                    };
+                Ok(listed) => {
+                    let pages = listed.total.div_ceil(u64::from(SEARCH_PAGE_SIZE));
                     let links = timada_aliexpress::Command::new(store.clone(), &tenant.id);
                     let mut rows = Vec::new();
-                    for (result, delivery) in listed.into_iter().zip(deliveries) {
-                        if !filters.keeps_delivered(delivery.as_ref()) {
-                            continue;
-                        }
-                        let held = match links
-                            .load_link(&result.product_id)
+                    for (result, delivery) in &listed.rows {
+                        let held = Held::of(&links, &result.product_id)
                             .await
-                            .map_err(topcoat::Error::from_anyhow)?
-                        {
-                            Some(link) if link.status == LinkStatus::Linked => {
-                                Held::Linked(link.product_id)
-                            }
-                            Some(link) if link.status == LinkStatus::Importing => Held::Importing,
-                            _ => Held::No,
-                        };
+                            .map_err(topcoat::Error::from_anyhow)?;
                         let product_url = match &held {
                             Held::Linked(Some(product_id)) => {
                                 Some(crate::app::t::slug::products::product_id::product_url(
@@ -510,7 +466,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             },
                             rating: rating_text(result),
                             delivery_text: delivery_text(delivery.as_ref(), &currency, &country),
-                            delivery,
+                            delivery: delivery.clone(),
                             same_category: result
                                 .own_category()
                                 .filter(|own| ae_category.as_deref() != Some(*own))
@@ -527,12 +483,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     };
                     Some(Outcome {
                         refused: None,
-                        total,
+                        total: listed.total,
                         pages,
-                        read,
+                        read: listed.read,
                         rows,
                         unread,
-                        wait,
+                        wait: listed.wait,
                     })
                 }
             }
