@@ -23,6 +23,7 @@
 
 use std::time::Duration;
 
+use evento::EventFilter;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use timada_invoicing::IssuedDocument;
@@ -451,16 +452,44 @@ pub async fn documents(
     }
 }
 
-/// The [`order_mark`](timada_orders::order_mark) of an order as this node's
-/// file has it, `None` for one the tenant has not: asked each time the node
-/// hears of a change in the shop while a shopper looks at the order's page
-/// (`live.rs`), so never of the cluster. Its parcels count once it is
-/// fulfilled, as its page shows none before.
+/// The streams an order's mark is read from, whatever its refunds: the
+/// order, its parcels and its invoice ([`order_mark`] names the credit
+/// notes). A write to one of them wakes the response a shopper's page
+/// keeps open (`live.rs`).
+pub fn order_streams(order_id: &str) -> Vec<EventFilter> {
+    vec![
+        EventFilter::by_id::<timada_orders::aggregator::Order>(order_id),
+        EventFilter::by_id::<timada_orders::aggregator::Shipment>(timada_orders::shipment_id(
+            order_id,
+        )),
+        document_stream(timada_invoicing::invoice_id(order_id)),
+    ]
+}
+
+/// The same for a cart being paid for: the cart, and the order it becomes.
+pub fn cart_streams(cart_id: &str) -> Vec<EventFilter> {
+    vec![
+        EventFilter::by_id::<timada_orders::aggregator::Cart>(cart_id),
+        EventFilter::by_id::<timada_orders::aggregator::Order>(timada_orders::order_id(cart_id)),
+    ]
+}
+
+fn document_stream(document_id: String) -> EventFilter {
+    EventFilter::by_id::<timada_invoicing::aggregator::document::Document>(document_id)
+}
+
+/// How an order stands as this node's file has it: its
+/// [`order_mark`](timada_orders::order_mark), with the streams of its
+/// refunds' credit notes, read beyond [`order_streams`]. `None` for an
+/// order the tenant has not. Asked each time one of those streams is
+/// written to while a shopper looks at the order's page (`live.rs`), so
+/// never of the cluster. Its parcels count once it is fulfilled, as its
+/// page shows none before.
 pub async fn order_mark(
     local: &LocalReads,
     tenant_id: &str,
     order_id: &str,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<(String, Vec<EventFilter>)>> {
     let reads = Command::new(local.0.clone(), tenant_id);
     let Some(order) = reads.load_order(order_id).await? else {
         return Ok(None);
@@ -484,13 +513,19 @@ pub async fn order_mark(
     } else {
         Vec::new()
     };
-    Ok(Some(timada_orders::order_mark(
+    let mark = timada_orders::order_mark(
         order.status,
         documents,
         parcels
             .iter()
             .map(|parcel| (parcel.steps.len(), parcel.updated_at)),
-    )))
+    );
+    let credit_notes = order
+        .refund_ids
+        .iter()
+        .map(|refund_id| document_stream(timada_invoicing::credit_note_id(refund_id)))
+        .collect();
+    Ok(Some((mark, credit_notes)))
 }
 
 /// The [`cart_mark`](timada_orders::cart_mark) of a cart as this node's file
@@ -875,7 +910,10 @@ mod tests {
         let order_id = timada_orders::order_id(&cart_id);
         let orders = gateway(store.clone(), SHOP);
         let here = LocalReads(store.clone());
-        let mark = || async { order_mark(&here, SHOP, &order_id).await.unwrap() };
+        let mark = || async {
+            let stands = order_mark(&here, SHOP, &order_id).await.unwrap();
+            stands.map(|(mark, _)| mark)
+        };
         let news = |steps: u64| timada_orders::ParcelNews {
             number: "LP1".into(),
             steps: (0..steps)

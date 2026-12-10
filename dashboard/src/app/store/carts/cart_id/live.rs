@@ -32,6 +32,7 @@ pub async fn live(cx: &Cx) -> Result<Response> {
     let local = context::<LocalReads>(cx).clone();
     let tenant_id = access.tenant.id.clone();
     let cart_id = cart_id(cx).to_owned();
+    let streams = store_carts::cart_streams(&cart_id);
     let request_id = query.request.clone().unwrap_or_default();
     let read = move || {
         let (local, tenant_id) = (local.clone(), tenant_id.clone());
@@ -41,14 +42,8 @@ pub async fn live(cx: &Cx) -> Result<Response> {
                 .await
                 .ok()
                 .flatten()
+                .map(Into::into)
         }
     };
-    response(
-        cx,
-        &access,
-        "orders/Cart,orders/Order",
-        query.seen.clone(),
-        read,
-    )
-    .into_response(cx)
+    response(cx, &access, streams, query.seen.clone(), read).into_response(cx)
 }

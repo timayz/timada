@@ -20,6 +20,7 @@ use topcoat::{
 use super::super::super::live::{SeenQuery, response};
 use super::order_id;
 use crate::cluster::LocalReads;
+use crate::live::Stands;
 use crate::store_carts;
 
 #[route(GET)]
@@ -32,6 +33,7 @@ pub async fn live(cx: &Cx) -> Result<Response> {
     let local = context::<LocalReads>(cx).clone();
     let tenant_id = access.tenant.id.clone();
     let order_id = order_id(cx).to_owned();
+    let streams = store_carts::order_streams(&order_id);
     let read = move || {
         let (local, tenant_id, order_id) = (local.clone(), tenant_id.clone(), order_id.clone());
         async move {
@@ -39,14 +41,8 @@ pub async fn live(cx: &Cx) -> Result<Response> {
                 .await
                 .ok()
                 .flatten()
+                .map(|(mark, also)| Stands { mark, also })
         }
     };
-    response(
-        cx,
-        &access,
-        "orders/Order,orders/Shipment,invoicing",
-        query.seen.clone(),
-        read,
-    )
-    .into_response(cx)
+    response(cx, &access, streams, query.seen.clone(), read).into_response(cx)
 }
