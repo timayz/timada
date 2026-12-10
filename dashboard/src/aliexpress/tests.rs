@@ -74,6 +74,19 @@ struct StandIn {
     token_lifetime: AtomicU64,
     /// The refresh token each renewal was asked with, in turn.
     renewals: Mutex<Vec<String>>,
+    /// When the access a renewal gives lapses by AliExpress's own clock
+    /// (`expire_time`, unix milliseconds); 0 to say only how long it lasts.
+    expire_time: AtomicU64,
+    /// The access tokens AliExpress takes no more: a call made with one is
+    /// answered `IllegalAccessToken`.
+    dead_tokens: Mutex<Vec<String>>,
+    /// How many calls were refused for their token.
+    refused: AtomicUsize,
+    /// Refuses every renewal.
+    renewals_refused: AtomicBool,
+    /// The access token every renewal gives, instead of one named after its
+    /// turn.
+    renews_as: Mutex<Option<String>>,
 }
 
 /// How the stand-in answers an order placed.
@@ -110,6 +123,11 @@ impl StandIn {
             ships_from: Mutex::default(),
             token_lifetime: AtomicU64::new(30 * 86_400),
             renewals: Mutex::default(),
+            expire_time: AtomicU64::new(0),
+            dead_tokens: Mutex::default(),
+            refused: AtomicUsize::new(0),
+            renewals_refused: AtomicBool::new(false),
+            renews_as: Mutex::default(),
         })
     }
 
@@ -120,6 +138,17 @@ impl StandIn {
 
     fn reads(&self) -> usize {
         self.reads.load(Ordering::SeqCst)
+    }
+
+    /// AliExpress takes `token` no more, as it says of one past its time or
+    /// ended early.
+    fn end_token(&self, token: &str) {
+        self.dead_tokens.lock().unwrap().push(token.to_owned());
+    }
+
+    /// How many calls were refused for their token.
+    fn refused(&self) -> usize {
+        self.refused.load(Ordering::SeqCst)
     }
 
     /// Listens on a port of its own; its address.
@@ -153,14 +182,49 @@ impl StandIn {
                             renewals.push(query_value(line, "refresh_token"));
                             renewals.len()
                         };
-                        let body = serde_json::json!({
+                        let access_token = stand_in
+                            .renews_as
+                            .lock()
+                            .unwrap()
+                            .clone()
+                            .unwrap_or_else(|| format!("access-{turn}"));
+                        let mut body = serde_json::json!({
                             "code": "0",
-                            "access_token": format!("access-{turn}"),
+                            "access_token": access_token,
                             "refresh_token": format!("refresh-{turn}"),
                             "expires_in": stand_in.token_lifetime.load(Ordering::SeqCst),
                             "refresh_expires_in": 0,
                             "account": "shop@example.org",
-                        })
+                        });
+                        let expire_time = stand_in.expire_time.load(Ordering::SeqCst);
+                        if expire_time != 0 {
+                            body["expire_time"] = serde_json::Value::from(expire_time);
+                        }
+                        if stand_in.renewals_refused.load(Ordering::SeqCst) {
+                            body = serde_json::json!({
+                                "code": "IllegalRefreshToken",
+                                "message": "The specified refresh token is invalid or expired",
+                            });
+                        }
+                        let body = body.to_string();
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        socket.write_all(answer.as_bytes()).await.unwrap();
+                        return;
+                    }
+                    // Whatever is asked with a token AliExpress takes no more
+                    // is refused, as the gateway does before looking at it.
+                    let session = query_value(line, "session");
+                    if stand_in.dead_tokens.lock().unwrap().contains(&session) {
+                        stand_in.refused.fetch_add(1, Ordering::SeqCst);
+                        let body = serde_json::json!({ "error_response": {
+                            "type": "ISV",
+                            "code": "IllegalAccessToken",
+                            "msg": "The specified access token is invalid or expired",
+                            "request_id": "213ba8d017955902042707278",
+                        } })
                         .to_string();
                         let answer = format!(
                             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -374,6 +438,8 @@ fn query_value(line: &[u8], name: &str) -> String {
 
 /// A shop selling as a company whose account is connected, one item imported.
 struct Shop {
+    /// The store's file, for what is built on it apart (a mailroom).
+    turso: evento::Turso,
     store: Evento,
     db: Db,
     aliexpress: Arc<Aliexpress>,
@@ -425,7 +491,7 @@ impl Shop {
         let turso = evento::Turso::in_memory_concurrent().await.unwrap();
         crate::db::migrate_store_read_models(&turso).await.unwrap();
         let db = Db::from(turso.clone());
-        let store = Evento::new(turso);
+        let store = Evento::new(turso.clone());
         let stand_in = StandIn::new();
         let share = Arc::new(Mutex::new(Share::ALONE));
         let work_group_share = Arc::new(Mutex::new(Share::ALONE));
@@ -582,6 +648,7 @@ impl Shop {
             .unwrap();
 
         let shop = Self {
+            turso,
             store,
             db,
             aliexpress,
@@ -1992,10 +2059,10 @@ async fn a_renewal_that_moves_no_expiry_is_written_once_and_asked_again_later() 
     let now = crate::auth::now();
     let company_id = shop.tenant.company.as_ref().unwrap().company_id.clone();
     let tenancy = timada_tenancy::Command(shop.store.clone());
-    // An access lapsing the second it was given: no lifetime to take a
-    // quarter of, so due within the day, and so is one renewed to lapse
-    // then too.
-    let due = now;
+    // An access given 400 seconds: due for its last hundred, and so is one
+    // renewed to lapse then too.
+    let due = now + 400;
+    let look = now + 300;
     tenancy
         .authorize_aliexpress(
             ALICE,
@@ -2010,15 +2077,16 @@ async fn a_renewal_that_moves_no_expiry_is_written_once_and_asked_again_later() 
         )
         .await
         .unwrap();
-    // The answer lapses when the access it renews does.
+    // The answer lapses when the access it renews does, to the second, by
+    // AliExpress's own date.
     shop.stand_in
-        .token_lifetime
-        .store(due - now, Ordering::SeqCst);
+        .expire_time
+        .store(due * 1000, Ordering::SeqCst);
 
     let company = tenancy.load_company(&company_id).await.unwrap().unwrap();
     let company = shop
         .aliexpress
-        .refresh_if_due(&shop.store, company, now)
+        .refresh_if_due(&shop.store, company, look)
         .await
         .unwrap();
     assert_eq!(shop.stand_in.renewals(), ["refresh"]);
@@ -2036,7 +2104,7 @@ async fn a_renewal_that_moves_no_expiry_is_written_once_and_asked_again_later() 
 
     // Every look now, the sweep's or a read's through a shop, on any node:
     // nothing asked, nothing written.
-    for at in [now, now + 1, now + 60] {
+    for at in [look, look + 1, look + 60] {
         let again = tenancy.load_company(&company_id).await.unwrap().unwrap();
         let again = shop
             .aliexpress
@@ -2056,9 +2124,7 @@ async fn a_renewal_that_moves_no_expiry_is_written_once_and_asked_again_later() 
     // Stale, the claim is taken over and AliExpress asked again, with the
     // refresh token it gave; this time the access is renewed. The claim
     // dates from its event: its time is read off the stream.
-    shop.stand_in
-        .token_lifetime
-        .store(30 * 86_400, Ordering::SeqCst);
+    shop.stand_in.expire_time.store(0, Ordering::SeqCst);
     let later = claim.claimed_at + timada_aliexpress::TOKEN_CLAIM_STALE_SECS;
     let company = tenancy.load_company(&company_id).await.unwrap().unwrap();
     let company = shop
@@ -2114,6 +2180,271 @@ async fn a_short_lived_token_is_renewed_a_quarter_of_its_life_early() {
         .unwrap();
     assert_eq!(shop.stand_in.renewals(), ["refresh"]);
     assert!(renewed.aliexpress.unwrap().expires_at > authorization.expires_at);
+}
+
+impl Shop {
+    /// The company's access token as the store holds it, opened.
+    async fn access_token(&self) -> String {
+        let company = self
+            .aliexpress
+            .company_of(&self.store, &self.tenant)
+            .await
+            .unwrap()
+            .unwrap();
+        self.aliexpress
+            .sealer()
+            .unwrap()
+            .open_for(
+                &company.id,
+                &company.aliexpress.unwrap().access_token_sealed,
+            )
+            .unwrap()
+    }
+}
+
+/// AliExpress refuses a token the company's expiry gave a month more
+/// (#789): it is renewed at once, on the one claim, and the call that was
+/// refused is made again with the new one. A call still going by the old
+/// company finds the new token without a second renewal.
+#[tokio::test]
+async fn a_token_aliexpress_refuses_is_renewed_at_once_and_the_call_made_again() {
+    let shop = Shop::new().await;
+    let stale = shop
+        .aliexpress
+        .company_of(&shop.store, &shop.tenant)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = stale.aliexpress.clone().unwrap();
+    shop.stand_in.end_token("token");
+
+    let read = shop.sync(SyncMode::Asked { by: ALICE }).await;
+
+    assert!(matches!(read, SyncResult::Synced { .. }), "{read:?}");
+    assert_eq!(shop.stand_in.refused(), 1);
+    assert_eq!(shop.stand_in.renewals(), ["refresh"]);
+    assert_eq!(shop.stand_in.reads(), 1, "made again once");
+    assert_eq!(shop.access_token().await, "access-1");
+    let company = shop
+        .aliexpress
+        .company_of(&shop.store, &shop.tenant)
+        .await
+        .unwrap()
+        .unwrap();
+    let after = company.aliexpress.unwrap();
+    assert!(after.is_live());
+    assert!(after.expires_at >= before.expires_at);
+    assert_ne!(after.access_token_sealed, before.access_token_sealed);
+
+    // A sweep's batch still holding the company as it was: its call is
+    // refused, takes the token the company now has, and goes through.
+    let read = shop
+        .aliexpress
+        .sync_link(
+            &shop.db,
+            &shop.store,
+            &shop.tenant,
+            &stale,
+            &shop.link_id,
+            SyncMode::Asked { by: ALICE },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(read, SyncResult::Synced { .. }), "{read:?}");
+    assert_eq!(shop.stand_in.refused(), 2);
+    assert_eq!(shop.stand_in.renewals().len(), 1, "renewed once");
+    assert_eq!(shop.stand_in.reads(), 2);
+
+    // The renewed token refused in turn, moments after it was given:
+    // something ends them as they come (the account connected to another
+    // deployment), so it is not renewed again before a while.
+    shop.stand_in.end_token("access-1");
+    let read = shop.sync(SyncMode::Asked { by: ALICE }).await;
+    assert!(matches!(read, SyncResult::Failed(_)), "{read:?}");
+    assert_eq!(shop.stand_in.renewals().len(), 1);
+    let later = crate::auth::now() + super::REFUSED_RENEWAL_FLOOR_SECS + 1;
+    assert_eq!(
+        shop.aliexpress
+            .renew_refused(&shop.store, &company.id, "access-1", later)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("access-2")
+    );
+    assert_eq!(shop.stand_in.renewals(), ["refresh", "refresh-1"]);
+}
+
+/// AliExpress refuses the token and then its renewal (#789): the company's
+/// access is recorded as lapsed, nothing more is asked with the dead token,
+/// no renewal is tried again, and the owners' notice is owed. Connecting
+/// again starts anew.
+#[tokio::test]
+async fn a_token_refused_whose_renewal_is_refused_too_lapses_the_account() {
+    let shop = Shop::new().await;
+    let company_id = shop.tenant.company.as_ref().unwrap().company_id.clone();
+    let tenancy = timada_tenancy::Command(shop.store.clone());
+    let now = crate::auth::now();
+    shop.stand_in.end_token("token");
+    shop.stand_in.renewals_refused.store(true, Ordering::SeqCst);
+
+    let read = shop.sync(SyncMode::Asked { by: ALICE }).await;
+
+    assert!(matches!(read, SyncResult::Failed(_)), "{read:?}");
+    assert_eq!(shop.stand_in.refused(), 1);
+    assert_eq!(shop.stand_in.renewals(), ["refresh"]);
+    let company = tenancy.load_company(&company_id).await.unwrap().unwrap();
+    let lapsed_at = company.aliexpress.as_ref().unwrap().lapsed_at;
+    assert!(lapsed_at.is_some(), "marked");
+    assert!(company.aliexpress_access().is_none());
+
+    // Nothing is spent on the dead token, by a read or by the sweeps.
+    assert_eq!(
+        shop.sync(SyncMode::Asked { by: ALICE }).await,
+        SyncResult::NotLinked
+    );
+    assert!(
+        shop.aliexpress
+            .connected_shop(&shop.store, &shop.tenant.id, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !shop
+            .aliexpress
+            .connected(&shop.store, &shop.tenant)
+            .await
+            .unwrap()
+    );
+    let again = shop
+        .aliexpress
+        .refresh_if_due(&shop.store, company, now + 365 * 86_400)
+        .await
+        .unwrap();
+    assert_eq!(again.aliexpress.unwrap().lapsed_at, lapsed_at);
+    assert_eq!(shop.stand_in.refused(), 1);
+    assert_eq!(shop.stand_in.renewals().len(), 1);
+    assert_eq!(shop.stand_in.reads(), 0);
+
+    // The owners' notice is owed, once.
+    let room =
+        crate::mailroom::tests::room(&shop.turso, topcoat::mail::MemoryTransport::new(), "node-a");
+    for _ in 0..2 {
+        super::notices::subscription::<evento::Turso>(room.clone())
+            .ephemeral()
+            .no_retry()
+            .run_once(&shop.turso)
+            .await
+            .unwrap();
+    }
+    let owed = crate::mailroom::tests::rows(&shop.turso).await;
+    let owed: Vec<_> = owed
+        .iter()
+        .map(|row| (row.kind.as_str(), row.stream_id.as_str()))
+        .collect();
+    let key = format!("{company_id}/{}", lapsed_at.unwrap());
+    assert_eq!(owed, [("aliexpress_lapse", key.as_str())]);
+
+    // An owner connects again: the account reads as before.
+    shop.stand_in
+        .renewals_refused
+        .store(false, Ordering::SeqCst);
+    tenancy
+        .authorize_aliexpress(
+            ALICE,
+            &company_id,
+            AuthorizeAliexpress {
+                access_token_sealed: shop.aliexpress.seal(&company_id, "token-2").unwrap(),
+                refresh_token_sealed: shop.aliexpress.seal(&company_id, "refresh-2").unwrap(),
+                expires_at: now + 30 * 86_400,
+                refresh_expires_at: 0,
+                account: "shop@example.org".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let read = shop.sync(SyncMode::Asked { by: ALICE }).await;
+    assert!(matches!(read, SyncResult::Synced { .. }), "{read:?}");
+}
+
+/// A renewal that answers the very token AliExpress refuses renews nothing
+/// that can be used: the account is lapsed all the same. One AliExpress
+/// could not answer for (it is down) leaves the account as it is, for the
+/// next call to try.
+#[tokio::test]
+async fn a_renewal_that_gives_the_refused_token_lapses_and_one_unanswered_does_not() {
+    let shop = Shop::new().await;
+    let company_id = shop.tenant.company.as_ref().unwrap().company_id.clone();
+    let tenancy = timada_tenancy::Command(shop.store.clone());
+    let company = tenancy.load_company(&company_id).await.unwrap().unwrap();
+    let now = crate::auth::now();
+
+    // No answer to the renewal: nothing is concluded.
+    let unanswered = Aliexpress::new(
+        Some(Sealer::new("aliexpress-test", "secret")),
+        &AliexpressConfig {
+            app_key: Some("key".to_owned()),
+            app_secret: Some("secret".to_owned()),
+            api_url: Some("http://127.0.0.1:9".to_owned()),
+            authorize_url: None,
+            sync_check_secs: 3600,
+            sync_every_secs: 3600,
+            order_read_every_secs: 86_400,
+            parcel_read_every_secs: 1,
+            calls_per_day: 86_400_000,
+            read_fresh_secs: 60,
+            import_duty_cents: 0,
+            import_fee_cents: 0,
+            orders_per_hour: 0,
+        },
+        false,
+        Arc::new(crate::media::Quota::new(shop.db.clone(), None)),
+        Arc::new(|_| Share::ALONE),
+        Arc::new(timada_invoicing::rates::RateTable::default()),
+    )
+    .unwrap();
+    assert_eq!(
+        unanswered
+            .renew_refused(&shop.store, &company_id, "token", now)
+            .await
+            .unwrap(),
+        None
+    );
+    let unchanged = tenancy.load_company(&company_id).await.unwrap().unwrap();
+    assert_eq!(unchanged.aliexpress, company.aliexpress);
+
+    // The claim that renewal took holds for a while: asked right after, no
+    // node asks AliExpress again.
+    assert_eq!(
+        shop.aliexpress
+            .renew_refused(&shop.store, &company_id, "token", now)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(shop.stand_in.renewals().is_empty());
+
+    // Stale, it is taken over; AliExpress answers the token it refuses.
+    *shop.stand_in.renews_as.lock().unwrap() = Some("token".to_owned());
+    let claim = timada_aliexpress::load_token_refresh(
+        &shop.store,
+        &company_id,
+        company.aliexpress.as_ref().unwrap().expires_at,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let later = claim.claimed_at + timada_aliexpress::TOKEN_CLAIM_STALE_SECS;
+    assert_eq!(
+        shop.aliexpress
+            .renew_refused(&shop.store, &company_id, "token", later)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(shop.stand_in.renewals(), ["refresh"]);
+    let lapsed = tenancy.load_company(&company_id).await.unwrap().unwrap();
+    assert!(lapsed.aliexpress.unwrap().lapsed_at.is_some());
 }
 
 /// The store of a node whose next `fails` writes of the event `name` of the

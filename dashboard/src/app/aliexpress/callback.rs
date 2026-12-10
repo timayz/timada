@@ -89,8 +89,8 @@ pub async fn callback(cx: &Cx) -> Result<SeeOther> {
             AuthorizeAliexpress {
                 access_token_sealed: seal(&tokens.access_token)?,
                 refresh_token_sealed: seal(&tokens.refresh_token)?,
-                expires_at: now + tokens.expires_in,
-                refresh_expires_at: now + tokens.refresh_expires_in,
+                expires_at: tokens.expires_at(now),
+                refresh_expires_at: tokens.refresh_expires_at(now),
                 account: tokens.account.chars().take(120).collect(),
             },
         )

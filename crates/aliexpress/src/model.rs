@@ -18,14 +18,27 @@ pub struct Market {
     pub language: String,
 }
 
+/// How long an access token is taken to last when AliExpress's answer
+/// says neither when it lapses nor how long it has: a day. One that lasts
+/// longer is renewed early at no cost; one AliExpress ends sooner is
+/// renewed when it refuses it.
+pub const UNKNOWN_LIFETIME_SECS: u64 = 24 * 60 * 60;
+
 /// The tokens an account gave the app.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Tokens {
     pub access_token: String,
     pub refresh_token: String,
-    /// Seconds from now.
+    /// Seconds from now; 0 when the answer does not say.
     pub expires_in: u64,
     pub refresh_expires_in: u64,
+    /// When the access token lapses by AliExpress's own clock (unix
+    /// seconds, from `expire_time`); 0 when the answer does not say.
+    pub expire_time: u64,
+    /// When the refresh token lapses by AliExpress's own clock (unix
+    /// seconds, from `refresh_token_valid_time`); 0 when the answer does
+    /// not say.
+    pub refresh_token_valid_time: u64,
     /// The account's name, as AliExpress shows it.
     pub account: String,
 }
@@ -50,6 +63,11 @@ impl Tokens {
             refresh_token: body.get("refresh_token").map(text).unwrap_or_default(),
             expires_in: body.get("expires_in").and_then(number).unwrap_or(0),
             refresh_expires_in: body.get("refresh_expires_in").and_then(number).unwrap_or(0),
+            expire_time: body.get("expire_time").and_then(number).map_or(0, seconds),
+            refresh_token_valid_time: body
+                .get("refresh_token_valid_time")
+                .and_then(number)
+                .map_or(0, seconds),
             account: ["account", "user_nick", "seller_id", "user_id"]
                 .iter()
                 .filter_map(|key| body.get(*key).map(text))
@@ -57,6 +75,41 @@ impl Tokens {
                 .unwrap_or_default(),
         })
     }
+}
+
+impl Tokens {
+    /// When the access token lapses (unix seconds), for an answer read at
+    /// `now`: the date AliExpress gives, when it gives one still to come,
+    /// since that is the clock it refuses a token by; else `now` and how
+    /// long it says the token has. An answer that says neither is never
+    /// taken as a token lapsing now: it gets [`UNKNOWN_LIFETIME_SECS`].
+    pub fn expires_at(&self, now: u64) -> u64 {
+        if self.expire_time > now {
+            self.expire_time
+        } else if self.expires_in > 0 {
+            now + self.expires_in
+        } else {
+            now + UNKNOWN_LIFETIME_SECS
+        }
+    }
+
+    /// When the refresh token lapses (unix seconds), read the same way; 0
+    /// when the answer does not say, which is kept as never.
+    pub fn refresh_expires_at(&self, now: u64) -> u64 {
+        if self.refresh_token_valid_time > now {
+            self.refresh_token_valid_time
+        } else if self.refresh_expires_in > 0 {
+            now + self.refresh_expires_in
+        } else {
+            0
+        }
+    }
+}
+
+/// A time AliExpress gives in unix milliseconds, in seconds; one given in
+/// seconds is kept.
+pub(crate) fn seconds(at: u64) -> u64 {
+    if at >= 100_000_000_000 { at / 1000 } else { at }
 }
 
 /// One product as AliExpress sells it to a dropshipper.
@@ -533,6 +586,36 @@ pub(crate) fn list(value: Option<&Value>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tokens_expiry_is_aliexpresss_own_date_and_never_now_for_want_of_one() {
+        let now = 1_795_000_000;
+        let tokens = |body: serde_json::Value| Tokens::from_json(&body).unwrap();
+        // As AliExpress answers: how long, and the dates in milliseconds.
+        let dated = tokens(serde_json::json!({
+            "access_token": "a",
+            "refresh_token": "r",
+            "expires_in": "86400",
+            "refresh_expires_in": 172_800,
+            "expire_time": 1_795_090_000_123u64,
+            "refresh_token_valid_time": "1795180000456",
+        }));
+        assert_eq!(dated.expires_at(now), 1_795_090_000);
+        assert_eq!(dated.refresh_expires_at(now), 1_795_180_000);
+        // No date, or one already past: counted from now.
+        let counted = tokens(serde_json::json!({
+            "access_token": "a",
+            "expires_in": 3_600,
+            "refresh_expires_in": 7_200,
+            "expire_time": 1_700_000_000_000u64,
+        }));
+        assert_eq!(counted.expires_at(now), now + 3_600);
+        assert_eq!(counted.refresh_expires_at(now), now + 7_200);
+        // Neither: a day for the access, never for the refresh token.
+        let bare = tokens(serde_json::json!({ "access_token": "a" }));
+        assert_eq!(bare.expires_at(now), now + UNKNOWN_LIFETIME_SECS);
+        assert_eq!(bare.refresh_expires_at(now), 0);
+    }
 
     #[test]
     fn amounts_read_as_minor_units() {

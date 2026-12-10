@@ -336,19 +336,21 @@ enum State {
     /// The market is chosen, but the company's account is not connected
     /// (or the shop sells as no company yet).
     Configured,
+    /// The market is chosen and an account is connected, but AliExpress
+    /// takes its tokens no more: an owner has to connect it again.
+    Lapsed,
     /// Set up and able to call AliExpress.
     Connected,
 }
 
 impl State {
     fn of(settings: bool, company: Option<&CompanyState>) -> Self {
-        match (
-            settings,
-            company.is_some_and(|company| company.aliexpress.is_some()),
-        ) {
+        let account = company.and_then(|company| company.aliexpress.as_ref());
+        match (settings, account) {
             (false, _) => Self::None,
-            (true, false) => Self::Configured,
-            (true, true) => Self::Connected,
+            (true, None) => Self::Configured,
+            (true, Some(account)) if !account.is_live() => Self::Lapsed,
+            (true, Some(_)) => Self::Connected,
         }
     }
 
@@ -356,6 +358,7 @@ impl State {
         match self {
             Self::None => "none",
             Self::Configured => "configured",
+            Self::Lapsed => "lapsed",
             Self::Connected => "connected",
         }
     }
@@ -454,7 +457,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         fact(
                             term: "Account",
                             if let Some(authorization) = company.as_ref().and_then(|company| company.aliexpress.as_ref()) {
-                                status_badge(tone: Tone::Success, "Connected") " " <span data-aliexpress-account="">(&authorization.account)</span>
+                                if authorization.is_live() {
+                                    status_badge(tone: Tone::Success, "Connected") " " <span data-aliexpress-account="">(&authorization.account)</span>
+                                } else {
+                                    status_badge(tone: Tone::Danger, "Access refused") " " <span data-aliexpress-account="">(&authorization.account)</span>
+                                    " " <span class="text-muted-foreground">"AliExpress no longer accepts the account's access: nothing is read or ordered until it is connected again."</span>
+                                    if let Some(link) = &company_link {
+                                        " " <a class=(LINK) href=(link)>"Connect it again on the company's page"</a>
+                                    } else {
+                                        " " <span class="text-muted-foreground">"An owner of the company connects it again on the company's page."</span>
+                                    }
+                                }
                             } else {
                                 status_badge(tone: Tone::Warning, "Not connected")
                                 if let Some(link) = &company_link {

@@ -14,6 +14,12 @@ event timada-aliexpress/Forward::Requested { order_id: String, requested_by: Str
 event timada-aliexpress/Forward::Started { started_by: String }
 event timada-aliexpress/ImportFiling::Filed { product_id: String, filed_by: String }
 event timada-aliexpress/ImportFiling::Wanted { category_id: String, wanted_by: String }
+event timada-aliexpress/LapseNotice::MailClaimed { by: String, until: u64 }
+event timada-aliexpress/LapseNotice::MailDeferred { retry_at: u64, attempts: u32, reason: String }
+event timada-aliexpress/LapseNotice::MailFailed { reason: String, attempts: u32 }
+event timada-aliexpress/LapseNotice::MailSent unit
+event timada-aliexpress/LapseNotice::MailUndeliverable { reason: String }
+event timada-aliexpress/LapseNotice::Owed { company_id: String, lapsed_at: u64, expires_at: u64, ahead: bool }
 event timada-aliexpress/Product::CombinationIgnored { sku_id: String, ignored_by: String }
 event timada-aliexpress/Product::CombinationRestored { sku_id: String, restored_by: String }
 event timada-aliexpress/Product::CombinationsAdded { skus: Vec<SkuLink>, added_by: String }
@@ -528,6 +534,7 @@ event timada-tenancy/ApiKey::Revoked { revoked_by: String, revoked_at: u64 }
 event timada-tenancy/ApiKey::Scoped { scopes: Vec<String>, scoped_by: String, scoped_at: u64 }
 event timada-tenancy/Company::AliexpressAuthorized { access_token_sealed: Vec<u8>, refresh_token_sealed: Vec<u8>, expires_at: u64, refresh_expires_at: u64, account: String, authorized_by: String }
 event timada-tenancy/Company::AliexpressDisconnected { disconnected_by: String }
+event timada-tenancy/Company::AliexpressLapsed { noticed_by: String }
 event timada-tenancy/Company::Created { siren: String, created_by: String }
 event timada-tenancy/Company::IdentitySet { legal_name: String, legal_form: String, share_capital_cents: Option<u64>, siret: String, rcs_city: Option<String>, line1: String, line2: Option<String>, postal_code: String, city: String, country: String, contact_email: String, vat_number: Option<String>, oss_registered: bool, set_by: String }
 event timada-tenancy/Company::OwnerAdded { user_id: String, added_by: String }

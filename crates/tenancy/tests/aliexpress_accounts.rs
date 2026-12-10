@@ -6,7 +6,8 @@ use timada_core::db::Db;
 use common::*;
 use timada_tenancy::{
     AuthorizeAliexpress, Command, ConfigureAliexpress, LegalIdentity, Pricing, PricingRule,
-    Rounding, TenancyError, aliexpress_accounts_due, aliexpress_accounts_subscription,
+    Rounding, TenancyError, aliexpress_accounts_due, aliexpress_accounts_ending,
+    aliexpress_accounts_subscription,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -175,6 +176,37 @@ async fn a_refresh_token_that_lapsed_is_not_due() {
     catch_up(&executor, &pool).await;
     // No refresh lifetime given (0) is renewable.
     assert_eq!(due(&pool, NOW + DAY).await, vec![forever.clone()]);
+}
+
+/// The owners are told ahead of the access AliExpress stops renewing within
+/// the look-ahead: not one renewed for ever, one still far off, or one
+/// past renewing already.
+#[tokio::test]
+async fn an_account_is_ending_once_its_renewals_stop_within_the_look_ahead() {
+    let (executor, pool) = executor_with_pool().await;
+    let cmd = Command(executor.clone());
+    let owner = new_id();
+    let soon = company(&cmd, &owner, "12002701600092").await;
+    let forever = company(&cmd, &owner, "55208131766522").await;
+    let far = company(&cmd, &owner, "73282932000074").await;
+    let over = company(&cmd, &owner, "44306184100047").await;
+    for (company, refresh_expires_at) in [
+        (&soon, NOW + DAY),
+        (&forever, 0),
+        (&far, NOW + DAY + 1),
+        (&over, NOW),
+    ] {
+        cmd.authorize_aliexpress(&owner, company, tokens(NOW + DAY, refresh_expires_at))
+            .await
+            .unwrap();
+    }
+    catch_up(&executor, &pool).await;
+    assert_eq!(
+        aliexpress_accounts_ending(&pool, NOW + DAY, NOW, 100)
+            .await
+            .unwrap(),
+        vec![(soon.clone(), (NOW + DAY) as u64)]
+    );
 }
 
 #[tokio::test]
@@ -467,4 +499,64 @@ async fn a_renewal_never_replaces_a_later_authorization() {
         .unwrap();
     assert_eq!(authorization.expires_at, (NOW + 5 * DAY) as u64);
     assert_eq!(authorization.authorized_by, owner);
+}
+
+/// Tokens AliExpress takes no more have nothing to renew: the company is
+/// marked once, against the tokens it then holds, drops out of the renewals
+/// due, and starts anew when an owner connects again.
+#[tokio::test]
+async fn a_lapsed_account_is_marked_once_and_renewed_no_more() {
+    let (executor, pool) = executor_with_pool().await;
+    let cmd = Command(executor.clone());
+    let owner = new_id();
+    let company = company(&cmd, &owner, "12002701600092").await;
+    // Not connected: nothing to mark.
+    assert!(
+        !cmd.note_aliexpress_lapsed("timada-aliexpress", &company, &[4])
+            .await
+            .unwrap()
+    );
+    cmd.authorize_aliexpress(&owner, &company, tokens(NOW + DAY, 0))
+        .await
+        .unwrap();
+    catch_up(&executor, &pool).await;
+    assert_eq!(due(&pool, NOW + DAY).await, vec![company.clone()]);
+
+    // Another token than the one held: renewed meanwhile, left alone.
+    assert!(
+        !cmd.note_aliexpress_lapsed("timada-aliexpress", &company, &[9])
+            .await
+            .unwrap()
+    );
+    assert!(
+        cmd.note_aliexpress_lapsed("timada-aliexpress", &company, &[4])
+            .await
+            .unwrap()
+    );
+    let state = cmd.load_company(&company).await.unwrap().unwrap();
+    let version = state.aggregate_version().unwrap();
+    let authorization = state.aliexpress.clone().unwrap();
+    assert!(authorization.lapsed_at.is_some());
+    assert!(!authorization.is_live());
+    assert!(state.aliexpress_access().is_none());
+    assert_eq!(authorization.account, "buyer", "still shown to the owners");
+    // Told again: nothing more is written.
+    assert!(
+        !cmd.note_aliexpress_lapsed("timada-aliexpress", &company, &[4])
+            .await
+            .unwrap()
+    );
+    let state = cmd.load_company(&company).await.unwrap().unwrap();
+    assert_eq!(state.aggregate_version().unwrap(), version);
+    // Nothing left to renew.
+    catch_up(&executor, &pool).await;
+    assert!(due(&pool, NOW + 10 * DAY).await.is_empty());
+
+    cmd.authorize_aliexpress(&owner, &company, tokens(NOW + 2 * DAY, 0))
+        .await
+        .unwrap();
+    let state = cmd.load_company(&company).await.unwrap().unwrap();
+    assert!(state.aliexpress_access().is_some());
+    catch_up(&executor, &pool).await;
+    assert_eq!(due(&pool, NOW + 2 * DAY).await, vec![company.clone()]);
 }

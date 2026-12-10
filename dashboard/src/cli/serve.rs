@@ -1073,6 +1073,9 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     ("merchant notices", Kind::Sharded, |d| {
         crate::merchant_notices::subscription(d.mailroom.clone())
     }),
+    ("AliExpress lapse notices", Kind::Sharded, |d| {
+        crate::aliexpress::notices::subscription(d.mailroom.clone())
+    }),
     // A shop's checkpoint is read when Google Ads was read and its day
     // came, and its owners are told.
     ("checkpoints", Kind::Sharded, |d| {
