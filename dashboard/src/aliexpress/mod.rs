@@ -4,6 +4,7 @@
 
 pub mod budget;
 pub mod forward;
+pub mod notices;
 pub mod payment_reads;
 pub mod proposed;
 pub mod search;
@@ -13,12 +14,12 @@ pub mod sync;
 mod tests;
 pub mod webhook;
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use timada_aliexpress::{
     AeError, AeProduct, AliexpressError, Client, DEFAULT_API_URL, DEFAULT_AUTHORIZE_URL,
-    IMPORT_LOW_VALUE_EURO_CENTS, ImportCharge, LinkState, Market, RenewedTokens, SyncRead,
+    IMPORT_LOW_VALUE_EURO_CENTS, ImportCharge, LinkState, Market, Renew, RenewedTokens, SyncRead,
     TokenRenewal,
 };
 use timada_core::Share;
@@ -45,6 +46,9 @@ const RECORD_ATTEMPTS: usize = 3;
 /// the store its caller reads, a page's through the cluster, the
 /// background's from this node's file (#533).
 pub struct Aliexpress {
+    /// Itself, for the clients it hands out: one whose token AliExpress
+    /// refuses comes back here for another ([`Self::client_of`]).
+    me: Weak<Self>,
     sealer: Option<Sealer>,
     /// The platform's app: its key and secret, once the operator gave one.
     app: Option<(String, String)>,
@@ -92,6 +96,12 @@ pub struct Aliexpress {
     finds: search::Finds,
 }
 
+/// How long a token the host renewed goes before a refusal renews it again:
+/// two deployments sharing one account would otherwise end each other's
+/// tokens call after call. A token an owner's connection gave is renewed at
+/// once.
+pub const REFUSED_RENEWAL_FLOOR_SECS: u64 = 10 * 60;
+
 /// How many reads after pushes run at once on a node: a burst of pushes
 /// waits its turn rather than all asking AliExpress together.
 const PUSH_READS: usize = 4;
@@ -114,7 +124,16 @@ impl Aliexpress {
             (None, None) => None,
             _ => anyhow::bail!("aliexpress.app_key and aliexpress.app_secret go together"),
         };
-        Ok(Arc::new(Self {
+        let pictures = crate::net::public_client(allow_private_hosts)
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let http = reqwest::Client::builder()
+            .user_agent("timada")
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             sealer,
             app,
             api_url: config
@@ -125,16 +144,10 @@ impl Aliexpress {
                 .authorize_url
                 .clone()
                 .unwrap_or_else(|| DEFAULT_AUTHORIZE_URL.to_owned()),
-            http: reqwest::Client::builder()
-                .user_agent("timada")
-                .timeout(Duration::from_secs(20))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
+            http,
             // The pictures' addresses are the supplier's, not the operator's:
             // public hosts only, checked at the address dialled.
-            pictures: crate::net::public_client(allow_private_hosts)
-                .timeout(Duration::from_secs(30))
-                .build()?,
+            pictures,
             allow_private_hosts,
             sync_every_secs: config.sync_every_secs.max(1),
             read_fresh_secs: config.read_fresh_secs,
@@ -252,15 +265,42 @@ impl Aliexpress {
     }
 
     /// The client acting for the company's account; `None` before one said
-    /// yes.
-    pub fn client_of(&self, company: &CompanyState) -> anyhow::Result<Option<Client>> {
-        let Some(authorization) = &company.aliexpress else {
+    /// yes, and once AliExpress takes its tokens no more (nothing is spent
+    /// on a token known dead). A call AliExpress refuses for the token
+    /// alone renews it at once, whatever its expiry says, in the platform's
+    /// streams of `store`, and is made again with the new one
+    /// ([`Self::renew_refused`], #789).
+    pub fn client_of<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        company: &CompanyState,
+    ) -> anyhow::Result<Option<Client>> {
+        let Some(authorization) = company.aliexpress_access() else {
             return Ok(None);
         };
         let token = self
             .sealer()?
             .open_for(&company.id, &authorization.access_token_sealed)?;
-        Ok(Some(self.app_client()?.with_session(token)))
+        let (me, store, company_id) = (self.me.clone(), store.clone(), company.id.clone());
+        let renew: Renew = Arc::new(move |refused: String| {
+            let (me, store, company_id) = (me.clone(), store.clone(), company_id.clone());
+            Box::pin(async move {
+                let aliexpress = me.upgrade()?;
+                let renewed = aliexpress
+                    .renew_refused(&store, &company_id, &refused, crate::auth::now())
+                    .await;
+                match renewed {
+                    Ok(token) => token,
+                    Err(err) => {
+                        tracing::error!(company = %company_id, error = %err, "AliExpress access not renewed after its token was refused");
+                        None
+                    }
+                }
+            })
+        });
+        Ok(Some(
+            self.app_client()?.with_session(token).renewing_with(renew),
+        ))
     }
 
     /// The company a shop sells as, read from the platform's streams in
@@ -291,7 +331,7 @@ impl Aliexpress {
         Ok(self
             .company_of(store, tenant)
             .await?
-            .is_some_and(|company| company.aliexpress.is_some()))
+            .is_some_and(|company| company.aliexpress_access().is_some()))
     }
 
     /// Renews the company's tokens when the access token lapses within a
@@ -307,14 +347,15 @@ impl Aliexpress {
     /// logged and tried again once the claim goes stale; one refused for good
     /// waits for an owner to connect again. So is one whose access lapses
     /// when the renewed one did, which renews nothing (#560): its tokens
-    /// reach the company once, and the next ask uses them.
+    /// reach the company once, and the next ask uses them. An account whose
+    /// tokens AliExpress takes no more has nothing to renew.
     pub async fn refresh_if_due<E: evento::Executor + Clone>(
         &self,
         store: &E,
         company: CompanyState,
         now: u64,
     ) -> anyhow::Result<CompanyState> {
-        let Some(authorization) = &company.aliexpress else {
+        let Some(authorization) = company.aliexpress_access() else {
             return Ok(company);
         };
         let lifetime = authorization
@@ -323,7 +364,84 @@ impl Aliexpress {
         if authorization.expires_at > now + timada_aliexpress::refresh_margin(lifetime) {
             return Ok(company);
         }
+        self.renew(store, company, now, false).await
+    }
+
+    /// Another access token for `company_id`'s account, once AliExpress
+    /// refused `refused` whatever its expiry said (#789): the one the
+    /// company holds by now, when another node or an owner replaced it
+    /// meanwhile; else the one a renewal made at once gives, through the
+    /// same claim as any renewal, so one node asks. `None` when there is
+    /// none to be had: another node is renewing, AliExpress did not answer,
+    /// the refused token is itself a renewal's of a moment ago
+    /// ([`REFUSED_RENEWAL_FLOOR_SECS`]), or the account is lapsed, which this records when AliExpress refuses
+    /// the renewal too ([`Self::renew`]).
+    async fn renew_refused<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        company_id: &str,
+        refused: &str,
+        now: u64,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(company) = timada_tenancy::Command(store.clone())
+            .load_company(company_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let held = |company: &CompanyState| -> anyhow::Result<Option<String>> {
+            let Some(authorization) = company.aliexpress_access() else {
+                return Ok(None);
+            };
+            let token = self
+                .sealer()?
+                .open_for(&company.id, &authorization.access_token_sealed)?;
+            Ok((token != refused).then_some(token))
+        };
+        if let Some(token) = held(&company)? {
+            return Ok(Some(token));
+        }
+        let Some(authorization) = company.aliexpress_access() else {
+            return Ok(None);
+        };
+        // A token the host itself got a moment ago and AliExpress already
+        // refuses: something else ends them as they come, most likely the
+        // same account connected to another deployment of this app. Renewing
+        // again at once would only end the other side's in turn, and so on.
+        let age = now.saturating_sub(authorization.authorized_at);
+        if authorization.authorized_by == ALIEXPRESS_ACTOR && age < REFUSED_RENEWAL_FLOOR_SECS {
+            tracing::warn!(company = %company_id, age, "AliExpress refused an access token renewed a moment ago: not renewed again yet (is the account connected to another deployment of this app?)");
+            return Ok(None);
+        }
+        tracing::warn!(company = %company_id, expires_at = authorization.expires_at, "AliExpress refused an access token not due to lapse yet: renewing it now");
+        let company = self.renew(store, company, now, true).await?;
+        held(&company)
+    }
+
+    /// Renews the company's tokens now ([`Self::refresh_if_due`] says how),
+    /// and returns the company as it then is. `refused`: AliExpress refused
+    /// the access token, so the account is of no use until renewed. When
+    /// the renewal is then refused too, the refresh token has lapsed, or
+    /// the renewal answers the very token refused, nothing more can be done
+    /// from here: the company's access is recorded as lapsed
+    /// ([`Self::lapse`]). A renewal that failed for another reason (the
+    /// network, a limit) leaves it to the next call.
+    async fn renew<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        company: CompanyState,
+        now: u64,
+        refused: bool,
+    ) -> anyhow::Result<CompanyState> {
+        let Some(authorization) = company.aliexpress_access() else {
+            return Ok(company);
+        };
         if authorization.refresh_expires_at != 0 && authorization.refresh_expires_at <= now {
+            if refused {
+                return self
+                    .lapse(store, company, "its refresh token lapsed too")
+                    .await;
+            }
             tracing::warn!(company = %company.id, "AliExpress access lapsed: an owner has to connect again");
             return Ok(company);
         }
@@ -355,12 +473,8 @@ impl Aliexpress {
                         let renewed = RenewedTokens {
                             access_token_sealed: self.seal(&company.id, &tokens.access_token)?,
                             refresh_token_sealed: self.seal(&company.id, &tokens.refresh_token)?,
-                            expires_at: now + tokens.expires_in,
-                            refresh_expires_at: if tokens.refresh_expires_in == 0 {
-                                0
-                            } else {
-                                now + tokens.refresh_expires_in
-                            },
+                            expires_at: tokens.expires_at(now),
+                            refresh_expires_at: tokens.refresh_expires_at(now),
                             account: if tokens.account.is_empty() {
                                 authorization.account.clone()
                             } else {
@@ -385,10 +499,24 @@ impl Aliexpress {
                         if !renewed.renews(renewing) {
                             tracing::warn!(company = %company.id, expires_at = renewing, "AliExpress renewed the access without moving its expiry on: asked again once the claim goes stale");
                         }
+                        let same = self
+                            .sealer()?
+                            .open_for(&company.id, &authorization.access_token_sealed)?
+                            == tokens.access_token;
+                        if refused && same {
+                            return self
+                                .lapse(store, company, "the renewal gave the token it refuses")
+                                .await;
+                        }
                         renewed
                     }
                     Err(err) => {
                         tracing::warn!(company = %company.id, %err, "AliExpress refused to renew the access");
+                        if refused && err.said_no() {
+                            return self
+                                .lapse(store, company, "it refused to renew it too")
+                                .await;
+                        }
                         // What the earlier answer gave is the company's
                         // all the same.
                         match standing {
@@ -425,6 +553,37 @@ impl Aliexpress {
         }
         if tokens.renews(renewing) {
             tracing::info!(company = %company.id, "AliExpress access renewed");
+        }
+        Ok(tenancy.load_company(&company.id).await?.unwrap_or(company))
+    }
+
+    /// Records that AliExpress takes the company's tokens no more (`why`,
+    /// for the log), unless they were replaced meanwhile; the company as
+    /// it then is. Nothing is asked in the account's name after that, its
+    /// owners are told ([`notices`]), and one of them connects it again.
+    async fn lapse<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        company: CompanyState,
+        why: &str,
+    ) -> anyhow::Result<CompanyState> {
+        let Some(authorization) = company.aliexpress_access() else {
+            return Ok(company);
+        };
+        let tenancy = timada_tenancy::Command(store.clone());
+        let written = with_write_retries(|| async {
+            tenancy
+                .note_aliexpress_lapsed(
+                    ALIEXPRESS_ACTOR,
+                    &company.id,
+                    &authorization.access_token_sealed,
+                )
+                .await
+                .map_err(anyhow::Error::from)
+        })
+        .await?;
+        if written {
+            tracing::warn!(company = %company.id, why, "AliExpress takes the account's access token no more: an owner has to connect it again");
         }
         Ok(tenancy.load_company(&company.id).await?.unwrap_or(company))
     }
@@ -575,8 +734,8 @@ impl Aliexpress {
     }
 
     /// A shop able to call AliExpress, read from `store`: active, set up,
-    /// and selling as a company with an account, its access renewed first
-    /// if due.
+    /// and selling as a company with an account AliExpress still takes, its
+    /// access renewed first if due.
     pub async fn connected_shop<E: evento::Executor + Clone>(
         &self,
         store: &E,
@@ -593,7 +752,7 @@ impl Aliexpress {
             return Ok(None);
         };
         let company = self.refresh_if_due(store, company, now).await?;
-        if company.aliexpress.is_none() {
+        if company.aliexpress_access().is_none() {
             return Ok(None);
         }
         Ok(Some((tenant, company)))
@@ -683,7 +842,8 @@ impl Aliexpress {
         if !link.is_linked() {
             return Ok(SyncResult::NotLinked);
         }
-        let (Some(settings), Some(client)) = (&tenant.aliexpress, self.client_of(company)?) else {
+        let (Some(settings), Some(client)) = (&tenant.aliexpress, self.client_of(store, company)?)
+        else {
             return Ok(SyncResult::NotLinked);
         };
         let catalog = timada_catalog::Command::new(store.clone(), &tenant.id);

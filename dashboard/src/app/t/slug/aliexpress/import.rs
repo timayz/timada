@@ -41,7 +41,7 @@ pub async fn import(cx: &Cx, Form(form): Form<ImportForm>) -> Result<SeeOther> {
         .map_err(topcoat::Error::from_anyhow)?;
     match company {
         None => return refused("aliexpress_no_company"),
-        Some(company) if company.aliexpress.is_none() => {
+        Some(company) if company.aliexpress_access().is_none() => {
             return refused("aliexpress_not_connected");
         }
         Some(_) => {}

@@ -301,7 +301,7 @@ impl Aliexpress {
         let Some(company) = self.company_of(store, &tenant).await.map_err(failed)? else {
             return Err(Refusal::refused("Link the shop to its company first."));
         };
-        let Some(client) = self.client_of(&company).map_err(failed)? else {
+        let Some(client) = self.client_of(store, &company).map_err(failed)? else {
             return Err(Refusal::refused(
                 "Connect the company's AliExpress account first.",
             ));
@@ -657,7 +657,7 @@ impl Aliexpress {
         if forward.fulfilled_tracking.is_none() {
             return Ok(nothing);
         }
-        let Some(client) = self.client_of(company)? else {
+        let Some(client) = self.client_of(store, company)? else {
             return Ok(Followed::default());
         };
         let orders = timada_orders::Command::new(store.clone(), &tenant.id);
@@ -758,7 +758,7 @@ impl Aliexpress {
         if forward.status != ForwardStatus::Placed {
             return Ok(CheckResult::Skipped);
         }
-        let Some(client) = self.client_of(company)? else {
+        let Some(client) = self.client_of(store, company)? else {
             return Ok(CheckResult::Skipped);
         };
         let orders = timada_orders::Command::new(store.clone(), &tenant.id);

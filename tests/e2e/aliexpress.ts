@@ -71,6 +71,9 @@ export class FakeAliexpress {
   /// `tokenLifetime`: a renewal spec connects with a short one, renewed
   /// within seconds with a month-long one.
   connectionTokenLifetime: number | undefined = undefined;
+  /// For how long, in seconds, the tokens a connection gets are renewed:
+  /// two days when unset, as an app in test has it.
+  connectionRefreshLifetime: number | undefined = undefined;
   /// The refresh tokens handed out, in order (each one unique, so a spec can
   /// tell its shop's renewal from another's).
   readonly refreshTokens: string[] = [];
@@ -78,6 +81,16 @@ export class FakeAliexpress {
   readonly connections: string[] = [];
   /// The refresh tokens renewals were asked with, in order.
   readonly renewedWith: string[] = [];
+  /// The access token each refresh token was handed out with (each one
+  /// unique, so a spec can end its shop's access and no other's).
+  readonly accessOf = new Map<string, string>();
+  /// The refresh token a renewal answered each refresh token with.
+  readonly renewedTo = new Map<string, string>();
+  /// The access tokens AliExpress takes no more: whatever is asked with one
+  /// is answered `IllegalAccessToken`.
+  readonly deadTokens = new Set<string>();
+  /// The refresh tokens whose renewal is refused.
+  readonly refusedRenewals = new Set<string>();
   readonly skus: Sku[] = [
     { id: "12000037001", colour: "Rose", price: "4.31", stock: 120 },
     { id: "12000037002", colour: "Blue", price: "5.50", stock: 0 },
@@ -211,22 +224,43 @@ export class FakeAliexpress {
     }
     if (method === "/auth/token/create" || method === "/auth/token/refresh") {
       const connecting = method === "/auth/token/create";
+      const asked = url.searchParams.get("refresh_token") ?? "";
       if (!connecting) {
-        this.renewedWith.push(url.searchParams.get("refresh_token") ?? "");
+        this.renewedWith.push(asked);
+        if (this.refusedRenewals.has(asked)) {
+          json({ code: "IllegalRefreshToken", message: "The specified refresh token is invalid or expired", request_id: "e2e" });
+          return;
+        }
       }
       const refreshToken = `e2e-refresh-${crypto.randomUUID()}`;
+      const accessToken = `e2e-access-${crypto.randomUUID()}`;
       this.refreshTokens.push(refreshToken);
+      this.accessOf.set(refreshToken, accessToken);
+      if (!connecting) {
+        this.renewedTo.set(asked, refreshToken);
+      }
       if (connecting) {
         this.connections.push(refreshToken);
       }
       json({
         code: "0",
-        access_token: "e2e-access",
+        access_token: accessToken,
         refresh_token: refreshToken,
         expires_in: connecting ? (this.connectionTokenLifetime ?? this.tokenLifetime) : this.tokenLifetime,
-        refresh_expires_in: 172_800,
+        refresh_expires_in: connecting ? (this.connectionRefreshLifetime ?? 172_800) : 172_800,
         account: "shop@example.org",
         request_id: "e2e",
+      });
+      return;
+    }
+    if (this.deadTokens.has(url.searchParams.get("session") ?? "")) {
+      json({
+        error_response: {
+          type: "ISV",
+          code: "IllegalAccessToken",
+          msg: "The specified access token is invalid or expired",
+          request_id: "e2e",
+        },
       });
       return;
     }

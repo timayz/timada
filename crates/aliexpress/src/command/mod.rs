@@ -7,12 +7,14 @@
 mod ae_order;
 mod filing;
 mod forward;
+mod lapse_notice;
 mod product_link;
 mod token_refresh;
 
 pub use ae_order::*;
 pub use filing::*;
 pub use forward::*;
+pub use lapse_notice::*;
 pub use product_link::*;
 pub use token_refresh::*;
 

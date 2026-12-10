@@ -9,7 +9,8 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 use ulid::Ulid;
 
 use crate::aggregator::company::{
-    AliexpressAuthorized, AliexpressDisconnected, Created, IdentitySet, OwnerAdded, OwnerRemoved,
+    AliexpressAuthorized, AliexpressDisconnected, AliexpressLapsed, Created, IdentitySet,
+    OwnerAdded, OwnerRemoved,
 };
 use crate::aggregator::company_series::Claimed as SeriesClaimed;
 use crate::aggregator::company_siren::{Claimed as SirenClaimed, Released as SirenReleased};
@@ -46,6 +47,14 @@ impl CompanyState {
         self.owners.contains(user_id)
     }
 
+    /// The AliExpress account the company can act through: connected, and
+    /// its tokens not known to be refused.
+    pub fn aliexpress_access(&self) -> Option<&AliexpressAuthorization> {
+        self.aliexpress
+            .as_ref()
+            .filter(|authorization| authorization.is_live())
+    }
+
     /// The legal name, or the SIREN before an identity is set.
     pub fn name(&self) -> &str {
         self.identity
@@ -62,6 +71,7 @@ pub fn company_projection<E: Executor>() -> Projection<E, CompanyState> {
         .handler(on_owner_removed())
         .handler(on_aliexpress_authorized())
         .handler(on_aliexpress_disconnected())
+        .handler(on_aliexpress_lapsed())
         .strict()
 }
 
@@ -133,7 +143,19 @@ async fn on_aliexpress_authorized(
         account: data.account.to_owned(),
         authorized_by: data.authorized_by.to_owned(),
         authorized_at: event.timestamp,
+        lapsed_at: None,
     });
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_aliexpress_lapsed(
+    event: Event<AliexpressLapsed>,
+    company: &mut CompanyState,
+) -> anyhow::Result<()> {
+    if let Some(authorization) = &mut company.aliexpress {
+        authorization.lapsed_at = Some(event.timestamp);
+    }
     Ok(())
 }
 

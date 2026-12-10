@@ -227,7 +227,10 @@ async fn import<E: Executor + Clone>(
     else {
         return Err("Link the shop to its company first.".into());
     };
-    let Some(client) = aliexpress.client_of(&company).map_err(failed)? else {
+    let Some(client) = aliexpress
+        .client_of(catalog.executor(), &company)
+        .map_err(failed)?
+    else {
         return Err("Connect the company's AliExpress account first.".into());
     };
     let market = Aliexpress::market_of(settings);
