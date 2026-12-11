@@ -489,6 +489,14 @@ pub mod agent {
             key_id: String,
             withdrawn_by: String,
         },
+        /// What the key covers from now on, whole: its shops with their
+        /// permissions, and whether it may spend. The token stays.
+        Changed {
+            key_id: String,
+            shops: Vec<AgentShop>,
+            spends: bool,
+            changed_by: String,
+        },
     }
 
     /// The days a key was used on: one stream a key
