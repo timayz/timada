@@ -2258,9 +2258,9 @@ dependencies = [
 
 [[package]]
 name = "evento"
-version = "2.0.0-alpha.43"
+version = "2.0.0-alpha.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80cc46376a8cca99371cea2482e7246262dce84925d3650a529492ee09997d0e"
+checksum = "5f19392e20ac6b7cd979fbb1c9cade96e2b7aad81706d7cb60885b93ce15a17c"
 dependencies = [
  "evento-cluster",
  "evento-core",
@@ -2274,9 +2274,9 @@ dependencies = [
 
 [[package]]
 name = "evento-cluster"
-version = "2.0.0-alpha.43"
+version = "2.0.0-alpha.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2093f234cc9606b54f12c1d480f7c28c4b27c92417c2da011f153f25b328882a"
+checksum = "0d4383327d839de7c2254937c3cd7e6cdf33337bfa8f3c546424c0c8433fb553"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2294,9 +2294,9 @@ dependencies = [
 
 [[package]]
 name = "evento-core"
-version = "2.0.0-alpha.43"
+version = "2.0.0-alpha.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f48e1c14c2036a2fa6fca29f1c1c631a228992f997ac2e7ba7e79e2452fa1dc"
+checksum = "ba3dec0b74f96285620d0485c85f7974d84e572249debad58b8ebf9f55983f54"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2315,9 +2315,9 @@ dependencies = [
 
 [[package]]
 name = "evento-fjall"
-version = "2.0.0-alpha.43"
+version = "2.0.0-alpha.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7bbb3b26d9ee301769bc3ad8c49353d9f8479540e79977724bc79f7b8f336f83"
+checksum = "03f4e67c3f23c34ace26d02a73f44005307826c2f4fdac144ee14d27dcf9f9e3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2333,9 +2333,9 @@ dependencies = [
 
 [[package]]
 name = "evento-lock"
-version = "2.0.0-alpha.43"
+version = "2.0.0-alpha.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5229827b71880f576f9408ffb7a7dd41bac406f380208c3d99e85230507f9eb"
+checksum = "00b059de3b0e18e24226ec1b07e8508d686f98384394224211b84da5f96511d5"
 dependencies = [
  "anyhow",
  "quote",
@@ -2345,9 +2345,9 @@ dependencies = [
 
 [[package]]
 name = "evento-macro"
-version = "2.0.0-alpha.43"
+version = "2.0.0-alpha.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b59679142b8cfa3f501f6130e0c67df6a50095d3056db2fa623ac00285725c5"
+checksum = "0113d3cb8ed41568255bcffe465498c2f83f5c9d72108df77bbb3dc3af3ce6fc"
 dependencies = [
  "convert_case 0.12.0",
  "quote",
@@ -2356,9 +2356,9 @@ dependencies = [
 
 [[package]]
 name = "evento-remote"
-version = "2.0.0-alpha.43"
+version = "2.0.0-alpha.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13995232eece51a435dbec8eb47a0ff0288414956d7a5279c4635cf0d822f4d8"
+checksum = "f1571e4a1a8fd1b85d1d31281255bfa0c1177c889207b2612b404abdb7f0e140"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2377,9 +2377,9 @@ dependencies = [
 
 [[package]]
 name = "evento-sql"
-version = "2.0.0-alpha.43"
+version = "2.0.0-alpha.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f7fd5fcc956e69f803c8370cb780a665bf445128359015282b680ef1390fb00"
+checksum = "cfeec0b905c29aa524f6f0ec28b47136253000f7b698ed095a8a555b524102d7"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2395,9 +2395,9 @@ dependencies = [
 
 [[package]]
 name = "evento-sql-migrator"
-version = "2.0.0-alpha.43"
+version = "2.0.0-alpha.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c289d8595d5b6e45fdcc779d32b2c18ba7d4ea108c62823ba40302c0a921a63"
+checksum = "20eb99e59f8fcaf5568c2b525aa8d96853c95616e207103c7959e6f0251783e6"
 dependencies = [
  "async-trait",
  "evento-sql",
@@ -2408,9 +2408,9 @@ dependencies = [
 
 [[package]]
 name = "evento-turso"
-version = "2.0.0-alpha.43"
+version = "2.0.0-alpha.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "470663cfe4a5577d2dbf92f568d9d23b55ed0368b6f4b7751b3c21bd886b05dc"
+checksum = "fed4eb4ff980757dec7fc9c8dd8ed53f86fff1914e7969d3d53edc3bf6134c1b"
 dependencies = [
  "anyhow",
  "async-trait",
