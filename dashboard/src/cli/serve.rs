@@ -308,7 +308,18 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
     // what makes the node's pages stale.
     let mut read_model_workers = Vec::new();
     for (name, kind, make) in planned {
-        let worker = workers::start(name, make(&deps), &local).await?;
+        let builder = make(&deps);
+        // The node's file tells of every write, and a worker at rest is
+        // woken by the ones it follows: a read model and a per-node worker
+        // do not also look at the store every five seconds in case one was
+        // missed. Nothing takes theirs over, and what a miss would cost is
+        // a row late until the next write. A saga keeps that look: what it
+        // would leave undone is a mail or an answer to a payment.
+        let builder = match kind {
+            Kind::ReadModel | Kind::PerNode => builder.no_fallback_poll(),
+            Kind::Sharded => builder,
+        };
+        let worker = workers::start(name, builder, &local).await?;
         if kind == Kind::ReadModel {
             read_model_workers.push(worker.clone());
         }
