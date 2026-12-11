@@ -2,8 +2,8 @@ mod common;
 
 use common::*;
 use timada_tenancy::{
-    AGENT_CALLS_SHOWN, AGENT_KEY_PREFIX, DefineRole, LoggedCall, MAX_AGENT_KEYS, MintAgentKey,
-    PERMISSION_ORDERS_READ, PERMISSION_PRODUCTS_MANAGE, PERMISSION_PRODUCTS_READ,
+    AGENT_CALLS_SHOWN, AGENT_KEY_PREFIX, ChangeAgentKey, DefineRole, LoggedCall, MAX_AGENT_KEYS,
+    MintAgentKey, PERMISSION_ORDERS_READ, PERMISSION_PRODUCTS_MANAGE, PERMISSION_PRODUCTS_READ,
     PERMISSION_PROPOSALS_PREPARE, TenancyError, agent_key_id, agent_key_user,
 };
 
@@ -164,6 +164,164 @@ async fn a_key_covers_what_its_user_chose_and_never_more_than_they_hold() {
     let keys = cmd.load_agent_keys(&bob).await.unwrap().unwrap();
     assert_eq!(keys.keys.len(), 2);
     assert!(keys.keys.iter().all(|key| !key.is_active()));
+}
+
+fn change(shops: &[(&str, &[&str])], spends: bool) -> ChangeAgentKey {
+    ChangeAgentKey {
+        shops: key("", shops).shops,
+        spends,
+    }
+}
+
+#[tokio::test]
+async fn a_key_is_changed_and_keeps_its_token() {
+    let cmd = command().await;
+    let alice = new_id();
+    let bob = new_id();
+    let acme = create_tenant(&cmd, "Acme", &alice).await;
+    cmd.define_role(
+        &alice,
+        &acme.id,
+        DefineRole {
+            role: "writer".to_owned(),
+            label: "Writer".to_owned(),
+            permissions: vec![
+                PERMISSION_PRODUCTS_READ.to_owned(),
+                PERMISSION_PROPOSALS_PREPARE.to_owned(),
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    cmd.grant_member(&alice, &acme.id, &bob, "writer")
+        .await
+        .unwrap();
+    let minted = cmd
+        .mint_agent_key(
+            &bob,
+            key("Claude", &[(&acme.id, &[PERMISSION_PRODUCTS_READ])]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(minted.key.changed_at, None);
+    cmd.log_agent_call(
+        &minted.key.id,
+        LoggedCall {
+            tool: "list_shops",
+            tenant_id: "",
+            ok: true,
+            cost_usd_micros: 0,
+        },
+        NOW,
+    )
+    .await
+    .unwrap();
+
+    // The same again writes nothing: the key was not changed.
+    let same = cmd
+        .change_agent_key(
+            &bob,
+            &minted.key.id,
+            change(&[(&acme.id, &[PERMISSION_PRODUCTS_READ])], false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(same, minted.key);
+
+    // One more permission, a shop created since, and it may spend: the
+    // token finds all of it at the next call.
+    let later = create_tenant(&cmd, "Later", &bob).await;
+    let changed = cmd
+        .change_agent_key(
+            &bob,
+            &minted.key.id,
+            change(
+                &[
+                    (
+                        &acme.id,
+                        &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
+                    ),
+                    (&later.id, &[PERMISSION_ORDERS_READ]),
+                ],
+                true,
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(changed.changed_at.is_some());
+    let (user, found) = cmd.agent_key_of(&minted.token).await.unwrap().unwrap();
+    assert_eq!(user, bob);
+    assert_eq!(found, changed);
+    assert_eq!(
+        (found.id.as_str(), found.label.as_str(), found.hint.as_str()),
+        (
+            minted.key.id.as_str(),
+            minted.key.label.as_str(),
+            minted.key.hint.as_str()
+        )
+    );
+    assert_eq!(found.minted_at, minted.key.minted_at);
+    assert!(found.spends);
+    assert!(found.allows(&acme.id, PERMISSION_PROPOSALS_PREPARE));
+    assert!(found.allows(&later.id, PERMISSION_ORDERS_READ));
+    // The log keeps the calls made before.
+    let day = timada_core::civil::format_date(NOW);
+    let log = cmd
+        .load_agent_calls(&minted.key.id, &day)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(log.count, 1);
+
+    // What it covers is replaced, not added to: less is a change too.
+    let less = cmd
+        .change_agent_key(
+            &bob,
+            &minted.key.id,
+            change(&[(&later.id, &[PERMISSION_ORDERS_READ])], false),
+        )
+        .await
+        .unwrap();
+    assert!(!less.spends);
+    assert!(!less.allows(&acme.id, PERMISSION_PRODUCTS_READ));
+
+    // As when it is made: never wider than its user, and never empty.
+    for refused in [
+        change(&[(&acme.id, &[PERMISSION_ORDERS_READ])], false),
+        change(&[(&acme.id, &[])], false),
+        change(&[], true),
+        change(&[("nowhere", &[PERMISSION_PRODUCTS_READ])], false),
+        change(&[(&acme.id, &["products:destroy"])], false),
+    ] {
+        let err = cmd
+            .change_agent_key(&bob, &minted.key.id, refused.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, TenancyError::InvalidAgentKeyScope),
+            "{refused:?}: {err}"
+        );
+    }
+    let kept = cmd.agent_key_of(&minted.token).await.unwrap().unwrap().1;
+    assert_eq!(kept, less);
+
+    // Another user's key, no such key, a key withdrawn: nothing to change.
+    let ask = change(&[(&later.id, &[PERMISSION_PRODUCTS_READ])], false);
+    assert!(matches!(
+        cmd.change_agent_key(&alice, &minted.key.id, ask.clone())
+            .await,
+        Err(TenancyError::InvalidAgentKeyScope | TenancyError::AgentKeyNotFound)
+    ));
+    assert!(matches!(
+        cmd.change_agent_key(&bob, "nope", ask.clone()).await,
+        Err(TenancyError::AgentKeyNotFound)
+    ));
+    cmd.withdraw_agent_key(&bob, &minted.key.id).await.unwrap();
+    assert!(matches!(
+        cmd.change_agent_key(&bob, &minted.key.id, ask).await,
+        Err(TenancyError::AgentKeyNotFound)
+    ));
+    assert!(cmd.agent_key_of(&minted.token).await.unwrap().is_none());
 }
 
 #[tokio::test]

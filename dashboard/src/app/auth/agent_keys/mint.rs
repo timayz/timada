@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use timada_tenancy::MintAgentKey;
 use topcoat::{
@@ -11,7 +11,7 @@ use topcoat::{
     },
 };
 
-use super::{GRANT_PREFIX, SPENDS, agent_keys_url};
+use super::{SPENDS, agent_keys_url, grants_of};
 use crate::app::tenants::{error_code, tenancy};
 use crate::auth::cookies::{ApiKeyReveal, agent_key_reveal};
 use crate::auth::{now, require_user};
@@ -26,21 +26,9 @@ pub async fn mint(cx: &Cx, Form(form): Form<HashMap<String, String>>) -> Result<
     if !context::<Config>(cx).mcp.enabled {
         return Err(not_found().into());
     }
-    let mut shops: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for name in form.keys() {
-        if let Some((shop, permission)) = name
-            .strip_prefix(GRANT_PREFIX)
-            .and_then(|grant| grant.split_once(':'))
-        {
-            shops
-                .entry(shop.to_owned())
-                .or_default()
-                .push(permission.to_owned());
-        }
-    }
     let cmd = MintAgentKey {
         label: form.get("label").cloned().unwrap_or_default(),
-        shops: shops.into_iter().collect(),
+        shops: grants_of(&form),
         // A box left unticked is not sent.
         spends: form.contains_key(SPENDS),
     };
