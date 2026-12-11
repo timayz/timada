@@ -152,9 +152,9 @@ products() {
 # Starts the three nodes (migrating and seeding a fresh platform), then the
 # storefront, and returns once its copy of the catalogue stops growing.
 start_platform() {
-  if [ -z "$reuse" ]; then
-    for i in 0 1 2; do node "$i" migrate >/dev/null; done
-  fi
+  # A copy saved by an older build is brought to this one's schema as well:
+  # `serve` refuses a store with migrations left to apply.
+  for i in 0 1 2; do node "$i" migrate >/dev/null; done
   serve 1
   serve 2
   wait_for http://127.0.0.1:3001/auth/login 60
@@ -179,7 +179,7 @@ start_platform() {
   wait_for http://127.0.0.1:3000/auth/login 60
   wait_for "$dashboard/auth/login" 30
 
-  [ -f data/load/storefront.db ] || STORE_DB=data/load/storefront.db "$bin/storefront" migrate >/dev/null
+  STORE_DB=data/load/storefront.db "$bin/storefront" migrate >/dev/null
   for _ in $(seq 30); do
     start_storefront
     sleep 3
