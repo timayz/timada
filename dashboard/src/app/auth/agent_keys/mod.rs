@@ -2,10 +2,14 @@
 //! dashboard's MCP server. A key is made for the shops and the permissions
 //! the user ticks, never more than they hold; its token is shown once. The
 //! page lists each key with what it covers, when it was last used and what
-//! it last asked for, and withdraws one. 404 while the server is off.
+//! it last asked for, changes what one covers (its token stays) and
+//! withdraws one. 404 while the server is off.
 
+pub mod change;
 pub mod mint;
 pub mod withdraw;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use timada_tenancy::{PERMISSIONS, tenants_of_user};
 use topcoat::{
@@ -53,6 +57,24 @@ pub const GRANT_PREFIX: &str = "grant:";
 /// What the box that lets a key spend is named.
 pub const SPENDS: &str = "spends";
 
+/// The shops a form ticked, each with its permissions: one
+/// `grant:{shop}:{permission}` field a ticked box.
+fn grants_of(form: &HashMap<String, String>) -> Vec<(String, Vec<String>)> {
+    let mut shops: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for name in form.keys() {
+        if let Some((shop, permission)) = name
+            .strip_prefix(GRANT_PREFIX)
+            .and_then(|grant| grant.split_once(':'))
+        {
+            shops
+                .entry(shop.to_owned())
+                .or_default()
+                .push(permission.to_owned());
+        }
+    }
+    shops.into_iter().collect()
+}
+
 /// The token just made, read once: the cookie is removed whether or not
 /// it is still fresh.
 fn take_reveal(cx: &Cx) -> Option<ApiKeyReveal> {
@@ -87,7 +109,15 @@ struct Key {
     /// Each shop it covers, by name, with its permissions there.
     covers: Vec<(String, String)>,
     minted_at: u64,
+    /// When what it covers was last changed.
+    changed_at: Option<u64>,
     withdrawn_at: Option<u64>,
+    /// What it holds, as `{shop}:{permission}`: the boxes its form shows
+    /// ticked.
+    holds: HashSet<String>,
+    /// What it covers that its user can no longer give, as `Shop:
+    /// permission`: a change leaves these out.
+    lost: Vec<String>,
     /// Whether it may ask for what costs money.
     spends: bool,
     /// The last day it was used on, and how many calls it made then.
@@ -116,7 +146,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let failed = topcoat::Error::from_anyhow;
     let tenancy = tenancy(cx);
     let mut shops = Vec::new();
-    let mut names = std::collections::HashMap::new();
+    let mut names = HashMap::new();
     for membership in tenants_of_user(context::<Db>(cx), &user.id)
         .await
         .map_err(failed)?
@@ -175,7 +205,33 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 })
                 .collect(),
             minted_at: key.minted_at,
+            changed_at: key.changed_at,
             withdrawn_at: key.withdrawn_at,
+            holds: key
+                .shops
+                .iter()
+                .flat_map(|shop| {
+                    shop.permissions
+                        .iter()
+                        .map(move |permission| format!("{}:{permission}", shop.tenant_id))
+                })
+                .collect(),
+            lost: key
+                .shops
+                .iter()
+                .flat_map(|covered| {
+                    let offered = shops.iter().find(|shop| shop.id == covered.tenant_id);
+                    let name = names.get(&covered.tenant_id).unwrap_or(&covered.tenant_id);
+                    covered
+                        .permissions
+                        .iter()
+                        .filter(move |permission| {
+                            offered
+                                .is_none_or(|shop| !shop.permissions.contains(&permission.as_str()))
+                        })
+                        .map(move |permission| format!("{name}: {permission}"))
+                })
+                .collect(),
             spends: key.spends,
             spent: cost_of(log.as_ref().map_or(0, |log| log.cost_usd_micros)),
             last_day: day.zip(log.as_ref().map(|log| log.count)),
@@ -195,6 +251,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let address = href!(crate::app::mcp::mcp).resolve(cx);
     let mint_url = href!(mint::mint).resolve(cx);
     let withdraw_url = href!(withdraw::withdraw).resolve(cx);
+    let change_url = href!(change::change).resolve(cx);
 
     Ok(view! {
         document(
@@ -247,6 +304,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             </ul>
                             <p class="mt-1 text-sm text-muted-foreground">
                                 "Made " <time datetime=(key.minted_at)>(format_time(key.minted_at))</time>
+                                if let Some(at) = key.changed_at {
+                                    " · changed " <time datetime=(at) data-agent-key-changed="">(format_time(at))</time>
+                                }
                                 if let Some(at) = key.withdrawn_at {
                                     " · withdrawn " <time datetime=(at)>(format_time(at))</time>
                                 }
@@ -281,6 +341,37 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     </ul>
                                 </details>
                             }
+                            if key.withdrawn_at.is_none() && !shops.is_empty() {
+                                <details class="mt-2 text-sm">
+                                    <summary class="cursor-pointer">"Change what it may do"</summary>
+                                    <form method="post" action=(&change_url) class="mt-3 flex max-w-3xl flex-col gap-5" data-agent-key-change="">
+                                        <input type="hidden" name="key_id" value=(&key.id) />
+                                        <p class="text-muted-foreground">"The token stays the same: the assistant keeps it, and its next call reads the change."</p>
+                                        if !key.lost.is_empty() {
+                                            <p class="text-muted-foreground" data-agent-key-lost="">"Saving leaves out what you can no longer give: " (key.lost.join(", ")) "."</p>
+                                        }
+                                        for shop in &shops {
+                                            <fieldset class="flex flex-col gap-2" data-agent-key-shop=(&shop.id)>
+                                                <legend class="mb-1 font-medium">(&shop.name)</legend>
+                                                for permission in &shop.permissions {
+                                                    label(
+                                                        checkbox(attrs: attributes! { name=(format!("{GRANT_PREFIX}{}:{permission}", shop.id)) value="on" checked=(key.holds.contains(&format!("{}:{permission}", shop.id))) })
+                                                        <span><code>(permission)</code> " " <span class="text-muted-foreground">(describe_permission(permission))</span></span>
+                                                    )
+                                                }
+                                            </fieldset>
+                                        }
+                                        <fieldset class="flex flex-col gap-2">
+                                            <legend class="mb-1 font-medium">"Spending"</legend>
+                                            label(
+                                                checkbox(attrs: attributes! { name=(SPENDS) value="on" checked=(key.spends) })
+                                                <span>"This key may spend " <span class="text-muted-foreground">"Keyword fetches and text drafts, within the daily caps."</span></span>
+                                            )
+                                        </fieldset>
+                                        <div>button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Save changes")</div>
+                                    </form>
+                                </details>
+                            }
                             if key.withdrawn_at.is_none() {
                                 <form method="post" action=(&withdraw_url) class="mt-3">
                                     <input type="hidden" name="key_id" value=(&key.id) />
@@ -294,7 +385,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("Make a key"),
-                description: Some("Tick what the assistant may do in each shop. A key never covers more than you hold there, and loses what you lose."),
+                description: Some("Tick what the assistant may do in each shop. A key never covers more than you hold there, and loses what you lose. What it covers can be changed later, without a new token."),
                 if shops.is_empty() {
                     <p class="text-sm text-muted-foreground">"You are a member of no shop yet."</p>
                 } else {

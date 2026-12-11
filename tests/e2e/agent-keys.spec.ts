@@ -113,6 +113,36 @@ test("a user makes an agent key, an assistant reads and prepares through it, and
   await expect(key.locator("[data-agent-key-log]")).toContainText("sales_report");
   await expect(key.locator("[data-agent-key-log]")).toContainText("refused");
 
+  // The key is given the sales, and may spend: the token the assistant
+  // holds stays, and its next call reads the change.
+  await expect(key.locator("[data-agent-key-changed]")).toHaveCount(0);
+  await key.getByText("Change what it may do").click();
+  const change = key.locator("[data-agent-key-change]");
+  const changed = change.locator("[data-agent-key-shop]").filter({ hasText: shop.name });
+  await expect(changed.getByRole("checkbox", { name: /^products:read/ })).toBeChecked();
+  await expect(changed.getByRole("checkbox", { name: /^orders:read/ })).not.toBeChecked();
+  await changed.getByRole("checkbox", { name: /^orders:read/ }).check();
+  await changed.getByRole("checkbox", { name: /^proposals:prepare/ }).uncheck();
+  await change.getByRole("checkbox", { name: /^This key may spend/ }).check();
+  await change.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("status")).toContainText("Key changed.");
+  await expect(key.locator("[data-agent-key-covers]")).toContainText(`${shop.name}: products:read, orders:read`);
+  await expect(key.locator("[data-agent-key-spends]")).toHaveAttribute("data-agent-key-spends", "yes");
+  await expect(key.locator("[data-agent-key-changed]")).toBeVisible();
+  expect((await call(token, "sales_report", { shop: shop.slug })).refused).toBe(false);
+  const taken = await call(token, "propose_product_change", { shop: shop.slug, product_id: productId, name: "Gants cuir", reason: "x" });
+  expect(taken.refused).toBe(true);
+  // Its log keeps the calls made before, and goes on.
+  await page.reload();
+  await expect(key.locator("[data-agent-key-calls]")).toHaveAttribute("data-agent-key-calls", "6");
+  // Nothing ticked is no key: it stays as it was.
+  await key.getByText("Change what it may do").click();
+  await changed.getByRole("checkbox", { name: /^products:read/ }).uncheck();
+  await changed.getByRole("checkbox", { name: /^orders:read/ }).uncheck();
+  await change.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("alert")).toContainText("A key covers one to twenty shops");
+  await expect(key.locator("[data-agent-key-covers]")).toContainText(`${shop.name}: products:read, orders:read`);
+
   // Withdrawn: turned away.
   await key.getByRole("button", { name: "Withdraw" }).click();
   await expect(page.getByRole("status")).toContainText("Key withdrawn.");

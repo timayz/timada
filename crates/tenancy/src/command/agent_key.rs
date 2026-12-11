@@ -1,5 +1,6 @@
 //! Agent keys: a user makes one on their account page, limited to the
-//! shops and the permissions they choose, and gets the token once. An agent
+//! shops and the permissions they choose, and gets the token once. What a
+//! key covers can be changed afterwards; its token stays. An agent
 //! that presents it to the dashboard's MCP server acts as that user, within
 //! what the key covers and never beyond what the user holds when it asks.
 //!
@@ -11,7 +12,7 @@
 use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Event};
 
 use crate::aggregator::agent::{
-    AgentCalls, AgentKeyUse, AgentKeys, AgentShop, Called, Minted, UsedOn, Withdrawn,
+    AgentCalls, AgentKeyUse, AgentKeys, AgentShop, Called, Changed, Minted, UsedOn, Withdrawn,
 };
 use crate::error::TenancyError;
 use crate::value_object::{
@@ -40,6 +41,9 @@ pub struct AgentKeyState {
     pub spends: bool,
     /// Unix seconds.
     pub minted_at: u64,
+    /// When what it covers was last changed; `None` for a key as it was
+    /// made.
+    pub changed_at: Option<u64>,
     pub withdrawn_at: Option<u64>,
 }
 
@@ -82,6 +86,7 @@ pub fn agent_keys_projection<E: Executor>() -> Projection<E, AgentKeysState> {
     Projection::new::<AgentKeys>()
         .handler(on_agent_key_minted())
         .handler(on_agent_key_withdrawn())
+        .handler(on_agent_key_changed())
         .strict()
 }
 
@@ -99,6 +104,7 @@ async fn on_agent_key_minted(
         shops: event.data.shops.to_owned(),
         spends: event.data.spends,
         minted_at: event.timestamp,
+        changed_at: None,
         withdrawn_at: None,
     });
     Ok(())
@@ -111,6 +117,19 @@ async fn on_agent_key_withdrawn(
 ) -> anyhow::Result<()> {
     if let Some(key) = keys.keys.iter_mut().find(|key| key.id == event.data.key_id) {
         key.withdrawn_at = Some(event.timestamp);
+    }
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_agent_key_changed(
+    event: Event<Changed>,
+    keys: &mut AgentKeysState,
+) -> anyhow::Result<()> {
+    if let Some(key) = keys.keys.iter_mut().find(|key| key.id == event.data.key_id) {
+        key.shops = event.data.shops.to_owned();
+        key.spends = event.data.spends;
+        key.changed_at = Some(event.timestamp);
     }
     Ok(())
 }
@@ -216,6 +235,15 @@ pub struct MintAgentKey {
     pub spends: bool,
 }
 
+/// What a key covers from now on: all of it, not what is added.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChangeAgentKey {
+    /// The shops it covers, each with the permissions it gets there.
+    pub shops: Vec<(String, Vec<String>)>,
+    /// Whether it may ask for what costs money.
+    pub spends: bool,
+}
+
 /// A key just made, with its token. The plaintext token exists only in
 /// this value (and wherever the person who made it pastes it).
 #[derive(Clone, PartialEq, Eq)]
@@ -260,6 +288,51 @@ impl<E: Executor> super::Command<E> {
             .map(|key| (user_id.to_owned(), key)))
     }
 
+    /// What a key may cover of `asked`, for `actor_user_id`: one to
+    /// [`MAX_AGENT_KEY_SHOPS`] shops they are a member of that are not
+    /// suspended, each once, with permissions they hold there.
+    async fn agent_key_scope(
+        &self,
+        actor_user_id: &str,
+        asked: &[(String, Vec<String>)],
+    ) -> Result<Vec<AgentShop>, TenancyError> {
+        if asked.is_empty() || asked.len() > MAX_AGENT_KEY_SHOPS {
+            return Err(TenancyError::InvalidAgentKeyScope);
+        }
+        let mut shops: Vec<AgentShop> = Vec::with_capacity(asked.len());
+        for (tenant_id, permissions) in asked {
+            let tenant = self
+                .load_tenant(tenant_id)
+                .await?
+                .filter(|tenant| !tenant.is_suspended())
+                .ok_or(TenancyError::InvalidAgentKeyScope)?;
+            // In the order the vocabulary lists them, each once.
+            let kept: Vec<String> = PERMISSIONS
+                .iter()
+                .filter(|known| permissions.iter().any(|asked| asked == *known))
+                .map(|known| (*known).to_owned())
+                .collect();
+            let unknown = permissions
+                .iter()
+                .any(|asked| !PERMISSIONS.contains(&asked.as_str()));
+            let wider = kept
+                .iter()
+                .any(|permission| !tenant.can(actor_user_id, permission));
+            if kept.is_empty()
+                || unknown
+                || wider
+                || shops.iter().any(|shop| shop.tenant_id == *tenant_id)
+            {
+                return Err(TenancyError::InvalidAgentKeyScope);
+            }
+            shops.push(AgentShop {
+                tenant_id: tenant_id.clone(),
+                permissions: kept,
+            });
+        }
+        Ok(shops)
+    }
+
     /// The last day (`2026-11-25`) the key was used on; `None` for one
     /// never used.
     pub async fn agent_key_last_day(&self, key_id: &str) -> anyhow::Result<Option<String>> {
@@ -296,40 +369,7 @@ impl<E: Executor> super::Command<E> {
         routing_key: Option<String>,
     ) -> Result<MintedAgentKey, TenancyError> {
         let label = normalize_api_key_label(&cmd.label)?;
-        if cmd.shops.is_empty() || cmd.shops.len() > MAX_AGENT_KEY_SHOPS {
-            return Err(TenancyError::InvalidAgentKeyScope);
-        }
-        let mut shops: Vec<AgentShop> = Vec::with_capacity(cmd.shops.len());
-        for (tenant_id, permissions) in &cmd.shops {
-            let tenant = self
-                .load_tenant(tenant_id)
-                .await?
-                .filter(|tenant| !tenant.is_suspended())
-                .ok_or(TenancyError::InvalidAgentKeyScope)?;
-            // In the order the vocabulary lists them, each once.
-            let kept: Vec<String> = PERMISSIONS
-                .iter()
-                .filter(|known| permissions.iter().any(|asked| asked == *known))
-                .map(|known| (*known).to_owned())
-                .collect();
-            let unknown = permissions
-                .iter()
-                .any(|asked| !PERMISSIONS.contains(&asked.as_str()));
-            let wider = kept
-                .iter()
-                .any(|permission| !tenant.can(actor_user_id, permission));
-            if kept.is_empty()
-                || unknown
-                || wider
-                || shops.iter().any(|shop| shop.tenant_id == *tenant_id)
-            {
-                return Err(TenancyError::InvalidAgentKeyScope);
-            }
-            shops.push(AgentShop {
-                tenant_id: tenant_id.clone(),
-                permissions: kept,
-            });
-        }
+        let shops = self.agent_key_scope(actor_user_id, &cmd.shops).await?;
         let token = generate_agent_key_token(actor_user_id);
         let minted = Minted {
             user_id: actor_user_id.to_owned(),
@@ -365,6 +405,53 @@ impl<E: Executor> super::Command<E> {
                         .and_then(|keys| keys.key(&minted.key_id).cloned())
                         .ok_or(TenancyError::AgentKeyNotFound)?;
                     return Ok(MintedAgentKey { token, key });
+                }
+                Err(WriteError::InvalidOriginalVersion) => continue,
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(WriteError::InvalidOriginalVersion.into())
+    }
+
+    /// Changes what the key `key_id` of `actor_user_id` covers to the
+    /// shops, the permissions and the spending of `cmd`, held to what a
+    /// new key is: its user's own reach today. The token, the label and
+    /// the log stay; the next call reads the change. Nothing is written
+    /// when nothing changes; a key withdrawn is not found.
+    pub async fn change_agent_key(
+        &self,
+        actor_user_id: &str,
+        key_id: &str,
+        cmd: ChangeAgentKey,
+        routing_key: Option<String>,
+    ) -> Result<AgentKeyState, TenancyError> {
+        let shops = self.agent_key_scope(actor_user_id, &cmd.shops).await?;
+        for _ in 0..ATTEMPTS {
+            let keys = self
+                .load_agent_keys(actor_user_id)
+                .await?
+                .ok_or(TenancyError::AgentKeyNotFound)?;
+            let key = keys
+                .key(key_id)
+                .filter(|key| key.is_active())
+                .ok_or(TenancyError::AgentKeyNotFound)?;
+            if key.shops == shops && key.spends == cmd.spends {
+                return Ok(key.clone());
+            }
+            let mut write = keys.write()?;
+            write.routing_key_opt(routing_key.clone()).event(&Changed {
+                key_id: key_id.to_owned(),
+                shops: shops.clone(),
+                spends: cmd.spends,
+                changed_by: actor_user_id.to_owned(),
+            });
+            match write.commit(&self.0).await {
+                Ok(_) => {
+                    return self
+                        .load_agent_keys(actor_user_id)
+                        .await?
+                        .and_then(|keys| keys.key(key_id).cloned())
+                        .ok_or(TenancyError::AgentKeyNotFound);
                 }
                 Err(WriteError::InvalidOriginalVersion) => continue,
                 Err(err) => return Err(err.into()),

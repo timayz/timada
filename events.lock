@@ -527,6 +527,7 @@ event timada-support/MessageNotification::MailUndeliverable { reason: String }
 event timada-support/MessageNotification::Owed { message_id: String, expires_at: u64 }
 event timada-tenancy/AgentCalls::Called { tool: String, tenant_id: String, ok: bool, cost_usd_micros: u64 }
 event timada-tenancy/AgentKeyUse::UsedOn { day: String }
+event timada-tenancy/AgentKeys::Changed { key_id: String, shops: Vec<AgentShop>, spends: bool, changed_by: String }
 event timada-tenancy/AgentKeys::Minted { user_id: String, key_id: String, label: String, hint: String, shops: Vec<AgentShop>, minted_by: String, spends: bool }
 event timada-tenancy/AgentKeys::Withdrawn { key_id: String, withdrawn_by: String }
 event timada-tenancy/ApiKey::Created { tenant_id: String, label: String, hint: String, scopes: Vec<String>, created_by: String, created_at: u64 }

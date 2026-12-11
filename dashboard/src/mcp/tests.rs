@@ -262,6 +262,40 @@ async fn nothing_is_answered_without_a_key_that_stands() {
 }
 
 #[tokio::test]
+async fn a_changed_key_answers_by_the_change_from_the_next_call_on() {
+    let rig = Rig::new().await;
+    let sales = || rig.call("sales_report", json!({ "shop": "acme-moto" }));
+    assert!(sales().await.0);
+
+    // Bob gives his key the orders: the token he gave the client stays.
+    let tenancy = timada_tenancy::Command(rig.store.clone());
+    let cover = |permissions: &[&str]| timada_tenancy::ChangeAgentKey {
+        shops: vec![(
+            rig.shop.clone(),
+            permissions.iter().map(|p| (*p).to_owned()).collect(),
+        )],
+        spends: false,
+    };
+    tenancy
+        .change_agent_key(
+            BOB,
+            &rig.key_id,
+            cover(&[PERMISSION_PRODUCTS_READ, PERMISSION_ORDERS_READ]),
+        )
+        .await
+        .unwrap();
+    let (refused, said) = sales().await;
+    assert!(!refused, "{said}");
+
+    // And takes them back.
+    tenancy
+        .change_agent_key(BOB, &rig.key_id, cover(&[PERMISSION_PRODUCTS_READ]))
+        .await
+        .unwrap();
+    assert!(sales().await.0);
+}
+
+#[tokio::test]
 async fn a_client_is_told_what_the_server_speaks_and_offers() {
     let rig = Rig::new().await;
     let token = Some(rig.token.as_str());

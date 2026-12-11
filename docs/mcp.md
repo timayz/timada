@@ -31,12 +31,19 @@ they hold. The token (`mk_…`) is shown once.
   user holds in the shop. On every call the user's own permission is
   checked again: a member who lost a permission, or left the shop, takes
   the key's reach with them.
+- **Changed without a new token.** *Change what it may do*, under the key,
+  sets its permissions in each shop, its shops (one created since
+  included) and whether it may spend. The rule is the one a new key is
+  made under: among what the user holds in each shop, twenty shops at
+  most. The token stays, so no client is set up again; the next call
+  reads the change, on every node. The page says when the key was last
+  changed, and its log keeps the calls made before.
 - **Withdrawn at any time**, from the same page. The next call is turned
   away.
 - **Twenty keys a user**, twenty shops a key.
 - **Spends only when told.** A key asks for nothing that costs money (a
   keyword fetch, a text draft) unless its user ticked *This key may spend*
-  when making it. Off by default, and said on the key ever after.
+  when making it, or since. Off by default, and said on the key.
 - **Last use and log.** The page shows the last day a key was used, how
   many calls it made that day and what they cost, and its last twenty,
   each with the tool, the shop, what it cost, and refused ones marked.
