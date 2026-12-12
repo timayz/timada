@@ -835,6 +835,25 @@ impl Aliexpress {
         link_id: &str,
         mode: SyncMode<'_>,
     ) -> anyhow::Result<SyncResult> {
+        self.sync_link_answered(db, store, tenant, company, link_id, mode, || ())
+            .await
+    }
+
+    /// [`sync_link`](Self::sync_link), calling `answered` once AliExpress
+    /// has answered or refused, before the product is brought in step: what
+    /// is left from there is the store's to do. A link nothing is asked
+    /// about never calls it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sync_link_answered<E: evento::Executor + Clone>(
+        &self,
+        db: &Db,
+        store: &E,
+        tenant: &TenantState,
+        company: &CompanyState,
+        link_id: &str,
+        mode: SyncMode<'_>,
+        answered: impl FnOnce(),
+    ) -> anyhow::Result<SyncResult> {
         let links = timada_aliexpress::Command::new(store.clone(), &tenant.id);
         let Some((link, version)) = links.load_link_versioned(link_id).await? else {
             return Ok(SyncResult::NotLinked);
@@ -858,10 +877,11 @@ impl Aliexpress {
             links.unlink(ALIEXPRESS_ACTOR, link_id).await?;
             return Ok(SyncResult::Unlinked);
         }
-        let product = match self
+        let read = self
             .read_item(db, &client, &tenant.id, &link, settings, mode)
-            .await
-        {
+            .await;
+        answered();
+        let product = match read {
             Ok(product) => Some(product),
             Err(err) if err.gone => None,
             Err(err) => {

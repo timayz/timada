@@ -1312,7 +1312,9 @@ test("a shopper pays what AliExpress asks at the moment of paying", async ({ pag
     // with Stripe, so nothing has to be refunded later.
     aliexpress.sku("12000037001").stock = 0;
     await pay.click();
-    await expect(page.getByText("il n'en reste pas assez")).toBeVisible();
+    // The answer comes from a saga, a second or two after the click and now
+    // and then a few more on three nodes: the page waits fifteen for it.
+    await expect(page.getByText("il n'en reste pas assez")).toBeVisible({ timeout: 15_000 });
     expect(stripe.lastIntent()).toBeUndefined();
 
     // It has some again, dearer; the checkout says so once read.
@@ -1327,7 +1329,7 @@ test("a shopper pays what AliExpress asks at the moment of paying", async ({ pag
     // total to confirm, and the payment opens at that total.
     aliexpress.sku("12000037001").price = "6.00";
     await pay.click();
-    await expect(page.getByText("Un prix a changé")).toBeVisible();
+    await expect(page.getByText("Un prix a changé")).toBeVisible({ timeout: 15_000 });
     expect(stripe.lastIntent()).toBeUndefined();
     // The page is priced from the catalog's read model, a moment behind the
     // price the refusal just recorded: load it again until it says so.
