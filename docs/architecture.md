@@ -920,6 +920,25 @@ sales tax once its sales there pass the state's threshold (#869). The rows writt
 before this was kept name no country and count in no state until the read model is
 rebuilt (`timada-dashboard rebuild`).
 
+Each state stands on the page beside its threshold: an amount in US dollars over the
+year and, in some states, a number of sales, either or both (`StateThreshold`,
+`crates/orders/src/sales_tax.rs`). The thresholds are law and change, so they are the
+operator's: timada carries what the states' charts said on a day
+(`US_THRESHOLDS_READ_ON`), and `[us_sales_tax] thresholds` stands over it state by
+state, with the day the operator last read them. Sales in another currency count in
+dollars at the day's euro reference rates; a currency with no rate is left out and the
+page says so. It is a count to look at, never a ruling: the states do not count the
+same sales nor the same twelve months, and nothing is collected at checkout.
+
+The owners are mailed when a state reaches `near_percent` of its threshold, and again
+when it passes it (`dashboard/src/sales_tax.rs`). Nothing in the store fires when a sum
+crosses a line, and a stream that counted each order would run out of versions, so
+every node sweeps its part of the shops that sold into the United States, off the sales
+read model, and owes the notice: a stream of its own per shop, year, state and mark
+(`timada-orders/SalesTaxNotice`, created at version 0), which is the memory of what
+was told. The notice's stream is followed into the mailroom like the other platform
+notices, and one node mails each owner.
+
 ### Exports
 
 The Orders, Customers and Newsletter pages each give their list as a CSV file

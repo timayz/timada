@@ -281,6 +281,53 @@ pub async fn send_merchant_notice(
     Ok(())
 }
 
+/// Tells an owner of `tenant_name` that the shop's sales into a state of the
+/// United States near the state's sales tax threshold, or `passed` it:
+/// `amount` over `sales` sales so far this year, with a link to the report
+/// that sets each state against its threshold.
+pub async fn send_sales_tax_notice(
+    cx: &Cx,
+    to: &str,
+    tenant_name: &str,
+    (state, passed): (&str, bool),
+    (amount, sales): (&str, u64),
+    link: &str,
+) -> Result<()> {
+    let from = context::<MailSender>(cx).0.clone();
+    let subject = if passed {
+        format!("{tenant_name} passed the sales tax threshold of {state}")
+    } else {
+        format!("{tenant_name} nears the sales tax threshold of {state}")
+    };
+    let stands = if passed {
+        "have passed the threshold from which the state asks a seller from elsewhere to register and collect its sales tax."
+    } else {
+        "are close to the threshold from which the state asks a seller from elsewhere to register and collect its sales tax."
+    };
+    let counted = match sales {
+        1 => "1 sale".to_owned(),
+        n => format!("{n} sales"),
+    };
+    let mail = Mail::builder()
+        .from(from)
+        .to([Mailbox::new(to)?])
+        .subject(&subject)
+        .html(
+            cx,
+            view! {
+                <p>"The sales of " <strong>(tenant_name)</strong> " delivered in " <strong>(state)</strong> " this year " (stands)</p>
+                <p>"So far this year: " (amount) " over " (&counted) "."</p>
+                <p>"This is a count, not a ruling: each state has its own way of counting, and timada collects no sales tax at checkout. Have the state's own rule read before the threshold is passed."</p>
+                <p><a href=(link)>"See each state against its threshold"</a></p>
+                <p>"Or open this address: " (link)</p>
+            },
+        )
+        .await?
+        .build()?;
+    send(cx, mail).await?;
+    Ok(())
+}
+
 /// Tells an owner of `tenant_name` that a checkpoint's day came: which one
 /// (`label`), what its numbers say (`advice`, `why`), the numbers
 /// themselves, and a link to the page where the decision is recorded.

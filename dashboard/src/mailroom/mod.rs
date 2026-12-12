@@ -108,6 +108,11 @@ pub enum Kind {
     /// turned against a product or the account (`MerchantFeed`, then
     /// `MerchantNotice`), keyed by the day.
     MerchantNotice,
+    /// The platform's notice to a shop's owners that its sales into a
+    /// state of the United States near or passed the state's sales tax
+    /// threshold (`SalesTaxNotice`), keyed by the year, the state and the
+    /// mark (`<year>/<state>/<near|passed>`).
+    SalesTaxNotice,
     /// The platform's notice to a shop's owners that a checkpoint's day
     /// came (`Launch`, then its `Notice`), keyed by the checkpoint.
     CheckpointNotice,
@@ -147,6 +152,7 @@ impl Kind {
             Self::MessageNotice => "message_notice",
             Self::ProposalNotice => "proposal_notice",
             Self::MerchantNotice => "merchant_notice",
+            Self::SalesTaxNotice => "sales_tax_notice",
             Self::CheckpointNotice => "checkpoint_notice",
             Self::AliexpressLapse => "aliexpress_lapse",
             Self::AliexpressEnding => "aliexpress_ending",
@@ -163,6 +169,7 @@ impl Kind {
             "message_notice" => Self::MessageNotice,
             "proposal_notice" => Self::ProposalNotice,
             "merchant_notice" => Self::MerchantNotice,
+            "sales_tax_notice" => Self::SalesTaxNotice,
             "checkpoint_notice" => Self::CheckpointNotice,
             "aliexpress_lapse" => Self::AliexpressLapse,
             "aliexpress_ending" => Self::AliexpressEnding,
@@ -186,6 +193,7 @@ impl Kind {
             Self::MessageNotice => "message notice",
             Self::ProposalNotice => "proposals notice",
             Self::MerchantNotice => "Merchant Center notice",
+            Self::SalesTaxNotice => "sales tax threshold notice",
             Self::CheckpointNotice => "checkpoint notice",
             Self::AliexpressLapse => "AliExpress lapse notice",
             Self::AliexpressEnding => "AliExpress notice ahead of a lapse",
@@ -604,6 +612,7 @@ impl Mailroom {
             Some(Kind::MessageNotice) => crate::message_notifications::send(self, owed, now).await,
             Some(Kind::ProposalNotice) => crate::proposals::notices::send(self, owed, now).await,
             Some(Kind::MerchantNotice) => crate::merchant_notices::send(self, owed, now).await,
+            Some(Kind::SalesTaxNotice) => crate::sales_tax::send(self, owed, now).await,
             Some(Kind::CheckpointNotice) => crate::checkpoints::send(self, owed, now).await,
             Some(Kind::AliexpressLapse) => {
                 crate::aliexpress::notices::send(self, owed, false, now).await

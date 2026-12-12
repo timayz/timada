@@ -60,6 +60,10 @@ pub struct Config {
     /// How many invitations members may send; every setting has a default.
     #[serde(default)]
     pub invitations: InvitationsConfig,
+    /// The sales tax thresholds of the United States' states the shops'
+    /// sales are set against; every setting has a default.
+    #[serde(default)]
+    pub us_sales_tax: UsSalesTaxConfig,
     /// Products imported from AliExpress; every setting has a default.
     #[serde(default)]
     pub aliexpress: AliexpressConfig,
@@ -791,6 +795,93 @@ impl BestSellersConfig {
             return Err(ConfigError::Message(
                 "best_sellers.days must be greater than 0".into(),
             ));
+        }
+        Ok(())
+    }
+}
+
+/// What the shops' sales into each state of the United States are set
+/// against (`sales_tax.rs`, #869): a seller from elsewhere owes a state's
+/// sales tax once its sales there pass the state's threshold. The
+/// thresholds are law and change, so the operator follows the law here:
+/// timada carries what the states' charts said on
+/// [`timada_orders::US_THRESHOLDS_READ_ON`], and what is written here
+/// stands over it, state by state.
+#[derive(Debug, Deserialize, Clone)]
+pub struct UsSalesTaxConfig {
+    /// How often, in seconds, this node sets the sales of the shops that
+    /// fall to it against the thresholds and owes the notices. 0: never,
+    /// the report still shows where each state stands.
+    #[serde(default = "default_us_sales_tax_check_secs")]
+    pub check_secs: u64,
+    /// The share of a threshold, in hundredths, from which a shop's owners
+    /// are told the state nears it (1 to 100).
+    #[serde(default = "default_us_sales_tax_near_percent")]
+    pub near_percent: u32,
+    /// The day the operator last read the thresholds against the states'
+    /// own word (`YYYY-MM-DD`): shown beside them. Without it, the day
+    /// timada's own table was read.
+    #[serde(default)]
+    pub read_on: Option<String>,
+    /// A state's threshold, by its two letters, over timada's own: one
+    /// with neither an amount nor a number of sales takes the state out.
+    #[serde(default)]
+    pub thresholds: std::collections::BTreeMap<String, UsThresholdConfig>,
+}
+
+/// One state's threshold as the operator writes it.
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UsThresholdConfig {
+    /// Sales over the year, in whole US dollars; 0 for none.
+    #[serde(default)]
+    pub amount_usd: u64,
+    /// A number of sales over the year, where the state counts them.
+    #[serde(default)]
+    pub sales: Option<u32>,
+    /// Whether both must be reached, rather than either.
+    #[serde(default)]
+    pub both: bool,
+}
+
+impl Default for UsSalesTaxConfig {
+    fn default() -> Self {
+        Self {
+            check_secs: default_us_sales_tax_check_secs(),
+            near_percent: default_us_sales_tax_near_percent(),
+            read_on: None,
+            thresholds: Default::default(),
+        }
+    }
+}
+
+fn default_us_sales_tax_check_secs() -> u64 {
+    6 * 60 * 60
+}
+
+fn default_us_sales_tax_near_percent() -> u32 {
+    80
+}
+
+impl UsSalesTaxConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if !(1..=100).contains(&self.near_percent) {
+            return Err(ConfigError::Message(
+                "us_sales_tax.near_percent must be between 1 and 100".into(),
+            ));
+        }
+        if let Some(day) = &self.read_on
+            && day.parse::<jiff::civil::Date>().is_err()
+        {
+            return Err(ConfigError::Message(format!(
+                "us_sales_tax.read_on must be a day as YYYY-MM-DD, not {day}"
+            )));
+        }
+        for state in self.thresholds.keys() {
+            if timada_orders::us_state_name(state).is_none() {
+                return Err(ConfigError::Message(format!(
+                    "us_sales_tax.thresholds names {state}, which is no state's two letters"
+                )));
+            }
         }
         Ok(())
     }
@@ -1564,6 +1655,7 @@ impl Config {
         config.carts.validate()?;
         config.best_sellers.validate()?;
         config.invitations.validate()?;
+        config.us_sales_tax.validate()?;
         if let Some(store_api) = &config.store_api {
             store_api.validate()?;
         }

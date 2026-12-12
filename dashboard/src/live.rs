@@ -250,6 +250,9 @@ fn owner_of(aggregate_type: &str) -> Option<Owner> {
             shop_named_by!(google::MerchantChecked, google::MerchantCheckFailed)
         }
         "timada-google/MerchantNotice" => shop_named_by!(google::Owed),
+        "timada-orders/SalesTaxNotice" => {
+            shop_named_by!(timada_orders::aggregator::sales_tax::Owed)
+        }
         "timada-google/Campaign" => shop_named_by!(google::CampaignCreated),
         "timada-google/Tuning" => shop_named_by!(
             google::TuningSet,
@@ -1152,13 +1155,21 @@ mod tests {
             .map(|(aggregate_type, _)| *aggregate_type)
             .filter(|aggregate_type| owner_of(aggregate_type).is_some())
             .collect();
-        assert_eq!(named.len(), 18, "{named:?}");
+        assert_eq!(named.len(), 19, "{named:?}");
         for aggregate_type in named {
             let topic = topic_of(aggregate_type).unwrap();
+            // The orders' one stream that is the platform's: the notice of
+            // a state's sales tax threshold.
             assert!(
-                ["tenancy", "google", "research", "invoicing"]
-                    .iter()
-                    .any(|part| covers(part, topic)),
+                [
+                    "tenancy",
+                    "google",
+                    "research",
+                    "invoicing",
+                    "orders/SalesTaxNotice"
+                ]
+                .iter()
+                .any(|part| covers(part, topic)),
                 "{aggregate_type}"
             );
         }

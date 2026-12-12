@@ -381,6 +381,12 @@ event timada-orders/PaymentMethod::PaymentsDisabled { disabled_by: String }
 event timada-orders/PaymentMethod::PaymentsEnabled { provider: String, publishable_key: String, enabled_by: String }
 event timada-orders/ReturnPolicy::ReturnPolicyCleared { cleared_by: String }
 event timada-orders/ReturnPolicy::ReturnPolicySet { days: u32, free: bool, set_by: String }
+event timada-orders/SalesTaxNotice::MailClaimed { by: String, until: u64 }
+event timada-orders/SalesTaxNotice::MailDeferred { retry_at: u64, attempts: u32, reason: String }
+event timada-orders/SalesTaxNotice::MailFailed { reason: String, attempts: u32 }
+event timada-orders/SalesTaxNotice::MailSent unit
+event timada-orders/SalesTaxNotice::MailUndeliverable { reason: String }
+event timada-orders/SalesTaxNotice::Owed { tenant_id: String, year: u16, state: String, passed: bool, amount_usd_cents: u64, sales: u64, expires_at: u64 }
 event timada-orders/Shipment::ParcelFollowed { order_id: String, number: String, carrier: String, expected_at: u64, language: String, steps: Vec<ParcelStep>, tracked_by: String }
 event timada-orders/Shipment::ParcelTracked { number: String, checkpoints: Vec<Checkpoint>, tracked_by: String }
 event timada-orders/ShippingMethods::MethodAdded { method_id: String, name: String, price_cents: u64, currency: String, countries: Vec<String>, free_above_cents: Option<u64>, added_by: String }
