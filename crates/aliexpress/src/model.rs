@@ -132,6 +132,10 @@ pub struct AeProduct {
     /// country, once its delivery was added ([`AeProduct::add_delivery`]);
     /// `None` before, or when AliExpress gives no days.
     pub delivery_days: Option<DeliveryDays>,
+    /// The country that service ships it from (ISO 3166 alpha-2), once its
+    /// delivery was added and when AliExpress says: what decides whether
+    /// the goods cross a border on their way.
+    pub ships_from: Option<String>,
 }
 
 /// What delivering an item to the market's country costs and takes, as
@@ -255,6 +259,7 @@ impl AeProduct {
             }
         }
         self.delivery_days = delivery.days;
+        self.ships_from = delivery.ships_from.clone();
     }
 
     pub(crate) fn from_json(product_id: &str, result: &Value) -> Option<Self> {
@@ -302,6 +307,7 @@ impl AeProduct {
             skus,
             properties,
             delivery_days: None,
+            ships_from: None,
         })
     }
 }
@@ -650,6 +656,7 @@ mod tests {
             skus,
             properties: Vec::new(),
             delivery_days: None,
+            ships_from: None,
         }
     }
 

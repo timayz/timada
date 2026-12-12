@@ -139,6 +139,9 @@ pub struct TenantState {
     /// How far from a price, in hundredths of a percent, the rule's price may
     /// go before a read of AliExpress changes it.
     pub aliexpress_price_tolerance_bps: u32,
+    /// AliExpress charges the shop's orders duty paid: nothing more at the
+    /// border on what it imports.
+    pub aliexpress_duty_paid: bool,
     /// Where the shop lives, once set. Read it through
     /// [`TenantState::shop_time_zone`].
     pub time_zone: Option<String>,
@@ -415,6 +418,7 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
         .handler(on_aliexpress_forwarding_set())
         .handler(on_aliexpress_order_phone_set())
         .handler(on_aliexpress_price_tolerance_set())
+        .handler(on_aliexpress_duty_paid_set())
         .handler(on_mail_languages_set())
         .handler(on_mail_template_saved())
         .handler(on_mail_template_text_saved())
@@ -422,8 +426,9 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
         .handler(on_mail_branding_set())
         .handler(on_mail_branding_cleared())
         .handler(on_parcel_mails_set())
-        // The state gained `parcel_mails`, then kept the ones off instead.
-        .revision(2)
+        // The state gained `parcel_mails`, then kept the ones off instead,
+        // then `aliexpress_duty_paid`.
+        .revision(3)
         .strict()
 }
 
@@ -684,6 +689,15 @@ async fn on_aliexpress_price_tolerance_set(
     tenant: &mut TenantState,
 ) -> anyhow::Result<()> {
     tenant.aliexpress_price_tolerance_bps = event.data.tolerance_bps;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_aliexpress_duty_paid_set(
+    event: Event<crate::aggregator::AliexpressDutyPaidSet>,
+    tenant: &mut TenantState,
+) -> anyhow::Result<()> {
+    tenant.aliexpress_duty_paid = event.data.duty_paid;
     Ok(())
 }
 

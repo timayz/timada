@@ -373,7 +373,8 @@ pub struct OrderCosts {
     /// What sending the goods cost: once for all those sent the shop's
     /// usual way, and once more for each product sent its own.
     pub shipping_cents: u64,
-    /// What the border charged, once a product.
+    /// What the border charged: its amount once a product, and its share
+    /// of what the goods were worth.
     pub import_cents: u64,
     /// The share of the shop's fixed costs the sale carries.
     pub fixed_cents: u64,
@@ -415,7 +416,6 @@ impl OrderCosts {
             }
         }
         let usual_shipping = shop.map_or(0, |shop| shop.shipping_cents);
-        let usual_import = shop.map_or(0, |shop| shop.import_cents);
         let sent_apart: u64 = products
             .iter()
             .filter_map(|(_, unit)| unit.shipping_cents)
@@ -423,13 +423,25 @@ impl OrderCosts {
         let sent_together = products
             .iter()
             .any(|(_, unit)| unit.shipping_cents.is_none());
+        // Its amount once a product, and its share of what every one of
+        // the goods is worth: those whose cost is not known count for
+        // nothing there.
+        let by_kind: u64 = products
+            .iter()
+            .map(|(_, unit)| unit.border(shop).cents)
+            .sum();
+        let by_value: u64 = lines
+            .iter()
+            .zip(&units)
+            .map(|(line, unit)| {
+                let goods = unit.cost_cents.unwrap_or(0) * u64::from(line.quantity);
+                unit.border(shop).share_of(goods)
+            })
+            .sum();
         Some(Self {
             unit_costs: units.iter().map(|unit| unit.cost_cents).collect(),
             shipping_cents: sent_apart + if sent_together { usual_shipping } else { 0 },
-            import_cents: products
-                .iter()
-                .map(|(_, unit)| unit.import_cents.unwrap_or(usual_import))
-                .sum(),
+            import_cents: by_kind + by_value,
             fixed_cents: shop.map_or(0, |shop| shop.fixed_cents),
             payment_fee_cents: shop.map_or(0, |shop| shop.payment_fee(total_cents)),
             vat_cents: 0,

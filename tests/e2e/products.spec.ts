@@ -670,7 +670,7 @@ test("a shop says what its goods and its sales cost, reads each margin, and its 
   // Sent by its supplier at no cost to the shop: its own, not the shop's.
   await page.goto(`${mugUrl}?tab=margin`);
   await page.getByLabel("Sending one (EUR)").fill("0");
-  await page.getByRole("button", { name: "Record these two" }).click();
+  await page.getByRole("button", { name: "Record these" }).click();
   await expect(page.getByRole("status")).toContainText("Costs saved.");
   await expect(page.getByLabel("Sending one (EUR)")).toHaveValue("0.00");
   await expect(row.locator("[data-margin]")).toHaveAttribute("data-margin", "806");

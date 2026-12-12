@@ -2007,11 +2007,14 @@ pub struct CostForm {
 
 #[derive(serde::Deserialize)]
 pub struct OwnCostsForm {
-    /// Both empty for the shop's.
+    /// Empty for the shop's.
     #[serde(default)]
     pub shipping: String,
+    /// Both empty for the shop's; one alone leaves the other at nothing.
     #[serde(default)]
     pub import: String,
+    #[serde(default)]
+    pub import_share: String,
 }
 
 #[derive(serde::Deserialize)]

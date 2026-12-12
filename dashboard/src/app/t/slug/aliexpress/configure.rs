@@ -50,6 +50,7 @@ pub async fn configure(cx: &Cx, Form(form): Form<HashMap<String, String>>) -> Re
                 language: sent("language"),
                 pricing,
                 price_tolerance_bps,
+                duty_paid: form.contains_key("duty_paid"),
             },
         )
         .await;

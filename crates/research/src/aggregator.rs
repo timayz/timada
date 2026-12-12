@@ -128,6 +128,9 @@ pub enum Study {
         cost_cents: Option<u64>,
         shipping_cents: u64,
         import_cents: u64,
+        /// What the border takes of the supplier's charge, in basis points,
+        /// on top of `import_cents`.
+        import_bps: u32,
         /// The VAT rate in the price, in basis points.
         vat_bps: u32,
         fixed_cents: u64,

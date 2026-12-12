@@ -408,6 +408,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         0 => String::new(),
         bps => timada_core::format_amount(u64::from(bps)),
     };
+    let duty_paid = tenant.aliexpress_duty_paid;
     let country = settings
         .as_ref()
         .map(|settings| settings.ship_to_country.clone())
@@ -691,6 +692,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         input(attrs: attributes! { id="aliexpress-tolerance" name="price_tolerance" inputmode="decimal" placeholder="0" class="w-24" value=(&price_tolerance) aria-describedby="aliexpress-tolerance-help" })
                         <p class="text-sm text-muted-foreground" id="aliexpress-tolerance-help">"A read leaves a price alone while what the rule gives is within this much of it, so a small move in the cost neither changes the price nor stops a shopper at checkout. Blank: every price follows its rule. Sync now always follows it."</p>
                     )
+                    <div class="flex flex-col gap-1">
+                        <label class="flex items-center gap-2 text-sm">
+                            checkbox(attrs: attributes! { id="aliexpress-duty-paid" name="duty_paid" value="on" checked=(duty_paid) aria-describedby="aliexpress-duty-paid-help" })
+                            " AliExpress charges this shop's orders duty paid"
+                        </label>
+                        <p class="text-sm text-muted-foreground" id="aliexpress-duty-paid-help">"For a shop that buys for a country outside the EU. Unticked, what the border takes there is what the shop's Costs page says (a share of what the goods cost, an amount per parcel), which a price rule prices from with the cost; goods AliExpress ships from inside the country pay none. Ticked, what AliExpress asks is taken to hold it already, and nothing is added. Compare an order's total on AliExpress with what its product page asked to know which it is. Into the EU, AliExpress adds the EU's charges to the order and they are counted whatever this says."</p>
+                    </div>
                     <div>
                         button(attrs: attributes! { type="submit" }, "Save")
                     </div>

@@ -122,6 +122,7 @@ impl<E: Executor> Command<E> {
                     cost_cents: said.sale.cost_cents,
                     shipping_cents: said.sale.shipping_cents,
                     import_cents: said.sale.import_cents,
+                    import_bps: said.sale.import_bps,
                     vat_bps: said.sale.vat_bps,
                     fixed_cents: said.sale.fixed_cents,
                     payment_fee_bps: said.sale.payment_fee_bps,

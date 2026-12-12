@@ -1,4 +1,4 @@
-use timada_aliexpress::{AeProduct, MapError, map_product, selections_of};
+use timada_aliexpress::{AeProduct, AtBorder, MapError, Pricer, map_product, selections_of};
 use timada_tenancy::{Pricing, PricingRule, Rounding};
 
 fn fixture() -> AeProduct {
@@ -56,6 +56,45 @@ fn a_product_maps_to_options_variants_and_their_costs() {
     assert_eq!(mapped.skus.len(), 2);
     assert_eq!(mapped.skus[0].cost_cents, 431);
     assert_eq!(mapped.skus[1].available, 0);
+}
+
+/// An import prices from the cost with what the border adds to it, by the
+/// shop's usual: the product has no costs of its own yet (#868).
+#[test]
+fn an_import_prices_from_the_cost_and_the_shop_s_border() {
+    let pricing = Pricing::flat(PricingRule {
+        multiplier_bps: 20_000,
+        plus_cents: 0,
+        rounding: Rounding::Cent,
+    });
+    let shop = timada_catalog::ShopCosts {
+        currency: "EUR".into(),
+        import_bps: 2_500,
+        import_cents: 277,
+        ..Default::default()
+    };
+    let priced = |at_border| {
+        let pricer = Pricer {
+            pricing: Some(&pricing),
+            at_border,
+        };
+        let mapped = map_product(&fixture(), "EUR", pricer).unwrap();
+        // The cost stays what AliExpress asks: the border is not in it.
+        assert_eq!(mapped.skus[0].cost_cents, 431);
+        mapped.seed.variants[0].amount_cents
+    };
+    // 4.31 + 25 % (1.08) + 2.77 is 8.16.
+    assert_eq!(priced(AtBorder::Charged(Some(&shop))), 1632);
+    assert_eq!(priced(AtBorder::Charged(None)), 862);
+    assert_eq!(priced(AtBorder::Free), 862);
+    assert_eq!(priced(AtBorder::InCost), 862);
+    // Without a rule the price is the cost, border or not.
+    let unruled = Pricer {
+        pricing: None,
+        at_border: AtBorder::Charged(Some(&shop)),
+    };
+    let mapped = map_product(&fixture(), "EUR", unruled).unwrap();
+    assert_eq!(mapped.seed.variants[0].amount_cents, 431);
 }
 
 #[test]

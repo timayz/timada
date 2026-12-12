@@ -9,6 +9,7 @@ fn shop_costs() -> ShopCosts {
         currency: "EUR".into(),
         shipping_cents: 400,
         import_cents: 500,
+        import_bps: 0,
         fixed_cents: 100,
         payment_fee_bps: 150,
         payment_fee_cents: 25,
@@ -73,7 +74,15 @@ async fn an_order_keeps_what_its_sale_cost_when_it_was_made() {
         .unwrap();
     // The mat comes from inside the EU, by its supplier's own carrier.
     catalog
-        .set_own_costs(ALICE, &mat, Some(250), Some(0))
+        .set_own_costs(
+            ALICE,
+            &mat,
+            timada_catalog::OwnCosts {
+                shipping_cents: Some(250),
+                import_cents: Some(0),
+                import_bps: None,
+            },
+        )
         .await
         .unwrap();
     catalog.set_sale_costs(ALICE, shop_costs()).await.unwrap();
@@ -174,6 +183,7 @@ fn the_border_and_the_carrier_charge_by_product() {
         cost_cents,
         shipping_cents,
         import_cents,
+        ..UnitCosts::default()
     };
     // An offer split the mug in two lines; it is one product at the border.
     let lines = [line("mug", 1), line("mug", 2), line("mat", 1)];
@@ -195,6 +205,42 @@ fn the_border_and_the_carrier_charge_by_product() {
     );
     assert_eq!(costs.import_cents, 500);
     assert_eq!(costs.goods_cents(&lines), Some(3 * 400 + 300));
+
+    // A border that takes a share of what the goods are worth counts every
+    // one of them: 25 % of three mugs at 4.00, and the mat's own 10 % of
+    // 3.00 with no amount, where the shop's 5.00 goes once, for the mug.
+    let by_value = ShopCosts {
+        import_bps: 2_500,
+        ..shop_costs()
+    };
+    let costs = OrderCosts::reckon(
+        &lines,
+        |line| match line.product_id.as_str() {
+            "mug" => unit(Some(400), None, None),
+            _ => UnitCosts {
+                import_bps: Some(1_000),
+                ..unit(Some(300), None, None)
+            },
+        },
+        Some(&by_value),
+        "EUR",
+        4_000,
+    )
+    .unwrap();
+    assert_eq!(costs.import_cents, 500 + 300 + 30);
+    // Goods that pass the border free pay neither.
+    let costs = OrderCosts::reckon(
+        &lines,
+        |_| UnitCosts {
+            border_free: true,
+            ..unit(Some(400), None, None)
+        },
+        Some(&by_value),
+        "EUR",
+        4_000,
+    )
+    .unwrap();
+    assert_eq!(costs.import_cents, 0);
 
     // In another currency than the shop's costs, nothing true can be said.
     assert_eq!(
