@@ -250,7 +250,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_study",
-        description: "One niche study of the key's user, whole: its seeds, what its keywords came to, the kept ones (main and long-tail, the most searched first) and the dropped ones by reason, its verdict, each test of its score with what a test not checked yet waits for, who holds the first results, and what an agent suggested that waits.",
+        description: "One niche study of the key's user, whole: its seeds, what its keywords came to, the kept ones (main and long-tail, the most searched first) and the dropped ones by reason, its verdict, each test of its score with what a test not checked yet waits for, who holds the first results (site by site with the main keywords each was found for and its place, and main keyword by main keyword with the sites of its first results in order; « without_specialist » names the main keywords whose every site is marked a generalist, where a narrower niche could start from), and what an agent suggested that waits.",
         permissions: &[],
         writes: false,
         arguments: &[(

@@ -290,7 +290,19 @@ back, it is not paid for twice. There is no reuse across studies.
 **The sites.** The page lists the sites found: for how many of the main keywords each
 appears and at what places, the ones found for the most keywords first. A site is its
 host without `www.`; a subdomain is a site of its own. A site with two results for one
-keyword counts once, at its best place.
+keyword counts once, at its best place. A site's places open on the main keywords it
+was found for, each with its place.
+
+**Keyword by keyword.** The same results are read the other way round: under the
+sites, each main keyword with the sites of its first results in order and how each is
+marked. A keyword with a site marked a specialist is held; one whose every site is
+marked a generalist has *no specialist*, and is named apart as where a narrower niche
+could start from; until then it says how many of its sites are still to mark. Unlike
+the test below, a site found for that keyword alone counts here: the shop of a
+narrower niche is found for that niche's keyword and no other. Nothing new is stored
+for it: both readings come from `research_checks`, the results of each search.
+`get_study` answers the same (`first_results.sites[].found_for`,
+`first_results.by_keyword`, `first_results.without_specialist`).
 
 **The marks.** The owner marks a site as a *specialist* or a *generalist*. A mark
 belongs to the user, not to the study (`DomainMarks`, one stream per user): Amazon

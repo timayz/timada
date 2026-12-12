@@ -735,6 +735,19 @@ test("the first results say whether a specialist holds the niche", async ({ page
     await expect(own).toHaveAttribute("data-site-decides", "no");
     await expect(own.locator("[data-site-places]")).toHaveText("3");
     await expect(page.locator('[data-site="ads.example"]')).toHaveCount(0);
+    // Which keywords a site holds, and at what place; and the other way
+    // round, the sites of each keyword in order (#872).
+    await expect(amazon.locator("[data-site-keyword]")).toHaveCount(2);
+    await expect(amazon.locator(`[data-site-keyword="${best}"]`)).toHaveAttribute("data-site-place", "1");
+    await expect(own.locator("[data-site-keyword]")).toHaveCount(1);
+    const ofBest = page.locator(`[data-keyword-results="${best}"]`);
+    const ofCheap = page.locator(`[data-keyword-results="${cheap}"]`);
+    await expect(ofBest.locator("[data-keyword-site]")).toHaveCount(3);
+    await expect(ofBest.locator("[data-keyword-site]").first()).toHaveAttribute("data-keyword-site", "amazon.fr");
+    await expect(ofBest.locator("[data-keyword-site]").nth(2)).toHaveAttribute("data-keyword-site", sitesFor(best)[2]);
+    await expect(ofBest).toHaveAttribute("data-keyword-holder", "to_mark");
+    await expect(ofBest).toContainText("3 sites to mark");
+    await expect(page.locator("[data-keywords-free]")).toHaveCount(0);
     // Both searches were paid, beside the fetch.
     await spentToday(page, 12480 + 8000);
 
@@ -753,7 +766,17 @@ test("the first results say whether a specialist holds the niche", async ({ page
     await expect(test).toHaveAttribute("data-test-state", "failed");
     await expect(test.locator("[data-test-numbers]")).toContainText("1 specialist shop found");
     await expect(competition).toHaveAttribute("data-competition", "failed");
+    await expect(ofBest).toHaveAttribute("data-keyword-holder", "specialist");
+    await expect(ofBest.locator('[data-keyword-site="zooplus.fr"]')).toHaveAttribute("data-keyword-site-mark", "specialist");
     await zooplus.getByRole("button", { name: "Generalist" }).click();
+    await expect(test).toHaveAttribute("data-test-state", "passed");
+    // A keyword is free of a specialist once every site of its results is
+    // a generalist, its own site too: the other keyword's is not marked.
+    await expect(ofBest).toHaveAttribute("data-keyword-holder", "to_mark");
+    await own.getByRole("button", { name: "Generalist" }).click();
+    await expect(ofBest).toHaveAttribute("data-keyword-holder", "no_specialist");
+    await expect(ofCheap).toHaveAttribute("data-keyword-holder", "to_mark");
+    await expect(page.locator("[data-keywords-free]")).toContainText(`No specialist holds: ${best}.`);
     await expect(test).toHaveAttribute("data-test-state", "passed");
     await zooplus.getByRole("button", { name: "Specialist" }).click();
     await expect(test).toHaveAttribute("data-test-state", "failed");

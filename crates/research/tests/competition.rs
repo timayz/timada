@@ -5,7 +5,8 @@ use timada_core::db::Db;
 use timada_research::aggregator::{KeywordRow, ResultRow};
 use timada_research::{
     FetchStatus, MAX_CHECKED_KEYWORDS, MAX_RESULTS, RESEARCH_ACTOR, ResearchError, Sale, SetInputs,
-    domains_of_study, main_keywords, read_model_subscription, study_row,
+    domains_of_study, keywords_by_site, main_keywords, read_model_subscription, results_of_study,
+    study_row,
 };
 
 async fn catch_up(executor: &evento::Turso, db: &Db) {
@@ -102,6 +103,27 @@ async fn found(db: &Db, study_id: &str) -> Vec<String> {
         .unwrap()
         .into_iter()
         .map(|row| format!("{} {} [{}]", row.domain, row.keywords, row.positions))
+        .collect()
+}
+
+/// The first results of a study's main keywords, as `keyword: place site`.
+async fn held(db: &Db, study_id: &str) -> Vec<String> {
+    results_of_study(db, study_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|keyword| match keyword.sites {
+            Some(sites) => format!(
+                "{}: {}",
+                keyword.keyword,
+                sites
+                    .iter()
+                    .map(|place| format!("{} {}", place.position, place.domain))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None => format!("{}: not searched", keyword.keyword),
+        })
         .collect()
 }
 
@@ -380,6 +402,24 @@ async fn the_read_model_says_who_holds_the_first_results() {
             "blog.fr 1 [4]",
         ]
     );
+    // Keyword by keyword: the sites of each search in order, each once.
+    assert_eq!(
+        held(&db, &study.id).await,
+        [
+            "griffoir: 1 amazon.fr, 2 zooplus.fr, 4 blog.fr",
+            "griffoir chat: 1 zooplus.fr, 2 cdiscount.com, 3 amazon.fr",
+            "griffoir mural: not searched",
+        ]
+    );
+    // And the other way round, the keywords each site was found for.
+    let results = results_of_study(&db, &study.id).await.unwrap();
+    let by_site = keywords_by_site(&results);
+    assert_eq!(
+        by_site["amazon.fr"],
+        [("griffoir", 1), ("griffoir chat", 3)]
+    );
+    assert_eq!(by_site["blog.fr"], [("griffoir", 4)]);
+    assert_eq!(by_site.len(), 4);
     let row = study_row(&db, &study.id).await.unwrap().unwrap();
     assert_eq!((row.searched_count, row.owed_count), (2, 1));
     assert_eq!(row.competition, "not_checked");
@@ -433,6 +473,14 @@ async fn the_read_model_says_who_holds_the_first_results() {
             "zooplus.fr 1 [2]",
             "blog.fr 1 [4]",
         ]
+    );
+    assert_eq!(
+        held(&db, &study.id).await,
+        [
+            "griffoir: 1 amazon.fr, 2 zooplus.fr, 4 blog.fr",
+            "griffoir mural: 1 leroymerlin.fr",
+        ],
+        "a keyword that is no main one any more is not listed"
     );
     let row = study_row(&db, &study.id).await.unwrap().unwrap();
     assert_eq!(row.competition, "passed");

@@ -1525,6 +1525,122 @@ async fn a_key_that_may_spend_fetches_keywords_within_its_users_cap() {
     assert_eq!(marks.specialist("amazon.fr"), Some(false));
 }
 
+/// Who holds the first results is said both ways: the main keywords of
+/// each site, and the sites of each main keyword, one no specialist holds
+/// named apart (#872).
+#[tokio::test]
+async fn a_study_says_which_main_keywords_each_site_holds() {
+    use crate::keywords::fake::{FakeKeywords, keyword};
+    use timada_research::aggregator::ResultRow;
+
+    let mut rig = Rig::new().await;
+    let source = FakeKeywords::new();
+    source.give(
+        "gants moto",
+        vec![
+            keyword("gants moto été", 2_400, 45, 20),
+            keyword("gants moto cuir", 1_900, 60, 25),
+            keyword("gants moto chauffants", 1_300, 60, 25),
+        ],
+    );
+    rig.keywords = Some(crate::keywords::Keywords(Some(source.clone())));
+    let (token, _) = rig.spender(&[PERMISSION_PRODUCTS_READ]).await;
+    let (refused, fetched) = rig
+        .call_with(
+            &token,
+            "fetch_keywords",
+            json!({ "name": "Gants moto", "country": "fr", "language": "FR", "seeds": ["gants moto"] }),
+        )
+        .await;
+    assert!(!refused, "{fetched}");
+    let study_id = fetched["study_id"].as_str().unwrap().to_owned();
+    let studies = timada_research::Command(rig.store.clone());
+    for (searched, sites) in [
+        ("gants moto été", &["amazon.fr", "gants-moto.example"][..]),
+        ("gants moto cuir", &["dafy.example", "amazon.fr"][..]),
+    ] {
+        let asked = [searched.to_owned()];
+        studies
+            .request_results(BOB, &study_id, &asked, true)
+            .await
+            .unwrap();
+        let actor = timada_research::RESEARCH_ACTOR;
+        studies
+            .start_results(actor, &study_id, searched)
+            .await
+            .unwrap();
+        let results = sites
+            .iter()
+            .enumerate()
+            .map(|(at, site)| ResultRow {
+                position: at as u8 + 1,
+                domain: (*site).to_owned(),
+                url: format!("https://{site}/"),
+                title: (*site).to_owned(),
+            })
+            .collect();
+        studies
+            .record_results(actor, &study_id, searched, results, 4_000)
+            .await
+            .unwrap();
+    }
+    for (site, specialist) in [
+        ("amazon.fr", false),
+        ("dafy.example", false),
+        ("gants-moto.example", true),
+    ] {
+        studies.mark_domain(BOB, site, specialist).await.unwrap();
+    }
+    timada_research::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+
+    let (refused, whole) = rig
+        .call_with(&token, "get_study", json!({ "study_id": study_id }))
+        .await;
+    assert!(!refused, "{whole}");
+    let first = &whole["first_results"];
+    assert_eq!(
+        first["sites"][0],
+        json!({
+            "domain": "amazon.fr",
+            "main_keywords": 2,
+            "best_place": 1,
+            "marked": "generalist",
+            "found_for": [
+                { "keyword": "gants moto été", "place": 1 },
+                { "keyword": "gants moto cuir", "place": 2 },
+            ],
+        }),
+        "{whole}"
+    );
+    assert_eq!(
+        first["by_keyword"],
+        json!([
+            {
+                "keyword": "gants moto été",
+                "holder": "specialist",
+                "sites": [
+                    { "place": 1, "domain": "amazon.fr", "marked": "generalist" },
+                    { "place": 2, "domain": "gants-moto.example", "marked": "specialist" },
+                ],
+            },
+            {
+                "keyword": "gants moto cuir",
+                "holder": "no_specialist",
+                "sites": [
+                    { "place": 1, "domain": "dafy.example", "marked": "generalist" },
+                    { "place": 2, "domain": "amazon.fr", "marked": "generalist" },
+                ],
+            },
+            { "keyword": "gants moto chauffants", "holder": "not_searched", "sites": null },
+        ]),
+        "{whole}"
+    );
+    assert_eq!(first["without_specialist"], json!(["gants moto cuir"]));
+}
+
 /// The read models run behind the store, as on a node: a study read right
 /// after its fetch is answered once they show it (#843).
 #[tokio::test]
