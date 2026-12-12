@@ -337,6 +337,78 @@ async fn a_store_connects_with_its_key_and_leases_its_tenant() {
     h.finish().await;
 }
 
+/// Hears every event of the products, and says how many it heard.
+struct Heard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl<E: evento::Executor> evento::subscription::Handler<E> for Heard {
+    fn handle<'a>(
+        &'a self,
+        _context: &'a evento::subscription::Context<'a, E>,
+        _event: &'a evento::Event,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })
+    }
+
+    fn aggregate_type(&self) -> &'static str {
+        use evento::Aggregate as _;
+        timada_catalog::aggregator::Product::aggregate_type()
+    }
+
+    fn event_name(&self) -> &'static str {
+        "all"
+    }
+}
+
+/// A storefront is told of each write to what it reads, and its store says
+/// so: its subscriptions hear a new product at once, with no need to look
+/// at the store every second for it.
+#[tokio::test]
+async fn a_storefront_is_told_of_each_write_and_says_so() {
+    let h = harness(None).await;
+    let acme = h.create("acme").await;
+    let (token, _) = h.key(&acme).await;
+    let client = h.connect(&token).await.unwrap();
+    assert!(
+        client.hears_every_write(),
+        "the store API does not say that it tells of every write"
+    );
+    client.heard_timestamp().await.unwrap();
+
+    // As a storefront reads: the events from the store API, its cursor in
+    // a file of its own. The subscription would look at the store by
+    // itself only after a minute: what it hears before, it was told.
+    let own = evento::Turso::in_memory_concurrent().await.unwrap();
+    let store = evento::Evento::new(evento::Sidecar::from((client.clone(), own)));
+    assert!(store.hears_every_write());
+    let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let subscription = evento::subscription::SubscriptionBuilder::new("test/products")
+        .handler(Heard(heard.clone()))
+        .poll_interval(Duration::from_secs(60))
+        .start(&store)
+        .await
+        .unwrap();
+    // Its first pass is done: from here it rests until told.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = heard.load(std::sync::atomic::Ordering::SeqCst);
+
+    add_product(&h, &acme, &client, "Mug").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while heard.load(std::sync::atomic::Ordering::SeqCst) == before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the storefront's subscription was not told of the new product");
+
+    subscription.shutdown().await.unwrap();
+    drop(store);
+    drop(client);
+    h.finish().await;
+}
+
 #[tokio::test]
 async fn bad_keys_and_suspended_tenants_are_refused() {
     let h = harness(None).await;
