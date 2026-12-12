@@ -5,6 +5,11 @@
 //! moment behind the orders themselves; the days are the shop's own
 //! (its time zone).
 //!
+//! A shop that delivers in the United States also reads what it sold into
+//! each state since the year began, by amount and by number of sales: what
+//! a state's sales tax threshold is set against (#869). Whatever the period
+//! shown: the thresholds are a year's.
+//!
 //! With a Google Ads account connected, the report also sets what the ads
 //! cost against what the orders they brought were paid
 //! (`crate::sales_report`): for the shop, by kind of click (paid or not),
@@ -14,7 +19,10 @@ pub mod export;
 
 use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
 use timada_catalog::format_money;
-use timada_orders::{Period, best_sellers, sales_by_category, sales_by_source, sales_totals};
+use timada_orders::{
+    Period, UNITED_STATES, best_sellers, sales_by_category, sales_by_source, sales_by_us_state,
+    sales_totals, us_state_name,
+};
 use timada_tenancy::PERMISSION_ORDERS_READ;
 use topcoat::{
     Result,
@@ -173,6 +181,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let query = query_params::<SalesQuery>(cx)?;
     let nav = TenantNav::of(cx, &access).await?;
     let schedule = schedule_view(cx, &access, timada_orders::ExportKind::Sales).await?;
+    let ships_to_us = super::shipping::orders(&access)?
+        .shipping_methods()
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+        .iter()
+        .any(|method| {
+            method
+                .countries
+                .iter()
+                .any(|country| country == UNITED_STATES)
+        });
     let TenantAccess { tenant, .. } = access;
     let zone = TimeZone::get(tenant.shop_time_zone()).unwrap_or(TimeZone::UTC);
     let today = Timestamp::now().to_zoned(zone.clone()).date();
@@ -191,6 +210,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let categories = sales_by_category(db, &tenant.id, period)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    // The year so far, whatever the days asked for.
+    let year_began = today.first_of_year();
+    let states = sales_by_us_state(db, &tenant.id, period_of_days(&zone, year_began, today))
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    let year_began = year_began.to_string();
+    let today = today.to_string();
     let money = |cents: i64, currency: &str| format_money(cents.max(0) as u64, currency);
     let slug = tenant.slug.clone();
     let first = days.first.to_string();
@@ -209,6 +235,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .query(ExportDays {
             from: &first,
             to: &last,
+        })
+        .resolve(cx);
+    let year_export_url = href!(export::export, slug: slug.clone())
+        .query(ExportDays {
+            from: &year_began,
+            to: &today,
         })
         .resolve(cx);
 
@@ -508,9 +540,53 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 )
             )
 
+            if ships_to_us || !states.is_empty() {
+                section_card(
+                    title: Some("United States, by state"),
+                    description: Some("What was delivered in each state since the year began, whatever the period above: a seller from elsewhere owes a state's sales tax once its sales there pass the state's threshold, an amount over the year or, in some states, a number of sales. A sale is what its order was paid, shipping included; a cancelled order counts for nothing, and refunds are told beside, not taken off. The state is read from the ZIP code."),
+                    attrs: attributes! { data-sales-us-states=(&year_began) },
+                    <p class="mb-4 text-sm text-muted-foreground">
+                        "From " <time datetime=(&year_began)>(&year_began)</time> " to " <time datetime=(&today)>(&today)</time> ", on the shop's clock."
+                    </p>
+                    table(
+                        table_header(
+                            table_row(
+                                table_head("State")
+                                table_head(attrs: attributes! { class="text-right" }, "Sales")
+                                table_head(attrs: attributes! { class="text-right" }, "Amount")
+                                table_head(attrs: attributes! { class="text-right" }, "Refunds")
+                            )
+                        )
+                        table_body(
+                            if states.is_empty() {
+                                empty_row(colspan: 4, text: "Nothing delivered in the United States this year.")
+                            }
+                            for row in &states {
+                                table_row(
+                                    attrs: attributes! { data-sales-us-state=(row.state.as_deref().unwrap_or("")) },
+                                    table_cell(
+                                        if let Some(state) = &row.state {
+                                            (us_state_name(state).unwrap_or(state)) " (" (state) ")"
+                                        } else {
+                                            "Not told by the address"
+                                        }
+                                    )
+                                    table_cell(attrs: attributes! { class="text-right tabular-nums" data-orders=(row.orders) }, (row.orders))
+                                    table_cell(attrs: attributes! { class="text-right tabular-nums" data-revenue=(row.revenue_cents) }, (money(row.revenue_cents, &row.currency)))
+                                    table_cell(attrs: attributes! { class="text-right tabular-nums" }, (money(row.refunded_cents, &row.currency)))
+                                )
+                            }
+                        )
+                    )
+                    <p class="mt-4">
+                        <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(&year_export_url) data-sales-us-export="">"Export the year so far as CSV"</a>
+                    </p>
+                )
+            }
+
             section_card(
                 title: Some("Export"),
-                description: Some("These days' report as a CSV file: the totals, each source, each kind of click, each product and each category, with what the ads cost."),
+                description: Some("These days' report as a CSV file: the totals, each source, each kind of click, each product, each category and each state of the United States, with what the ads cost."),
                 <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(&export_url) data-sales-export="">"Export these days as CSV"</a>
             )
             schedule_card(

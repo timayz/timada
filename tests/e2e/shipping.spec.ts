@@ -69,6 +69,42 @@ test("an owner adds, changes and removes shipping methods", async ({ page }) => 
   await expect(insured).toBeVisible();
 });
 
+test("a shop that delivers in the United States reads its sales by state", async ({ page }) => {
+  await registerWithEmail(page, uniqueEmail("owner"));
+  const { name, slug } = uniqueTenant("States Shop");
+  await createTenant(page, name);
+
+  // France only: the report has nothing to say of the United States.
+  await page.goto(`/t/${slug}/shipping`);
+  await page.getByLabel("Name", { exact: true }).fill("Tracked delivery");
+  await page.getByLabel("Price").fill("4.90");
+  await page.getByRole("checkbox", { name: "France FR" }).check();
+  await page.getByRole("button", { name: "Add shipping method" }).click();
+  await expect(page.getByRole("status")).toContainText("Shipping method added.");
+  await page.goto(`/t/${slug}/sales`);
+  await expect(page.locator("[data-sales-empty]")).toBeVisible();
+  await expect(page.locator("[data-sales-us-states]")).toHaveCount(0);
+
+  // A method for the United States: the year so far by state, empty yet,
+  // and its file.
+  await page.goto(`/t/${slug}/shipping`);
+  await page.getByLabel("Name", { exact: true }).fill("Overseas");
+  await page.getByLabel("Price").fill("9.90");
+  await page.getByRole("checkbox", { name: "United States of America US" }).check();
+  await page.getByRole("button", { name: "Add shipping method" }).click();
+  await expect(page.getByRole("status")).toContainText("Shipping method added.");
+  await page.goto(`/t/${slug}/sales`);
+  const states = page.locator("[data-sales-us-states]");
+  const year = new Date().getFullYear();
+  await expect(states).toHaveAttribute("data-sales-us-states", new RegExp(`^${year}-01-01$`));
+  await expect(states).toContainText("Nothing delivered in the United States this year.");
+  const file = await page.request.get(
+    (await states.locator("[data-sales-us-export]").getAttribute("href"))!,
+  );
+  expect(file.status()).toBe(200);
+  expect(file.headers()["content-disposition"]).toContain(`sales-${slug}-${year}-01-01-`);
+});
+
 test("the shipping pages need shipping:manage", async ({ browser, request }) => {
   const ownerContext = await browser.newContext();
   const owner = await ownerContext.newPage();
