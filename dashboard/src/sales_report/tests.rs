@@ -387,3 +387,42 @@ async fn spend_in_another_currency_is_not_set_against_the_sales() {
         Some("total,,,EUR,1,1,99.00,0.00,30.00,,,,")
     );
 }
+
+/// The file names each state of the United States something was delivered
+/// in, and none for a shop that delivered nothing there.
+#[tokio::test]
+async fn the_file_tells_the_sales_by_state_of_the_united_states() {
+    let db = shop().await;
+    order(&db, "o1", None, ("01TREE", "Cat tree"), 9_900, None).await;
+    let file = sales_lines(&db, SHOP, EVER, DAYS.0, DAYS.1).await.unwrap();
+    assert!(!file.contains("us_state"), "{file}");
+
+    for (id, region, total_cents, refunded_cents) in [
+        ("o2", Some("CA"), 3_000, 500),
+        ("o3", Some("CA"), 4_500, 0),
+        ("o4", Some("NY"), 2_000, 0),
+        ("o5", None, 1_000, 0),
+    ] {
+        db.execute(
+            "INSERT INTO orders_sales (tenant_id, order_id, placed_at, currency, counted,
+                total_cents, refunded_cents, item_count, country, region)
+             VALUES (?1, ?2, 100, 'USD', 1, ?3, ?4, 1, 'US', ?5)",
+            (SHOP, id, total_cents, refunded_cents, region),
+        )
+        .await
+        .unwrap();
+    }
+    let file = sales_lines(&db, SHOP, EVER, DAYS.0, DAYS.1).await.unwrap();
+    let states: Vec<&str> = file
+        .lines()
+        .filter(|line| line.starts_with("us_state,"))
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            "us_state,CA,California,USD,2,,75.00,5.00,,,,,",
+            "us_state,NY,New York,USD,1,,20.00,0.00,,,,,",
+            "us_state,,,USD,1,,10.00,0.00,,,,,",
+        ]
+    );
+}

@@ -30,6 +30,7 @@ mod error;
 mod parcel;
 mod query;
 mod stock_usage;
+mod us_state;
 mod value_object;
 pub mod wire;
 
@@ -39,4 +40,5 @@ pub use error::*;
 pub use parcel::*;
 pub use query::*;
 pub use stock_usage::*;
+pub use us_state::*;
 pub use value_object::*;

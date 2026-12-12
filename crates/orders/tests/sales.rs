@@ -412,3 +412,111 @@ async fn the_orders_that_took_an_offer_are_counted() {
         "{plan:?}"
     );
 }
+
+/// What a shop sold into each state of the United States: the state is the
+/// ZIP code's, a cancelled order counts for nothing, and an order delivered
+/// elsewhere is not one of them.
+#[tokio::test]
+async fn the_sales_delivered_in_the_united_states_are_summed_by_state() {
+    use timada_orders::{SALES_BY_US_STATE, sales_by_us_state};
+
+    let (executor, pool) = shop().await;
+    let orders = Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let mug = product(&catalog, "Mug", 3000, "USD").await;
+    let to = |postal_code: &str, city: &str, region: Option<&str>| {
+        let mut checkout = checkout();
+        checkout.shipping.country = "US".into();
+        checkout.shipping.postal_code = postal_code.into();
+        checkout.shipping.city = city.into();
+        checkout.shipping.region = region.map(str::to_owned);
+        checkout.shipping.phone = Some("+1 415 555 0100".into());
+        checkout
+    };
+    assert!(
+        sales_by_us_state(&pool, TENANT, EVER)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Two orders for California, 10.00 given back on the first.
+    let first = cart_with(&orders, &mug, 2).await;
+    let first = pay(&orders, &first, to("94105", "San Francisco", None)).await;
+    orders
+        .record_refund(ALICE, &first.order_id, "re_1", 1000)
+        .await
+        .unwrap();
+    let second = cart_with(&orders, &mug, 1).await;
+    pay(&orders, &second, to("90001-1234", "Los Angeles", None)).await;
+    // One for New York, and one for Texas cancelled since.
+    let third = cart_with(&orders, &mug, 1).await;
+    place(&orders, &third, to("10001", "New York", None)).await;
+    let fourth = cart_with(&orders, &mug, 1).await;
+    let fourth = place(&orders, &fourth, to("75201", "Dallas", None)).await;
+    cancel(&orders, &fourth.order_id, "Changed their mind").await;
+    // A ZIP code that says nothing: the region picked, then no state.
+    let fifth = cart_with(&orders, &mug, 1).await;
+    place(&orders, &fifth, to("00000", "Reno", Some("Nevada"))).await;
+    let sixth = cart_with(&orders, &mug, 3).await;
+    place(&orders, &sixth, to("00000", "Nowhere", None)).await;
+    // One for France.
+    let seventh = cart_with(&orders, &mug, 5).await;
+    place(&orders, &seventh, checkout()).await;
+    catch_up(&executor, &pool).await;
+
+    let states = sales_by_us_state(&pool, TENANT, EVER).await.unwrap();
+    let rows: Vec<(Option<&str>, i64, i64, i64)> = states
+        .iter()
+        .map(|row| {
+            (
+                row.state.as_deref(),
+                row.orders,
+                row.revenue_cents,
+                row.refunded_cents,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (None, 1, 9000, 0),
+            (Some("CA"), 2, 9000, 1000),
+            (Some("NV"), 1, 3000, 0),
+            (Some("NY"), 1, 3000, 0),
+        ]
+    );
+    assert!(states.iter().all(|row| row.currency == "USD"));
+
+    // Another shop's orders, and another period, are not this one's.
+    assert!(
+        sales_by_us_state(&pool, "other", EVER)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let before = Period { from: 0, to: 1 };
+    assert!(
+        sales_by_us_state(&pool, TENANT, before)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Read off the country's index: no order delivered elsewhere is gone
+    // through.
+    let plan: Vec<(i64, i64, i64, String)> = pool
+        .fetch_all(
+            &format!("EXPLAIN QUERY PLAN {SALES_BY_US_STATE}"),
+            (TENANT, 0i64, i64::MAX),
+        )
+        .await
+        .unwrap();
+    let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH") && line.contains("orders_sales_country")),
+        "{plan:?}"
+    );
+    assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
+}

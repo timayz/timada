@@ -20,7 +20,10 @@ use std::collections::BTreeMap;
 use timada_catalog::{FeedItems, feed_items};
 use timada_core::format_amount;
 use timada_google::{MAX_ADS_PRODUCT_ROWS, ads_account_of, ads_by_product, ads_totals};
-use timada_orders::{Period, SourceSales, sales_by_product_source, sales_by_source, sales_totals};
+use timada_orders::{
+    Period, SourceSales, sales_by_product_source, sales_by_source, sales_by_us_state, sales_totals,
+    us_state_name,
+};
 
 use crate::db::Db;
 use crate::export::csv_line;
@@ -453,7 +456,9 @@ fn signed(cents: i64) -> String {
 
 /// The sales report of `tenant_id` over `period` as the lines of a CSV
 /// file, without its head: the totals a currency, then each source, each
-/// kind of click, each product and each category, told apart by their
+/// kind of click, each product, each category and each state of the United
+/// States something was delivered in (`us_state`: its two letters, empty
+/// when the address does not tell, then its name), told apart by their
 /// first cell. A profit is left empty where not every sale says what it
 /// left.
 pub async fn sales_lines(
@@ -565,6 +570,27 @@ pub async fn sales_lines(
                 ],
             );
         }
+    }
+    for state in sales_by_us_state(db, tenant_id, period).await? {
+        let code = state.state.as_deref().unwrap_or("");
+        csv_line(
+            &mut out,
+            &[
+                "us_state".to_owned(),
+                code.to_owned(),
+                us_state_name(code).unwrap_or("").to_owned(),
+                state.currency.clone(),
+                state.orders.to_string(),
+                String::new(),
+                cents(state.revenue_cents),
+                cents(state.refunded_cents),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ],
+        );
     }
     Ok(out)
 }
