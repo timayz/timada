@@ -236,6 +236,28 @@ pub const SALES_BY_US_STATE: &str = "SELECT currency, region AS state,
         AND counted = 1
      GROUP BY currency, region ORDER BY revenue_cents DESC, region";
 
+/// The next shop, after `after` in the order of their ids, with a sale
+/// delivered in the United States since `from` (unix seconds; `""` starts
+/// from the first): one step of a walk over the shops whose sales are set
+/// against the states' thresholds.
+pub async fn next_shop_selling_to_us(
+    db: &Db,
+    after: &str,
+    from: i64,
+) -> anyhow::Result<Option<String>> {
+    let next: Option<(String,)> = db
+        .fetch_optional(NEXT_SHOP_SELLING_TO_US, (after, from))
+        .await?;
+    Ok(next.map(|(tenant_id,)| tenant_id))
+}
+
+/// See [`next_shop_selling_to_us`]. A shop's older sales are gone through
+/// before the next shop is reached: a year's, at most, once a pass.
+pub const NEXT_SHOP_SELLING_TO_US: &str =
+    "SELECT tenant_id FROM orders_sales INDEXED BY orders_sales_country
+     WHERE country = 'US' AND tenant_id > ?1 AND placed_at >= ?2
+     ORDER BY tenant_id LIMIT 1";
+
 /// What one product sold over a period, in one currency.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct ProductSales {

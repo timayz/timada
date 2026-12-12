@@ -759,3 +759,47 @@ pub enum ShippingMethods {
         removed_by: String,
     },
 }
+
+/// The notice, to a shop's owners, that its sales into a state of the
+/// United States near or passed the state's sales tax threshold (#869):
+/// one stream per shop, year, state and mark, with the deterministic id
+/// [`sales_tax_notice_id`](crate::sales_tax_notice_id), so the owners are
+/// told once of each, in the platform's own streams. The sweep that sets
+/// the sales against the thresholds owes it; it is mailed by a subscription
+/// on every node of the work group: the node that writes the claim first is
+/// the one that mails, then records how it went ([`timada_core::Sending`]).
+pub mod sales_tax {
+    #[evento::aggregate(name = "timada-orders/SalesTaxNotice")]
+    pub enum SalesTaxNotice {
+        /// What the stream is about: the sales of the shop delivered in
+        /// `state` over `year` stand near the state's threshold, or
+        /// `passed` it, at `amount_usd_cents` over `sales` sales when the
+        /// sweep counted them; worth sending until `expires_at` (unix
+        /// seconds).
+        Owed {
+            tenant_id: String,
+            year: u16,
+            state: String,
+            passed: bool,
+            amount_usd_cents: u64,
+            sales: u64,
+            expires_at: u64,
+        },
+        /// Node `by` took the sending, until `until` should it never say
+        /// how it went.
+        MailClaimed { by: String, until: u64 },
+        /// The notice was handed to the mail server, to every owner.
+        MailSent,
+        /// The mail server refused every owner's address for good.
+        MailUndeliverable { reason: String },
+        /// A send failed for a reason worth a retry, after `attempts` tries
+        /// in all; the next may be made at `retry_at` (unix seconds).
+        MailDeferred {
+            retry_at: u64,
+            attempts: u32,
+            reason: String,
+        },
+        /// Given up on after `attempts` tries.
+        MailFailed { reason: String, attempts: u32 },
+    }
+}

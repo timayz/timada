@@ -98,6 +98,12 @@ test("a shop that delivers in the United States reads its sales by state", async
   const year = new Date().getFullYear();
   await expect(states).toHaveAttribute("data-sales-us-states", new RegExp(`^${year}-01-01$`));
   await expect(states).toContainText("Nothing delivered in the United States this year.");
+  // The thresholds its sales are set against say when they were read.
+  await expect(states.locator("[data-sales-us-read-on]")).toHaveAttribute(
+    "data-sales-us-read-on",
+    /^\d{4}-\d\d-\d\d$/,
+  );
+  await expect(states.getByRole("columnheader", { name: "Threshold" })).toBeVisible();
   const file = await page.request.get(
     (await states.locator("[data-sales-us-export]").getAttribute("href"))!,
   );

@@ -7,8 +7,10 @@
 //!
 //! A shop that delivers in the United States also reads what it sold into
 //! each state since the year began, by amount and by number of sales: what
-//! a state's sales tax threshold is set against (#869). Whatever the period
-//! shown: the thresholds are a year's.
+//! a state's sales tax threshold is set against (#869), beside the threshold
+//! the operator keeps and where the sales stand against it
+//! (`crate::sales_tax`). Whatever the period shown: the thresholds are a
+//! year's.
 //!
 //! With a Google Ads account connected, the report also sets what the ads
 //! cost against what the orders they brought were paid
@@ -20,7 +22,7 @@ pub mod export;
 use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
 use timada_catalog::format_money;
 use timada_orders::{
-    Period, UNITED_STATES, best_sellers, sales_by_category, sales_by_source, sales_by_us_state,
+    Period, Standing, UNITED_STATES, best_sellers, sales_by_category, sales_by_source,
     sales_totals, us_state_name,
 };
 use timada_tenancy::PERMISSION_ORDERS_READ;
@@ -43,6 +45,7 @@ use crate::components::table::{
 use crate::db::Db;
 use crate::export::{schedule_card, schedule_view};
 use crate::sales_report::{ItemRow, Paid, Verdict, ad_report};
+use crate::sales_tax::{Thresholds, standings, threshold_label};
 use crate::ui::{
     LINK, Shell, Tone, document, empty_row, fact, facts, filter_bar, notice, page_header,
     section_card, signed_money, status_badge,
@@ -172,6 +175,30 @@ fn profit_label(profit_cents: i64, costed: i64, all: i64, currency: &str) -> Str
     }
 }
 
+fn standing_key(standing: Standing) -> &'static str {
+    match standing {
+        Standing::Under => "under",
+        Standing::Near => "near",
+        Standing::Passed => "passed",
+    }
+}
+
+fn standing_label(standing: Standing) -> &'static str {
+    match standing {
+        Standing::Under => "Under",
+        Standing::Near => "Near",
+        Standing::Passed => "Passed",
+    }
+}
+
+fn standing_tone(standing: Standing) -> Tone {
+    match standing {
+        Standing::Under => Tone::Neutral,
+        Standing::Near => Tone::Warning,
+        Standing::Passed => Tone::Danger,
+    }
+}
+
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let access = require_tenant(cx).await?;
@@ -212,11 +239,15 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map_err(topcoat::Error::from_anyhow)?;
     // The year so far, whatever the days asked for.
     let year_began = today.first_of_year();
-    let states = sales_by_us_state(db, &tenant.id, period_of_days(&zone, year_began, today))
-        .await
-        .map_err(topcoat::Error::from_anyhow)?;
+    let thresholds = Thresholds::of(&context::<crate::config::Config>(cx).us_sales_tax);
+    let rates = context::<std::sync::Arc<dyn crate::ecb::EuroRates>>(cx);
+    let year = period_of_days(&zone, year_began, today);
     let year_began = year_began.to_string();
     let today = today.to_string();
+    let states = standings(db, rates.as_ref(), &thresholds, &tenant.id, year, &today)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    let dollars = |cents: u64| format_money(cents, "USD");
     let money = |cents: i64, currency: &str| format_money(cents.max(0) as u64, currency);
     let slug = tenant.slug.clone();
     let first = days.first.to_string();
@@ -543,7 +574,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if ships_to_us || !states.is_empty() {
                 section_card(
                     title: Some("United States, by state"),
-                    description: Some("What was delivered in each state since the year began, whatever the period above: a seller from elsewhere owes a state's sales tax once its sales there pass the state's threshold, an amount over the year or, in some states, a number of sales. A sale is what its order was paid, shipping included; a cancelled order counts for nothing, and refunds are told beside, not taken off. The state is read from the ZIP code."),
+                    description: Some("What was delivered in each state since the year began, whatever the period above: a seller from elsewhere owes a state's sales tax once its sales there pass the state's threshold, an amount over the year or, in some states, a number of sales. A sale is what its order was paid, shipping included; a cancelled order counts for nothing, and refunds are not taken off. The state is read from the ZIP code. The shop's owners are mailed when a state nears its threshold, and when it passes it."),
                     attrs: attributes! { data-sales-us-states=(&year_began) },
                     <p class="mb-4 text-sm text-muted-foreground">
                         "From " <time datetime=(&year_began)>(&year_began)</time> " to " <time datetime=(&today)>(&today)</time> ", on the shop's clock."
@@ -554,16 +585,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 table_head("State")
                                 table_head(attrs: attributes! { class="text-right" }, "Sales")
                                 table_head(attrs: attributes! { class="text-right" }, "Amount")
-                                table_head(attrs: attributes! { class="text-right" }, "Refunds")
+                                table_head(attrs: attributes! { class="text-right" }, "Threshold")
+                                table_head("Stands")
                             )
                         )
                         table_body(
                             if states.is_empty() {
-                                empty_row(colspan: 4, text: "Nothing delivered in the United States this year.")
+                                empty_row(colspan: 5, text: "Nothing delivered in the United States this year.")
                             }
                             for row in &states {
                                 table_row(
-                                    attrs: attributes! { data-sales-us-state=(row.state.as_deref().unwrap_or("")) },
+                                    attrs: attributes! {
+                                        data-sales-us-state=(row.state.as_deref().unwrap_or(""))
+                                        data-standing=(standing_key(row.standing))
+                                    },
                                     table_cell(
                                         if let Some(state) = &row.state {
                                             (us_state_name(state).unwrap_or(state)) " (" (state) ")"
@@ -571,13 +606,36 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                             "Not told by the address"
                                         }
                                     )
-                                    table_cell(attrs: attributes! { class="text-right tabular-nums" data-orders=(row.orders) }, (row.orders))
-                                    table_cell(attrs: attributes! { class="text-right tabular-nums" data-revenue=(row.revenue_cents) }, (money(row.revenue_cents, &row.currency)))
-                                    table_cell(attrs: attributes! { class="text-right tabular-nums" }, (money(row.refunded_cents, &row.currency)))
+                                    table_cell(attrs: attributes! { class="text-right tabular-nums" data-orders=(row.sales) }, (row.sales))
+                                    table_cell(
+                                        attrs: attributes! { class="text-right tabular-nums" data-amount=(row.amount_usd_cents) },
+                                        (dollars(row.amount_usd_cents))
+                                        if !row.left_out.is_empty() {
+                                            <span class="block text-xs text-muted-foreground">"without the sales in " (row.left_out.join(", ")) ": no rate read"</span>
+                                        }
+                                    )
+                                    table_cell(
+                                        attrs: attributes! { class="text-right tabular-nums" data-threshold="" },
+                                        if let Some(threshold) = &row.threshold {
+                                            (threshold_label(threshold))
+                                        } else if row.state.is_some() {
+                                            "None"
+                                        }
+                                    )
+                                    table_cell(
+                                        if row.threshold.is_some() {
+                                            status_badge(tone: standing_tone(row.standing), (standing_label(row.standing)))
+                                            " " <span class="tabular-nums text-muted-foreground">(row.reached_percent) " %"</span>
+                                        }
+                                    )
                                 )
                             }
                         )
                     )
+                    <p class="mt-4 text-sm text-muted-foreground" data-sales-us-read-on=(&thresholds.read_on)>
+                        "The thresholds are those read on " <time datetime=(&thresholds.read_on)>(&thresholds.read_on)</time>
+                        ", near from " (thresholds.near_percent) " % of one. The amounts are in US dollars, at the day's euro reference rates for sales in another currency. A count to look at, not a ruling: each state counts its own way."
+                    </p>
                     <p class="mt-4">
                         <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(&year_export_url) data-sales-us-export="">"Export the year so far as CSV"</a>
                     </p>

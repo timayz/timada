@@ -324,6 +324,32 @@ dir = "data/shopper-keys"
 # # The window both limits count over, in seconds.
 # window_secs = 86400
 
+# A seller from elsewhere owes a state of the United States its sales tax
+# once its sales into that state pass the state's threshold: an amount over
+# a year and, in some states, a number of sales. A shop that delivers there
+# reads on its sales report where each state stands, and its owners are
+# mailed when one nears its threshold, then when it passes it. The thresholds
+# are law and change: timada carries what the states' charts said on
+# 2026-12-12 (100,000 USD in most states, with 200 sales in some; 500,000 in
+# California, Texas and New York; 250,000 in Alabama and Mississippi; none in
+# Delaware, Montana, New Hampshire and Oregon), and what is written here
+# stands over it. Follow the law here when it changes.
+# [us_sales_tax]
+# # How often, in seconds, this node sets its shops' sales against the
+# # thresholds. 0: never; the report still shows where each state stands.
+# check_secs = 21600
+# # From which share of a threshold, in hundredths, the owners are told.
+# near_percent = 80
+# # The day the thresholds were last read against the states' own word,
+# # shown beside them.
+# read_on = "2026-12-12"
+# # A state's threshold, by its two letters: an amount in US dollars, a number
+# # of sales where the state counts them, and whether both must be reached
+# # rather than either. A state written with neither is taken out.
+# [us_sales_tax.thresholds]
+# NJ = { amount_usd = 100000 }
+# NY = { amount_usd = 500000, sales = 100, both = true }
+
 # Products the shops import from AliExpress, through the platform's own
 # AliExpress app (registered once on AliExpress's open platform, with
 # dropshipping access; register `/aliexpress/callback` under `server.url`
