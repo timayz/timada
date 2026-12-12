@@ -13,6 +13,10 @@
 use timada_core::db::{Connection, Db, FromRow, execute};
 
 use crate::command::{OrderState, OrderStatus};
+use crate::us_state::us_state;
+
+/// The country whose sales are summed by state, as an address writes it.
+pub const UNITED_STATES: &str = "US";
 
 /// A span of time: from `from` (included) to `to` (excluded), in Unix
 /// seconds.
@@ -31,13 +35,15 @@ pub(crate) async fn settle_sale(
     order: &OrderState,
 ) -> anyhow::Result<()> {
     let counted = order.status != OrderStatus::Cancelled;
+    let shipping = &order.shipping;
     execute(
         tx,
         "INSERT INTO orders_sales (tenant_id, order_id, placed_at, currency, counted,
-            total_cents, refunded_cents, item_count, profit_cents, source)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            total_cents, refunded_cents, item_count, profit_cents, source, country, region)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (tenant_id, order_id) DO UPDATE SET
-            counted = excluded.counted, refunded_cents = excluded.refunded_cents",
+            counted = excluded.counted, refunded_cents = excluded.refunded_cents,
+            country = excluded.country, region = excluded.region",
         (
             tenant_id,
             order.id.as_str(),
@@ -49,6 +55,10 @@ pub(crate) async fn settle_sale(
             i64::from(order.item_count()),
             order.profit_cents(),
             order.source.as_ref().map(|source| source.channel()),
+            shipping.country.as_str(),
+            (shipping.country == UNITED_STATES)
+                .then(|| us_state(&shipping.postal_code, shipping.region.as_deref()))
+                .flatten(),
         ),
     )
     .await?;
@@ -185,6 +195,46 @@ pub const SALES_BY_SOURCE: &str = "SELECT currency, source,
      FROM orders_sales INDEXED BY orders_sales_placed
      WHERE tenant_id = ?1 AND placed_at >= ?2 AND placed_at < ?3 AND counted = 1
      GROUP BY currency, source ORDER BY revenue_cents DESC, source";
+
+/// What was delivered in one state of the United States over a period, in
+/// one currency.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct StateSales {
+    pub currency: String,
+    /// The state's two letters ([`us_state`]); `None` gathers the orders
+    /// whose address does not tell.
+    pub state: Option<String>,
+    /// The orders that count: the number of sales.
+    pub orders: i64,
+    /// What they were paid, all together: goods, less discounts, plus
+    /// shipping.
+    pub revenue_cents: i64,
+    /// What went back to their shoppers.
+    pub refunded_cents: i64,
+}
+
+/// The sales of a tenant delivered in the United States over `period`, by
+/// state, the one that brought the most first: what each state's sales tax
+/// threshold is set against.
+pub async fn sales_by_us_state(
+    db: &Db,
+    tenant_id: &str,
+    period: Period,
+) -> anyhow::Result<Vec<StateSales>> {
+    db.fetch_all(SALES_BY_US_STATE, (tenant_id, period.from, period.to))
+        .await
+}
+
+/// See [`sales_by_us_state`]. Read off the index led by the country: the
+/// orders delivered elsewhere are not gone through.
+pub const SALES_BY_US_STATE: &str = "SELECT currency, region AS state,
+        count(*) AS orders,
+        sum(total_cents) AS revenue_cents,
+        sum(refunded_cents) AS refunded_cents
+     FROM orders_sales INDEXED BY orders_sales_country
+     WHERE country = 'US' AND tenant_id = ?1 AND placed_at >= ?2 AND placed_at < ?3
+        AND counted = 1
+     GROUP BY currency, region ORDER BY revenue_cents DESC, region";
 
 /// What one product sold over a period, in one currency.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]

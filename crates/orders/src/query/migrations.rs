@@ -27,7 +27,12 @@ pub const MIGRATION_APP: &str = "orders";
 /// every one of its goods cost. A line's `offer_id` is the checkout offer
 /// that priced it, `NULL` for a line at the shop's price:
 /// [`offer_take_counts`](crate::offer_take_counts) counts by it, off an
-/// index that holds those lines only, with whether each counts.
+/// index that holds those lines only, with whether each counts. A sale's
+/// `country` is where it was delivered, and its `region` the state of one
+/// delivered in the United States ([`us_state`](crate::us_state)), `NULL`
+/// when the address does not tell: [`sales_by_us_state`](crate::sales_by_us_state)
+/// sums a country's sales by it. Both are `NULL` on a row written before
+/// they were kept, until the read model is rebuilt.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[
@@ -189,6 +194,14 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         CREATE INDEX orders_parcels_open
                 ON orders_parcels (tenant_id, last_news_at)
                 WHERE delivered = 0;",
+        ),
+        // Where each sale was delivered.
+        Migration::up(
+            "0004_sale_places",
+            "ALTER TABLE orders_sales ADD COLUMN country TEXT;
+        ALTER TABLE orders_sales ADD COLUMN region TEXT;
+        CREATE INDEX orders_sales_country
+                ON orders_sales (country, tenant_id, placed_at);",
         ),
     ],
 );

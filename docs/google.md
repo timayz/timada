@@ -527,7 +527,8 @@ What to keep in mind when reading it:
 
 The same numbers leave as a CSV file from the page, and on a schedule like the other
 exports (#625): a row a currency for the totals, then each source, each kind of
-click, each product and each category, told apart by their first cell.
+click, each product, each category and each state of the United States something was
+delivered in, told apart by their first cell.
 
 ## Merchant Center (#687)
 

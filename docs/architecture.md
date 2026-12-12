@@ -909,6 +909,17 @@ to the order. The report by category joins the catalog's memberships as they sta
 today (`catalog_product_categories`, in the same database), so a product in two
 categories counts in both.
 
+A sale's row also keeps where it was delivered: the country, and for the United States
+the state, read from the ZIP code (`crates/orders/src/us_state.rs`: the first three
+digits name a sorting area of the postal service, each in one state; the region the
+shopper picked is the fallback). A shop that delivers there reads on the same page
+what it sold into each state since the year began, by amount and by number of sales
+(`sales_by_us_state`, off an index led by the country), and the CSV file carries the
+same for the days asked (`us_state` rows): a seller from elsewhere owes a state's
+sales tax once its sales there pass the state's threshold (#869). The rows written
+before this was kept name no country and count in no state until the read model is
+rebuilt (`timada-dashboard rebuild`).
+
 ### Exports
 
 The Orders, Customers and Newsletter pages each give their list as a CSV file
