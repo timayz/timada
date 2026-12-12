@@ -324,6 +324,7 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         .push(workers::start("live pages", crate::live::subscription(&open_pages), &local).await?);
     let page_changes = tokio::spawn(crate::live::settle(
         open_pages.clone(),
+        local.0.clone(),
         read_model_workers.clone(),
     ));
     let workers = Workers::new(all_workers);
