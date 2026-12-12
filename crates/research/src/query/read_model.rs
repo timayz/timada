@@ -269,18 +269,7 @@ async fn recheck(db: &Db, study_id: &str, owner_id: &str) -> anyhow::Result<()> 
         };
         searched += 1;
         // A site with two results for the keyword counts at its best.
-        let mut best: HashMap<&str, u8> = HashMap::new();
-        for line in results.lines() {
-            let Some((position, domain)) = line.split_once(' ') else {
-                continue;
-            };
-            let Ok(position) = position.parse::<u8>() else {
-                continue;
-            };
-            let held = best.entry(domain).or_insert(position);
-            *held = (*held).min(position);
-        }
-        for (domain, position) in best {
+        for (position, domain) in super::competition::places(results) {
             places.entry(domain).or_default().push(position);
         }
     }

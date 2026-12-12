@@ -102,7 +102,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `list_offers` | A shop's checkout offers, active or not, and how many orders took each | `discounts:read` |
 | `list_discounts` | A shop's discount codes, active or not, and how many orders used each | `discounts:read` |
 | `list_studies` | The niche studies of the key's user | none |
-| `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for, the first results' sites | none |
+| `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for, the first results site by site and main keyword by main keyword, and the main keywords no specialist holds | none |
 | `list_proposals` | What waits for a person on a shop | `proposals:prepare` |
 | `search_supplier` | What AliExpress finds for a keyword, twenty results a page, each with whether the shop sells it already | `aliexpress:manage` |
 

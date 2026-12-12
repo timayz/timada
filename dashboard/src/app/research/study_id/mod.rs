@@ -25,12 +25,13 @@ pub mod tree;
 
 use timada_core::page::{Cursor, PageFrom};
 use timada_research::{
-    CPC_CURRENCY, Channel, Command, Competition, DUPLICATE, DomainRow, DropReason, ENOUGH_PRODUCTS,
-    FetchStatus, Judgement, KeywordRecord, MAX_CHECKED_KEYWORDS, MAX_SEEDS, ResearchError,
-    SEVERAL_KEYWORDS, SeedState, SpendCap, StudyState, Tally, Test, TestState, Thresholds, Tier,
-    VARIANT, Verdict, competition as judge_competition, domains_of_study, judge,
-    keywords_of_outcome, keywords_of_study, main_keywords, outcome_counts, spend_day,
-    spend_day_ends, study_row,
+    CPC_CURRENCY, Channel, Command, Competition, DUPLICATE, DomainMarksState, DomainRow,
+    DropReason, ENOUGH_PRODUCTS, FetchStatus, Holder, Judgement, KeywordRecord, KeywordResults,
+    MAX_CHECKED_KEYWORDS, MAX_SEEDS, ResearchError, SEVERAL_KEYWORDS, SeedState, SpendCap,
+    StudyState, Tally, Test, TestState, Thresholds, Tier, VARIANT, Verdict,
+    competition as judge_competition, domains_of_study, holder, judge, keywords_by_site,
+    keywords_of_outcome, keywords_of_study, main_keywords, outcome_counts, results_of_study,
+    spend_day, spend_day_ends, study_row,
 };
 use topcoat::{
     Result,
@@ -355,10 +356,12 @@ struct SiteLine {
     tone: Tone,
     /// Whether it was found for enough keywords to decide.
     decides: bool,
+    /// The main keywords it was found for, each with its place.
+    found_for: Vec<(String, u8)>,
 }
 
 impl SiteLine {
-    fn of(row: &DomainRow, specialist: Option<bool>) -> Self {
+    fn of(row: &DomainRow, specialist: Option<bool>, found_for: &[(&str, u8)]) -> Self {
         let (mark, label, tone) = match specialist {
             Some(true) => ("specialist", "Specialist", Tone::Danger),
             Some(false) => ("generalist", "Generalist", Tone::Success),
@@ -372,6 +375,66 @@ impl SiteLine {
             label,
             tone,
             decides: row.keywords >= i64::from(SEVERAL_KEYWORDS),
+            found_for: found_for
+                .iter()
+                .map(|(keyword, place)| ((*keyword).to_owned(), *place))
+                .collect(),
+        }
+    }
+}
+
+/// A main keyword with who holds its first results, as the page words it.
+struct HeldKeyword {
+    keyword: String,
+    /// `specialist`, `to_mark`, `no_specialist`, or `not_searched`.
+    holder: &'static str,
+    label: String,
+    tone: Tone,
+    /// The sites of its first results in order: place, site, mark
+    /// (`specialist`, `generalist`, or empty until marked).
+    sites: Vec<(u8, String, &'static str)>,
+}
+
+impl HeldKeyword {
+    fn of(results: &KeywordResults, marks: &DomainMarksState) -> Self {
+        let Some(found) = &results.sites else {
+            return Self {
+                keyword: results.keyword.clone(),
+                holder: "not_searched",
+                label: "Not searched".to_owned(),
+                tone: Tone::Neutral,
+                sites: Vec::new(),
+            };
+        };
+        let unmarked = found
+            .iter()
+            .filter(|site| marks.specialist(&site.domain).is_none())
+            .count();
+        let holds = holder(found.iter().map(|site| marks.specialist(&site.domain)));
+        let (label, tone) = match holds {
+            Holder::Specialist => ("Specialist".to_owned(), Tone::Danger),
+            Holder::ToMark => (
+                format!("{} to mark", counted(unmarked, "site")),
+                Tone::Neutral,
+            ),
+            Holder::NoSpecialist => ("No specialist".to_owned(), Tone::Success),
+        };
+        Self {
+            keyword: results.keyword.clone(),
+            holder: holds.as_str(),
+            label,
+            tone,
+            sites: found
+                .iter()
+                .map(|site| {
+                    let mark = match marks.specialist(&site.domain) {
+                        Some(true) => "specialist",
+                        Some(false) => "generalist",
+                        None => "",
+                    };
+                    (site.position, site.domain.clone(), mark)
+                })
+                .collect(),
         }
     }
 }
@@ -640,9 +703,31 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .load_marks(&user_id)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    // The same results the other way round: the sites of each main
+    // keyword, and the keywords of each site.
+    let results = results_of_study(db, &study.id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    let by_site = keywords_by_site(&results);
     let sites: Vec<SiteLine> = found
         .iter()
-        .map(|row| SiteLine::of(row, marks.specialist(&row.domain)))
+        .map(|row| {
+            let found_for = by_site
+                .get(row.domain.as_str())
+                .map_or(&[][..], Vec::as_slice);
+            SiteLine::of(row, marks.specialist(&row.domain), found_for)
+        })
+        .collect();
+    let keyword_lines: Vec<HeldKeyword> = results
+        .iter()
+        .map(|keyword| HeldKeyword::of(keyword, &marks))
+        .collect();
+    // The main keywords no specialist holds: where a narrower niche could
+    // start from.
+    let free: Vec<String> = keyword_lines
+        .iter()
+        .filter(|line| line.holder == Holder::NoSpecialist.as_str())
+        .map(|line| line.keyword.clone())
         .collect();
     let (searched, still_owed) = scored.as_ref().map_or((0, mains.len() as i64), |row| {
         (row.searched_count, row.owed_count)
@@ -1216,7 +1301,19 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                         <a class=(LINK) href=(format!("https://{}", site.domain)) rel="noopener noreferrer" target="_blank">(&site.domain)</a>
                                     )
                                     table_cell(attrs: attributes! { class="tabular-nums" data-site-keywords=(site.keywords) }, (site.keywords) " of " (held.searched))
-                                    table_cell(attrs: attributes! { class="tabular-nums whitespace-normal" data-site-places="" }, (&site.positions))
+                                    table_cell(attrs: attributes! { class="tabular-nums whitespace-normal" },
+                                        <details>
+                                            <summary class="cursor-pointer">
+                                                <span data-site-places="">(&site.positions)</span>
+                                                <span class="sr-only">": the keywords of " (&site.domain)</span>
+                                            </summary>
+                                            <ul class="mt-2 flex flex-col gap-1 text-muted-foreground">
+                                                for (keyword, place) in &site.found_for {
+                                                    <li data-site-keyword=(keyword) data-site-place=(*place)>(keyword) " · place " (*place)</li>
+                                                }
+                                            </ul>
+                                        </details>
+                                    )
                                     table_cell(status_badge(tone: site.tone, (site.label)))
                                     table_cell(
                                         attrs: attributes! { class="text-right" },
@@ -1239,7 +1336,50 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             }
                         )
                     )
-                    <p class="px-6 text-sm text-muted-foreground">"A site found for one main keyword decides nothing, marked or not."</p>
+                    <p class="px-6 text-sm text-muted-foreground">"A site found for one main keyword decides nothing, marked or not. Its places open on the keywords it was found for."</p>
+                    if held.searched > 0 {
+                        <h3 class="px-6 pt-2 text-sm font-medium">"Main keyword by main keyword"</h3>
+                        <p class="px-6 text-sm whitespace-normal text-muted-foreground">"The sites of each keyword's first results, in order. A keyword whose every site is marked a generalist has no specialist: a narrower niche could start from it. Here a site found for this keyword alone counts, as the shop of a narrower niche is."</p>
+                        if !free.is_empty() {
+                            <p class="px-6 text-sm whitespace-normal text-success-text" data-keywords-free=(free.len())>
+                                "No specialist holds: " (free.join(", ")) "."
+                            </p>
+                        }
+                        table(
+                            table_header(
+                                table_row(
+                                    table_head("Main keyword")
+                                    table_head("Who holds it")
+                                    table_head("First results")
+                                )
+                            )
+                            table_body(
+                                for line in &keyword_lines {
+                                    table_row(
+                                        attrs: attributes! { data-keyword-results=(&line.keyword) data-keyword-holder=(line.holder) },
+                                        table_cell(attrs: attributes! { class="font-medium" }, (&line.keyword))
+                                        table_cell(status_badge(tone: line.tone, (&line.label)))
+                                        table_cell(attrs: attributes! { class="whitespace-normal" },
+                                            <ol class="flex flex-wrap gap-x-4 gap-y-1">
+                                                for (place, domain, mark) in &line.sites {
+                                                    <li data-keyword-site=(domain) data-keyword-place=(*place) data-keyword-site-mark=(*mark)>
+                                                        <span class="tabular-nums text-muted-foreground">(*place) " "</span>
+                                                        if *mark == "specialist" {
+                                                            <span class="font-medium text-destructive-text">(domain) " (specialist)"</span>
+                                                        } else if *mark == "generalist" {
+                                                            <span class="text-muted-foreground">(domain) <span class="sr-only">" (generalist)"</span></span>
+                                                        } else {
+                                                            <span>(domain) " (not marked)"</span>
+                                                        }
+                                                    </li>
+                                                }
+                                            </ol>
+                                        )
+                                    )
+                                }
+                            )
+                        )
+                    }
                     if enabled && to_search > 0 {
                         <form method="post" action=(href!(competition::check, study_id: id.clone())) class="flex flex-wrap items-center gap-3 px-6">
                             button(attrs: attributes! { type="submit" data-search-owed=(to_search) }, (&search_owed))

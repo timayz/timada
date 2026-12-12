@@ -1,5 +1,8 @@
-//! Queries over `research_domains`, for a study's page: who holds the first
-//! results of its main keywords.
+//! Queries over `research_domains` and `research_checks`, for a study's
+//! page: who holds the first results of its main keywords, site by site and
+//! keyword by keyword.
+
+use std::collections::HashMap;
 
 use timada_core::db::{Db, FromRow};
 
@@ -51,4 +54,85 @@ pub async fn domains_of_study(db: &Db, study_id: &str) -> anyhow::Result<Vec<Dom
         (study_id, (MAX_CHECKED_KEYWORDS * MAX_RESULTS) as i64),
     )
     .await
+}
+
+/// The sites of one search as `research_checks` holds them (one line each,
+/// `position domain`), in order: a site with two results counts once, at
+/// its best place.
+pub(super) fn places(results: &str) -> Vec<(u8, &str)> {
+    let mut places: Vec<(u8, &str)> = Vec::new();
+    for line in results.lines() {
+        let Some((position, domain)) = line.split_once(' ') else {
+            continue;
+        };
+        let Ok(position) = position.parse::<u8>() else {
+            continue;
+        };
+        match places.iter_mut().find(|(_, held)| *held == domain) {
+            Some(held) => held.0 = held.0.min(position),
+            None => places.push((position, domain)),
+        }
+    }
+    places.sort_unstable();
+    places
+}
+
+/// A site in the first results of one keyword.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// Its best place for the keyword, from 1.
+    pub position: u8,
+    pub domain: String,
+}
+
+/// The first results of one main keyword of a study.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeywordResults {
+    pub keyword: String,
+    /// The sites of its last search in order, each once; `None` until it
+    /// was searched.
+    pub sites: Option<Vec<Place>>,
+}
+
+/// The first results of each main keyword of a study, the most searched
+/// keyword first: the same keywords and the same results `research_domains`
+/// is worked out from, so the two say the same once the read model is
+/// current.
+pub async fn results_of_study(db: &Db, study_id: &str) -> anyhow::Result<Vec<KeywordResults>> {
+    let mains = main_keywords(db, study_id).await?;
+    let mut checks: HashMap<String, String> = db
+        .fetch_all::<(String, String)>(super::read_model::CHECKS, (study_id,))
+        .await?
+        .into_iter()
+        .collect();
+    Ok(mains
+        .into_iter()
+        .map(|keyword| {
+            let sites = checks.remove(&keyword).map(|results| {
+                places(&results)
+                    .into_iter()
+                    .map(|(position, domain)| Place {
+                        position,
+                        domain: domain.to_owned(),
+                    })
+                    .collect()
+            });
+            KeywordResults { keyword, sites }
+        })
+        .collect())
+}
+
+/// The main keywords each site was found for, each with the site's place,
+/// in the order of `results`: the most searched keyword first.
+pub fn keywords_by_site(results: &[KeywordResults]) -> HashMap<&str, Vec<(&str, u8)>> {
+    let mut by_site: HashMap<&str, Vec<(&str, u8)>> = HashMap::new();
+    for keyword in results {
+        for place in keyword.sites.iter().flatten() {
+            by_site
+                .entry(place.domain.as_str())
+                .or_default()
+                .push((keyword.keyword.as_str(), place.position));
+        }
+    }
+    by_site
 }

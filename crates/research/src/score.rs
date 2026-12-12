@@ -535,6 +535,51 @@ pub fn competition(
     }
 }
 
+/// Who holds the first results of one main keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Holder {
+    /// A site of its first results is marked a specialist shop.
+    Specialist,
+    /// None is marked a specialist, and one at least is not marked.
+    ToMark,
+    /// Every site of its first results is marked a generalist: a narrower
+    /// niche could start from this keyword.
+    NoSpecialist,
+}
+
+impl Holder {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Specialist => "specialist",
+            Self::ToMark => "to_mark",
+            Self::NoSpecialist => "no_specialist",
+        }
+    }
+}
+
+/// Who holds the first results of one main keyword, from what the owner
+/// said of each site found for it (`true` for a specialist shop).
+///
+/// Unlike [`competition`], a site found for this keyword alone counts: the
+/// shop of a narrower niche is found for that niche's keyword and no other.
+/// So the keyword is free of a specialist only once every site of its first
+/// results is marked.
+pub fn holder(sites: impl IntoIterator<Item = Option<bool>>) -> Holder {
+    let mut unmarked = false;
+    for specialist in sites {
+        match specialist {
+            Some(true) => return Holder::Specialist,
+            Some(false) => {}
+            None => unmarked = true,
+        }
+    }
+    if unmarked {
+        Holder::ToMark
+    } else {
+        Holder::NoSpecialist
+    }
+}
+
 /// What the keywords of a study come to, once each is kept or dropped: all
 /// the tests read of them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1486,6 +1531,16 @@ mod tests {
             all(&checked, TestState::NotChecked).verdict,
             Verdict::Incomplete
         );
+    }
+
+    #[test]
+    fn a_keyword_is_free_once_every_site_of_its_results_is_a_generalist() {
+        assert_eq!(holder([Some(false), Some(false)]), Holder::NoSpecialist);
+        // One site not marked may be the specialist of that keyword alone.
+        assert_eq!(holder([Some(false), None]), Holder::ToMark);
+        assert_eq!(holder([None, Some(true), None]), Holder::Specialist);
+        // A search that found no site found no specialist.
+        assert_eq!(holder([]), Holder::NoSpecialist);
     }
 
     #[test]
