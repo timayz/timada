@@ -913,7 +913,9 @@ impl<E: evento::Executor> Handler<E> for Follow {
 /// node, follows every routing key and every tenant, and writes nothing.
 /// Right after a whole cluster restarts the store does not know its head
 /// yet and the subscription reads from the beginning: what was written
-/// before it started is passed over ([`START_MARGIN`]).
+/// before it started is passed over ([`START_MARGIN`]). It is woken by
+/// the writes alone and does not also look at the store now and then: one
+/// it missed would be told with the next.
 pub fn subscription<E: evento::Executor>(hub: &Hub) -> SubscriptionBuilder<E> {
     let mut builder = SubscriptionBuilder::new(SUBSCRIPTION);
     for &(aggregate_type, topic) in followed() {
@@ -928,6 +930,7 @@ pub fn subscription<E: evento::Executor>(hub: &Hub) -> SubscriptionBuilder<E> {
         .coalesce(GATHER)
         .ephemeral()
         .start_from_latest()
+        .no_fallback_poll()
 }
 
 /// Sends what `hub` hears once `read_models`, which read `store`, this
