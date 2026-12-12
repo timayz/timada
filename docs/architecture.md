@@ -293,7 +293,7 @@ by construction.
    with `/metrics` (`metrics.rs`: Prometheus text with the same figures, the
    workers by state, the writes kept for absent nodes, the peers in touch (`timada_peers_in_touch`) and those whose link a
    certificate keeps down (`timada_peers_refused`, which the cluster page says too), the store connections by
-   tenant, the size of the store's three files (`timada_store_bytes`), the pages open on the node and what asking the read models for them costs (`timada_live_pages`, `timada_live_rounds_total`, `timada_live_asks_total`, `timada_live_asking_seconds_total`, whose rate is the share of a core spent on it) and evento's counters, every series labelled by node) and `/ready`. The
+   tenant, the size of the store's three files (`timada_store_bytes`), the pages open on the node and how often the read models were waited for on their account, with the waits that ended with one still behind (`timada_live_pages`, `timada_live_waits_total`, `timada_live_waits_late_total`) and evento's counters, every series labelled by node) and `/ready`. The
    `rejoin` command sets the same mark by hand, for a lost store file (delete the
    file first, and run `migrate` after it for `serve` to have a store to start on: an empty journal comes back under the node's own id through evento's
    amnesia fence). A node back before anything was tidied up past it is simply waited

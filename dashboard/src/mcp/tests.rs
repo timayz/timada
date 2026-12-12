@@ -1552,6 +1552,7 @@ async fn a_study_read_right_after_its_fetch_is_scored() {
     let hub = crate::live::Hub::new();
     tokio::spawn(crate::live::settle(
         hub.clone(),
+        rig.store.clone(),
         Workers::new(vec![read_model.clone()]),
     ));
     // Until it ran once, the hub knows of no read model to wait for.

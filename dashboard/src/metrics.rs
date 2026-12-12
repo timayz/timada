@@ -25,7 +25,7 @@ use topcoat::router::{
     response::Response,
 };
 
-use crate::live::{Asked, Hub};
+use crate::live::{Hub, Waited};
 use crate::readiness::{Readiness, Report, ready_route};
 use crate::workers::WorkerState;
 
@@ -91,7 +91,7 @@ fn metrics_route(cx: &Cx, _body: Body) -> RouteFuture<'_> {
         let node = readiness.cluster().health().id.0.to_string();
         body.push_str(&render_store(&node, store_sizes(&store.0)));
         let open_pages = context::<Hub>(cx);
-        body.push_str(&render_live(&node, open_pages.pages(), open_pages.asked()));
+        body.push_str(&render_live(&node, open_pages.pages(), open_pages.waited()));
         let mut response = Response::new(Body::from(body));
         response.headers_mut().insert(
             CONTENT_TYPE,
@@ -210,31 +210,25 @@ fn render_store(node: &str, sizes: [u64; 3]) -> String {
 }
 
 /// The pages open on this node (the responses that tell them of changes),
-/// and what asking the read models for them has cost since the node
-/// started: the rounds, the questions they made (one per read model, more
-/// while one is behind) and the time those took, each a read of the store.
-/// The seconds' rate is the share of one core the node spends on it.
-fn render_live(node: &str, pages: usize, asked: Asked) -> String {
+/// and how often the read models were waited for on their account since
+/// the node started, with how many of those waits ended with a read model
+/// still behind: a share of late waits that stays high names a read model
+/// that does not keep up.
+fn render_live(node: &str, pages: usize, waited: Waited) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# TYPE timada_live_pages gauge");
     let _ = writeln!(out, "timada_live_pages{{node=\"{node}\"}} {pages}");
-    let _ = writeln!(out, "# TYPE timada_live_rounds_total counter");
+    let _ = writeln!(out, "# TYPE timada_live_waits_total counter");
     let _ = writeln!(
         out,
-        "timada_live_rounds_total{{node=\"{node}\"}} {}",
-        asked.rounds
+        "timada_live_waits_total{{node=\"{node}\"}} {}",
+        waited.waits
     );
-    let _ = writeln!(out, "# TYPE timada_live_asks_total counter");
+    let _ = writeln!(out, "# TYPE timada_live_waits_late_total counter");
     let _ = writeln!(
         out,
-        "timada_live_asks_total{{node=\"{node}\"}} {}",
-        asked.asks
-    );
-    let _ = writeln!(out, "# TYPE timada_live_asking_seconds_total counter");
-    let _ = writeln!(
-        out,
-        "timada_live_asking_seconds_total{{node=\"{node}\"}} {}",
-        asked.spent.as_secs_f64()
+        "timada_live_waits_late_total{{node=\"{node}\"}} {}",
+        waited.late
     );
     out
 }
@@ -258,17 +252,12 @@ mod tests {
     }
 
     #[test]
-    fn the_open_pages_and_their_cost_are_given() {
-        let asked = Asked {
-            rounds: 3,
-            asks: 66,
-            spent: std::time::Duration::from_millis(1500),
-        };
-        let out = render_live("2", 4, asked);
+    fn the_open_pages_and_the_waits_for_them_are_given() {
+        let waited = Waited { waits: 66, late: 3 };
+        let out = render_live("2", 4, waited);
         assert!(out.contains("timada_live_pages{node=\"2\"} 4\n"));
-        assert!(out.contains("timada_live_rounds_total{node=\"2\"} 3\n"));
-        assert!(out.contains("timada_live_asks_total{node=\"2\"} 66\n"));
-        assert!(out.contains("timada_live_asking_seconds_total{node=\"2\"} 1.5\n"));
+        assert!(out.contains("timada_live_waits_total{node=\"2\"} 66\n"));
+        assert!(out.contains("timada_live_waits_late_total{node=\"2\"} 3\n"));
     }
 
     #[test]

@@ -16,10 +16,13 @@
 //! read models have gone past it ([`settle`]), then goes to every open
 //! response ([`Hub::changes`]), each keeping what its page asked for.
 //!
-//! Asking the read models is reads of the store, so only a change some open
-//! page is told of has them asked: what is written to a shop nobody has a
-//! page of open, or under a topic no open page shows, costs the node
-//! nothing more than hearing it (#854).
+//! The read models say themselves how far they got, as they acknowledge
+//! (`Subscription::handled_through`): waiting for them reads nothing from
+//! the store, where asking each how far behind it was read it twice a
+//! time, again and again while a shop was busy (#854). And only a change
+//! some open page is told of is waited for: what is written to a shop
+//! nobody has a page of open, or under a topic no open page shows, costs
+//! the node nothing more than hearing it.
 //!
 //! A page that loads right after a change may have been rendered before
 //! the read models showed it, and starts listening after it was sent, or
@@ -56,7 +59,7 @@ use futures_util::Stream;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
 
-use crate::workers::{Worker, Workers};
+use crate::workers::Workers;
 
 /// The key of [`subscription`]: a label, nothing is kept under it.
 const SUBSCRIPTION: &str = "timada-dashboard/live";
@@ -68,14 +71,6 @@ pub const EVERYTHING: &str = "*";
 /// How long the writes of a burst are gathered before the subscription
 /// reads them: one pass for the burst.
 const GATHER: Duration = Duration::from_millis(50);
-
-/// How often the read models still behind a change are asked again.
-const LOOK_EVERY: Duration = Duration::from_millis(50);
-
-/// How often the read models are all asked at most, however many wait to
-/// know ([`Hub::shown`]): asking one is two reads of the store, and a busy
-/// shop would otherwise have them asked without a rest.
-const ROUND_EVERY: Duration = Duration::from_millis(100);
 
 /// How long a change waits for the read models at most. One that stays
 /// behind (a long import, a worker in trouble) does not hold the others'
@@ -294,25 +289,19 @@ struct Inner {
     /// it was given.
     pages: Mutex<HashMap<u64, Wanted>>,
     opened: AtomicU64,
-    /// The node's read models, once they run ([`settle`]).
-    read_models: OnceLock<Workers>,
+    /// The node's read models and the file they read, once they run
+    /// ([`settle`]).
+    read_models: OnceLock<ReadModels>,
     changes: broadcast::Sender<Change>,
     /// The stamp of the newest event heard (unix microseconds).
     heard_up_to: watch::Sender<u64>,
-    /// The stamp up to which the read models were found to show what was
-    /// heard, the last time a round found them caught up.
+    /// The stamp up to which the read models were last found to show the
+    /// store ([`Hub::shown`]): they never go back from it.
     shown_up_to: AtomicU64,
-    /// Someone waits to know whether the read models show what the store
-    /// holds ([`Hub::shown`]).
-    asked: Notify,
-    /// How many times the read models were asked so far ([`Hub::look`]).
-    rounds: AtomicU64,
-    /// How many questions that made, one per read model and per time it was
-    /// asked, and how long they took in all (microseconds).
-    asks: AtomicU64,
-    asking_micros: AtomicU64,
-    /// The last time they were asked, and whether all had caught up.
-    looked: watch::Sender<(u64, bool)>,
+    /// How many times the read models were waited for so far, and how many
+    /// of those ended with one still behind ([`Hub::shown`]).
+    waits: AtomicU64,
+    late: AtomicU64,
     /// Set once, when the node stops: every open response ends.
     closed: watch::Sender<bool>,
     /// An event stamped before this (unix microseconds) is not told.
@@ -342,11 +331,8 @@ impl Hub {
             changes: broadcast::channel(BACKLOG).0,
             heard_up_to: watch::channel(0).0,
             shown_up_to: AtomicU64::new(0),
-            asked: Notify::new(),
-            rounds: AtomicU64::new(0),
-            asks: AtomicU64::new(0),
-            asking_micros: AtomicU64::new(0),
-            looked: watch::channel((0, false)).0,
+            waits: AtomicU64::new(0),
+            late: AtomicU64::new(0),
             closed: watch::channel(false).0,
             since_micros: since,
         }))
@@ -354,7 +340,7 @@ impl Hub {
 
     /// Notes a change to send once the read models show it. One that no
     /// page open on this node is told of is only remembered as heard, and
-    /// nothing is asked of the read models for it.
+    /// the read models are not waited for.
     fn hear(&self, whose: Whose, topic: &'static str) {
         let change = Change { whose, topic };
         {
@@ -393,12 +379,11 @@ impl Hub {
         lock(&self.0.pages).len()
     }
 
-    /// What asking the read models has cost this node since it started.
-    pub fn asked(&self) -> Asked {
-        Asked {
-            rounds: self.0.rounds.load(Ordering::Relaxed),
-            asks: self.0.asks.load(Ordering::Relaxed),
-            spent: Duration::from_micros(self.0.asking_micros.load(Ordering::Relaxed)),
+    /// How often the read models were waited for since the node started.
+    pub fn waited(&self) -> Waited {
+        Waited {
+            waits: self.0.waits.load(Ordering::Relaxed),
+            late: self.0.late.load(Ordering::Relaxed),
         }
     }
 
@@ -462,8 +447,8 @@ impl Hub {
     /// Waits, [`WAIT_TO_SHOW`] at most, until this node's read models show
     /// the store up to the event stamped `micros`, which another node told
     /// a page of: until the event was heard here, then until the read
-    /// models have nothing left to handle. At once when this node already
-    /// told as much itself.
+    /// models have handled it. At once when this node already showed as
+    /// much.
     pub async fn shown_after(&self, micros: u64) {
         if self.0.shown_up_to.load(Ordering::Acquire) >= micros {
             return;
@@ -480,7 +465,7 @@ impl Hub {
         let shown = async {
             let mut heard = self.0.heard_up_to.subscribe();
             if heard.wait_for(|heard| *heard >= micros).await.is_ok() {
-                self.shown().await;
+                self.shown(micros).await;
             }
         };
         if tokio::time::timeout(WAIT_TO_SHOW, shown).await.is_err() {
@@ -491,14 +476,40 @@ impl Hub {
         }
     }
 
-    /// Waits, [`SETTLE_WITHIN`] at most, until this node's read models have
-    /// nothing left to handle: what its store holds now is in their tables.
-    /// For an answer made outside a page (an assistant's call), which was
-    /// told of nothing and cannot say what it was shown: it first reads the
-    /// stream it is about through the cluster, so that this node's store
-    /// holds it, then waits here before it reads the tables.
+    /// Waits, [`SETTLE_WITHIN`] at most, until what this node's store holds
+    /// now is in its read models' tables: until they have handled its
+    /// newest event, which is one read of the file. For an answer made
+    /// outside a page (an assistant's call), which was told of nothing and
+    /// cannot say what it was shown: it first reads the stream it is about
+    /// through the cluster, so that this node's store holds it, then waits
+    /// here before it reads the tables.
     pub async fn shown_now(&self) {
-        self.shown().await;
+        use evento::Executor as _;
+
+        let Some(read_models) = self.0.read_models.get() else {
+            return;
+        };
+        let newest = read_models
+            .store
+            .read(
+                None,
+                Some(RoutingKey::All),
+                TenantFilter::All,
+                Args::backward(1, None),
+                None,
+            )
+            .await;
+        match newest {
+            Ok(newest) => {
+                if let Some(edge) = newest.edges.first() {
+                    self.shown(edge.node.timestamp_micros()).await;
+                }
+            }
+            Err(err) => tracing::debug!(
+                error = %format!("{err:#}"),
+                "cannot read the store's newest event: the read models are not waited for"
+            ),
+        }
     }
 
     fn take_heard(&self) -> HashSet<Change> {
@@ -520,82 +531,47 @@ impl Hub {
             .any(|(change, heard)| now.duration_since(*heard) < LATELY && wanted.keeps(change))
     }
 
-    /// Waits until the read models that run have nothing left to handle:
-    /// what was heard before is in their tables. `false` when the wait
-    /// ended with one still behind.
+    /// Waits, [`SETTLE_WITHIN`] at most, until the read models that run
+    /// have handled every event stamped `micros` or before: what was heard
+    /// up to there is in their tables. `false` when the wait ended with one
+    /// still behind, or because the node stops.
     ///
-    /// Whoever waits does not ask them: they are asked in one place
-    /// ([`Hub::look`]), once for all who wait, so what a node spends on it
-    /// does not grow with its open pages. The answer taken is that of a
-    /// round begun after the wait started: an earlier one may have asked a
-    /// read model before the change came.
-    async fn shown(&self) -> bool {
-        if self.0.read_models.get().is_none() {
+    /// Each read model is waited for on its own word, told as it
+    /// acknowledges, so nothing is read from the store however many wait
+    /// and however long: one that follows no event up to `micros` is past
+    /// it as soon as the store says none can still come before it. A
+    /// worker that does not run, or stops meanwhile, is not waited for.
+    async fn shown(&self, micros: u64) -> bool {
+        let Some(read_models) = self.0.read_models.get() else {
+            return true;
+        };
+        if self.0.shown_up_to.load(Ordering::Acquire) >= micros {
             return true;
         }
-        let round = self.0.rounds.load(Ordering::Acquire) + 1;
-        let mut looked = self.0.looked.subscribe();
+        self.0.waits.fetch_add(1, Ordering::Relaxed);
         let mut closed = self.0.closed.subscribe();
-        self.0.asked.notify_one();
-        // The round under way, then the one asked for: longer than that,
-        // nothing looks any more.
-        let within = SETTLE_WITHIN * 2 + ROUND_EVERY * 2;
-        let shown = tokio::select! {
+        let give_up = Instant::now() + SETTLE_WITHIN;
+        let running = read_models.workers.running();
+        let all = futures_util::future::join_all(running.iter().map(|worker| async move {
+            tokio::time::timeout_at(give_up, worker.handled_through(micros))
+                .await
+                .is_err()
+                .then(|| worker.name())
+        }));
+        let behind: Vec<&str> = tokio::select! {
             _ = closed.wait_for(|closed| *closed) => return false,
-            shown = tokio::time::timeout(within, looked.wait_for(|(at, _)| *at >= round)) => shown,
+            behind = all => behind.into_iter().flatten().collect(),
         };
-        matches!(shown, Ok(Ok(looked)) if looked.1)
-    }
-
-    /// Asks the read models whether they have caught up, each time someone
-    /// waits to know ([`Hub::shown`]) and [`ROUND_EVERY`] at most, until
-    /// the node stops. In a round each one still behind is asked again
-    /// every [`LOOK_EVERY`], for [`SETTLE_WITHIN`] at most; a worker that
-    /// does not run is not waited for.
-    async fn look(&self) {
-        let Some(read_models) = self.0.read_models.get() else {
-            return;
-        };
-        let mut closed = self.0.closed.subscribe();
-        loop {
-            tokio::select! {
-                _ = closed.wait_for(|closed| *closed) => return,
-                () = self.0.asked.notified() => {}
-            }
-            let started = Instant::now();
-            let round = self.0.rounds.fetch_add(1, Ordering::AcqRel) + 1;
-            let mut behind: Vec<Arc<Worker>> = read_models.running();
-            let give_up = started + SETTLE_WITHIN;
-            let shown = loop {
-                let mut still = Vec::with_capacity(behind.len());
-                let asking = Instant::now();
-                let asks = behind.len();
-                for worker in behind {
-                    if !worker.caught_up().await {
-                        still.push(worker);
-                    }
-                }
-                self.0.asks.fetch_add(asks as u64, Ordering::Relaxed);
-                self.0.asking_micros.fetch_add(
-                    u64::try_from(asking.elapsed().as_micros()).unwrap_or(u64::MAX),
-                    Ordering::Relaxed,
-                );
-                behind = still;
-                if behind.is_empty() {
-                    break true;
-                }
-                if Instant::now() >= give_up {
-                    tracing::debug!(
-                        behind = %behind.iter().map(|worker| worker.name()).collect::<Vec<_>>().join(", "),
-                        "the read models are not waited for any longer: still behind"
-                    );
-                    break false;
-                }
-                tokio::time::sleep(LOOK_EVERY).await;
-            };
-            self.0.looked.send_replace((round, shown));
-            tokio::time::sleep_until(started + ROUND_EVERY).await;
+        if behind.is_empty() {
+            self.0.shown_up_to.fetch_max(micros, Ordering::AcqRel);
+            return true;
         }
+        self.0.late.fetch_add(1, Ordering::Relaxed);
+        tracing::debug!(
+            behind = %behind.join(", "),
+            "the read models are not waited for any longer: still behind"
+        );
+        false
     }
 
     /// What a page is told now: `topic` changed, and this node has heard
@@ -635,9 +611,10 @@ impl Hub {
                 let hub = hub.clone();
                 async move {
                     if catch_up > 0 {
+                        let heard = *hub.0.heard_up_to.borrow();
                         let shown = tokio::select! {
                             _ = closed.wait_for(|closed| *closed) => return None,
-                            shown = hub.shown() => shown,
+                            shown = hub.shown(heard) => shown,
                         };
                         let left = if shown { 0 } else { catch_up - 1 };
                         return Some((hub.told(EVERYTHING), (changes, closed, wanted, left, open)));
@@ -672,17 +649,21 @@ impl Drop for Open {
     }
 }
 
-/// What asking the read models whether they have caught up has cost
-/// ([`Hub::look`]).
+/// The node's read models, and the file they read.
+struct ReadModels {
+    store: crate::cluster::Executor,
+    workers: Workers,
+}
+
+/// How often the read models were waited for ([`Hub::shown`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Asked {
-    /// The times they were asked, for all who waited at once.
-    pub rounds: u64,
-    /// The questions that made: one per read model, and one more each time
-    /// one still behind was asked again.
-    pub asks: u64,
-    /// How long the questions took in all.
-    pub spent: Duration,
+pub struct Waited {
+    /// The times something waited to know they had handled an event: a
+    /// change to tell, a page that opened or asked for itself again, an
+    /// assistant's call. Not the times the answer was already known.
+    pub waits: u64,
+    /// Those that ended with a read model still behind.
+    pub late: u64,
 }
 
 /// How often one thing a storefront follows is read again over a store
@@ -949,14 +930,18 @@ pub fn subscription<E: evento::Executor>(hub: &Hub) -> SubscriptionBuilder<E> {
         .start_from_latest()
 }
 
-/// Sends what `hub` hears once `read_models` show it ([`Hub::shown`]),
-/// until the node stops. What is heard while a round waits goes out with
-/// the next one. A round that ended with a read model still behind is sent
-/// all the same, and again with the next round, until they have caught up
-/// or it was told [`TOLD_AGAIN`] times.
-pub async fn settle(hub: Hub, read_models: Workers) {
-    let _ = hub.0.read_models.set(read_models);
-    tokio::join!(hub.look(), send(&hub));
+/// Sends what `hub` hears once `read_models`, which read `store`, this
+/// node's file, show it ([`Hub::shown`]), until the node stops. What is
+/// heard while a round waits goes out with the next one. A round that ended
+/// with a read model still behind is sent all the same, and again with the
+/// next round, until they have caught up or it was told [`TOLD_AGAIN`]
+/// times.
+pub async fn settle(hub: Hub, store: crate::cluster::Executor, read_models: Workers) {
+    let _ = hub.0.read_models.set(ReadModels {
+        store,
+        workers: read_models,
+    });
+    send(&hub).await;
 }
 
 /// The sending half of [`settle`].
@@ -974,18 +959,15 @@ async fn send(hub: &Hub) {
         } else if *closed.borrow() {
             return;
         }
-        // Read before the changes are taken: what is taken was heard up to
-        // there at least.
-        let up_to = *hub.0.heard_up_to.borrow();
         let mut heard = hub.take_heard();
+        // Read after the changes are taken: an event's stamp is noted
+        // before its change is, so none taken is of a later event.
+        let up_to = *hub.0.heard_up_to.borrow();
         heard.extend(early.drain());
         if heard.is_empty() {
             continue;
         }
-        let shown = hub.shown().await;
-        if shown {
-            hub.0.shown_up_to.fetch_max(up_to, Ordering::AcqRel);
-        }
+        let shown = hub.shown(up_to).await;
         for change in &heard {
             tracing::trace!(
                 tenant = %change.whose.tenant,
@@ -1206,6 +1188,36 @@ mod tests {
         Ok(())
     }
 
+    /// A read model that never gets through an event.
+    #[evento::subscription]
+    async fn on_created_never<E: evento::Executor>(
+        _context: &Context<'_, E>,
+        _event: Stored<Created>,
+    ) -> anyhow::Result<()> {
+        std::future::pending().await
+    }
+
+    /// The stamp of the newest event `store` holds.
+    async fn newest(store: &Executor) -> u64 {
+        use evento::Executor as _;
+
+        store
+            .read(
+                None,
+                Some(RoutingKey::All),
+                TenantFilter::All,
+                Args::backward(1, None),
+                None,
+            )
+            .await
+            .unwrap()
+            .edges
+            .first()
+            .expect("the store holds an event")
+            .node
+            .timestamp_micros()
+    }
+
     async fn next(changes: &mut (impl Stream<Item = Told> + Unpin)) -> Option<&'static str> {
         told(changes).await.map(|told| told.topic)
     }
@@ -1236,7 +1248,11 @@ mod tests {
         let live = crate::workers::start("live", subscription(&hub), &store)
             .await
             .unwrap();
-        tokio::spawn(settle(hub.clone(), Workers::new(vec![read_model.clone()])));
+        tokio::spawn(settle(
+            hub.clone(),
+            store.clone(),
+            Workers::new(vec![read_model.clone()]),
+        ));
 
         let mut wanted =
             Box::pin(hub.changes(Wanted::user("alice".into(), Vec::new(), false, "tenancy")));
@@ -1288,10 +1304,11 @@ mod tests {
         }
     }
 
-    /// However many wait to know whether the read models have caught up,
-    /// they are asked once for all of them, and all are answered.
+    /// However many wait to know whether the read models hold an event,
+    /// all are answered once they do, and nothing is asked of the store:
+    /// the read model says it itself.
     #[tokio::test]
-    async fn the_read_models_are_asked_once_for_all_who_wait() {
+    async fn all_who_wait_are_answered_once_the_read_models_hold_the_event() {
         let store: Executor = Evento::new(Turso::in_memory_concurrent().await.unwrap());
         let slow = Slow::default();
         let read_model = crate::workers::start(
@@ -1305,17 +1322,22 @@ mod tests {
         .await
         .unwrap();
         let hub = Hub::new();
-        tokio::spawn(settle(hub.clone(), Workers::new(vec![read_model.clone()])));
+        tokio::spawn(settle(
+            hub.clone(),
+            store.clone(),
+            Workers::new(vec![read_model.clone()]),
+        ));
         // Once the hub has its read models.
         while hub.0.read_models.get().is_none() {
             tokio::task::yield_now().await;
         }
 
         create(&store, "Acme").await;
+        let written = newest(&store).await;
         let waiting: Vec<_> = (0..200)
             .map(|_| {
                 let hub = hub.clone();
-                tokio::spawn(async move { hub.shown().await })
+                tokio::spawn(async move { hub.shown(written).await })
             })
             .collect();
         for waiter in waiting {
@@ -1325,26 +1347,83 @@ mod tests {
             slow.0.load(Ordering::SeqCst),
             "answered before the read model had the event"
         );
-        // The round under way when they came, if any, and theirs.
-        let rounds = hub.0.rounds.load(Ordering::Acquire);
-        assert!(rounds <= 2, "asked {rounds} times for one wait");
+        let waited = hub.waited();
+        assert_eq!(waited.late, 0);
+        assert!(waited.waits <= 200, "{waited:?}");
 
-        // A wait that starts later is not answered by that round.
-        assert!(hub.shown().await);
-        assert!(hub.0.rounds.load(Ordering::Acquire) > rounds);
+        // What was shown stays shown: no wait for it, nor for less.
+        assert!(hub.shown(written).await);
+        assert!(hub.shown(written - 1).await);
+        assert_eq!(hub.waited(), waited);
+
+        // What the store holds now is that event: an assistant's call is
+        // answered at once too.
+        tokio::time::timeout(Duration::from_millis(500), hub.shown_now())
+            .await
+            .expect("no wait for what is shown");
+
+        // An event the read model does not follow is passed as soon as
+        // none it follows can still come before it.
+        let later = written + 1;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), hub.shown(later))
+                .await
+                .expect("a read model at rest is past a later stamp"),
+        );
 
         // A node that stops answers whoever still waits.
+        create(&store, "Later").await;
+        let last = newest(&store).await;
+        let waiting = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.shown(last).await }
+        });
+        tokio::task::yield_now().await;
         hub.close();
-        assert!(!hub.shown().await);
+        assert!(!waiting.await.unwrap());
         read_model.stop();
         read_model.stopped().await;
+    }
+
+    /// A read model that does not get to an event in time is not waited
+    /// for any longer, and the wait says so.
+    #[tokio::test]
+    async fn a_read_model_still_behind_is_not_waited_for_for_ever() {
+        let store: Executor = Evento::new(Turso::in_memory_concurrent().await.unwrap());
+        let read_model = crate::workers::start(
+            "stuck",
+            SubscriptionBuilder::new("test/stuck")
+                .handler(on_created_never())
+                .any_routing_key(),
+            &store,
+        )
+        .await
+        .unwrap();
+        let hub = Hub::new();
+        tokio::spawn(settle(
+            hub.clone(),
+            store.clone(),
+            Workers::new(vec![read_model.clone()]),
+        ));
+        while hub.0.read_models.get().is_none() {
+            tokio::task::yield_now().await;
+        }
+        create(&store, "Acme").await;
+        let written = newest(&store).await;
+        let started = Instant::now();
+        assert!(
+            !hub.shown(written).await,
+            "said shown by a stuck read model"
+        );
+        assert!(started.elapsed() >= SETTLE_WITHIN);
+        assert_eq!(hub.waited(), Waited { waits: 1, late: 1 });
     }
 
     /// A page rendered before the read model had the change starts
     /// listening after the event was heard, with nobody listening then: it
     /// is told to read everything again, once the read model shows it.
     #[tokio::test]
-    async fn the_read_models_are_asked_for_what_an_open_page_shows_alone() {
+    async fn the_read_models_are_waited_for_what_an_open_page_shows_alone() {
         let store: Executor = Evento::new(Turso::in_memory_concurrent().await.unwrap());
         let read_model = crate::workers::start(
             "slow",
@@ -1357,7 +1436,11 @@ mod tests {
         .await
         .unwrap();
         let hub = Hub::new();
-        tokio::spawn(settle(hub.clone(), Workers::new(vec![read_model.clone()])));
+        tokio::spawn(settle(
+            hub.clone(),
+            store.clone(),
+            Workers::new(vec![read_model.clone()]),
+        ));
         while hub.0.read_models.get().is_none() {
             tokio::task::yield_now().await;
         }
@@ -1371,24 +1454,26 @@ mod tests {
             lock(&hub.0.heard).is_empty(),
             "kept for a page that is not told"
         );
-        tokio::time::sleep(ROUND_EVERY * 3).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(
-            hub.asked(),
-            Asked::default(),
-            "asked for what no page shows"
+            hub.waited(),
+            Waited::default(),
+            "waited for what no page shows"
         );
 
-        // The shop's order: asked, then told.
+        // The shop's order, of an event the read model follows: waited
+        // for, then told.
+        create(&store, "Acme").await;
+        hub.0.heard_up_to.send_replace(newest(&store).await);
         hub.hear(Whose::shop("shop-1"), "orders/Order");
         assert_eq!(next(&mut page).await, Some("orders/Order"));
-        let asked = hub.asked();
-        assert_eq!((asked.rounds, asked.asks), (1, 1));
+        assert_eq!(hub.waited(), Waited { waits: 1, late: 0 });
 
-        // A page that opens after a change it shows was passed over has
-        // the read models asked for itself, and reads everything.
+        // A page that opens after a change it shows was passed over reads
+        // everything, once the read models show it: they already do.
         let mut late = Box::pin(hub.changes(Wanted::shop("shop-2".into(), "orders")));
         assert_eq!(next(&mut late).await, Some(EVERYTHING));
-        assert_eq!(hub.asked().rounds, 2);
+        assert_eq!(hub.waited().waits, 1);
 
         // Once the pages are gone nothing is kept for them.
         drop(page);
@@ -1420,7 +1505,11 @@ mod tests {
         let live = crate::workers::start("live", subscription(&hub), &store)
             .await
             .unwrap();
-        tokio::spawn(settle(hub.clone(), Workers::new(vec![read_model.clone()])));
+        tokio::spawn(settle(
+            hub.clone(),
+            store.clone(),
+            Workers::new(vec![read_model.clone()]),
+        ));
 
         create(&store, "Acme").await;
         let heard = Wanted::user("alice".into(), Vec::new(), false, "tenancy");

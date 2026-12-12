@@ -96,10 +96,15 @@ impl Worker {
         }
     }
 
-    /// Whether the subscription has nothing left to handle, now. A store
-    /// that cannot say counts as not.
-    pub async fn caught_up(&self) -> bool {
-        self.handle.lag().await.is_ok_and(|lag| lag.is_caught_up())
+    /// Waits until every event the subscription follows that is stamped
+    /// `micros` (unix microseconds) or before was handled and acknowledged,
+    /// or the worker stopped. The worker says so itself as it goes: nothing
+    /// is read from the store, unlike [`lag`](Self::lag). It waits for as
+    /// long as that takes: bound it.
+    pub async fn handled_through(&self, micros: u64) {
+        // A worker that stopped has nothing more to say, and is not waited
+        // for.
+        let _ = self.handle.handled_through(micros).await;
     }
 
     /// Signals the worker to stop, without waiting for it.
