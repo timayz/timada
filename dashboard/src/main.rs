@@ -59,6 +59,7 @@ mod research;
 mod review_requests;
 mod saga_fault;
 mod sales_report;
+mod sales_tax;
 mod scheduled_exports;
 mod seal;
 mod search_passes;

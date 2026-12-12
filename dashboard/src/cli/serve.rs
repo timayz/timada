@@ -524,6 +524,24 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         config.google.ads_check_secs.max(1),
     ));
 
+    // Each shop's sales into the states of the United States are set
+    // against the states' sales tax thresholds, each node looking at its
+    // own part of the shops.
+    let live = cluster.clone();
+    let sales_tax_passes = crate::sales_tax::SalesTaxPasses::new(
+        db.clone(),
+        local.0.clone(),
+        Arc::new(move || {
+            let (index, of) = cluster::live_place(&live, cluster::LIVE_WITHIN, cluster::Among::All);
+            timada_core::Share { index, of }
+        }),
+        euro_rates.clone(),
+        Arc::new(crate::sales_tax::Thresholds::of(&config.us_sales_tax)),
+    )
+    .start(std::time::Duration::from_secs(
+        config.us_sales_tax.check_secs,
+    ));
+
     // And what Merchant Center says of their products.
     let live = cluster.clone();
     let merchant_passes = crate::merchant_passes::MerchantPasses::new(
@@ -698,6 +716,7 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
     search_passes.abort();
     ads_passes.abort();
     merchant_passes.abort();
+    sales_tax_passes.abort();
     idle_carts.abort();
     best_sellers.abort();
     newsletter_sends.abort();
@@ -1084,6 +1103,9 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     }),
     ("merchant notices", Kind::Sharded, |d| {
         crate::merchant_notices::subscription(d.mailroom.clone())
+    }),
+    ("sales tax notices", Kind::Sharded, |d| {
+        crate::sales_tax::subscription(d.mailroom.clone())
     }),
     ("AliExpress lapse notices", Kind::Sharded, |d| {
         crate::aliexpress::notices::subscription(d.mailroom.clone())
