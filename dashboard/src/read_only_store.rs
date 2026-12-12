@@ -198,6 +198,18 @@ impl Executor for ReadOnly {
         self.inner.write_watch_for(interest)
     }
 
+    /// What the node's file says: a storefront is told of each write to
+    /// the streams it reads as the node applies it, so its subscriptions
+    /// need not look at the store every second for what they were not told
+    /// of. The two go together: the second is how far that telling got.
+    fn hears_every_write(&self) -> bool {
+        self.inner.hears_every_write()
+    }
+
+    async fn heard_timestamp(&self) -> anyhow::Result<Option<u64>> {
+        self.inner.heard_timestamp().await
+    }
+
     async fn stable_timestamp(&self) -> anyhow::Result<Option<u64>> {
         self.inner.stable_timestamp().await
     }
