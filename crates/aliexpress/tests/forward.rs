@@ -2,11 +2,12 @@ use serde_json::json;
 use timada_aliexpress::aggregator::SkuLink;
 use timada_aliexpress::aggregator::forward::{Checked, Done, ForwardItem};
 use timada_aliexpress::{
-    AddressTree, AeOrder, AeProduct, AliexpressError, ForwardRef, ForwardStatus, FreightOption,
-    LinkState, LogisticsAddress, PLACE_COUNTRIES, PlaceItem, PlaceOrder, PlacedRecord, Placement,
-    PlannedItem, choose_service, decode_places, delivery_country, describe_options, encode_places,
-    forward_items, freight_from_response, french_department, logistics_address,
-    placed_orders_from_response, places_of, postal_code_awaited, province_of, split_phone,
+    AddressTree, AeBill, AeOrder, AeProduct, AliexpressError, ForwardRef, ForwardStatus,
+    FreightOption, LinkState, LogisticsAddress, PLACE_COUNTRIES, PlaceItem, PlaceOrder,
+    PlacedRecord, Placement, PlannedItem, choose_service, decode_places, delivery_country,
+    describe_options, encode_places, forward_items, freight_from_response, french_department,
+    logistics_address, placed_orders_from_response, places_of, postal_code_awaited, province_of,
+    split_phone,
 };
 use timada_orders::{OrderLine, ShippingAddress};
 
@@ -154,7 +155,53 @@ fn an_order_reads_its_status_and_parcels() {
             status: "WAIT_BUYER_ACCEPT_GOODS".into(),
             logistics_status: "SELLER_SEND_GOODS".into(),
             tracking: vec!["LP00123".into()],
+            bill: None,
         }
+    );
+    // What AliExpress asks, with its tax and its delivery, as an order sent
+    // to Italy from China answered on 2026-11-13: the parts are summed over
+    // the lines, and a part in another currency than the whole is left out.
+    let billed = |tax_currency: &str| {
+        json!({
+            "aliexpress_trade_ds_order_get_response": {
+                "rsp_code": "200",
+                "result": {
+                    "order_status": "WAIT_SELLER_SEND_GOODS",
+                    "logistics_status": "NO_LOGISTICS",
+                    "order_amount": { "amount": "13.01", "currency_code": "USD" },
+                    "child_order_list": { "aeop_child_order_info": [
+                        {
+                            "product_count": 1,
+                            "actual_shipping_fee": { "amount": "1.99", "currency_code": "USD" },
+                            "actual_tax_fee": { "amount": "5.00", "currency_code": tax_currency }
+                        },
+                        {
+                            "product_count": 1,
+                            "actual_shipping_fee": { "amount": "0", "currency_code": "USD" },
+                            "actual_tax_fee": { "amount": "0.66", "currency_code": tax_currency }
+                        }
+                    ] }
+                }
+            }
+        })
+    };
+    assert_eq!(
+        AeOrder::from_response(&billed("USD")).unwrap().bill,
+        Some(AeBill {
+            currency: "USD".into(),
+            total_cents: 1_301,
+            shipping_cents: Some(199),
+            tax_cents: Some(566),
+        })
+    );
+    assert_eq!(
+        AeOrder::from_response(&billed("EUR")).unwrap().bill,
+        Some(AeBill {
+            currency: "USD".into(),
+            total_cents: 1_301,
+            shipping_cents: Some(199),
+            tax_cents: None,
+        })
     );
     // One parcel may come as the object itself, under the other name.
     let one = json!({

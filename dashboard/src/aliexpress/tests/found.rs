@@ -100,9 +100,9 @@ async fn a_delivery_is_one_call_a_result_and_is_kept() {
         within_days: Some(days),
         ..Filters::default()
     };
-    assert!(within(12).keeps_delivered(deliveries[0].as_ref()));
-    assert!(!within(11).keeps_delivered(deliveries[0].as_ref()));
-    assert!(within(11).keeps_delivered(deliveries[2].as_ref()));
+    assert!(within(12).keeps_delivered(deliveries[0].as_ref(), "FR"));
+    assert!(!within(11).keeps_delivered(deliveries[0].as_ref(), "FR"));
+    assert!(within(11).keeps_delivered(deliveries[2].as_ref(), "FR"));
 }
 
 /// Ten calls a day leave the searches one: the second search is told how
