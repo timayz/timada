@@ -12,9 +12,10 @@
 use serde_json::{Value, json};
 use timada_core::page::PageFrom;
 use timada_research::{
-    CreateStudy, DropReason, FetchStatus, KeywordRecord, ResearchError, StudyState, SuggestChecks,
-    Test, TestState, Thresholds, Tier, VARIANT, competition, domains_of_study, judge,
-    keywords_of_outcome, main_keywords, outcome_counts, study_row,
+    CreateStudy, DropReason, FetchStatus, Holder, KeywordRecord, ResearchError, StudyState,
+    SuggestChecks, Test, TestState, Thresholds, Tier, VARIANT, competition, domains_of_study,
+    holder, judge, keywords_by_site, keywords_of_outcome, main_keywords, outcome_counts,
+    results_of_study, study_row,
 };
 
 use super::tools::{needed, text};
@@ -118,7 +119,28 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
     let tally = row.as_ref().map(|row| row.tally()).unwrap_or_default();
     let mains = main_keywords(db, &study.id).await?;
     let found = domains_of_study(db, &study.id).await?;
+    let results = results_of_study(db, &study.id).await?;
+    let by_site = keywords_by_site(&results);
     let marks = studies(caller).load_marks(caller.user_id).await?;
+    let marked = |domain: &str| {
+        marks.specialist(domain).map(|specialist| {
+            if specialist {
+                "specialist"
+            } else {
+                "generalist"
+            }
+        })
+    };
+    // Who holds each main keyword searched, in the order of `results`.
+    let holders: Vec<Option<Holder>> = results
+        .iter()
+        .map(|keyword| {
+            keyword
+                .sites
+                .as_ref()
+                .map(|sites| holder(sites.iter().map(|site| marks.specialist(&site.domain))))
+        })
+        .collect();
     let (searched, owed) = row.as_ref().map_or((0, mains.len() as i64), |row| {
         (row.searched_count, row.owed_count)
     });
@@ -223,10 +245,32 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
                 "domain": site.domain,
                 "main_keywords": site.keywords,
                 "best_place": site.best,
-                "marked": marks.specialist(&site.domain).map(|specialist| {
-                    if specialist { "specialist" } else { "generalist" }
+                "marked": marked(&site.domain),
+                "found_for": by_site.get(site.domain.as_str()).map(|keywords| {
+                    keywords.iter().map(|(keyword, place)| json!({
+                        "keyword": keyword,
+                        "place": place,
+                    })).collect::<Vec<_>>()
                 }),
             })).collect::<Vec<_>>(),
+            // The other way round: who holds each main keyword. One whose
+            // results hold no specialist is where a narrower niche could
+            // start from.
+            "by_keyword": results.iter().zip(&holders).map(|(keyword, holder)| json!({
+                "keyword": keyword.keyword,
+                "holder": holder.map_or("not_searched", Holder::as_str),
+                "sites": keyword.sites.as_ref().map(|sites| {
+                    sites.iter().map(|site| json!({
+                        "place": site.position,
+                        "domain": site.domain,
+                        "marked": marked(&site.domain),
+                    })).collect::<Vec<_>>()
+                }),
+            })).collect::<Vec<_>>(),
+            "without_specialist": results.iter().zip(&holders)
+                .filter(|(_, holder)| **holder == Some(Holder::NoSpecialist))
+                .map(|(keyword, _)| keyword.keyword.as_str())
+                .collect::<Vec<_>>(),
         },
         // What an agent suggested that the owner has not answered.
         "suggested": study.suggested.as_ref().map(|suggested| json!({
