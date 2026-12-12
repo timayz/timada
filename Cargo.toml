@@ -25,7 +25,7 @@ topcoat-view-macro = "=0.12.1"
 # workspace, and nothing on their side turns it off (#796). The crates that
 # open the store ask for it (the dashboard, `timada-storefront`), and so do
 # the tests of the crates whose migrations make a full-text index.
-evento = { version = "2.0.0-alpha.43", features = ["turso", "remote", "cluster"] }
+evento = { version = "2.0.0-alpha.44", features = ["turso", "remote", "cluster"] }
 bitcode = "0.6"
 argon2 = { version = "0.5", features = ["std"] }
 ulid = "3.0"
