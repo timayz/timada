@@ -1,0 +1,145 @@
+{{- if or (not .Values.image.repository) (not .Values.image.tag) }}
+{{- fail "image.repository and image.tag are required: the image of your shop" }}
+{{- end }}
+{{- $image := printf "%s:%s" .Values.image.repository (toString .Values.image.tag) }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  # No replica is ever dialled by its own name, so the shop's one Service
+  # stands for the headless one a StatefulSet names.
+  serviceName: {{ .Release.Name }}
+  replicas: {{ int .Values.replicas }}
+  # Every replica starts at once: none waits for another.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  # One replica at a time, the next once the one before answers again.
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}
+      annotations:
+        # A changed secret restarts the pod.
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: {{ int .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        runAsNonRoot: true
+      {{- if gt (int .Values.replicas) 1 }}
+      affinity:
+        # Each replica on a machine of its own where there are enough of
+        # them: one machine failing then leaves the others answering.
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: {{ .Release.Name }}
+      {{- end }}
+      {{- if .Values.migrate }}
+      initContainers:
+        # Prepares the local file before the server starts on it.
+        - name: migrate
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["storefront", "migrate"]
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            {{- include "storefront.volumeMounts" . | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: storefront
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["storefront", "serve"]
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            {{- include "storefront.volumeMounts" . | nindent 12 }}
+          envFrom:
+            - secretRef:
+                name: {{ include "storefront.secretName" . }}
+          env:
+            - name: HOST
+              value: "0.0.0.0"
+            - name: PORT
+              value: "3457"
+            - name: PUBLIC_URL
+              value: {{ printf "https://%s" .Values.hostname | quote }}
+            - name: STORE_ADDR
+              value: {{ .Values.store.addr | quote }}
+            {{- with .Values.store.mediaUrl }}
+            - name: STORE_MEDIA_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.store.apiUrl }}
+            - name: STORE_API_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.trustedProxies }}
+            - name: TRUSTED_PROXIES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- range $key, $value := .Values.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 3457
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if gt (int .Values.preStopSeconds) 0 }}
+          # A pod told to stop goes on serving while the Service and the
+          # gateway learn it is leaving: stopped at once, the requests still
+          # sent its way are refused or left without an answer.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ int .Values.preStopSeconds }}
+          {{- end }}
+          # The port, not `/store/status`: that one answers 503 while timada
+          # is away, when the shop still shows its catalogue and says what
+          # it cannot do; taken out of the Service then, it would show
+          # nothing at all.
+          startupProbe:
+            tcpSocket:
+              port: 3457
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: 3457
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 3457
+            periodSeconds: 15
+            failureThreshold: 3
+
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- with .Values.persistence.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}

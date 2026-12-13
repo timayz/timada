@@ -79,6 +79,37 @@ The image holds the binary and nothing else. The copy of the catalogue is kept i
 `/var/lib/storefront`; it fills again from the store when lost, and a volume there
 spares a restart that wait.
 
+## On Kubernetes
+
+`helm/` is a chart for the image above. It runs `storefront serve` as a StatefulSet:
+each replica keeps its copy of the catalogue on a small volume of its own, so a new
+version starts on the whole catalogue rather than filling it again while it answers.
+
+```sh
+helm install my-shop ./helm \
+  --set image.repository=registry.example/my-shop \
+  --set image.tag=1.0.0 \
+  --set hostname=shop.example \
+  --set store.addr=timada.timada:4321 \
+  --set store.mediaUrl=https://timada.example.com/media/<tenant id> \
+  --set store.apiUrl=https://timada.example.com \
+  --set secretEnv.STORE_TOKEN=tk_… \
+  --set secretEnv.STORE_COOKIE_KEY=<at least 32 bytes>
+```
+
+`helm/values.yaml` explains each value. Worth knowing:
+
+- The token and the cookie key go to a Secret the chart writes, or name one of your own
+  in `existingSecret` to keep them out of the values.
+- The route and the certificate are written for a Gateway API gateway and cert-manager
+  (`gateway`, `certificate`); `gateway.enabled=false` leaves you the Service `my-shop`
+  on port 3457 to expose your own way.
+- Set `trustedProxies` to the cluster's pod network, or every shopper is seen as the
+  gateway.
+- `storefront migrate` runs in an init container before each start (`migrate`).
+- The probes watch the port and not `/store/status`: while timada is away the shop still
+  shows its catalogue, and must stay reachable to say what it cannot do.
+
 ## Taking a later release
 
 What the library does (reading the store, the cart, the checkout, the tags, the

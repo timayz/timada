@@ -1,0 +1,99 @@
+# The image of your shop, as `docker build` makes it from the Dockerfile at
+# the root of this repository and your registry holds it. Both are required.
+image:
+  repository: ""
+  tag: ""
+
+# How many replicas serve the shop. Each keeps its own copy of the catalogue
+# on a volume of its own and follows the store by itself, so any number runs
+# side by side; with two or more, one may restart while the others answer.
+replicas: 2
+
+# The name shoppers reach the shop at. `PUBLIC_URL` is https:// and this
+# name, so the shop's cookies are sent back over HTTPS only.
+hostname: "shop.example"
+
+# The gateway the route is attached to (Gateway API). `enabled: false` writes
+# neither the route nor the certificate: bring the Service `<release>` (port
+# 3457) to shoppers your own way.
+gateway:
+  enabled: true
+  name: envoy
+  namespace: envoy-gateway-system
+
+# The certificate for `hostname`, asked of cert-manager into the gateway's
+# namespace as the secret `<release>-tls`, which the gateway's listener for
+# that name must be told to use.
+certificate:
+  enabled: true
+  issuer:
+    kind: ClusterIssuer
+    name: letsencrypt
+  annotations: {}
+
+# The timada the shop sells from. The three values are on the tenant's API
+# keys page.
+store:
+  # The store API: one node, or a name in front of several. A timada in the
+  # same cluster is `timada.<its namespace>:4321`.
+  addr: "timada:4321"
+  # Where the product pictures are loaded from, by the shoppers' browsers.
+  mediaUrl: ""
+  # The dashboard's address, where the shop sells, hands in reviews and signs
+  # shoppers in. Left empty, the shop only shows its catalogue.
+  apiUrl: ""
+
+# The gateway's addresses, as comma-separated IP addresses or CIDR networks,
+# whose `X-Forwarded-For` names the shopper: set it to the cluster's pod
+# network. Left empty, every shopper is seen as the gateway, and they share
+# one limit of sign-in codes.
+trustedProxies: ""
+
+# What must not sit in a manifest, written to the Secret `<release>-env`. A
+# deployment needs both:
+#   STORE_TOKEN       the API key's token, shown once on the API keys page
+#   STORE_COOKIE_KEY  at least 32 bytes the shoppers' cookies are encrypted
+#                     with, the same for every replica; never change it, or
+#                     every cart and signed-in shopper is forgotten
+# Leave it empty and name a Secret of your own in `existingSecret` to keep
+# them out of the values altogether.
+secretEnv: {}
+existingSecret: ""
+
+# Other settings of `storefront serve`, by their environment variable, e.g.
+#   env:
+#     RUST_LOG: "debug"
+#     STORE_TLS_CA: "/etc/store-ca/ca.crt"
+env: {}
+
+# Run `storefront migrate` before the server starts. The server prepares its
+# local file itself when it starts, so this changes nothing of what ends up
+# on the volume: it makes a volume that cannot be written fail in a
+# container of its own, before the shop is started on it.
+migrate: true
+
+# What each replica asks of the machine and may take from it, as Kubernetes
+# writes it, e.g.
+#   resources:
+#     requests: { cpu: 100m, memory: 128Mi }
+resources: {}
+
+# Time allowed for a replica to shut down on a rolling update: the requests
+# under way get 10 seconds (`SHUTDOWN_TIMEOUT`), the catalogue's subscription
+# 5 more.
+terminationGracePeriodSeconds: 30
+
+# How long a replica told to stop goes on serving first, in seconds, while
+# the Service and the gateway stop sending it requests; counted in the time
+# above. Needs Kubernetes 1.30 or later; 0 stops it at once.
+preStopSeconds: 5
+
+# The volume each replica keeps its copy of the catalogue on. The copy fills
+# again from the store when lost, but a replica answers while it does, with
+# the part of the catalogue it has so far: on a volume that outlives the pod,
+# a new version starts on the whole of it. It holds the catalogue's text and
+# its search index; the pictures are not kept here.
+persistence:
+  size: 1Gi
+  # Left empty: the cluster's default class.
+  storageClassName: ""

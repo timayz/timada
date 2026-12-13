@@ -1496,7 +1496,7 @@ library settle, publishing it is one line to change in the shop.
 
 `scripts/storefront-template.sh <dir>` writes the crate: the files of `storefront/`,
 those of `storefront/template/` at its root (the README a merchant reads, a Dockerfile,
-the ignore files and a workflow running the tests), a `Cargo.toml` where the path to the
+a helm chart for its image, the ignore files and a workflow running the tests), a `Cargo.toml` where the path to the
 library is this repository at a tag and every `name.workspace = true` is what the
 workspace says for that name, the workspace's release profile, and a `Cargo.lock` cut
 from the workspace's. A file that only makes sense in the template goes in

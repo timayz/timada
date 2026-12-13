@@ -9,3 +9,4 @@
 *.local.env
 README.md
 Dockerfile
+helm
