@@ -741,7 +741,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map(|setup| setup.publishable_key.clone())
         .unwrap_or_default();
 
-    let events = crate::app::tag::checkout_events(cx, &cart).await?;
+    let events = timada_storefront::checkout_events(cx, &cart).await?;
     let title = t!(checkout_title).resolve(cx);
 
     Ok(view! {

@@ -37,16 +37,14 @@ pub mod reviews;
 pub mod search;
 pub mod sitemap;
 pub mod support_client;
-pub mod tag;
 pub mod topbar;
 pub mod words;
 
 use timada_storefront::{
     CategoryNode, ConsentMode, PIXEL_EVENTS_SCRIPT, Product, ProductQuery, ProductSort,
-    RouterBuilderStoreExt, SocialCard, Store, TAG_EVENTS_SCRIPT, TIME_ZONE_SCRIPT, consent_script,
-    google_tag_head, is_store_unavailable, json_ld, menu, meta_pixel_head, organization_ld,
-    page_view_event, pixel_add_to_cart_event, pixel_event_id, product_image, products,
-    recent_reviews, tag_events_json, website_ld,
+    RouterBuilderStoreExt, SocialCard, Store, TAG_EVENTS_SCRIPT, TIME_ZONE_SCRIPT,
+    is_store_unavailable, json_ld, menu, organization_ld, page_tags, product_image, products,
+    recent_reviews, website_ld,
 };
 use topcoat::{
     Result,
@@ -265,10 +263,10 @@ pub async fn document(
     #[default]
     no_banner: bool,
     /// What the page tells the shop's Google tag and Meta pixel (the
-    /// product shown, the checkout opened, a sale), as [`tag`] builds it;
+    /// product shown, the checkout opened, a sale), as the library builds it;
     /// an item just added to the cart is told by every page.
     #[default]
-    events: Option<&tag::Told>,
+    events: Option<&timada_storefront::Told>,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
     // The page answering an outage asks the dashboard nothing more; any
@@ -311,45 +309,9 @@ pub async fn document(
         popup::popup_for(cx).await?
     };
     let consent = timada_storefront::browser::consent(cx);
-    // The shop's tag, unless the visitor's answer holds it back, and what
-    // this page tells it. The note of an item added is taken either way: a
-    // page without the tag tells nobody, now or later.
-    let tag = timada_storefront::google_tag(cx).await?;
-    let tag_head = tag
-        .as_ref()
-        .and_then(|tag| google_tag_head(tag, CONSENT_MODE, consent));
-    let added = timada_storefront::browser::take_added(cx);
-    let mut told = Vec::new();
-    if let (Some(tag), Some(_)) = (&tag, &tag_head) {
-        if let Some(added) = &added {
-            told.extend(tag::added_events(tag, added));
-        }
-        if let Some(events) = events {
-            told.extend_from_slice(&events.tag);
-        }
-    }
-    // The shop's Meta pixel, for a visitor who allowed advertising: every
-    // page tells it it was seen, then what it shows. An item added is told
-    // apart, for the cart's script to send it alone from a page it fetched.
-    let pixel = timada_storefront::meta_pixel(cx).await?;
-    let pixel_head = pixel
-        .as_deref()
-        .and_then(|pixel_id| meta_pixel_head(pixel_id, consent));
-    let mut pixel_told = Vec::new();
-    let mut pixel_added = Vec::new();
-    if pixel_head.is_some() {
-        pixel_told.push(page_view_event(&pixel_event_id()));
-        if let Some(events) = events {
-            pixel_told.extend_from_slice(&events.pixel);
-        }
-        if let Some(added) = &added {
-            pixel_added.push(pixel_add_to_cart_event(
-                &added.currency,
-                &added.items,
-                &pixel_event_id(),
-            ));
-        }
-    }
+    // The shop's tag and pixel, as far as the visitor's answer lets them
+    // load, and what this page tells them.
+    let tags = page_tags(cx, events).await?;
     let speaking = lang::speaking(cx).await;
     let language = speaking.language;
     let noindex = noindex || sitemap::is_private(&speaking.internal);
@@ -390,12 +352,12 @@ pub async fn document(
                     <meta name="robots" content="noindex">
                 }
                 // Before any tag: Google's start from what the visitor allowed.
-                <script>(Unescaped::new_unchecked(consent_script(CONSENT_MODE, consent)))</script>
-                if let Some(head) = &tag_head {
+                <script>(Unescaped::new_unchecked(tags.consent_script.clone()))</script>
+                if let Some(head) = &tags.tag_head {
                     <script async="" src=(&head.src) data-google-tag=""></script>
                     <script>(Unescaped::new_unchecked(head.script.clone()))</script>
                 }
-                if let Some(head) = &pixel_head {
+                if let Some(head) = &tags.pixel_head {
                     <script>(Unescaped::new_unchecked(head.clone()))</script>
                 }
                 <link rel="canonical" href=(&canonical)>
@@ -464,14 +426,14 @@ pub async fn document(
                 }
                 <script>(Unescaped::new_unchecked(SEARCH_SCRIPT))</script>
                 <script>(Unescaped::new_unchecked(TIME_ZONE_SCRIPT))</script>
-                if tag_head.is_some() {
+                if tags.tag_head.is_some() {
                     // Before the cart's script, which hands it the pages it fetches.
-                    <script type="application/json" data-tag-events="">(Unescaped::new_unchecked(tag_events_json(&told)))</script>
+                    <script type="application/json" data-tag-events="">(Unescaped::new_unchecked(tags.tag_events.clone()))</script>
                     <script>(Unescaped::new_unchecked(TAG_EVENTS_SCRIPT))</script>
                 }
-                if pixel_head.is_some() {
-                    <script type="application/json" data-pixel-events="">(Unescaped::new_unchecked(tag_events_json(&pixel_told)))</script>
-                    <script type="application/json" data-pixel-events="added">(Unescaped::new_unchecked(tag_events_json(&pixel_added)))</script>
+                if tags.pixel_head.is_some() {
+                    <script type="application/json" data-pixel-events="">(Unescaped::new_unchecked(tags.pixel_events.clone()))</script>
+                    <script type="application/json" data-pixel-events="added">(Unescaped::new_unchecked(tags.pixel_added.clone()))</script>
                     <script>(Unescaped::new_unchecked(PIXEL_EVENTS_SCRIPT))</script>
                 }
                 <main>(child)</main>

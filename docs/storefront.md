@@ -403,7 +403,7 @@ The events are written as data and sent by `TAG_EVENTS_SCRIPT`, which also leave
 cart drawer's hands it the page it fetched, so an item added without leaving the page
 is counted too.
 
-The storefront's layout writes the tag on every page (`tag.rs`). Three events go
+The storefront's layout writes the tag on every page (`timada_storefront::page_tags`). Three events go
 through it:
 
 - `add_to_cart`: the form's handler notes the item in a cookie, and the page the shopper
@@ -457,7 +457,7 @@ allowed advertising), the dashboard sends the same sale to Meta's Conversions AP
 the same id, if the shop gave a token: see `docs/architecture.md`. An order without a
 browser is told to nobody from the server.
 
-The storefront's layout writes the pixel on every page (`tag.rs`), and gives the
+The storefront's layout writes the pixel on every page (`timada_storefront::page_tags`), and gives the
 browser to the checkout only in a shop that has a pixel.
 
 ### An address that moved

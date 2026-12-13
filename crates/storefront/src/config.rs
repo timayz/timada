@@ -11,6 +11,7 @@ use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
+use crate::ConsentMode;
 use crate::money::MoneyFormat;
 
 /// Where the status endpoint lives unless the host chooses otherwise.
@@ -93,6 +94,9 @@ pub struct StoreConfig {
     /// How every amount a person reads is written: `12.50 €` unless the
     /// host writes prices its own way.
     pub money: MoneyFormat,
+    /// What the shop's tags do before a visitor answers the cookie banner:
+    /// nothing at all unless the host says otherwise.
+    pub consent_mode: ConsentMode,
 }
 
 impl StoreConfig {
@@ -107,7 +111,16 @@ impl StoreConfig {
             api_url: None,
             public_url: None,
             money: MoneyFormat::default(),
+            consent_mode: ConsentMode::default(),
         }
+    }
+
+    /// What the shop's Google tag does before a visitor answers the cookie
+    /// banner, and after a refusal: [`page_tags`](crate::page_tags) and the
+    /// events of the pages follow it.
+    pub fn consent_mode(mut self, mode: ConsentMode) -> Self {
+        self.consent_mode = mode;
+        self
     }
 
     pub fn tls(mut self, tls: StoreTls) -> Self {
@@ -182,6 +195,7 @@ impl fmt::Debug for StoreConfig {
             .field("public_url", &self.public_url)
             .field("prefix", &self.prefix)
             .field("money", &self.money)
+            .field("consent_mode", &self.consent_mode)
             .finish()
     }
 }

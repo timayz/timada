@@ -188,6 +188,11 @@ impl Store {
         self.inner.config.media_url.as_deref()
     }
 
+    /// What the shop's tags do before a visitor answers the cookie banner.
+    pub fn consent_mode(&self) -> crate::ConsentMode {
+        self.inner.config.consent_mode
+    }
+
     /// The address shoppers reach the shop at, when the host said so.
     pub fn public_url(&self) -> Option<&str> {
         self.inner.config.public_url.as_deref()

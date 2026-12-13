@@ -63,6 +63,7 @@ mod sitemap;
 mod source;
 mod store;
 mod support;
+mod tags;
 mod terms;
 mod translations;
 mod wordings;
@@ -105,6 +106,7 @@ pub use sitemap::*;
 pub use source::*;
 pub use store::*;
 pub use support::*;
+pub use tags::*;
 pub use terms::*;
 /// How long delivery takes, as [`Product`] and [`CartView`] carry it.
 pub use timada_catalog::DeliveryDays;
