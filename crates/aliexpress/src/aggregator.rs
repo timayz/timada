@@ -245,6 +245,17 @@ pub mod forward {
             tracking: Option<String>,
             fulfilled: bool,
         },
+        /// What AliExpress asks for one of its orders, as a read found it,
+        /// when that changed: all of it in `currency`, and what of that is
+        /// delivery and what is tax and duty, where AliExpress says. Kept so
+        /// a cost the shop counted wrong is seen on the order (#868).
+        Billed {
+            ae_order_id: String,
+            currency: String,
+            total_cents: u64,
+            shipping_cents: Option<u64>,
+            tax_cents: Option<u64>,
+        },
     }
 }
 

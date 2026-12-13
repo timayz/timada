@@ -5,9 +5,11 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 
 use super::claim_ae_order;
 use crate::aggregator::forward::{
-    AlsoPlaced, Asking, Checked, Done, Failed, Forward, ForwardItem, Placed, Requested, Started,
+    AlsoPlaced, Asking, Billed, Checked, Done, Failed, Forward, ForwardItem, Placed, Requested,
+    Started,
 };
 use crate::error::AliexpressError;
+use crate::model::AeBill;
 use crate::value_object::{
     ALIEXPRESS_ACTOR, FORWARD_RETRY_DELAYS_SECS, FORWARD_STALL_SECS, forward_id,
 };
@@ -51,6 +53,9 @@ pub struct AeOrderState {
     pub tracking: Vec<String>,
     /// AliExpress closed it without shipping it.
     pub closed: bool,
+    /// What AliExpress asks for it, once a read said.
+    #[serde(default)]
+    pub bill: Option<AeBill>,
 }
 
 /// A shop's order on AliExpress. Serialized whole into its read-model row,
@@ -145,6 +150,7 @@ pub fn forward_projection<E: Executor>() -> Projection<E, ForwardState> {
         .handler(on_failed())
         .handler(on_checked())
         .handler(on_done())
+        .handler(on_billed())
         .strict()
 }
 
@@ -251,6 +257,25 @@ async fn on_done(event: Event<Done>, forward: &mut ForwardState) -> anyhow::Resu
     forward.status = ForwardStatus::Done;
     if event.data.fulfilled {
         forward.fulfilled_tracking = event.data.tracking.to_owned();
+    }
+    forward.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_billed(event: Event<Billed>, forward: &mut ForwardState) -> anyhow::Result<()> {
+    let data = &event.data;
+    if let Some(order) = forward
+        .ae_orders
+        .iter_mut()
+        .find(|order| order.id == data.ae_order_id)
+    {
+        order.bill = Some(AeBill {
+            currency: data.currency.to_owned(),
+            total_cents: data.total_cents,
+            shipping_cents: data.shipping_cents,
+            tax_cents: data.tax_cents,
+        });
     }
     forward.updated_at = event.timestamp;
     Ok(())
@@ -546,7 +571,22 @@ impl<E: Executor> super::Command<E> {
         done: Option<Done>,
         routing_key: Option<String>,
     ) -> Result<u16, AliexpressError> {
-        if checked.is_empty() && done.is_none() {
+        self.record_read_opt(forward_id, version, checked, Vec::new(), done, routing_key)
+            .await
+    }
+
+    /// [`Self::record_checked`], with what AliExpress asks for the orders
+    /// read (`billed`, those whose bill changed), in the same write.
+    pub async fn record_read(
+        &self,
+        forward_id: &str,
+        version: u16,
+        checked: Vec<Checked>,
+        billed: Vec<Billed>,
+        done: Option<Done>,
+        routing_key: Option<String>,
+    ) -> Result<u16, AliexpressError> {
+        if checked.is_empty() && billed.is_empty() && done.is_none() {
             return Ok(version);
         }
         let mut write = evento::append(forward_id);
@@ -554,11 +594,14 @@ impl<E: Executor> super::Command<E> {
         for read in &checked {
             write.event(read);
         }
+        for bill in &billed {
+            write.event(bill);
+        }
         if let Some(done) = &done {
             write.event(done);
         }
         write.tenant(&self.tenant).commit(&self.executor).await?;
-        Ok(version + checked.len() as u16 + u16::from(done.is_some()))
+        Ok(version + (checked.len() + billed.len()) as u16 + u16::from(done.is_some()))
     }
 }
 
