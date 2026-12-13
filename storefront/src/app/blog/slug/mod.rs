@@ -86,9 +86,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let slugs = article_slugs(cx, &article.id).await?;
     let nav = menu(cx).await?;
     let blocks = shown(cx, std::mem::take(&mut article.blocks)).await?;
-    let paths = crate::app::address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     let path = href!(index, slug: article.slug.clone()).resolve(cx);
-    let speaking = crate::app::lang::speaking(cx).await;
+    let speaking = timada_storefront::speaking(cx).await;
     let elsewhere = speaking.elsewhere(&path, |language| {
         href!(index, slug: slugs.in_language(language).to_owned()).resolve(cx)
     });
@@ -161,7 +161,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             <aside class="post-products" data-article-products="">
                                 if let Some(category) = &block.category {
                                     <p class="post-category">
-                                        <a href=(crate::app::address::category_href(cx, paths, category))
+                                        <a href=(timada_storefront::category_href(cx, paths, category))
                                             data-article-category=(&category.slug)>
                                             (t!(blog_see_category, name: &category.name))
                                         </a>

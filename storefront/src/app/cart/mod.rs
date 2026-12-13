@@ -7,7 +7,7 @@ pub mod drawer;
 pub mod quantity;
 pub mod remove;
 
-use timada_storefront::{CartLineView, CartView, cart, menu};
+use timada_storefront::{CartLineView, current_cart, drawer_url, menu};
 use topcoat::{
     Result,
     context::Cx,
@@ -17,7 +17,6 @@ use topcoat::{
 
 use crate::app::words::t;
 use crate::app::{delivery_days, document, money, say};
-use timada_storefront::browser::cart_id;
 
 #[topcoat::router::query_params(error = bad_request)]
 pub(crate) struct CartQuery {
@@ -45,55 +44,11 @@ pub fn back_url(cx: &Cx, back: &str, from: &str, error: Option<&str>) -> String 
     }
 }
 
-/// `from` when it is a path on this site, without its fragment; the home
-/// page for anything else (`//host`, `/\\host`, a full URL), so a form cannot
-/// send anyone elsewhere.
-pub fn site_path(from: &str) -> &str {
-    let from = from.split('#').next().unwrap_or_default();
-    if from.starts_with('/') && !from.starts_with("//") && !from.starts_with("/\\") {
-        from
-    } else {
-        "/"
-    }
-}
-
-/// `from` with the drawer open: `#cart`, and the refusal to show in it as
-/// `cart_error`. Anything but a path on this site (`//host`, `/\host`, a
-/// full URL) is the home page; refusals it already carried are dropped.
-pub fn drawer_url(from: &str, error: Option<&str>) -> String {
-    let from = site_path(from);
-    let (path, query) = from.split_once('?').unwrap_or((from, ""));
-    let mut pairs: Vec<String> = query
-        .split('&')
-        .filter(|pair| {
-            !pair.is_empty() && !pair.starts_with("cart_error=") && !pair.starts_with("error=")
-        })
-        .map(str::to_owned)
-        .collect();
-    if let Some(code) = error {
-        // A code is snake_case: nothing to escape.
-        pairs.push(format!("cart_error={code}"));
-    }
-    if pairs.is_empty() {
-        format!("{path}#cart")
-    } else {
-        format!("{path}?{}#cart", pairs.join("&"))
-    }
-}
-
-/// This browser's cart, unless it has none or it became an order.
-pub async fn current_cart(cx: &Cx) -> Result<Option<CartView>> {
-    let Some(id) = cart_id(cx) else {
-        return Ok(None);
-    };
-    Ok(cart(cx, &id).await?.filter(|cart| cart.order_id.is_none()))
-}
-
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let query = query_params::<CartQuery>(cx)?;
     let nav = menu(cx).await?;
-    let paths = crate::app::address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     let cart = current_cart(cx).await?.filter(|cart| !cart.is_empty());
     let currency = cart
         .as_ref()
@@ -126,7 +81,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     </td>
                                     <td>
                                         if let Some(slug) = &line.slug {
-                                            <a href=(crate::app::address::filed_href(cx, paths, &line.categories, slug))>(&line.name)</a>
+                                            <a href=(timada_storefront::filed_href(cx, paths, &line.categories, slug))>(&line.name)</a>
                                         } else if line.name.is_empty() {
                                             (t!(cart_line_unnamed))
                                         } else {
@@ -212,30 +167,6 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     })
 }
 
-/// A line named by a form: the product, and the variant when it has one
-/// (an empty field means none).
-#[derive(serde::Deserialize)]
-pub struct LineForm {
-    pub product_id: String,
-    #[serde(default)]
-    pub variant_id: String,
-    #[serde(default)]
-    pub quantity: Option<u32>,
-    /// `checkout` when sent from the checkout's summary, `drawer` from the
-    /// cart drawer.
-    #[serde(default)]
-    pub back: String,
-    /// The page the drawer sat on.
-    #[serde(default)]
-    pub from: String,
-}
-
-impl LineForm {
-    pub fn variant_id(&self) -> Option<&str> {
-        Some(self.variant_id.as_str()).filter(|id| !id.is_empty())
-    }
-}
-
 /// One line of a cart beside the checkout or in the drawer: the picture,
 /// the name, a −/+ stepper and the amount with a remove button. Each button
 /// is its own small form, so it works without the page's script; `back` and
@@ -248,7 +179,7 @@ pub async fn summary_line(
     back: &str,
     #[default] from: &str,
 ) -> Result<impl View> {
-    let paths = crate::app::address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     let variant_id = line.variant_id.clone().unwrap_or_default();
     let name = if line.name.is_empty() {
         t!(cart_line_unnamed).resolve(cx).into_owned()
@@ -265,7 +196,7 @@ pub async fn summary_line(
             </span>
             <span class="what">
                 if let Some(slug) = &line.slug {
-                    <a href=(crate::app::address::filed_href(cx, paths, &line.categories, slug))>(&name)</a>
+                    <a href=(timada_storefront::filed_href(cx, paths, &line.categories, slug))>(&name)</a>
                 } else {
                     (&name)
                 }

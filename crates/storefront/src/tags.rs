@@ -1,43 +1,37 @@
 //! The shop's Google tag and Meta pixel on the pages: whether this visitor
 //! gets them, and the events the pages send through them.
 //!
-//! Both are the merchant's, set up in the back office; the layout writes
-//! the tag in every `<head>` unless the visitor's answer to the cookie
-//! banner holds it back ([`CONSENT_MODE`]), and the pixel for a visitor who
-//! allowed advertising. Three events go through both: an item added to the
-//! cart (noted by the form's handler in a cookie, sent by the next page),
-//! the checkout opened, and a sale, once per order, from the order's page
-//! right after the payment. The pixel also hears of every page, and of the
-//! product a page shows.
+//! Both are the merchant's, set up in the back office; a page writes the
+//! tag in its `<head>` unless the visitor's answer to the cookie banner
+//! holds it back in the shop's consent mode
+//! ([`StoreConfig::consent_mode`](crate::StoreConfig::consent_mode)), and
+//! the pixel for a visitor who allowed advertising. Three events go through
+//! both: an item added to the cart (noted by the form's handler in a
+//! cookie, sent by the next page), the checkout opened, and a sale, once
+//! per order, from the order's page right after the payment. The pixel
+//! also hears of every page, and of the product a page shows.
+//!
+//! [`page_tags`] gives a page all of it, ready to write.
 
 use serde_json::Value;
-use timada_storefront::{
-    Added, Browser, CartView, GoogleTagSettings, OrderState, Product, TagItem, Variant,
-    add_to_cart_events, begin_checkout_events, checkout_browser, google_tag,
-    initiate_checkout_event, meta_pixel, meta_profit_as_value, pixel_allowed, pixel_event_id,
-    pixel_purchase_event, purchase_events, view_content_event,
-};
-use topcoat::{Result, context::Cx};
+use topcoat_core::{context::Cx, error::Result};
 
-use crate::app::CONSENT_MODE;
-use timada_storefront::browser::{consent, remember_added, take_purchase};
+use crate::browser::{consent, remember_added, take_added, take_purchase};
+use crate::{
+    Added, CartView, GoogleTagSettings, OrderState, Product, TagHead, TagItem, Variant,
+    add_to_cart_events, begin_checkout_events, consent_script, google_tag, google_tag_head,
+    initiate_checkout_event, meta_pixel, meta_pixel_head, meta_profit_as_value, page_view_event,
+    pixel_add_to_cart_event, pixel_event_id, pixel_in_use, pixel_purchase_event, purchase_events,
+    store, tag_events_json, view_content_event,
+};
 
 /// The shop's tag when this visitor's pages carry it: the shop set one up
 /// and the answer to the cookie banner lets it load.
 pub async fn tag_in_use(cx: &Cx) -> Result<Option<GoogleTagSettings>> {
-    if !CONSENT_MODE.loads(consent(cx)) {
+    if !store(cx).consent_mode().loads(consent(cx)) {
         return Ok(None);
     }
     google_tag(cx).await
-}
-
-/// The shop's pixel when this visitor's pages carry it: the shop set one
-/// and the visitor allowed advertising.
-pub async fn pixel_in_use(cx: &Cx) -> Result<Option<String>> {
-    if !pixel_allowed(consent(cx)) {
-        return Ok(None);
-    }
-    meta_pixel(cx).await
 }
 
 /// What a page tells of itself: the Google tag's events, and the pixel's.
@@ -45,16 +39,6 @@ pub async fn pixel_in_use(cx: &Cx) -> Result<Option<String>> {
 pub struct Told {
     pub tag: Vec<Value>,
     pub pixel: Vec<Value>,
-}
-
-/// This request's browser, for the order's sale to be told to Meta from
-/// the server as well: only in a shop with a pixel, for a shopper who
-/// allowed advertising.
-pub async fn browser(cx: &Cx) -> Result<Option<Browser>> {
-    if pixel_in_use(cx).await?.is_none() {
-        return Ok(None);
-    }
-    Ok(checkout_browser(cx, consent(cx)))
 }
 
 /// A product (one `variant` of it) as an event lists it, with the
@@ -121,11 +105,6 @@ pub async fn product_events(cx: &Cx, product: &Product, shown: Option<&Variant>)
     Ok(told)
 }
 
-/// The event of what was noted as added.
-pub fn added_events(tag: &GoogleTagSettings, added: &Added) -> Vec<Value> {
-    add_to_cart_events(tag, &added.currency, &added.items)
-}
-
 /// The events of the checkout opening on this cart; nothing on a page
 /// without the tag or the pixel.
 pub async fn checkout_events(cx: &Cx, cart: &CartView) -> Result<Told> {
@@ -180,4 +159,76 @@ pub async fn sale_events(cx: &Cx, order: &OrderState) -> Result<Told> {
             .push(pixel_purchase_event(order, meta_profit_as_value(cx).await?));
     }
     Ok(told)
+}
+
+/// What a page writes for the shop's tags, each ready to go in a `<script>`
+/// as it is.
+#[derive(Debug, Clone, Default)]
+pub struct PageTags {
+    /// Before any tag in the `<head>`: Google's start from what the
+    /// visitor allowed.
+    pub consent_script: String,
+    /// The Google tag, when this visitor's pages carry it.
+    pub tag_head: Option<TagHead>,
+    /// The Meta pixel's script, for a visitor who allowed advertising.
+    pub pixel_head: Option<String>,
+    /// What the page tells the tag, as JSON; written only with
+    /// [`tag_head`](Self::tag_head).
+    pub tag_events: String,
+    /// What the page tells the pixel, as JSON, and the item just added to
+    /// the cart apart, for a script to send it alone from a page it
+    /// fetched; written only with [`pixel_head`](Self::pixel_head).
+    pub pixel_events: String,
+    pub pixel_added: String,
+}
+
+/// The shop's tags for this page and what it tells them: `events` is what
+/// the page shows (a product, the checkout opened, a sale). The note of an
+/// item added to the cart is taken either way: a page without the tag
+/// tells nobody, now or later.
+pub async fn page_tags(cx: &Cx, events: Option<&Told>) -> Result<PageTags> {
+    let mode = store(cx).consent_mode();
+    let consent = consent(cx);
+    let tag = google_tag(cx).await?;
+    let tag_head = tag
+        .as_ref()
+        .and_then(|tag| google_tag_head(tag, mode, consent));
+    let added = take_added(cx);
+    let mut told = Vec::new();
+    if let (Some(tag), Some(_)) = (&tag, &tag_head) {
+        if let Some(added) = &added {
+            told.extend(add_to_cart_events(tag, &added.currency, &added.items));
+        }
+        if let Some(events) = events {
+            told.extend_from_slice(&events.tag);
+        }
+    }
+    // Every page tells the pixel it was seen, then what it shows.
+    let pixel = meta_pixel(cx).await?;
+    let pixel_head = pixel
+        .as_deref()
+        .and_then(|pixel_id| meta_pixel_head(pixel_id, consent));
+    let mut pixel_told = Vec::new();
+    let mut pixel_added = Vec::new();
+    if pixel_head.is_some() {
+        pixel_told.push(page_view_event(&pixel_event_id()));
+        if let Some(events) = events {
+            pixel_told.extend_from_slice(&events.pixel);
+        }
+        if let Some(added) = &added {
+            pixel_added.push(pixel_add_to_cart_event(
+                &added.currency,
+                &added.items,
+                &pixel_event_id(),
+            ));
+        }
+    }
+    Ok(PageTags {
+        consent_script: consent_script(mode, consent),
+        tag_head,
+        pixel_head,
+        tag_events: tag_events_json(&told),
+        pixel_events: tag_events_json(&pixel_told),
+        pixel_added: tag_events_json(&pixel_added),
+    })
 }

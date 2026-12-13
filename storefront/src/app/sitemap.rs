@@ -21,7 +21,7 @@ use topcoat::{
     },
 };
 
-use crate::app::{address, blog, boutique, own_page, support_client};
+use crate::app::{blog, boutique, own_page, support_client};
 
 /// What a shopper does rather than reads: nothing a search engine should
 /// crawl or list. `robots.txt` keeps crawlers out of these and the layout
@@ -76,7 +76,7 @@ fn xml(sitemap: String) -> impl IntoResponse {
 #[route(GET "/sitemap.xml")]
 pub async fn index(cx: &Cx) -> Result<impl IntoResponse> {
     // The files of each language, which list its own addresses.
-    let speaking = crate::app::lang::speaking(cx).await;
+    let speaking = timada_storefront::speaking(cx).await;
     let mut index = SitemapIndex::new();
     for file in speaking.in_each(cx, &href!(pages).resolve(cx)) {
         index = index.sitemap(&file);
@@ -92,7 +92,7 @@ pub async fn index(cx: &Cx) -> Result<impl IntoResponse> {
 
 #[route(GET "/sitemap-pages.xml")]
 pub async fn pages(cx: &Cx) -> Result<impl IntoResponse> {
-    let speaking = crate::app::lang::speaking(cx).await;
+    let speaking = timada_storefront::speaking(cx).await;
     let mut sitemap = Sitemap::new()
         .url(
             &speaking.absolute(cx, &href!(crate::app::index).resolve(cx)),
@@ -106,7 +106,7 @@ pub async fn pages(cx: &Cx) -> Result<impl IntoResponse> {
             &speaking.absolute(cx, &href!(support_client::index).resolve(cx)),
             None,
         );
-    let paths = address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     for category in sitemap_categories(cx).await? {
         // One the tree does not hold has no page.
         if let Some(path) = paths.category(&category.id) {
@@ -136,7 +136,7 @@ pub async fn pages(cx: &Cx) -> Result<impl IntoResponse> {
 #[route(GET "/sitemap-products.xml")]
 pub async fn products(cx: &Cx) -> Result<impl IntoResponse> {
     let part = query_params::<ProductsQuery>(cx)?.part.unwrap_or(1);
-    let speaking = crate::app::lang::speaking(cx).await;
+    let speaking = timada_storefront::speaking(cx).await;
     let entries = sitemap_products(cx, part).await?;
     // A file past the last is not an empty sitemap: there is no such file.
     if entries.is_empty() && part != 1 {
@@ -144,9 +144,9 @@ pub async fn products(cx: &Cx) -> Result<impl IntoResponse> {
     }
     let mut sitemap = Sitemap::new();
     // Each at its default address, the one its pages name as canonical.
-    let paths = address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     for product in entries {
-        let path = address::filed_href(cx, paths, &product.categories, &product.slug);
+        let path = timada_storefront::filed_href(cx, paths, &product.categories, &product.slug);
         sitemap = sitemap.url(&speaking.absolute(cx, &path), Some(product.updated_at));
     }
     Ok(xml(sitemap.xml()))

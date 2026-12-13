@@ -9,7 +9,6 @@
 //! inlined in every page, layout only, and no asset bundle.
 
 pub mod account;
-pub mod address;
 pub mod blog;
 pub mod boutique;
 pub mod c;
@@ -23,7 +22,6 @@ pub mod indisponible;
 pub mod lang;
 pub mod mentions_legales;
 pub mod menu;
-pub mod moved;
 pub mod newsletter;
 pub mod orders;
 pub mod own_page;
@@ -37,16 +35,14 @@ pub mod reviews;
 pub mod search;
 pub mod sitemap;
 pub mod support_client;
-pub mod tag;
 pub mod topbar;
 pub mod words;
 
 use timada_storefront::{
     CategoryNode, ConsentMode, PIXEL_EVENTS_SCRIPT, Product, ProductQuery, ProductSort,
-    RouterBuilderStoreExt, SocialCard, Store, TAG_EVENTS_SCRIPT, TIME_ZONE_SCRIPT, consent_script,
-    google_tag_head, is_store_unavailable, json_ld, menu, meta_pixel_head, organization_ld,
-    page_view_event, pixel_add_to_cart_event, pixel_event_id, product_image, products,
-    recent_reviews, tag_events_json, website_ld,
+    RouterBuilderStoreExt, ShopRoutes, SocialCard, Store, TAG_EVENTS_SCRIPT, TIME_ZONE_SCRIPT,
+    is_store_unavailable, json_ld, menu, organization_ld, page_tags, price_line, product_image,
+    products, recent_reviews, website_ld,
 };
 use topcoat::{
     Result,
@@ -62,7 +58,6 @@ use topcoat::{
 
 use cart::drawer::{CART_SCRIPT, DRAWER_CSS, cart_drawer};
 use cookies::consent_banner;
-use indisponible::{StoreAway, UnavailablePage};
 use menu::{MENU_CSS, MENU_SCRIPT, site_menu};
 use search::{SEARCH_CSS, SEARCH_SCRIPT};
 use timada_storefront::browser::accounts_enabled;
@@ -92,21 +87,32 @@ const THEME_CSS: &str = include_str!("theme.css");
 pub fn router(store: Store, cookie_key: Key, trusted_proxies: Vec<IpNet>) -> Router {
     module_router!()
         .discover()
-        .layer(UnavailablePage)
-        .layer(address::Addresses)
-        .layer(moved::MovedAddress)
+        .layer(timada_storefront::UnavailablePage)
+        .layer(timada_storefront::Addresses)
+        .layer(timada_storefront::MovedAddress)
         .layer(LayerFn::new(Some("/orders"), pass).with(BodyLimit::max(REVIEW_LIMIT)))
         // At `/` and before the cookie layer, which then runs outside it.
         .layer(LayerFn::new(Some("/"), remember_source))
         // Outside the layers above: they and the pages see the French
         // address, and what they answer is turned back on its way out.
-        .layer(lang::Localized)
+        .layer(timada_storefront::Localized)
         .trusted_proxies(TrustedProxies::new().networks(trusted_proxies))
         .layer(CookieLayer::new())
         .with(cookie_key)
+        .with(lang::SPEAKS)
+        .with(ROUTES)
         .store(store)
         .build()
 }
+
+/// Where this storefront routes the pages the library sends a visitor to.
+const ROUTES: ShopRoutes = ShopRoutes {
+    category: |cx, slug| href!(c::slug::index, c::slug::slug: slug.to_owned()).resolve(cx),
+    product: |cx, slug| href!(p::slug::index, p::slug::slug: slug.to_owned()).resolve(cx),
+    article: |cx, slug| href!(blog::slug::index, blog::slug::slug: slug.to_owned()).resolve(cx),
+    page: own_page::url,
+    unavailable: indisponible::PATH,
+};
 
 /// Lets a request through, for a layer that only carries route context.
 fn pass<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
@@ -119,7 +125,7 @@ fn pass<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
 /// not what brought them.
 fn remember_source<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
     Box::pin(async move {
-        let path = lang::speaking(cx).await.internal;
+        let path = timada_storefront::speaking(cx).await.internal;
         if *method(cx) == Method::GET
             && !path.starts_with("/checkout")
             && let Err(err) = timada_storefront::browser::remember_request(cx)
@@ -131,43 +137,8 @@ fn remember_source<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a
     })
 }
 
-/// An amount as a reader of `language` expects it: `1 234,50€` in French
-/// (`12,50 USD` for another currency), `€1,234.50` in English
-/// (`12.50 USD`), which every other language is written as until it has a
-/// way of its own.
-pub fn write_money(language: &str, cents: u64, currency: &str) -> String {
-    let french = language == "fr";
-    let whole = (cents / 100).to_string();
-    let mut grouped = String::new();
-    for (i, digit) in whole.chars().enumerate() {
-        if i > 0 && (whole.len() - i).is_multiple_of(3) {
-            grouped.push(if french { '\u{a0}' } else { ',' });
-        }
-        grouped.push(digit);
-    }
-    let cents = cents % 100;
-    match (french, currency) {
-        (true, "EUR") => format!("{grouped},{cents:02}€"),
-        (true, other) => format!("{grouped},{cents:02}\u{a0}{other}"),
-        (false, "EUR") => format!("€{grouped}.{cents:02}"),
-        (false, other) => format!("{grouped}.{cents:02}\u{a0}{other}"),
-    }
-}
-
-/// A rate in basis points as a reader of `language` expects it: `20`,
-/// `5,5` in French, `5.5` in English.
-pub fn write_rate(language: &str, rate_bps: u32) -> String {
-    let rate = format!("{:.2}", f64::from(rate_bps) / 100.0);
-    let rate = rate.trim_end_matches('0').trim_end_matches('.');
-    if language == "fr" {
-        rate.replace('.', ",")
-    } else {
-        rate.to_owned()
-    }
-}
-
 /// `19,90€` or `€19.90`: an amount as the shop writes its prices in the
-/// language of the request, which [`Localized`](lang::Localized) carries
+/// language of the request, which [`Localized`](timada_storefront::Localized) carries
 /// as the library's `MoneyFormat`, so a page's own prices and the
 /// library's totals read alike. A view shows it as is; anywhere else,
 /// [`Money::resolve`] reads it.
@@ -206,19 +177,6 @@ pub fn delivery_days(days: timada_storefront::DeliveryDays) -> Worded<'static> {
     }
 }
 
-/// A product's price line: `19,90€`, or `19,90€ – 29,90€` across its variants.
-pub fn price_line(cx: &Cx, product: &Product) -> String {
-    match product.price_range() {
-        Some(range) if range.varies() => format!(
-            "{} – {}",
-            money(range.min_cents, &range.currency).resolve(cx),
-            money(range.max_cents, &range.currency).resolve(cx)
-        ),
-        Some(range) => money(range.max_cents, &range.currency).resolve(cx),
-        None => String::new(),
-    }
-}
-
 /// The HTML shell every page shares: the announcements bar, the masthead, the
 /// category bar, the page, the footer, and (unless `no_drawer`, for the
 /// cart and the checkout, which show the cart already) the cart drawer.
@@ -244,7 +202,7 @@ pub async fn document(
     canonical: Option<&str>,
     /// The path of the page in the languages that read it at another one
     /// than `canonical`'s: a product, a category and an article go by a
-    /// slug of their own in each (see [`lang::Speaking::elsewhere`]).
+    /// slug of their own in each (see [`timada_storefront::Speaking::elsewhere`]).
     #[default]
     elsewhere: &[(&'static str, String)],
     /// A picture a shared link shows, as a whole address.
@@ -265,20 +223,20 @@ pub async fn document(
     #[default]
     no_banner: bool,
     /// What the page tells the shop's Google tag and Meta pixel (the
-    /// product shown, the checkout opened, a sale), as [`tag`] builds it;
+    /// product shown, the checkout opened, a sale), as the library builds it;
     /// an item just added to the cart is told by every page.
     #[default]
-    events: Option<&tag::Told>,
+    events: Option<&timada_storefront::Told>,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
     // The page answering an outage asks the dashboard nothing more; any
     // other page shows its cart, or says the cart is away when the
     // dashboard is, and goes on: the catalogue is the shop's own copy.
-    let away = try_context::<StoreAway>(cx).is_some();
+    let away = try_context::<timada_storefront::StoreAway>(cx).is_some();
     let (cart, cart_unavailable) = if away {
         (None, true)
     } else {
-        match cart::current_cart(cx).await {
+        match timada_storefront::current_cart(cx).await {
             Ok(cart) => (cart, false),
             Err(err) if is_store_unavailable(&err) => {
                 tracing::warn!(error = %err, "the cart cannot be read: the dashboard is away");
@@ -311,46 +269,10 @@ pub async fn document(
         popup::popup_for(cx).await?
     };
     let consent = timada_storefront::browser::consent(cx);
-    // The shop's tag, unless the visitor's answer holds it back, and what
-    // this page tells it. The note of an item added is taken either way: a
-    // page without the tag tells nobody, now or later.
-    let tag = timada_storefront::google_tag(cx).await?;
-    let tag_head = tag
-        .as_ref()
-        .and_then(|tag| google_tag_head(tag, CONSENT_MODE, consent));
-    let added = timada_storefront::browser::take_added(cx);
-    let mut told = Vec::new();
-    if let (Some(tag), Some(_)) = (&tag, &tag_head) {
-        if let Some(added) = &added {
-            told.extend(tag::added_events(tag, added));
-        }
-        if let Some(events) = events {
-            told.extend_from_slice(&events.tag);
-        }
-    }
-    // The shop's Meta pixel, for a visitor who allowed advertising: every
-    // page tells it it was seen, then what it shows. An item added is told
-    // apart, for the cart's script to send it alone from a page it fetched.
-    let pixel = timada_storefront::meta_pixel(cx).await?;
-    let pixel_head = pixel
-        .as_deref()
-        .and_then(|pixel_id| meta_pixel_head(pixel_id, consent));
-    let mut pixel_told = Vec::new();
-    let mut pixel_added = Vec::new();
-    if pixel_head.is_some() {
-        pixel_told.push(page_view_event(&pixel_event_id()));
-        if let Some(events) = events {
-            pixel_told.extend_from_slice(&events.pixel);
-        }
-        if let Some(added) = &added {
-            pixel_added.push(pixel_add_to_cart_event(
-                &added.currency,
-                &added.items,
-                &pixel_event_id(),
-            ));
-        }
-    }
-    let speaking = lang::speaking(cx).await;
+    // The shop's tag and pixel, as far as the visitor's answer lets them
+    // load, and what this page tells them.
+    let tags = page_tags(cx, events).await?;
+    let speaking = timada_storefront::speaking(cx).await;
     let language = speaking.language;
     let noindex = noindex || sitemap::is_private(&speaking.internal);
     let canonical_path = canonical.unwrap_or(&speaking.internal);
@@ -390,12 +312,12 @@ pub async fn document(
                     <meta name="robots" content="noindex">
                 }
                 // Before any tag: Google's start from what the visitor allowed.
-                <script>(Unescaped::new_unchecked(consent_script(CONSENT_MODE, consent)))</script>
-                if let Some(head) = &tag_head {
+                <script>(Unescaped::new_unchecked(tags.consent_script.clone()))</script>
+                if let Some(head) = &tags.tag_head {
                     <script async="" src=(&head.src) data-google-tag=""></script>
                     <script>(Unescaped::new_unchecked(head.script.clone()))</script>
                 }
-                if let Some(head) = &pixel_head {
+                if let Some(head) = &tags.pixel_head {
                     <script>(Unescaped::new_unchecked(head.clone()))</script>
                 }
                 <link rel="canonical" href=(&canonical)>
@@ -464,14 +386,14 @@ pub async fn document(
                 }
                 <script>(Unescaped::new_unchecked(SEARCH_SCRIPT))</script>
                 <script>(Unescaped::new_unchecked(TIME_ZONE_SCRIPT))</script>
-                if tag_head.is_some() {
+                if tags.tag_head.is_some() {
                     // Before the cart's script, which hands it the pages it fetches.
-                    <script type="application/json" data-tag-events="">(Unescaped::new_unchecked(tag_events_json(&told)))</script>
+                    <script type="application/json" data-tag-events="">(Unescaped::new_unchecked(tags.tag_events.clone()))</script>
                     <script>(Unescaped::new_unchecked(TAG_EVENTS_SCRIPT))</script>
                 }
-                if pixel_head.is_some() {
-                    <script type="application/json" data-pixel-events="">(Unescaped::new_unchecked(tag_events_json(&pixel_told)))</script>
-                    <script type="application/json" data-pixel-events="added">(Unescaped::new_unchecked(tag_events_json(&pixel_added)))</script>
+                if tags.pixel_head.is_some() {
+                    <script type="application/json" data-pixel-events="">(Unescaped::new_unchecked(tags.pixel_events.clone()))</script>
+                    <script type="application/json" data-pixel-events="added">(Unescaped::new_unchecked(tags.pixel_added.clone()))</script>
                     <script>(Unescaped::new_unchecked(PIXEL_EVENTS_SCRIPT))</script>
                 }
                 <main>(child)</main>
@@ -543,7 +465,7 @@ pub async fn site_footer(
                 </div>
             </div>
             if !alternates.is_empty() {
-                // `hreflang` first: it tells [`lang::Localized`] the link
+                // `hreflang` first: it tells [`timada_storefront::Localized`] the link
                 // goes to another language's address on purpose.
                 <nav class="languages" aria-label=(t!(footer_languages)) data-languages="">
                     <ul>
@@ -574,10 +496,10 @@ pub async fn product_card(
     product: &Product,
     #[default] under: Option<&str>,
 ) -> Result<impl View> {
-    let paths = address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     let link = match under {
-        Some(category_id) => address::product_href_under(cx, paths, category_id, product),
-        None => address::product_href(cx, paths, product),
+        Some(category_id) => timada_storefront::product_href_under(cx, paths, category_id, product),
+        None => timada_storefront::product_href(cx, paths, product),
     };
     let varies = product.price_range().is_some_and(|range| range.varies());
     let simple = product.options.is_empty();
@@ -661,7 +583,7 @@ struct Tile {
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let nav = menu(cx).await?;
-    let paths = address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     let newest = products(
         cx,
         &ProductQuery::default()
@@ -699,11 +621,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let quotes = recent_reviews(cx, QUOTES).await?;
     let discover = nav
         .first()
-        .map(|node| address::category_href(cx, paths, &node.category))
+        .map(|node| timada_storefront::category_href(cx, paths, &node.category))
         .unwrap_or_else(|| href!(boutique::index).resolve(cx));
 
     // Who the shop is, for the name a search result shows.
-    let home = lang::speaking(cx)
+    let home = timada_storefront::speaking(cx)
         .await
         .absolute(cx, &href!(index).resolve(cx));
     let structured = [
@@ -751,7 +673,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             for tile in &tiles {
                                 <li>
                                     <a class="tile" data-tile=(&tile.node.category.slug)
-                                        href=(address::category_href(cx, paths, &tile.node.category))>
+                                        href=(timada_storefront::category_href(cx, paths, &tile.node.category))>
                                         if let Some(image) = &tile.image {
                                             product_image(image: image, attrs: attributes! {})
                                         }
@@ -908,33 +830,5 @@ pub fn say(code: &str) -> Worded<'static> {
         "writes_paused" => t!(error_writes_paused),
         "write_not_taken" => t!(error_write_not_taken),
         _ => t!(error_unknown),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{write_money, write_rate};
-
-    #[test]
-    fn an_amount_is_written_as_its_reader_expects() {
-        assert_eq!(write_money("fr", 1250, "EUR"), "12,50€");
-        assert_eq!(
-            write_money("fr", 123_456_705, "EUR"),
-            "1\u{a0}234\u{a0}567,05€"
-        );
-        assert_eq!(write_money("fr", 5, "USD"), "0,05\u{a0}USD");
-        assert_eq!(write_money("en", 1250, "EUR"), "€12.50");
-        assert_eq!(write_money("en", 123_456_705, "EUR"), "€1,234,567.05");
-        assert_eq!(write_money("en", 5, "USD"), "0.05\u{a0}USD");
-        // A language with no way of its own yet reads as English does.
-        assert_eq!(write_money("de", 1250, "EUR"), "€12.50");
-    }
-
-    #[test]
-    fn a_rate_drops_the_decimals_it_does_not_need() {
-        assert_eq!(write_rate("fr", 2000), "20");
-        assert_eq!(write_rate("fr", 550), "5,5");
-        assert_eq!(write_rate("en", 550), "5.5");
-        assert_eq!(write_rate("en", 2125), "21.25");
     }
 }

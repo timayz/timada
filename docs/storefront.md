@@ -403,7 +403,7 @@ The events are written as data and sent by `TAG_EVENTS_SCRIPT`, which also leave
 cart drawer's hands it the page it fetched, so an item added without leaving the page
 is counted too.
 
-The storefront's layout writes the tag on every page (`tag.rs`). Three events go
+The storefront's layout writes the tag on every page (`timada_storefront::page_tags`). Three events go
 through it:
 
 - `add_to_cart`: the form's handler notes the item in a cookie, and the page the shopper
@@ -457,7 +457,7 @@ allowed advertising), the dashboard sends the same sale to Meta's Conversions AP
 the same id, if the shop gave a token: see `docs/architecture.md`. An order without a
 browser is told to nobody from the server.
 
-The storefront's layout writes the pixel on every page (`tag.rs`), and gives the
+The storefront's layout writes the pixel on every page (`timada_storefront::page_tags`), and gives the
 browser to the checkout only in a shop that has a pixel.
 
 ### An address that moved
@@ -489,7 +489,7 @@ merchant keeps under **Redirects** in the back office, for the addresses of a sh
 from another platform: an old path (no query, a trailing slash aside) and the path of
 the shop it sends to. A redirect never leads to another one.
 
-The storefront does this in one layer (`storefront/src/app/moved.rs`): a `GET` or `HEAD`
+The storefront does this in one layer (the library's `MovedAddress`): a `GET` or `HEAD`
 that ends in a 404 is looked up in the merchant's list, then as an article's address
 (`/blog/{slug}`) or one of its own pages, then by its last part as a slug a product or a
 category left, whatever is before it, and answered with a 308 to where the thing is
@@ -542,7 +542,7 @@ language)` gives another language's, for the `hreflang` links.
 
 The router has no route for a path of any depth, so the storefront keeps its pages
 routed at `/c/{slug}` and `/p/{slug}` and resolves a path in a layer
-(`storefront/src/app/address.rs`): a `GET` no fixed route answered is handed to the
+(the library's `Addresses`, told the two routes by `ROUTES` in `storefront/src/app/mod.rs`): a `GET` no fixed route answered is handed to the
 page it names with topcoat's `rewrite`, carrying the category it was asked under. A
 fixed route therefore always wins over a category of the same name. Asked for directly,
 `/c/{slug}` and `/p/{slug}` of a filed product answer with a permanent redirect to the
@@ -598,7 +598,7 @@ characters) is left out. When the list changes, the copy files its products agai
 hundred at a time: until it is through, a new filter counts the products reached so far.
 
 The storefront offers the colour until the merchant chooses (`DEFAULT_FILTERS` in
-`storefront/src/app/filters.rs`), then theirs: a group of links an option, each under
+`storefront/src/app/filters.rs`, with the library's `FilterPanel`), then theirs: a group of links an option, each under
 the option's folded name in the address (`?taille=m&couleur=rose`). An option whose
 name folds to a parameter the listing uses itself (`page`, `sort`, `q`…) is left out.
 Every filter link is `rel="nofollow"`, a narrowed listing is `noindex` with the plain
@@ -1386,12 +1386,14 @@ French names the pages its own way.
 | `/chats/arbre-a-chat` | `/en/cats/cat-tree` |
 | `/mentions-legales` | `/en/legal-notice` |
 
-`storefront/src/app/lang.rs` holds it all. The pages stay routed at their French
-addresses; the `Localized` layer sends `/en/shop` to `/boutique` inside the router (the
+`storefront/src/app/lang.rs` says what the storefront speaks (`SPEAKS`: its languages,
+what each calls the pages, how each writes an amount), and the library does the rest
+from it. The pages stay routed at their French
+addresses; the library's `Localized` layer sends `/en/shop` to `/boutique` inside the router (the
 visitor's address stays in `original_uri`), and turns every root-relative `href`, form
 `action` and redirect of the answer back into the visitor's language, the links a
 merchant wrote in a page or an announcement among them. So a page is written once, with
-plain `href!`s. What is no link of a page is turned by hand, with `lang::speaking(cx)`:
+plain `href!`s. What is no link of a page is turned by hand, with `timada_storefront::speaking(cx)`:
 an address in the data for a search engine (`speaking.absolute(cx, path)`), or in an
 answer a script follows (`speaking.path(path)`).
 

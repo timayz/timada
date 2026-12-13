@@ -11,15 +11,15 @@
 
 mod app;
 
-use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
-use timada_storefront::{Store, StoreConfig, StoreDb, StoreTls};
-use topcoat::cookie::Key;
-use topcoat::router::{IpNet, RouterService};
+use timada_storefront::{
+    Store, StoreConfig, StoreDb, StoreTls, cookie_key, shutdown_signal, trusted_proxies,
+};
+use topcoat::router::RouterService;
 
 /// How long the catalog subscription may take to stop once the server has.
 const STORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -118,49 +118,6 @@ struct ServeArgs {
     shutdown_timeout: u64,
 }
 
-/// `TRUSTED_PROXIES`: comma-separated addresses or CIDR networks.
-fn trusted_proxies(value: &str) -> anyhow::Result<Vec<IpNet>> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            entry
-                .parse::<IpNet>()
-                .or_else(|_| entry.parse::<IpAddr>().map(IpNet::from))
-                .map_err(|_| {
-                    anyhow::anyhow!(
-                        "TRUSTED_PROXIES: {entry:?} is not an IP address or a CIDR network"
-                    )
-                })
-        })
-        .collect()
-}
-
-/// Resolves when the process is told to stop: Ctrl+C, or `SIGTERM` on Unix.
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to install the Ctrl+C signal handler");
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install the SIGTERM signal handler")
-            .recv()
-            .await;
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        () = ctrl_c => {}
-        () = terminate => {}
-    }
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -198,7 +155,8 @@ async fn serve(db: StoreDb, args: ServeArgs) -> anyhow::Result<()> {
     let store_host = store_host.trim_matches(['[', ']']).to_owned();
     // How an amount is written is each request's: its language decides
     // (`Localized`).
-    let mut config = StoreConfig::new(args.store_addr, args.store_token);
+    let mut config =
+        StoreConfig::new(args.store_addr, args.store_token).consent_mode(app::CONSENT_MODE);
     if let Some(ca) = args.store_tls_ca {
         let server_name = args.store_tls_server_name.unwrap_or(store_host);
         config = config.tls(StoreTls::from_ca_pem(&ca, &server_name)?);
@@ -215,18 +173,16 @@ async fn serve(db: StoreDb, args: ServeArgs) -> anyhow::Result<()> {
             .unwrap_or_else(|| format!("http://{}:{}", args.host, args.port)),
     );
 
-    let cookie_key = match args.store_cookie_key {
-        Some(secret) if secret.len() >= 32 => Key::derive_from(secret.as_bytes()),
-        Some(_) => anyhow::bail!("STORE_COOKIE_KEY must be at least 32 bytes"),
-        None => {
-            tracing::warn!(
-                "STORE_COOKIE_KEY is not set: shopper cookies use a random key and are lost on restart"
-            );
-            Key::generate()
-        }
-    };
+    if args.store_cookie_key.is_none() {
+        tracing::warn!(
+            "STORE_COOKIE_KEY is not set: shopper cookies use a random key and are lost on restart"
+        );
+    }
+    let cookie_key =
+        cookie_key(args.store_cookie_key.as_deref()).context("STORE_COOKIE_KEY is not usable")?;
 
-    let trusted_proxies = trusted_proxies(args.trusted_proxies.as_deref().unwrap_or_default())?;
+    let trusted_proxies = trusted_proxies(args.trusted_proxies.as_deref().unwrap_or_default())
+        .context("TRUSTED_PROXIES is not usable")?;
 
     // One signal for the whole run: reaching the store can take a while, and
     // being told to stop then must not wait for it.
@@ -289,17 +245,5 @@ mod tests {
     fn a_port_that_is_not_one_is_refused() {
         let args = ["storefront", "--store-token", "t", "--port", "nope"];
         assert!(ServeArgs::try_parse_from(args).is_err());
-    }
-
-    #[test]
-    fn trusted_proxies_read_addresses_and_networks() {
-        assert!(trusted_proxies("").unwrap().is_empty());
-        assert_eq!(
-            trusted_proxies("10.0.0.0/8, 192.168.1.1,fd00::/8")
-                .unwrap()
-                .len(),
-            3
-        );
-        assert!(trusted_proxies("nope").is_err());
     }
 }

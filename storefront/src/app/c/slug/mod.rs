@@ -4,7 +4,7 @@
 //! the questions the merchant answered.
 
 use timada_storefront::{
-    ProductQuery, ProductSort, breadcrumb_ld, categories, category_hub, category_path,
+    Filters, ProductQuery, ProductSort, breadcrumb_ld, categories, category_hub, category_path,
     category_seo, find_category, menu_of, option_values, products, require_category,
 };
 use topcoat::{
@@ -15,11 +15,9 @@ use topcoat::{
 };
 
 use crate::app::{
-    address,
     boutique::PER_PAGE,
     catalog_grid, document,
-    filters::{Filters, Panel, filter_fields, filter_panel, shop_filters},
-    lang,
+    filters::{self, filter_fields, filter_panel, shop_filters},
     words::{Worded, t},
 };
 
@@ -78,20 +76,22 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     // even when the merchant left it out of the menu.
     let tree = categories(cx).await?;
     let nav = menu_of(&tree);
-    let paths = address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     let Some(node) = find_category(&tree, slug(cx)) else {
         // One address a language: asked by its main slug where it is
         // translated, it moves to the one it goes by here.
         let category = require_category(cx, slug(cx)).await?;
-        let moved = address::category_href(cx, paths, &category);
-        return Err(redirect_permanent(format!("{moved}{}", address::query_of(cx))).into());
+        let moved = timada_storefront::category_href(cx, paths, &category);
+        return Err(
+            redirect_permanent(format!("{moved}{}", timada_storefront::query_of(cx))).into(),
+        );
     };
     let category = node.category.clone();
     // Its page is at its path in the tree: asked for at this route, it
     // moves there for good.
-    let own = address::category_href(cx, paths, &category);
-    if address::via(cx).is_none() {
-        return Err(redirect_permanent(format!("{own}{}", address::query_of(cx))).into());
+    let own = timada_storefront::category_href(cx, paths, &category);
+    if timada_storefront::via(cx).is_none() {
+        return Err(redirect_permanent(format!("{own}{}", timada_storefront::query_of(cx))).into());
     }
     let children = node.children.clone();
     let crumbs = category_path(&tree, &category);
@@ -140,7 +140,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         let sort = (sort != DEFAULT_SORT).then(|| sort.as_str());
         let own = own.clone();
         move |filters: &Filters, number: u32| {
-            filters.onto(address::with_query(
+            filters.onto(timada_storefront::with_query(
                 &own,
                 &CategoryLink {
                     sort,
@@ -151,7 +151,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             ))
         }
     };
-    let panel = Panel::build(cx, &filters, &values, |filters| link(filters, 1));
+    let panel = filters::panel(cx, &filters, &values, |filters| link(filters, 1));
 
     // Search engines keep the plain listing for those, and each page of it
     // for itself.
@@ -160,15 +160,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     } else {
         link(&Filters::default(), page.page)
     };
-    let speaking = crate::app::lang::speaking(cx).await;
-    let there = lang::category_elsewhere(cx, &category).await?;
-    let elsewhere = speaking.elsewhere(&canonical, |language| lang::there(&there, language, &own));
+    let speaking = timada_storefront::speaking(cx).await;
+    let there = timada_storefront::category_elsewhere(cx, &category).await?;
+    let elsewhere = speaking.elsewhere(&canonical, |language| {
+        timada_storefront::there(&there, language, &own)
+    });
     let home = speaking.absolute(cx, &href!(crate::app::index).resolve(cx));
     let trail: Vec<(String, String)> = crumbs
         .iter()
         .chain([&category])
         .map(|crumb| {
-            let path = address::category_href(cx, paths, crumb);
+            let path = timada_storefront::category_href(cx, paths, crumb);
             (crumb.name.clone(), speaking.absolute(cx, &path))
         })
         .collect();
@@ -195,7 +197,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     <a href=(href!(crate::app::index))>(t!(shell_home))</a>
                     for crumb in &crumbs {
                         " / "
-                        <a href=(address::category_href(cx, paths, crumb))>(&crumb.name)</a>
+                        <a href=(timada_storefront::category_href(cx, paths, crumb))>(&crumb.name)</a>
                     }
                     " / " (&category.name)
                 </nav>
@@ -209,7 +211,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             for child in &children {
                                 <li>
                                     <a data-subcategory=(&child.category.slug)
-                                        href=(address::category_href(cx, paths, &child.category))>
+                                        href=(timada_storefront::category_href(cx, paths, &child.category))>
                                         (&child.category.name) " (" (child.product_count) ")"
                                     </a>
                                 </li>

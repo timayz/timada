@@ -9,26 +9,18 @@
 
 pub mod live;
 
-use timada_storefront::{
-    OrderStatus, cart_mark, menu, order_of_cart, payment_returned, returned_code,
-};
+use timada_storefront::{PaymentOutcome, menu, payment_outcome};
 use topcoat::{
     Result,
     context::Cx,
-    router::{
-        error::{RouterErrorExt, redirect},
-        href, page, query_params,
-    },
+    router::{error::redirect, href, page, query_params},
     view::{Unescaped, View, view},
 };
 
 use crate::app::checkout::checkout_url;
 use crate::app::document;
 use crate::app::words::t;
-use timada_storefront::browser::{
-    checkout_draft, forget_cart, forget_payment, payment_in_progress, remember_order,
-    remember_purchase, save_checkout_draft,
-};
+use timada_storefront::browser::payment_in_progress;
 
 /// Looks again when the payment has moved (`live`), not every two seconds.
 /// A dashboard that does not say (an older one, or it is away for a
@@ -56,42 +48,27 @@ struct CompleteQuery {
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let query = query_params::<CompleteQuery>(cx)?;
-    let progress =
-        payment_in_progress(cx).ok_or_redirect(checkout_url(cx, Some("payment_expired")))?;
-    if query.redirect_status.as_deref() == Some("failed") {
+    // Before anything is settled: a refused confirmation opened no order.
+    if payment_in_progress(cx).is_some() && query.redirect_status.as_deref() == Some("failed") {
         return Err(redirect(checkout_url(cx, Some("payment_failed"))).into());
     }
-    // An order the shop holds every good of is paid for in a moment: shown
-    // once it is (or the provider refused), not while it is being taken.
-    let placed = order_of_cart(cx, &progress.cart_id).await?;
-    // What the page is drawn with, for the dashboard to say when it moved.
-    let seen = cart_mark(placed.as_ref().map(|order| order.status), false, false);
-    let order = placed.filter(|order| {
-        order.status != OrderStatus::Authorized
-            || order.supplier.is_some()
-            || order.capture_failure.is_some()
-    });
-    if let Some(order) = order {
-        remember_order(cx, &order.id)?;
-        // Its page counts the sale for the shop's tag, this once.
-        remember_purchase(cx, &order.id)?;
-        forget_cart(cx);
-        forget_payment(cx);
-        // The address stays for the next order; the note was for this one.
-        let mut draft = checkout_draft(cx);
-        draft.note.clear();
-        save_checkout_draft(cx, draft)?;
-        let to = href!(
-            crate::app::orders::order_id::index,
-            crate::app::orders::order_id::order_id: order.id
-        )
-        .resolve(cx);
-        return Err(redirect(to).into());
-    }
-    if let Some(returned) = payment_returned(cx, &progress.cart_id, &progress.request_id).await? {
-        forget_payment(cx);
-        return Err(redirect(checkout_url(cx, Some(&returned_code(&returned.code)))).into());
-    }
+    let seen = match payment_outcome(cx).await? {
+        PaymentOutcome::Unknown => {
+            return Err(redirect(checkout_url(cx, Some("payment_expired"))).into());
+        }
+        PaymentOutcome::Placed(order_id) => {
+            let to = href!(
+                crate::app::orders::order_id::index,
+                crate::app::orders::order_id::order_id: order_id
+            )
+            .resolve(cx);
+            return Err(redirect(to).into());
+        }
+        PaymentOutcome::GivenBack(code) => {
+            return Err(redirect(checkout_url(cx, Some(&code))).into());
+        }
+        PaymentOutcome::Awaited { seen } => seen,
+    };
     let nav = menu(cx).await?;
     let title = t!(checkout_confirming_title).resolve(cx);
     #[derive(serde::Serialize)]

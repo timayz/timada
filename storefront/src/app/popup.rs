@@ -25,7 +25,7 @@ use timada_storefront::browser::{NEWSLETTER_COOKIE, invited};
 pub async fn popup_for(cx: &Cx) -> Result<Option<NewsletterPopup>> {
     if invited(cx)
         || !takes_newsletter_signups(cx)
-        || sitemap::is_private(&crate::app::lang::speaking(cx).await.internal)
+        || sitemap::is_private(&timada_storefront::speaking(cx).await.internal)
     {
         return Ok(None);
     }

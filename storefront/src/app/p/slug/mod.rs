@@ -2,8 +2,9 @@
 //! it, what shoppers said, and what goes with it.
 
 use timada_storefront::{
-    ProductPageLd, breadcrumb_ld, categories, menu_of, offer_terms, product_image, product_ld,
-    product_seo, related_products, require_product, reviews_of, stars,
+    ProductPageLd, ProductPlace, breadcrumb_ld, categories, gallery, menu_of, offer_terms,
+    product_image, product_ld, product_place, product_seo, related_products, require_product,
+    reviews_of, shown_variant, stars,
 };
 use topcoat::{
     Result,
@@ -12,9 +13,11 @@ use topcoat::{
     view::{View, attributes, view},
 };
 
-use crate::app::cart::add::{OPTION_FIELD_PREFIX, add};
+use crate::app::cart::add::add;
 use crate::app::words::t;
-use crate::app::{address, delivery_days, document, money, price_line, product_card, say};
+use crate::app::{delivery_days, document, money, product_card, say};
+use timada_storefront::OPTION_FIELD_PREFIX;
+use timada_storefront::price_line;
 
 module_param!(pub slug);
 
@@ -47,22 +50,12 @@ const RELATED: u32 = 4;
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let query = query_params::<ProductPageQuery>(cx)?;
     let product = require_product(cx, slug(cx)).await?;
-    let paths = address::paths(cx).await?;
-    // Its default address: under its main category, which is the one
-    // search engines are told, or this route for a product filed nowhere.
-    let path = address::product_href(cx, paths, &product);
-    // The category of the path it was asked under, when it was.
-    let under = address::via(cx).and_then(|via| via.category_id.clone());
-    let here = match &under {
-        Some(category_id) => address::product_href_under(cx, paths, category_id, &product),
-        // One address a language, and one place for a product: asked at
-        // this route though it is filed somewhere, or by another slug of
-        // its own (the main one, where it is translated), it moves to its
-        // default address.
-        None if product.slug != slug(cx) || paths.product(&product).is_some() => {
-            return Err(redirect_permanent(format!("{path}{}", address::query_of(cx))).into());
-        }
-        None => path.clone(),
+    let paths = timada_storefront::shop_paths(cx).await?;
+    // Its default address (`path`, the one search engines are told), and
+    // the one it was asked at, under a category's path when it was.
+    let (path, here, under) = match product_place(cx, &product, slug(cx)).await? {
+        ProductPlace::Here { path, here, under } => (path, here, under),
+        ProductPlace::Moved(to) => return Err(redirect_permanent(to).into()),
     };
     let seo = product_seo(cx, &product).await?;
     let reviews = reviews_of(cx, &product, query.reviews.unwrap_or(1)).await?;
@@ -71,7 +64,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         move |page: u32| {
             format!(
                 "{}#reviews",
-                address::with_query(&here, &ReviewsLink { reviews: page })
+                timada_storefront::with_query(&here, &ReviewsLink { reviews: page })
             )
         }
     };
@@ -81,7 +74,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     // The breadcrumb follows the address: the category it was asked
     // under, else its main one, with the categories above it.
     let crumbs = match under.as_deref().or_else(|| paths.main(&product.categories)) {
-        Some(category_id) => address::trail(&tree, category_id),
+        Some(category_id) => timada_storefront::trail(&tree, category_id),
         None => Vec::new(),
     };
     let varies = product.price_range().is_some_and(|range| range.varies());
@@ -102,28 +95,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         Some((intro, more)) => (intro.trim().to_owned(), more.trim().to_owned()),
         None => (product.description.trim().to_owned(), String::new()),
     };
-    // The variant the address names, when the product sells it. The view
-    // keeps what it shows, so these are copies.
-    let shown = query
-        .v
-        .as_deref()
-        .and_then(|id| product.variants.iter().find(|variant| variant.id == id))
-        .cloned();
-    let shown_image = shown
-        .as_ref()
-        .and_then(|variant| variant.image_id.as_deref())
-        .and_then(|id| product.images.iter().find(|image| image.id == id));
-    // Its picture leads the gallery.
-    let gallery: Vec<timada_storefront::Image> = shown_image
-        .into_iter()
-        .chain(
-            product
-                .images
-                .iter()
-                .filter(|image| shown_image.is_none_or(|shown| shown.id != image.id)),
-        )
-        .cloned()
-        .collect();
+    // The variant the address names, when the product sells it, and its
+    // picture leading the gallery. The view keeps what it shows, so these
+    // are copies.
+    let shown = shown_variant(&product, query.v.as_deref()).cloned();
+    let gallery = gallery(&product, shown.as_ref());
     let shown_sold_out = shown
         .as_ref()
         .is_some_and(|variant| product.is_sold_out(Some(&variant.id)));
@@ -131,29 +107,29 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let variant_paths: Vec<String> = product
         .variants
         .iter()
-        .map(|variant| address::with_query(&here, &VariantLink { v: &variant.id }))
+        .map(|variant| timada_storefront::with_query(&here, &VariantLink { v: &variant.id }))
         .collect();
     // And the one search engines list it at, under the default address.
     let variant_listings: Vec<String> = product
         .variants
         .iter()
-        .map(|variant| address::with_query(&path, &VariantLink { v: &variant.id }))
+        .map(|variant| timada_storefront::with_query(&path, &VariantLink { v: &variant.id }))
         .collect();
 
     // For search engines: one address for the product whatever category
     // it was reached from and whatever variant or page of reviews is open,
     // and what this page shows as data.
-    let speaking = crate::app::lang::speaking(cx).await;
-    let there = crate::app::lang::product_elsewhere(cx, &product).await?;
+    let speaking = timada_storefront::speaking(cx).await;
+    let there = timada_storefront::product_elsewhere(cx, &product).await?;
     let elsewhere = speaking.elsewhere(&path, |language| {
-        crate::app::lang::there(&there, language, &path)
+        timada_storefront::there(&there, language, &path)
     });
     let canonical = speaking.absolute(cx, &path);
     let home = speaking.absolute(cx, &href!(crate::app::index).resolve(cx));
     let trail: Vec<(String, String)> = crumbs
         .iter()
         .map(|crumb| {
-            let path = address::category_href(cx, paths, crumb);
+            let path = timada_storefront::category_href(cx, paths, crumb);
             (crumb.name.clone(), speaking.absolute(cx, &path))
         })
         .collect();
@@ -195,7 +171,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .map(|cents| (cents, currency.clone())),
     };
 
-    let events = crate::app::tag::product_events(cx, &product, shown.as_ref()).await?;
+    let events = timada_storefront::product_events(cx, &product, shown.as_ref()).await?;
 
     Ok(view! {
         document(
@@ -213,7 +189,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     <a href=(href!(crate::app::index))>(t!(shell_home))</a>
                     for crumb in &crumbs {
                         " / "
-                        <a href=(address::category_href(cx, paths, crumb))>(&crumb.name)</a>
+                        <a href=(timada_storefront::category_href(cx, paths, crumb))>(&crumb.name)</a>
                     }
                     " / " (&product.name)
                 </nav>

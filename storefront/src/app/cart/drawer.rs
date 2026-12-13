@@ -13,10 +13,10 @@ use topcoat::{
     view::{View, attributes, view},
 };
 
-use super::{add::add, discount, drawer_url, summary_line};
-use crate::app::checkout::countries::countries_for;
+use super::{add::add, discount, summary_line};
 use crate::app::say;
 use crate::app::words::t;
+use timada_storefront::drawer_url;
 
 /// How many products the "frequently bought together" column offers.
 const OFFERED: u32 = 6;
@@ -38,7 +38,7 @@ pub async fn cart_drawer(
     #[default] unavailable: bool,
 ) -> Result<impl View> {
     let query = query_params::<DrawerQuery>(cx)?;
-    let paths = crate::app::address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     // Where the drawer's forms come back to: this page, as the shopper sees
     // it, without the refusal it may already show.
     let from = original_uri(cx)
@@ -76,13 +76,13 @@ pub async fn cart_drawer(
         .map(|setup| setup.publishable_key.clone())
         .unwrap_or_default();
     let methods = cart.as_ref().map_or(&[][..], |cart| &cart.shipping_options);
-    let countries = countries_for(methods)
+    let countries = timada_storefront::countries_for(methods)
         .filter(|code| cart.as_ref().is_none_or(|cart| cart.ships_to(code)))
         .collect::<Vec<_>>()
         .join(",");
     let rates = cart
         .as_ref()
-        .map(crate::app::checkout::express_rates)
+        .map(timada_storefront::express_rates)
         .unwrap_or_else(|| "[]".to_owned());
     let error = query.cart_error.clone();
     // A refused code leaves the promo box open, to type it again.
@@ -174,7 +174,7 @@ pub async fn cart_drawer(
                         <ul>
                             for product in &offered {
                                 <li data-offer=(&product.slug)>
-                                    <a href=(crate::app::address::product_href(cx, paths, product))>
+                                    <a href=(timada_storefront::product_href(cx, paths, product))>
                                         if let Some(image) = product.image() {
                                             product_image(image: image, attrs: attributes! { class="offer-pic" })
                                         }
@@ -189,7 +189,7 @@ pub async fn cart_drawer(
                                             <button aria-label=(t!(cart_upsell_add.label, name: &product.name))>(t!(cart_upsell_add))</button>
                                         </form>
                                     } else {
-                                        <a class="offer-options" href=(crate::app::address::product_href(cx, paths, product))
+                                        <a class="offer-options" href=(timada_storefront::product_href(cx, paths, product))
                                             aria-label=(t!(cart_upsell_options.label, name: &product.name))>(t!(cart_upsell_options))</a>
                                     }
                                 </li>
