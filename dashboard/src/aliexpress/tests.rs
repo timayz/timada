@@ -1032,27 +1032,24 @@ async fn the_charges_on_imports_follow_the_market_and_where_goods_ship_from() {
 /// shop said its orders come duty paid (#868).
 #[test]
 fn the_border_follows_the_market_and_where_goods_ship_from() {
-    use super::Borders;
+    use super::Met;
     // Into the EU: in the cost from outside, nothing from inside, whatever
     // the shop says of duty.
-    assert_eq!(
-        Borders::known("FR", false, Some("CN")),
-        Some(Borders::InCost)
-    );
-    assert_eq!(Borders::known("FR", false, None), Some(Borders::InCost));
-    assert_eq!(
-        Borders::known("FR", true, Some("CN")),
-        Some(Borders::InCost)
-    );
-    assert_eq!(Borders::known("FR", false, Some("es")), Some(Borders::Free));
+    assert_eq!(Met::of("FR", false, Some("CN")), Met::InCost);
+    assert_eq!(Met::of("FR", false, None), Met::InCost);
+    assert_eq!(Met::of("FR", true, Some("CN")), Met::InCost);
+    assert_eq!(Met::of("FR", false, Some("es")), Met::Free);
     // Outside it: the shop's costs say, for goods from abroad or from
     // where AliExpress does not say.
-    assert_eq!(Borders::known("US", false, Some("CN")), None);
-    assert_eq!(Borders::known("US", false, None), None);
-    assert_eq!(Borders::known("US", false, Some("us")), Some(Borders::Free));
-    assert_eq!(Borders::known("US", true, Some("CN")), Some(Borders::Free));
+    assert_eq!(Met::of("US", false, Some("CN")), Met::Charged);
+    assert_eq!(Met::of("US", false, None), Met::Charged);
+    assert_eq!(Met::of("US", true, Some("CN")), Met::Free);
+    // From inside the country no border, but the supplier's tax (#887),
+    // duty paid or not.
+    assert_eq!(Met::of("US", false, Some("us")), Met::Inside);
+    assert_eq!(Met::of("US", true, Some("US")), Met::Inside);
     // The EU is one territory, two other countries are not.
-    assert_eq!(Borders::known("US", false, Some("CA")), None);
+    assert_eq!(Met::of("US", false, Some("CA")), Met::Charged);
 }
 
 /// A shop that buys for the United States says what the border takes there
@@ -1118,16 +1115,36 @@ async fn outside_the_eu_the_rule_prices_from_what_the_shop_says_the_border_takes
     );
 
     // From a warehouse in the country: no border, and the catalog knows.
+    // The shop said nothing of its supplier's tax yet.
     *shop.stand_in.ships_from.lock().unwrap() = Some("US".to_owned());
     shop.sync(SyncMode::Asked { by: ALICE }).await;
     assert_eq!(shop.rose().await.0, 862);
-    assert!(costs().await.border_free);
+    let known = costs().await;
+    assert!(known.shipped_inside && !known.border_free);
+    // Once it says 8 %, as AliExpress adds on such an order (#887):
+    // 4.31 + 0.34 is 4.65, doubled, and nothing of the border.
+    catalog
+        .set_sale_costs(
+            ALICE,
+            timada_catalog::ShopCosts {
+                currency: "EUR".into(),
+                import_bps: 2_500,
+                import_cents: 277,
+                supplier_tax_bps: 800,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    shop.sync(SyncMode::Asked { by: ALICE }).await;
+    assert_eq!(shop.rose().await.0, 930);
 
     // From China again, and the shop says its orders come duty paid.
     *shop.stand_in.ships_from.lock().unwrap() = Some("CN".to_owned());
     shop.sync(SyncMode::Asked { by: ALICE }).await;
     assert_eq!(shop.rose().await.0, 1_632);
-    assert!(!costs().await.border_free);
+    let known = costs().await;
+    assert!(!known.border_free && !known.shipped_inside);
     let shop = buying_for_the_us(shop, true).await;
     shop.sync(SyncMode::Asked { by: ALICE }).await;
     assert_eq!(shop.rose().await.0, 862);

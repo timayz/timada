@@ -6,7 +6,7 @@ use evento::{Executor, Projection, ProjectionAggregate, metadata::Event};
 
 use crate::aggregator::{
     BorderFreeSet, CostSet, ImportShareSet, MarginTiersSet, OwnCostsSet, OwnImportShareSet,
-    SaleCostsSet, VariantCostsSet,
+    SaleCostsSet, ShippedInsideSet, SupplierTaxSet, VariantCostsSet,
 };
 use crate::error::CatalogError;
 use crate::margin::{MAX_FEE_BPS, MAX_IMPORT_BPS, MarginTiers, ProductCosts, ShopCosts};
@@ -30,6 +30,7 @@ pub fn product_cost_projection<E: Executor>() -> Projection<E, ProductCostState>
         .handler(on_own_costs_set())
         .handler(on_own_import_share_set())
         .handler(on_border_free_set())
+        .handler(on_shipped_inside_set())
         .strict()
 }
 
@@ -98,6 +99,17 @@ async fn on_border_free_set(
     Ok(())
 }
 
+#[evento::handler]
+async fn on_shipped_inside_set(
+    event: Event<ShippedInsideSet>,
+    state: &mut ProductCostState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    state.product_id = event.data.product_id.to_owned();
+    state.costs.shipped_inside = event.data.inside;
+    Ok(())
+}
+
 /// What the shop pays for the things a product sells, as the store has
 /// it; `tenant` is the one the stream is in. Nothing said is the default.
 pub async fn load_product_costs<E: Executor>(
@@ -138,6 +150,7 @@ pub fn sale_costs_projection<E: Executor>() -> Projection<E, SaleCostsState> {
     Projection::new::<crate::aggregator::SaleCosts>()
         .handler(on_sale_costs_set())
         .handler(on_import_share_set())
+        .handler(on_supplier_tax_set())
         .handler(on_margin_tiers_set())
         .strict()
 }
@@ -152,8 +165,13 @@ async fn on_sale_costs_set(
         currency: event.data.currency.to_owned(),
         shipping_cents: event.data.shipping_cents,
         import_cents: event.data.import_cents,
-        // The share has its own event, and stays through this one.
+        // The share and the supplier's tax have their own events, and stay
+        // through this one.
         import_bps: state.costs.as_ref().map_or(0, |costs| costs.import_bps),
+        supplier_tax_bps: state
+            .costs
+            .as_ref()
+            .map_or(0, |costs| costs.supplier_tax_bps),
         fixed_cents: event.data.fixed_cents,
         payment_fee_bps: event.data.payment_fee_bps,
         payment_fee_cents: event.data.payment_fee_cents,
@@ -169,6 +187,18 @@ async fn on_import_share_set(
     state.id = event.aggregate_id.to_owned();
     if let Some(costs) = &mut state.costs {
         costs.import_bps = event.data.import_bps;
+    }
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_supplier_tax_set(
+    event: Event<SupplierTaxSet>,
+    state: &mut SaleCostsState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    if let Some(costs) = &mut state.costs {
+        costs.supplier_tax_bps = event.data.tax_bps;
     }
     Ok(())
 }
@@ -429,6 +459,39 @@ impl<E: Executor> super::Command<E> {
         Ok(())
     }
 
+    /// Says whether a supplier's read found the product shipped from inside
+    /// the country it goes to, where the supplier's tax stands in for the
+    /// border. The same is a no-op, and so is a product without costs said
+    /// not to be.
+    pub async fn set_shipped_inside(
+        &self,
+        actor: &str,
+        product_id: &str,
+        inside: bool,
+        routing_key: Option<String>,
+    ) -> Result<(), CatalogError> {
+        self.require_editable(product_id).await?;
+        let state = self.load_product_cost_state(product_id).await?;
+        if state
+            .as_ref()
+            .is_some_and(|state| state.costs.shipped_inside)
+            == inside
+        {
+            return Ok(());
+        }
+        write_product_cost(state.as_ref(), product_id)?
+            .routing_key_opt(routing_key)
+            .event(&ShippedInsideSet {
+                product_id: product_id.to_owned(),
+                inside,
+                set_by: actor.to_owned(),
+            })
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(())
+    }
+
     /// Says what a sale costs the shop beyond the goods. The same is a
     /// no-op.
     pub async fn set_sale_costs(
@@ -450,16 +513,25 @@ impl<E: Executor> super::Command<E> {
             return Err(CatalogError::InvalidFee);
         }
         require_import_share(costs.import_bps)?;
+        if costs.supplier_tax_bps > MAX_FEE_BPS {
+            return Err(CatalogError::InvalidSupplierTax);
+        }
         let costs = ShopCosts { currency, ..costs };
         let state = self.load_sale_costs().await?;
         if state.costs.as_ref() == Some(&costs) {
             return Ok(());
         }
         let known_share = state.costs.as_ref().map_or(0, |known| known.import_bps);
+        let known_tax = state
+            .costs
+            .as_ref()
+            .map_or(0, |known| known.supplier_tax_bps);
         let mut write = self.write_sale_costs(&state)?;
-        // The share aside, which has its own event.
+        // The share and the supplier's tax aside, which have their own
+        // events.
         let rest = ShopCosts {
             import_bps: known_share,
+            supplier_tax_bps: known_tax,
             ..costs.clone()
         };
         if state.costs.as_ref() != Some(&rest) {
@@ -476,6 +548,12 @@ impl<E: Executor> super::Command<E> {
         if known_share != costs.import_bps {
             write.event(&ImportShareSet {
                 import_bps: costs.import_bps,
+                set_by: actor.to_owned(),
+            });
+        }
+        if known_tax != costs.supplier_tax_bps {
+            write.event(&SupplierTaxSet {
+                tax_bps: costs.supplier_tax_bps,
                 set_by: actor.to_owned(),
             });
         }

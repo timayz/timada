@@ -70,6 +70,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let shipping = amount(costs.shipping_cents);
     let import = amount(costs.import_cents);
     let import_share = amount(u64::from(costs.import_bps));
+    let supplier_tax = amount(u64::from(costs.supplier_tax_bps));
     let fixed = amount(costs.fixed_cents);
     let fee_percent = amount(u64::from(costs.payment_fee_bps));
     let fee_fixed = amount(costs.payment_fee_cents);
@@ -126,6 +127,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             input(attrs: attributes! {
                                 id="costs-import" name="import" type="text" inputmode="decimal" class="w-40"
                                 aria-describedby="costs-import-hint" value=(&import)
+                            })
+                        )
+                        field(
+                            field_label(attrs: attributes! { for="costs-supplier-tax" }, "Supplier's tax on goods already in the country, in % of what they cost")
+                            field_description(attrs: attributes! { id="costs-supplier-tax-hint" }, "For a shop that buys for a country outside the EU. Goods a supplier ships from a warehouse inside that country cross no border, but the supplier adds the country's tax to the order, which the price it shows does not hold: AliExpress adds the sales tax to an order sent from inside the United States, about 8 % seen in December 2026. The real rate follows where the buyer is; give a usual one. It counts in place of the border for those goods, and a price rule prices from it. Leave 0 inside the EU, where the price shown holds the VAT.")
+                            input(attrs: attributes! {
+                                id="costs-supplier-tax" name="supplier_tax" type="text" inputmode="decimal" class="w-40"
+                                aria-describedby="costs-supplier-tax-hint" value=(&supplier_tax)
                             })
                         )
                         field(

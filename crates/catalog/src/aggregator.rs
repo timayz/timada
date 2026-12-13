@@ -362,6 +362,15 @@ pub enum ProductCost {
         free: bool,
         set_by: String,
     },
+    /// Whether a supplier's read found the product shipped from inside the
+    /// country it goes to, outside the EU: no border is crossed, and the
+    /// supplier adds the country's tax, which the shop's costs say
+    /// (`SupplierTaxSet`) and which counts in place of the border (#887).
+    ShippedInsideSet {
+        product_id: String,
+        inside: bool,
+        set_by: String,
+    },
 }
 
 /// What a sale costs the shop beyond the goods, and how its margins are
@@ -394,6 +403,12 @@ pub enum SaleCosts {
     /// every parcel (#868). Counts for what is sold in the currency of
     /// `SaleCostsSet`, which comes first.
     ImportShareSet { import_bps: u32, set_by: String },
+    /// What the supplier adds as tax on goods it ships from inside the
+    /// country they go to, as a share of what they cost, in basis points
+    /// (`800` is 8 %): the sales tax AliExpress adds to an order sent from
+    /// a warehouse in the United States (#887). Counts for what is sold in
+    /// the currency of `SaleCostsSet`, which comes first.
+    SupplierTaxSet { tax_bps: u32, set_by: String },
     /// From which share of the price, in basis points, a margin is
     /// `medium` and `high` ([`MarginTier`](crate::MarginTier)), and which of
     /// the feed's labels carries the tier (from 0) so campaigns group
