@@ -12,9 +12,10 @@ use topcoat::{
     view::{View, attributes, view},
 };
 
-use crate::app::cart::add::{OPTION_FIELD_PREFIX, add};
+use crate::app::cart::add::add;
 use crate::app::words::t;
 use crate::app::{delivery_days, document, money, price_line, product_card, say};
+use timada_storefront::OPTION_FIELD_PREFIX;
 
 module_param!(pub slug);
 

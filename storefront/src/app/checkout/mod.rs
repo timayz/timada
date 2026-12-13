@@ -32,11 +32,12 @@ use topcoat::{
 };
 
 use crate::app::account::sign_in::sign_in_url;
-use crate::app::cart::{cart_url, current_cart, discount, summary_line};
+use crate::app::cart::{cart_url, discount, summary_line};
 use crate::app::words::t;
 use crate::app::{document, say};
 use countries::{DEFAULT_COUNTRY, country_name};
 use timada_storefront::browser::{accounts_enabled, checkout_draft, signed_in};
+use timada_storefront::current_cart;
 
 /// How many reviews the page shows beside the cart.
 const REVIEWS_SHOWN: u32 = 3;

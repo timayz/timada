@@ -1,4 +1,4 @@
-use timada_storefront::set_cart_quantity;
+use timada_storefront::{CartChange, LineForm, set_line_quantity};
 use topcoat::{
     Result,
     context::Cx,
@@ -9,18 +9,13 @@ use topcoat::{
     },
 };
 
-use super::{LineForm, back_url, cart_url};
-use timada_storefront::browser::cart_id;
+use super::{back_url, cart_url};
 
 /// Sets a line's quantity; zero takes it out.
 #[route(POST)]
 pub async fn quantity(cx: &Cx, Form(form): Form<LineForm>) -> Result<SeeOther> {
-    let Some(cart_id) = cart_id(cx) else {
-        return Ok(see_other(cart_url(cx, None)));
-    };
-    let quantity = form.quantity.unwrap_or(0);
-    let outcome =
-        set_cart_quantity(cx, &cart_id, &form.product_id, form.variant_id(), quantity).await?;
-    let error = outcome.err().and_then(|err| err.code());
-    Ok(see_other(back_url(cx, &form.back, &form.from, error)))
+    Ok(see_other(match set_line_quantity(cx, &form).await? {
+        CartChange::NoCart => cart_url(cx, None),
+        CartChange::Asked(error) => back_url(cx, &form.back, &form.from, error),
+    }))
 }
