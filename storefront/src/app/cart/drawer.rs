@@ -14,7 +14,6 @@ use topcoat::{
 };
 
 use super::{add::add, discount, drawer_url, summary_line};
-use crate::app::checkout::countries::countries_for;
 use crate::app::say;
 use crate::app::words::t;
 
@@ -76,13 +75,13 @@ pub async fn cart_drawer(
         .map(|setup| setup.publishable_key.clone())
         .unwrap_or_default();
     let methods = cart.as_ref().map_or(&[][..], |cart| &cart.shipping_options);
-    let countries = countries_for(methods)
+    let countries = timada_storefront::countries_for(methods)
         .filter(|code| cart.as_ref().is_none_or(|cart| cart.ships_to(code)))
         .collect::<Vec<_>>()
         .join(",");
     let rates = cart
         .as_ref()
-        .map(crate::app::checkout::express_rates)
+        .map(timada_storefront::express_rates)
         .unwrap_or_else(|| "[]".to_owned());
     let error = query.cart_error.clone();
     // A refused code leaves the promo box open, to type it again.

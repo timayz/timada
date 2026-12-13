@@ -39,4 +39,5 @@ rand.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+rust_iso3166.workspace = true
 serde_urlencoded = "0.7.1"

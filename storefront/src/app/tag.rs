@@ -12,10 +12,9 @@
 
 use serde_json::Value;
 use timada_storefront::{
-    Added, Browser, CartView, GoogleTagSettings, OrderState, Product, TagItem, Variant,
-    add_to_cart_events, begin_checkout_events, checkout_browser, google_tag,
-    initiate_checkout_event, meta_pixel, meta_profit_as_value, pixel_allowed, pixel_event_id,
-    pixel_purchase_event, purchase_events, view_content_event,
+    Added, CartView, GoogleTagSettings, OrderState, Product, TagItem, Variant, add_to_cart_events,
+    begin_checkout_events, google_tag, initiate_checkout_event, meta_profit_as_value,
+    pixel_event_id, pixel_in_use, pixel_purchase_event, purchase_events, view_content_event,
 };
 use topcoat::{Result, context::Cx};
 
@@ -31,30 +30,11 @@ pub async fn tag_in_use(cx: &Cx) -> Result<Option<GoogleTagSettings>> {
     google_tag(cx).await
 }
 
-/// The shop's pixel when this visitor's pages carry it: the shop set one
-/// and the visitor allowed advertising.
-pub async fn pixel_in_use(cx: &Cx) -> Result<Option<String>> {
-    if !pixel_allowed(consent(cx)) {
-        return Ok(None);
-    }
-    meta_pixel(cx).await
-}
-
 /// What a page tells of itself: the Google tag's events, and the pixel's.
 #[derive(Debug, Clone, Default)]
 pub struct Told {
     pub tag: Vec<Value>,
     pub pixel: Vec<Value>,
-}
-
-/// This request's browser, for the order's sale to be told to Meta from
-/// the server as well: only in a shop with a pixel, for a shopper who
-/// allowed advertising.
-pub async fn browser(cx: &Cx) -> Result<Option<Browser>> {
-    if pixel_in_use(cx).await?.is_none() {
-        return Ok(None);
-    }
-    Ok(checkout_browser(cx, consent(cx)))
 }
 
 /// A product (one `variant` of it) as an event lists it, with the
