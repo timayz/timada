@@ -85,7 +85,8 @@ struct ServeArgs {
     store_cookie_key: Option<String>,
 
     /// The address shoppers reach the shop at (`https://shop.example`), which
-    /// the sitemap and `robots.txt` are written under. Unset, it is the
+    /// the sitemap and `robots.txt` are written under. Over https, the
+    /// shop's cookies are sent back over HTTPS only. Unset, it is the
     /// address listened on, over http
     #[arg(long, env = "PUBLIC_URL")]
     public_url: Option<String>,

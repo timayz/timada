@@ -87,6 +87,8 @@ pub struct StoreConfig {
     /// (`https://shop.example`): what a sitemap, `robots.txt` and any link
     /// that leaves the page are written under. Without it such a link is
     /// only its path.
+    /// Over `https`, the cookies [`browser`](crate::browser) writes are
+    /// `Secure`.
     pub public_url: Option<String>,
     /// The URL prefix of the library's own endpoints (`/store`).
     pub prefix: Cow<'static, str>,

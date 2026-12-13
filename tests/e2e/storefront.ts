@@ -127,8 +127,14 @@ export class StorefrontApp {
 
   /// Boots it with `token` and waits for it to have synced at
   /// least `products` products.
-  async start(request: APIRequestContext, key: StoreKey, products: number): Promise<void> {
-    this.launch(key, STORE_ADDR);
+  /// `env` adds settings to its environment (`PUBLIC_URL`).
+  async start(
+    request: APIRequestContext,
+    key: StoreKey,
+    products: number,
+    env: Record<string, string> = {},
+  ): Promise<void> {
+    this.launch(key, STORE_ADDR, env);
     await expect(async () => {
       const response = await request.get(`${this.url}/store/status`);
       expect(response.ok()).toBe(true);
@@ -151,7 +157,11 @@ export class StorefrontApp {
     }).toPass({ timeout: 30_000 });
   }
 
-  private launch({ token, mediaUrl, apiUrl }: StoreKey, storeAddr: string): void {
+  private launch(
+    { token, mediaUrl, apiUrl }: StoreKey,
+    storeAddr: string,
+    env: Record<string, string> = {},
+  ): void {
     this.dir = fs.mkdtempSync(path.join(os.tmpdir(), "timada-storefront-"));
     this.child = spawn(path.resolve("target/debug/storefront"), [], {
       env: {
@@ -163,6 +173,7 @@ export class StorefrontApp {
         STORE_DB: path.join(this.dir, "storefront.db"),
         HOST: "127.0.0.1",
         PORT: String(this.port),
+        ...env,
       },
       stdio: "inherit",
     });
