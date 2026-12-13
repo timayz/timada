@@ -73,8 +73,10 @@ pub fn native_name(language: &str) -> &str {
 /// `cx` already carries the language's catalogue.
 fn amounts(cx: &Cx, language: &str) -> MoneyFormat {
     let language = language.to_owned();
-    MoneyFormat::new(move |cents, currency| super::write_money(&language, cents, currency))
-        .free(t!(checkout_shipping_free).resolve(cx))
+    MoneyFormat::new(move |cents, currency| {
+        timada_storefront::write_money(&language, cents, currency)
+    })
+    .free(t!(checkout_shipping_free).resolve(cx))
 }
 
 #[cfg(test)]

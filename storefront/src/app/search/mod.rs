@@ -17,7 +17,8 @@ use topcoat::{
 };
 
 use crate::app::words::t;
-use crate::app::{boutique, own_page, price_line, support_client};
+use crate::app::{boutique, own_page, support_client};
+use timada_storefront::price_line;
 
 /// How many of each the dropdown shows.
 const PRODUCTS: u32 = 4;

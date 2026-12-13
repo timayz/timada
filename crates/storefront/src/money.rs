@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
+use topcoat_core::context::Cx;
+
 pub use timada_catalog::format_money;
 
 type Formatter = dyn Fn(u64, &str) -> String + Send + Sync;
@@ -115,6 +117,58 @@ impl PartialEq for MoneyFormat {
 
 impl Eq for MoneyFormat {}
 
+/// An amount as a reader of `language` expects it: `1 234,50€` in French
+/// (`12,50 USD` for another currency), `€1,234.50` in English
+/// (`12.50 USD`), which every other language is written as until it has a
+/// way of its own.
+pub fn write_money(language: &str, cents: u64, currency: &str) -> String {
+    let french = language == "fr";
+    let whole = (cents / 100).to_string();
+    let mut grouped = String::new();
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            grouped.push(if french { '\u{a0}' } else { ',' });
+        }
+        grouped.push(digit);
+    }
+    let cents = cents % 100;
+    match (french, currency) {
+        (true, "EUR") => format!("{grouped},{cents:02}€"),
+        (true, other) => format!("{grouped},{cents:02}\u{a0}{other}"),
+        (false, "EUR") => format!("€{grouped}.{cents:02}"),
+        (false, other) => format!("{grouped}.{cents:02}\u{a0}{other}"),
+    }
+}
+
+/// A rate in basis points as a reader of `language` expects it: `20`,
+/// `5,5` in French, `5.5` in English.
+pub fn write_rate(language: &str, rate_bps: u32) -> String {
+    let rate = format!("{:.2}", f64::from(rate_bps) / 100.0);
+    let rate = rate.trim_end_matches('0').trim_end_matches('.');
+    if language == "fr" {
+        rate.replace('.', ",")
+    } else {
+        rate.to_owned()
+    }
+}
+
+/// A product's price line as the request writes its amounts: `19,90€`, or
+/// `19,90€ – 29,90€` across its variants; nothing for a product with no
+/// price.
+pub fn price_line(cx: &Cx, product: &crate::Product) -> String {
+    let format = crate::money(cx);
+    let cents = |cents: i64| cents.max(0) as u64;
+    match product.price_range() {
+        Some(range) if range.varies() => format!(
+            "{} – {}",
+            format.format(cents(range.min_cents), &range.currency),
+            format.format(cents(range.max_cents), &range.currency)
+        ),
+        Some(range) => format.format(cents(range.max_cents), &range.currency),
+        None => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +199,33 @@ mod tests {
             MoneyFormat::new(|cents, _| cents.to_string()).free("Offerte"),
             "another closure is another format"
         );
+    }
+}
+
+#[cfg(test)]
+mod writing_tests {
+    use super::{write_money, write_rate};
+
+    #[test]
+    fn an_amount_is_written_as_its_reader_expects() {
+        assert_eq!(write_money("fr", 1250, "EUR"), "12,50€");
+        assert_eq!(
+            write_money("fr", 123_456_705, "EUR"),
+            "1\u{a0}234\u{a0}567,05€"
+        );
+        assert_eq!(write_money("fr", 5, "USD"), "0,05\u{a0}USD");
+        assert_eq!(write_money("en", 1250, "EUR"), "€12.50");
+        assert_eq!(write_money("en", 123_456_705, "EUR"), "€1,234,567.05");
+        assert_eq!(write_money("en", 5, "USD"), "0.05\u{a0}USD");
+        // A language with no way of its own yet reads as English does.
+        assert_eq!(write_money("de", 1250, "EUR"), "€12.50");
+    }
+
+    #[test]
+    fn a_rate_drops_the_decimals_it_does_not_need() {
+        assert_eq!(write_rate("fr", 2000), "20");
+        assert_eq!(write_rate("fr", 550), "5,5");
+        assert_eq!(write_rate("en", 550), "5.5");
+        assert_eq!(write_rate("en", 2125), "21.25");
     }
 }

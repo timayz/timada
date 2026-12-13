@@ -4,7 +4,7 @@
 //! the questions the merchant answered.
 
 use timada_storefront::{
-    ProductQuery, ProductSort, breadcrumb_ld, categories, category_hub, category_path,
+    Filters, ProductQuery, ProductSort, breadcrumb_ld, categories, category_hub, category_path,
     category_seo, find_category, menu_of, option_values, products, require_category,
 };
 use topcoat::{
@@ -17,7 +17,7 @@ use topcoat::{
 use crate::app::{
     boutique::PER_PAGE,
     catalog_grid, document,
-    filters::{Filters, Panel, filter_fields, filter_panel, shop_filters},
+    filters::{self, filter_fields, filter_panel, shop_filters},
     words::{Worded, t},
 };
 
@@ -151,7 +151,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             ))
         }
     };
-    let panel = Panel::build(cx, &filters, &values, |filters| link(filters, 1));
+    let panel = filters::panel(cx, &filters, &values, |filters| link(filters, 1));
 
     // Search engines keep the plain listing for those, and each page of it
     // for itself.
