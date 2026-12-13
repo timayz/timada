@@ -529,7 +529,7 @@ fn whole(kind: &str, subject_id: &str, changes: &[Change]) -> Result<(), Refusal
 }
 
 /// What the shop said a product costs, with what a margin needs beside it:
-/// the VAT in a price, worked out as for a sale at home
+/// the VAT in a price, worked out for where the shop sells
 /// ([`crate::margins`]), and what a sale costs the shop beyond the goods.
 pub struct Costing {
     costs: timada_catalog::ProductCosts,
@@ -563,16 +563,14 @@ impl Costing {
         else {
             return Ok(None);
         };
-        let vat = crate::margins::home_vat(crate::margins::tax_profile(store, &tenant).await?);
-        let vat_bps = vat
-            .get(
+        let vat_bps = crate::margins::PriceVat::of(store, &tenant)
+            .await?
+            .rate_bps(
                 product
                     .tax_category
                     .as_deref()
                     .unwrap_or(timada_catalog::TAX_CATEGORY_STANDARD),
-            )
-            .copied()
-            .unwrap_or(0);
+            );
         Ok(Some(Self {
             costs,
             currency,

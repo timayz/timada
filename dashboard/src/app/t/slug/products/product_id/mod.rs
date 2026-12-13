@@ -737,8 +737,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .load_product_costs(&product.id)
             .await
             .map_err(topcoat::Error::from_anyhow)?;
-        let profile =
-            crate::margins::tax_profile(context::<crate::cluster::Executor>(cx), &access.tenant)
+        let vat =
+            crate::margins::PriceVat::of(context::<crate::cluster::Executor>(cx), &access.tenant)
                 .await
                 .map_err(topcoat::Error::from_anyhow)?;
         // What is not an amount is not asked about.
@@ -751,7 +751,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             &own,
             costs.costs.as_ref(),
             costs.tiers(),
-            timada_invoicing::tax::home_rate_bps(profile, product.tax_category()),
+            vat,
             what_if,
         ))
     } else {

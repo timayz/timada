@@ -22,6 +22,7 @@ use crate::components::input::input;
 use crate::components::table::{
     table, table_body, table_cell, table_head, table_header, table_row,
 };
+use crate::margins::PriceVat;
 use crate::ui::{LINK, fact, facts, section_card, signed_money};
 
 /// The form field of one combination's cost: `cost:<variant id>`.
@@ -73,21 +74,24 @@ pub struct MarginView {
     /// The shop's costs are in another currency than the product: no margin
     /// can be told.
     pub other_currency: Option<String>,
+    /// The sale the margins are read for, as the table's heading says it.
+    pub read_for: &'static str,
 }
 
 impl MarginView {
     /// The tab for `product`: each thing at its own price, or all of them
     /// at `what_if` when the merchant asks about another one. `costs` is
-    /// what the shop pays for them, `vat_bps` the VAT in its price where the
+    /// what the shop pays for them, `vat` the VAT in its price where the
     /// shop sells.
     pub fn of(
         product: &ProductState,
         costs: &ProductCosts,
         shop: Option<&ShopCosts>,
         tiers: MarginTiers,
-        vat_bps: u32,
+        vat: PriceVat,
         what_if: Option<(u64, String)>,
     ) -> Self {
+        let vat_bps = vat.rate_bps(product.tax_category());
         let currency = product
             .currency()
             .unwrap_or(timada_catalog::CURRENCIES[0])
@@ -150,7 +154,16 @@ impl MarginView {
             ..costs.unit_costs(None)
         };
         let supplier_tax = usable.map_or(0, |shop| shop.supplier_tax_bps);
-        let vat = if vat_bps == 0 {
+        let read_for = if vat.exports_only() {
+            "One sold on its own, outside the EU, the only place the shop's shipping methods deliver to: its price, which holds no VAT there, less its cost and what the sale costs the shop. The break-even return is what an ad must bring back for each unit of money spent on it before it loses money: the price over the margin."
+        } else if vat.home_among_exports() {
+            "One sold on its own, at home: its price less the VAT in it, its cost, and what the sale costs the shop. The shop also ships outside the EU, where a sale carries no VAT and leaves more than is said here. The break-even return is what an ad must bring back for each unit of money spent on it before it loses money: the price over the margin."
+        } else {
+            "One sold on its own, at home: its price less the VAT in it, its cost, and what the sale costs the shop. The break-even return is what an ad must bring back for each unit of money spent on it before it loses money: the price over the margin."
+        };
+        let vat = if vat.exports_only() {
+            "None: a sale outside the EU carries none".to_owned()
+        } else if vat_bps == 0 {
             "None".to_owned()
         } else {
             format!(
@@ -206,6 +219,7 @@ impl MarginView {
             border_free: costs.border_free,
             shipped_inside: costs.shipped_inside,
             shared,
+            read_for,
             what_if: what_if.map(|(_, typed)| typed).unwrap_or_default(),
             other_currency: shop
                 .filter(|shop| shop.currency != currency)
@@ -346,7 +360,7 @@ pub async fn margin_tab(cx: &Cx, editable: bool, margin: &MarginView) -> Result<
 
         section_card(
             title: Some("What a sale leaves"),
-            description: Some("One sold on its own, at home: its price less the VAT in it, its cost, and what the sale costs the shop. The break-even return is what an ad must bring back for each unit of money spent on it before it loses money: the price over the margin."),
+            description: Some(margin.read_for),
             attrs: attributes! { data-margins="" },
             if let Some(other) = &margin.other_currency {
                 <p class="mb-4 text-sm text-destructive-text" data-margin-other-currency="">

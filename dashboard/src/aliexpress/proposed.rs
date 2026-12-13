@@ -316,13 +316,11 @@ pub async fn quote(
         facts.push(("The price the shop's rule gives".to_owned(), priced));
     }
     // What a sale would leave, as the catalog will work it out once the
-    // draft holds its cost: with the VAT of a sale at home and what a sale
-    // costs the shop beyond the goods.
-    let vat = crate::margins::home_vat(crate::margins::tax_profile(store, tenant).await?);
-    let vat_bps = vat
-        .get(timada_catalog::TAX_CATEGORY_STANDARD)
-        .copied()
-        .unwrap_or(0);
+    // draft holds its cost: with the VAT of where the shop sells and what
+    // a sale costs the shop beyond the goods.
+    let vat_bps = crate::margins::PriceVat::of(store, tenant)
+        .await?
+        .rate_bps(timada_catalog::TAX_CATEGORY_STANDARD);
     let shop = timada_catalog::load_sale_costs(store, &tenant.id)
         .await?
         .costs;
