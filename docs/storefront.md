@@ -489,7 +489,7 @@ merchant keeps under **Redirects** in the back office, for the addresses of a sh
 from another platform: an old path (no query, a trailing slash aside) and the path of
 the shop it sends to. A redirect never leads to another one.
 
-The storefront does this in one layer (`storefront/src/app/moved.rs`): a `GET` or `HEAD`
+The storefront does this in one layer (the library's `MovedAddress`): a `GET` or `HEAD`
 that ends in a 404 is looked up in the merchant's list, then as an article's address
 (`/blog/{slug}`) or one of its own pages, then by its last part as a slug a product or a
 category left, whatever is before it, and answered with a 308 to where the thing is
@@ -542,7 +542,7 @@ language)` gives another language's, for the `hreflang` links.
 
 The router has no route for a path of any depth, so the storefront keeps its pages
 routed at `/c/{slug}` and `/p/{slug}` and resolves a path in a layer
-(`storefront/src/app/address.rs`): a `GET` no fixed route answered is handed to the
+(the library's `Addresses`, told the two routes by `ROUTES` in `storefront/src/app/mod.rs`): a `GET` no fixed route answered is handed to the
 page it names with topcoat's `rewrite`, carrying the category it was asked under. A
 fixed route therefore always wins over a category of the same name. Asked for directly,
 `/c/{slug}` and `/p/{slug}` of a filed product answer with a permanent redirect to the
