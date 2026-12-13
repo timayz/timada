@@ -10,7 +10,6 @@
 //! a read-only key the catalog shows but adding to the cart fails.
 
 mod app;
-mod shopper;
 
 use std::net::IpAddr;
 use std::path::PathBuf;

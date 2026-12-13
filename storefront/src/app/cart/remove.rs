@@ -10,7 +10,7 @@ use topcoat::{
 };
 
 use super::{LineForm, back_url, cart_url};
-use crate::shopper::cart_id;
+use timada_storefront::browser::cart_id;
 
 /// Takes a line out of the cart.
 #[route(POST)]

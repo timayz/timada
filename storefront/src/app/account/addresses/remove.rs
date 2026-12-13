@@ -13,7 +13,7 @@ use topcoat::{
 };
 
 use crate::app::account::account_url;
-use crate::shopper::{forget_shopper, shopper_token};
+use timada_storefront::browser::{forget_shopper, shopper_token};
 
 #[derive(serde::Deserialize)]
 pub struct RemoveForm {

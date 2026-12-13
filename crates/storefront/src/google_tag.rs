@@ -173,6 +173,13 @@ pub struct TagItem {
     pub quantity: u32,
 }
 
+/// What went into the cart, kept for the next page to send.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Added {
+    pub currency: String,
+    pub items: Vec<TagItem>,
+}
+
 /// An amount in minor units as the number Google reads (`19.9`).
 fn amount(cents: u64) -> Value {
     json!(cents as f64 / 100.0)

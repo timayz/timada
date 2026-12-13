@@ -10,7 +10,7 @@ use topcoat::{
 };
 
 use super::{order_id, revised_url};
-use crate::shopper::holds_order;
+use timada_storefront::browser::holds_order;
 
 /// Hands in what the shopper changed in their review of one product of the
 /// order while it waits for the shop, then back to the order's page.

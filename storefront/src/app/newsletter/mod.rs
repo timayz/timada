@@ -127,7 +127,7 @@ pub async fn subscribe(cx: &Cx, Form(form): Form<HashMap<String, String>>) -> Re
     let email = form.get("email").map(String::as_str).unwrap_or_default();
     match hand_in(cx, email).await? {
         Ok(()) => {
-            crate::shopper::note_subscribed(cx);
+            timada_storefront::browser::note_subscribed(cx);
             Ok(see_other(newsletter_url(cx, None, Some("sent"))))
         }
         Err(refusal) => Ok(see_other(newsletter_url(cx, Some(refusal.code()), None))),

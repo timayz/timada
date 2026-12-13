@@ -30,8 +30,8 @@ use topcoat::{
 use crate::app::account::sign_in::sign_in_url;
 use crate::app::words::t;
 use crate::app::{delivery_days, document, money, say};
-use crate::shopper::holds_order;
 use parcel::parcel_cards;
+use timada_storefront::browser::holds_order;
 
 module_param!(pub order_id);
 

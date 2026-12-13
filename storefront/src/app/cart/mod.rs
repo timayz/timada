@@ -17,7 +17,7 @@ use topcoat::{
 
 use crate::app::words::t;
 use crate::app::{delivery_days, document, money, say};
-use crate::shopper::cart_id;
+use timada_storefront::browser::cart_id;
 
 #[topcoat::router::query_params(error = bad_request)]
 pub(crate) struct CartQuery {

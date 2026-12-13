@@ -17,7 +17,7 @@ use topcoat::{
 };
 
 use crate::app::account::{account_done_url, account_url};
-use crate::shopper::{forget_shopper, shopper_token};
+use timada_storefront::browser::{forget_shopper, shopper_token};
 
 /// What the account page says once subscribed.
 pub const SUBSCRIBED: &str = "newsletter_on";
@@ -33,7 +33,7 @@ pub async fn newsletter(cx: &Cx, Form(form): Form<HashMap<String, String>>) -> R
     match set_shopper_newsletter(cx, &token, subscribed).await? {
         Ok(()) => {
             if subscribed {
-                crate::shopper::note_subscribed(cx);
+                timada_storefront::browser::note_subscribed(cx);
             }
             Ok(see_other(account_done_url(
                 cx,

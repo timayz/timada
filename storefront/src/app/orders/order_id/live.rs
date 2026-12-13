@@ -16,7 +16,7 @@ use topcoat::{
 };
 
 use super::order_id;
-use crate::shopper::holds_order;
+use timada_storefront::browser::holds_order;
 
 #[topcoat::router::query_params(error = bad_request)]
 pub struct MovesQuery {
