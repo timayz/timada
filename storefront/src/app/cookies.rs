@@ -30,9 +30,9 @@ use topcoat::{
     view::{View, view},
 };
 
-use crate::app::cart::site_path;
 use crate::app::{document, words::t};
 use timada_storefront::browser::{consent, keep_source_within, remember_arrival, set_consent};
+use timada_storefront::site_path;
 
 #[topcoat::router::query_params(error = bad_request)]
 struct CookiesQuery {

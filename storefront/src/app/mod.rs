@@ -284,7 +284,7 @@ pub async fn document(
     let (cart, cart_unavailable) = if away {
         (None, true)
     } else {
-        match cart::current_cart(cx).await {
+        match timada_storefront::current_cart(cx).await {
             Ok(cart) => (cart, false),
             Err(err) if is_store_unavailable(&err) => {
                 tracing::warn!(error = %err, "the cart cannot be read: the dashboard is away");

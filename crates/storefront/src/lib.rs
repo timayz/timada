@@ -31,6 +31,7 @@ mod automations;
 /// placed, the checkout form as last filled, who is signed in.
 pub mod browser;
 mod cart;
+mod cart_forms;
 mod checkout;
 mod components;
 mod config;
@@ -76,6 +77,7 @@ pub use announcements::*;
 pub use articles::*;
 pub use automations::*;
 pub use cart::*;
+pub use cart_forms::*;
 pub use checkout::*;
 pub use components::*;
 pub use config::*;

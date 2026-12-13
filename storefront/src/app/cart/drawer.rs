@@ -13,9 +13,10 @@ use topcoat::{
     view::{View, attributes, view},
 };
 
-use super::{add::add, discount, drawer_url, summary_line};
+use super::{add::add, discount, summary_line};
 use crate::app::say;
 use crate::app::words::t;
+use timada_storefront::drawer_url;
 
 /// How many products the "frequently bought together" column offers.
 const OFFERED: u32 = 6;
