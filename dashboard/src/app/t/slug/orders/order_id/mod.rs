@@ -292,6 +292,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         connected && open && order.pending_cancellation.is_none() && manages_aliexpress;
     let mut ae = (from_aliexpress || forward.is_some())
         .then(|| AliexpressCard::of(forward.as_ref(), can_forward, crate::auth::now()));
+    if let (Some(ae), Some(forward)) = (ae.as_mut(), forward.as_ref()) {
+        ae.against = bill_against(forward, &order);
+    }
     // An attempt never said how it went, and nothing is being placed: the
     // merchant who looked on AliExpress says it is not there, once its list
     // had time to show it.
@@ -729,7 +732,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     }
                     if !ae.orders.is_empty() {
                         <ul class="mb-3 space-y-1 text-sm">
-                            for (id, status, tracking) in &ae.orders {
+                            for (id, status, tracking, bill) in &ae.orders {
                                 <li data-order-aliexpress-order=(id)>
                                     <code>(id)</code>
                                     " · "
@@ -738,9 +741,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                         " · tracking "
                                         <span class="font-mono" data-order-aliexpress-tracking="">(tracking)</span>
                                     }
+                                    if let Some(bill) = bill {
+                                        " · "
+                                        <span data-order-aliexpress-bill="">(bill)</span>
+                                    }
                                 </li>
                             }
                         </ul>
+                    }
+                    if let Some((sentence, over)) = &ae.against {
+                        <p class="mb-3 text-sm" data-order-aliexpress-against=(*over)>(sentence)</p>
                     }
                     for note in &ae.notes {
                         <p class="mb-3 text-sm text-muted-foreground">(note)</p>
@@ -844,8 +854,12 @@ struct AliexpressCard {
     status: &'static str,
     summary: &'static str,
     error: Option<String>,
-    /// `(AliExpress order, its status, its tracking)`.
-    orders: Vec<(String, String, Option<String>)>,
+    /// `(AliExpress order, its status, its tracking, what AliExpress asks
+    /// for it)`.
+    orders: Vec<(String, String, Option<String>, Option<String>)>,
+    /// What AliExpress asks for the whole order against what the shop
+    /// counted ([`bill_against`]).
+    against: Option<(String, i64)>,
     notes: Vec<&'static str>,
     /// The button: its label, and whether it places again an order whose
     /// last attempt never said how it went.
@@ -868,6 +882,7 @@ impl AliexpressCard {
                 summary: "Not placed on AliExpress.",
                 error: None,
                 orders: Vec::new(),
+                against: None,
                 notes: Vec::new(),
                 action: can_forward.then_some(("Place on AliExpress", false)),
                 also_placed: Vec::new(),
@@ -879,6 +894,7 @@ impl AliexpressCard {
             summary: "",
             error: None,
             orders: Vec::new(),
+            against: None,
             notes: Vec::new(),
             action: None,
             also_placed: forward.also_placed.clone(),
@@ -927,7 +943,8 @@ impl AliexpressCard {
                         } else {
                             ae_status_label(&order.status)
                         };
-                        (order.id.clone(), status.to_owned(), tracking)
+                        let bill = order.bill.as_ref().map(bill_label);
+                        (order.id.clone(), status.to_owned(), tracking, bill)
                     })
                     .collect();
                 let unpaid = forward.ae_orders.iter().any(|order| {
@@ -955,6 +972,74 @@ impl AliexpressCard {
         }
         shown
     }
+}
+
+/// What AliExpress asks for one of its orders: `asks 13.01 $, of which 5.66 $
+/// tax and duty and 1.99 $ delivery`.
+fn bill_label(bill: &timada_aliexpress::AeBill) -> String {
+    let money = |cents: u64| timada_catalog::format_money(cents, &bill.currency);
+    let parts: Vec<String> = [
+        (bill.tax_cents, "tax and duty"),
+        (bill.shipping_cents, "delivery"),
+    ]
+    .into_iter()
+    .filter_map(|(cents, what)| cents.map(|cents| format!("{} {what}", money(cents))))
+    .collect();
+    if parts.is_empty() {
+        format!("asks {}", money(bill.total_cents))
+    } else {
+        format!(
+            "asks {}, of which {}",
+            money(bill.total_cents),
+            parts.join(" and ")
+        )
+    }
+}
+
+/// What AliExpress asks for the whole order against what the shop counted
+/// its goods and their border to cost when it sold them, and by how much
+/// AliExpress asks more (less, below zero), in minor units: how a cost that
+/// was wrong is seen (#868).
+///
+/// Said only where the two are the same thing: every line was bought on
+/// AliExpress, each of its orders still open says what it asks in the
+/// order's currency, and the shop knew what every line cost.
+fn bill_against(forward: &ForwardState, order: &OrderState) -> Option<(String, i64)> {
+    if !forward.complete {
+        return None;
+    }
+    let costs = order.costs.as_ref()?;
+    let counted = costs
+        .goods_cents(&order.lines)?
+        .checked_add(costs.import_cents)?;
+    let mut asked = 0u64;
+    let mut open = 0;
+    for ae_order in forward.ae_orders.iter().filter(|ae_order| !ae_order.closed) {
+        let bill = ae_order.bill.as_ref()?;
+        if !bill.currency.eq_ignore_ascii_case(&order.currency) {
+            return None;
+        }
+        asked = asked.checked_add(bill.total_cents)?;
+        open += 1;
+    }
+    if open == 0 {
+        return None;
+    }
+    let money = |cents: u64| timada_catalog::format_money(cents, &order.currency);
+    let over = i64::try_from(asked).ok()? - i64::try_from(counted).ok()?;
+    let gap = match over {
+        0 => "the same".to_owned(),
+        over if over > 0 => format!("{} more than counted", money(over.unsigned_abs())),
+        over => format!("{} less than counted", money(over.unsigned_abs())),
+    };
+    Some((
+        format!(
+            "AliExpress asks {} for the order. When it was sold, the shop counted {} for its goods and what the border takes: {gap}.",
+            money(asked),
+            money(counted)
+        ),
+        over,
+    ))
 }
 
 /// `mailed` once the mail went out, else `none`: what the specs read.

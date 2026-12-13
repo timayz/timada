@@ -97,6 +97,8 @@ struct FindQuery {
     within_days: Option<String>,
     /// Shipped from this country.
     ships_from: Option<String>,
+    /// `on` for goods that cross no border on their way.
+    no_border: Option<String>,
     /// `on` to read what delivering each result takes.
     delivery: Option<String>,
     /// A niche study of the member's the count is for.
@@ -129,6 +131,8 @@ pub struct FindLink<'a> {
     pub within_days: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ships_from: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_border: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -214,6 +218,7 @@ fn filters_of(query: &FindQuery) -> Filters {
                 country.len() == 2 && country.bytes().all(|b| b.is_ascii_alphabetic())
             })
             .map(str::to_ascii_uppercase),
+        no_border: typed(&query.no_border).is_some(),
     }
 }
 
@@ -365,6 +370,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let min_rating_param = min_rating.map(|tenths| format!("{}.{}", tenths / 10, tenths % 10));
     let within_days = filters.within_days.map(|days| days.to_string());
     let ships_from = filters.ships_from.clone();
+    let no_border = filters.no_border;
+    let no_border_param = no_border.then_some("on");
 
     let mut categories: Vec<(String, String)> = categories_of_tenant(db, &tenant.id)
         .await
@@ -409,6 +416,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 min_rating: min_rating_param.as_deref(),
                 within_days: within_days.as_deref(),
                 ships_from: ships_from.as_deref(),
+                no_border: no_border_param,
                 delivery: delivery_param,
                 study: study_id.as_deref(),
                 flash: None,
@@ -560,6 +568,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         ("min_rating", min_rating_param.clone()),
         ("within_days", within_days.clone()),
         ("ships_from", ships_from.clone()),
+        ("no_border", no_border_param.map(str::to_owned)),
         ("delivery", delivery_param.map(str::to_owned)),
         ("study", study_id.clone()),
     ];
@@ -654,6 +663,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 input(attrs: attributes! { id="find-from" name="ships_from" maxlength="2" class="w-24 uppercase" placeholder="CN" value=(ships_from.as_deref().unwrap_or_default()) })
                             )
                         </div>
+                        <label class="flex items-center gap-2 text-sm">
+                            checkbox(attrs: attributes! { id="find-no-border" name="no_border" value="on" checked=(no_border) })
+                            (format!(" Only goods that cross no border on their way to {country}: shipped from there, or from inside the EU for a country of the EU"))
+                        </label>
                         <label class="flex items-center gap-2 text-sm">
                             checkbox(attrs: attributes! { id="find-delivery" name="delivery" value="on" checked=(read_delivery) })
                             (format!(" Read what delivering each result to {country} costs and takes (one more call a result)"))

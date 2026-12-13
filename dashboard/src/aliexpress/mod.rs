@@ -42,6 +42,14 @@ pub const ALIEXPRESS_ACTOR: &str = timada_aliexpress::ALIEXPRESS_ACTOR;
 /// How many times a read's record is tried when a request came in between.
 const RECORD_ATTEMPTS: usize = 3;
 
+/// Whether goods shipped from `from` reach `country` without a border to
+/// cross: from the country itself, or within the EU, which is one territory
+/// for customs.
+pub fn crosses_no_border(from: &str, country: &str) -> bool {
+    from.eq_ignore_ascii_case(country)
+        || (timada_invoicing::tax::in_eu(country) && timada_invoicing::tax::in_eu(from))
+}
+
 /// What the border is to the goods of one item a shop buys on AliExpress,
 /// as far as its price and its margin go ([`AtBorder`], with the shop's
 /// costs in hand).
@@ -70,10 +78,7 @@ impl Borders {
     /// duty paid.
     fn known(country: &str, duty_paid: bool, ships_from: Option<&str>) -> Option<Self> {
         let into_eu = timada_invoicing::tax::in_eu(country);
-        let inside = ships_from.is_some_and(|from| {
-            from.eq_ignore_ascii_case(country) || (into_eu && timada_invoicing::tax::in_eu(from))
-        });
-        if inside {
+        if ships_from.is_some_and(|from| crosses_no_border(from, country)) {
             Some(Self::Free)
         } else if into_eu {
             Some(Self::InCost)

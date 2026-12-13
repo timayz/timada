@@ -102,6 +102,15 @@ fn filters(arguments: &Value) -> Result<Filters, Refused> {
         min_rating_tenths,
         within_days: count(arguments, "within_days", u64::from(u16::MAX))?.map(|days| days as u16),
         ships_from,
+        no_border: match &arguments["no_border"] {
+            Value::Null => false,
+            Value::Bool(asked) => *asked,
+            _ => {
+                return Err(Refused::Arguments(
+                    "« no_border » is true or false.".to_owned(),
+                ));
+            }
+        },
     })
 }
 

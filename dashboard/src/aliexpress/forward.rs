@@ -22,7 +22,7 @@ use evento::{
     metadata::Event,
     subscription::{Context, SubscriptionBuilder},
 };
-use timada_aliexpress::aggregator::forward::{Checked, Done, ForwardItem, Requested};
+use timada_aliexpress::aggregator::forward::{Billed, Checked, Done, ForwardItem, Requested};
 use timada_aliexpress::{
     ALIEXPRESS_SUPPLIER, AeError, AliexpressError, Client, ForwardStatus, LinkState, PlaceItem,
     PlaceOrder, PlacedRecord, Placement, TRACKING_ENGLISH, choose_service, delivery_country,
@@ -808,6 +808,7 @@ impl Aliexpress {
             return finish(done(false, None)).await;
         }
         let mut checked = Vec::new();
+        let mut billed = Vec::new();
         let mut after = forward.clone();
         for ae_order in &forward.ae_orders {
             let pushed_closed = closed == Some(ae_order.id.as_str());
@@ -821,6 +822,7 @@ impl Aliexpress {
                         status: ae_order.status.clone(),
                         logistics_status: ae_order.logistics_status.clone(),
                         tracking: ae_order.tracking.clone(),
+                        bill: None,
                     }
                 }
                 Err(err) => {
@@ -835,6 +837,17 @@ impl Aliexpress {
                 || (read.status == AE_FINISHED
                     && read.tracking.is_empty()
                     && ae_order.tracking.is_empty());
+            // What AliExpress asks for it, when it says and that changed:
+            // kept beside what the shop counted the goods to cost.
+            if let Some(bill) = read.bill.as_ref().filter(|_| read.bill != ae_order.bill) {
+                billed.push(Billed {
+                    ae_order_id: ae_order.id.clone(),
+                    currency: bill.currency.clone(),
+                    total_cents: bill.total_cents,
+                    shipping_cents: bill.shipping_cents,
+                    tax_cents: bill.tax_cents,
+                });
+            }
             if read.status == ae_order.status
                 && read.logistics_status == ae_order.logistics_status
                 && read.tracking == ae_order.tracking
@@ -857,7 +870,7 @@ impl Aliexpress {
             });
         }
         let version = match forwards
-            .record_checked(forward_id, version, checked, None)
+            .record_read(forward_id, version, checked, billed, None)
             .await
         {
             Ok(version) => version,
@@ -1384,6 +1397,9 @@ mod tests {
         shipped: Mutex<HashMap<String, String>>,
         /// The orders AliExpress closed without shipping them.
         closed: Mutex<Vec<String>>,
+        /// What AliExpress asks for an order, in US dollars: all of it, and
+        /// the tax in it.
+        billed: Mutex<HashMap<String, (&'static str, &'static str)>>,
         /// Every parcel shipped is at the door.
         delivered: AtomicBool,
         /// Answers 503 when asked where the parcels are in French.
@@ -1509,6 +1525,16 @@ mod tests {
                     "logistics_status": "NO_LOGISTICS",
                 }),
             };
+            let mut result = result;
+            if let Some((total, tax)) = self.billed.lock().unwrap().get(&id) {
+                result["order_amount"] =
+                    serde_json::json!({ "amount": total, "currency_code": "USD" });
+                result["child_order_list"] = serde_json::json!({ "aeop_child_order_info": [{
+                    "product_count": 1,
+                    "actual_shipping_fee": { "amount": "1.99", "currency_code": "USD" },
+                    "actual_tax_fee": { "amount": tax, "currency_code": "USD" },
+                }] });
+            }
             let body = serde_json::json!({
                 "aliexpress_trade_ds_order_get_response": { "rsp_code": "200", "result": result },
             })
@@ -1910,6 +1936,69 @@ mod tests {
         assert_eq!(forward.fulfilled_tracking.as_deref(), Some("LP1, LP2"));
 
         assert_eq!(shop.check(&id).await, CheckResult::Skipped);
+    }
+
+    /// What AliExpress asks for an order is kept with it from the read that
+    /// finds it, and written again only when it changes (#868).
+    #[tokio::test]
+    async fn what_aliexpress_asks_for_an_order_is_kept_with_it() {
+        let shop = Shop::new().await;
+        let id = shop.placed(&["81", "82"]).await;
+        let bills = |forward: &ForwardState| -> Vec<Option<timada_aliexpress::AeBill>> {
+            forward
+                .ae_orders
+                .iter()
+                .map(|order| order.bill.clone())
+                .collect()
+        };
+        let bill = |total_cents: u64, tax_cents: u64| {
+            Some(timada_aliexpress::AeBill {
+                currency: "USD".into(),
+                total_cents,
+                shipping_cents: Some(199),
+                tax_cents: Some(tax_cents),
+            })
+        };
+        let forwards = timada_aliexpress::Command::new(shop.store.clone(), TENANT);
+        let version = async || {
+            forwards
+                .load_forward_versioned(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .1
+        };
+
+        // AliExpress says nothing of it yet.
+        shop.check(&id).await;
+        assert_eq!(bills(&shop.forward(&id).await), vec![None, None]);
+
+        shop.stand_in
+            .billed
+            .lock()
+            .unwrap()
+            .insert("81".to_owned(), ("13.01", "5.66"));
+        shop.check(&id).await;
+        assert_eq!(
+            bills(&shop.forward(&id).await),
+            vec![bill(1_301, 566), None]
+        );
+        // The same read again writes nothing.
+        let before = version().await;
+        shop.check(&id).await;
+        assert_eq!(version().await, before);
+
+        // And one that finds another amount says so.
+        shop.stand_in
+            .billed
+            .lock()
+            .unwrap()
+            .insert("81".to_owned(), ("13.50", "6.15"));
+        shop.check(&id).await;
+        assert_eq!(
+            bills(&shop.forward(&id).await),
+            vec![bill(1_350, 615), None]
+        );
     }
 
     /// Issue #375: stopped between the order's `Fulfilled` and the forward's

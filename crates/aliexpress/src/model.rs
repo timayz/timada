@@ -488,6 +488,66 @@ pub struct AeOrder {
     pub logistics_status: String,
     /// The parcel numbers, once shipped.
     pub tracking: Vec<String>,
+    /// What AliExpress asks for it, when it says.
+    pub bill: Option<AeBill>,
+}
+
+/// What AliExpress asks the account for one order: all of it, and what of
+/// that is delivery and what is tax and duty, where it says so in the
+/// currency of the whole (#868).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AeBill {
+    /// ISO 4217, uppercase, as AliExpress names it.
+    pub currency: String,
+    pub total_cents: u64,
+    pub shipping_cents: Option<u64>,
+    /// The tax and the duty AliExpress collects with the order.
+    pub tax_cents: Option<u64>,
+}
+
+impl AeBill {
+    /// The bill in an order as `aliexpress.trade.ds.order.get` answers it:
+    /// the whole is `user_order_amount` (what the account pays), else
+    /// `order_amount`; the parts are summed over `child_order_list`
+    /// (`actual_shipping_fee`, `actual_tax_fee`). A part some line gives in
+    /// another currency than the whole is left out rather than added to it.
+    fn from_json(result: &Value) -> Option<Self> {
+        let (total_cents, currency) = result
+            .get("user_order_amount")
+            .and_then(money)
+            .or_else(|| result.get("order_amount").and_then(money))?;
+        let lines = list(result.get("child_order_list"));
+        let part = |name: &str| {
+            let mut sum = None;
+            for line in &lines {
+                let Some(given) = line.get(name) else {
+                    continue;
+                };
+                let (cents, of) = money(given)?;
+                if of != currency {
+                    return None;
+                }
+                sum = Some(sum.unwrap_or(0u64).saturating_add(cents));
+            }
+            sum
+        };
+        Some(Self {
+            shipping_cents: part("actual_shipping_fee"),
+            tax_cents: part("actual_tax_fee"),
+            total_cents,
+            currency,
+        })
+    }
+}
+
+/// An amount as AliExpress's orders give one (`{ amount, currency_code }`):
+/// minor units and the currency, uppercase.
+fn money(value: &Value) -> Option<(u64, String)> {
+    let currency = value.get("currency_code").map(text)?.to_ascii_uppercase();
+    if currency.is_empty() {
+        return None;
+    }
+    Some((cents(value.get("amount")?)?, currency))
 }
 
 impl AeOrder {
@@ -512,6 +572,7 @@ impl AeOrder {
             status: result.get("order_status").map(text).unwrap_or_default(),
             logistics_status: result.get("logistics_status").map(text).unwrap_or_default(),
             tracking,
+            bill: AeBill::from_json(result),
         }
     }
 }

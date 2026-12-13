@@ -180,6 +180,9 @@ pub struct Filters {
     pub within_days: Option<u16>,
     /// Shipped from this country (ISO 3166 alpha-2).
     pub ships_from: Option<String>,
+    /// Shipped from where no border is crossed on the way to the market's
+    /// country: from that country, or within the EU (#868).
+    pub no_border: bool,
 }
 
 impl Filters {
@@ -203,14 +206,14 @@ impl Filters {
     /// Whether anything is asked of an item's delivery, which has to be read
     /// for it.
     pub fn asks_delivery(&self) -> bool {
-        self.within_days.is_some() || self.ships_from.is_some()
+        self.within_days.is_some() || self.ships_from.is_some() || self.no_border
     }
 
     /// Whether an item passes by its delivery. One whose delivery was not
     /// read stays, said to be unread: nothing is known against it. One
     /// AliExpress does not say the days or the country of does not pass a
-    /// filter on them.
-    pub fn keeps_delivered(&self, delivery: Option<&Delivered>) -> bool {
+    /// filter on them. `country` is the market's, which the goods go to.
+    pub fn keeps_delivered(&self, delivery: Option<&Delivered>, country: &str) -> bool {
         if !self.asks_delivery() {
             return true;
         }
@@ -227,6 +230,10 @@ impl Filters {
                             .as_deref()
                             .is_some_and(|from| from.eq_ignore_ascii_case(wanted))
                     })
+                    && (!self.no_border
+                        || ships_from
+                            .as_deref()
+                            .is_some_and(|from| super::crosses_no_border(from, country)))
             }
         }
     }
@@ -382,7 +389,9 @@ impl Searcher<'_> {
         let rows = kept
             .into_iter()
             .zip(deliveries)
-            .filter(|(_, delivery)| filters.keeps_delivered(delivery.as_ref()))
+            .filter(|(_, delivery)| {
+                filters.keeps_delivered(delivery.as_ref(), &self.market.ship_to_country)
+            })
             .map(|(result, delivery)| (result.clone(), delivery))
             .collect();
         Ok(Listed {
@@ -539,18 +548,41 @@ mod tests {
             ..Filters::default()
         };
         assert!(filters.asks_delivery());
-        assert!(filters.keeps_delivered(Some(&offered(Some(10), Some("FR")))));
-        assert!(!filters.keeps_delivered(Some(&offered(Some(11), Some("FR")))));
-        assert!(!filters.keeps_delivered(Some(&offered(Some(5), Some("CN")))));
+        assert!(filters.keeps_delivered(Some(&offered(Some(10), Some("FR"))), "FR"));
+        assert!(!filters.keeps_delivered(Some(&offered(Some(11), Some("FR"))), "FR"));
+        assert!(!filters.keeps_delivered(Some(&offered(Some(5), Some("CN"))), "FR"));
         // What AliExpress does not say cannot pass.
-        assert!(!filters.keeps_delivered(Some(&offered(None, Some("FR")))));
-        assert!(!filters.keeps_delivered(Some(&offered(Some(5), None))));
-        assert!(!filters.keeps_delivered(Some(&Delivered::Nowhere)));
+        assert!(!filters.keeps_delivered(Some(&offered(None, Some("FR"))), "FR"));
+        assert!(!filters.keeps_delivered(Some(&offered(Some(5), None)), "FR"));
+        assert!(!filters.keeps_delivered(Some(&Delivered::Nowhere), "FR"));
         // Unread, nothing is known against it.
-        assert!(filters.keeps_delivered(None));
+        assert!(filters.keeps_delivered(None, "FR"));
         // Nothing asked of the delivery keeps even what ships nowhere.
         assert!(!Filters::default().asks_delivery());
-        assert!(Filters::default().keeps_delivered(Some(&Delivered::Nowhere)));
+        assert!(Filters::default().keeps_delivered(Some(&Delivered::Nowhere), "FR"));
+    }
+
+    /// Goods that cross no border on their way: from the market's country,
+    /// or from inside the EU for a country of the EU (#868).
+    #[test]
+    fn a_search_keeps_to_goods_that_cross_no_border() {
+        let filters = Filters {
+            no_border: true,
+            ..Filters::default()
+        };
+        assert!(filters.asks_delivery());
+        let from = |country| offered(Some(5), Some(country));
+        assert!(filters.keeps_delivered(Some(&from("US")), "US"));
+        assert!(filters.keeps_delivered(Some(&from("us")), "US"));
+        assert!(!filters.keeps_delivered(Some(&from("CN")), "US"));
+        assert!(!filters.keeps_delivered(Some(&from("CA")), "US"));
+        // The EU is one territory.
+        assert!(filters.keeps_delivered(Some(&from("ES")), "FR"));
+        assert!(!filters.keeps_delivered(Some(&from("CN")), "FR"));
+        assert!(!filters.keeps_delivered(Some(&from("FR")), "US"));
+        // Where AliExpress does not say, it does not pass; unread, it stays.
+        assert!(!filters.keeps_delivered(Some(&offered(Some(5), None)), "US"));
+        assert!(filters.keeps_delivered(None, "US"));
     }
 
     #[test]

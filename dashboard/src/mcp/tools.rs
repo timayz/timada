@@ -283,7 +283,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "search_supplier",
-        description: "Searches AliExpress with the company's account, as the shop's « Find products » page does: twenty results a page for a keyword, in the shop's market, each with its number, title, picture, price, orders, rating, and whether the shop sells it already (in_shop). The price, the rating and the delivery asked narrow the page read, not the search: ask the next page for more. A page is one call of the part of the day's calls to AliExpress the searches have, and so is each delivery read (delivery, within_days, ships_from): once it is spent the tool says in how long to search again. The same search asked again within ten minutes costs nothing. propose_import takes the numbers found.",
+        description: "Searches AliExpress with the company's account, as the shop's « Find products » page does: twenty results a page for a keyword, in the shop's market, each with its number, title, picture, price, orders, rating, and whether the shop sells it already (in_shop). The price, the rating and the delivery asked narrow the page read, not the search: ask the next page for more. A page is one call of the part of the day's calls to AliExpress the searches have, and so is each delivery read (delivery, within_days, ships_from, no_border): once it is spent the tool says in how long to search again. The same search asked again within ten minutes costs nothing. propose_import takes the numbers found.",
         permissions: &[PERMISSION_ALIEXPRESS_MANAGE],
         writes: false,
         arguments: &[
@@ -336,6 +336,12 @@ pub const TOOLS: &[Tool] = &[
                 "string",
                 false,
                 "Shipped from this country, by its two letters (CN). Reads each result's delivery, and leaves out what AliExpress gives no country for.",
+            ),
+            (
+                "no_border",
+                "boolean",
+                false,
+                "true to keep only what crosses no border on its way to the shop's market: shipped from that country, or from inside the EU for a country of the EU. No duty is owed on those. Reads each result's delivery, and leaves out what AliExpress gives no country for.",
             ),
             (
                 "delivery",

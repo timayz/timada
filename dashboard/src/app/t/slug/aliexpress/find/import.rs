@@ -51,6 +51,7 @@ pub fn back(cx: &Cx, form: &FoundForm, error: Option<&str>, message: Option<&str
                 min_rating: sent(form, "min_rating"),
                 within_days: sent(form, "within_days"),
                 ships_from: sent(form, "ships_from"),
+                no_border: sent(form, "no_border"),
                 delivery: sent(form, "delivery"),
                 study: sent(form, "study"),
                 flash: Some(Flash { error, message }),
