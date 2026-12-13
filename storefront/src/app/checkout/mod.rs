@@ -17,8 +17,8 @@ pub mod start;
 use std::borrow::Cow;
 
 use timada_storefront::{
-    CartView, Checkout, OfferView, OrderError, VatEstimate, accepts_business_buyers, menu,
-    payment_setup, recent_reviews, request_time_zone, save_address, start_payment,
+    Asked, CheckoutForm, CheckoutOpening, OfferView, VatEstimate, accepts_business_buyers,
+    ask_to_pay, countries_for, express_rates, menu, payment_setup, recent_reviews,
 };
 use topcoat::{
     Result,
@@ -35,11 +35,8 @@ use crate::app::account::sign_in::sign_in_url;
 use crate::app::cart::{cart_url, current_cart, discount, summary_line};
 use crate::app::words::t;
 use crate::app::{document, say};
-use countries::{DEFAULT_COUNTRY, countries_for, country_name};
-use timada_storefront::browser::{
-    CheckoutDraft, PaymentInProgress, accounts_enabled, cart_id, checkout_draft,
-    save_checkout_draft, set_payment_in_progress, shopper_token, signed_in,
-};
+use countries::{DEFAULT_COUNTRY, country_name};
+use timada_storefront::browser::{accounts_enabled, checkout_draft, signed_in};
 
 /// How many reviews the page shows beside the cart.
 const REVIEWS_SHOWN: u32 = 3;
@@ -642,24 +639,6 @@ fn vat_text(cx: &Cx, estimate: &VatEstimate) -> String {
         .into_owned()
 }
 
-/// The shop's shipping options, as Express Checkout's rates (with the
-/// countries each ships to): `[]` when shipping is included.
-pub(crate) fn express_rates(cart: &CartView) -> String {
-    let rates: Vec<_> = cart
-        .shipping_options
-        .iter()
-        .map(|option| {
-            serde_json::json!({
-                "id": option.id,
-                "displayName": option.name,
-                "amount": option.amount_cents,
-                "countries": option.countries,
-            })
-        })
-        .collect();
-    serde_json::Value::Array(rates).to_string()
-}
-
 /// `Ada L.` as `AL`.
 fn initials(name: &str) -> String {
     name.split_whitespace()
@@ -681,68 +660,34 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let setup = payment_setup(cx).await?;
     let reviews = recent_reviews(cx, REVIEWS_SHOWN).await?;
     let business = accepts_business_buyers(cx).await?;
-    let mut draft = checkout_draft(cx);
-    if !business {
-        draft.vat_number.clear();
-    }
     let accounts = accounts_enabled(cx);
     let shopper = if accounts {
         signed_in(cx).await.cloned()
     } else {
         None
     };
-    // Signed in: the account's address, and the saved address chosen (or the
-    // latest one, when nothing was typed yet); the one chosen to bill to.
-    let mut shipping_to = None;
-    let mut billing_to = None;
-    if let Some(shopper) = &shopper {
-        draft.email = shopper.email.clone();
-        let pick = match query.address.as_deref() {
-            Some(id) => shopper.address(id),
-            None if draft.line1.trim().is_empty() => shopper.addresses.first(),
-            None => None,
-        };
-        if let Some(saved) = pick {
-            shipping_to = Some(saved.id.clone());
-            draft = draft.with_address(saved);
-        }
-        if let Some(saved) = query.billing.as_deref().and_then(|id| shopper.address(id)) {
-            billing_to = Some(saved.id.clone());
-            draft = draft.with_billing_address(saved);
-        }
-    }
+    let CheckoutOpening {
+        draft,
+        shipping_to,
+        billing_to,
+        country,
+        phone_number,
+        phone_country,
+        billing_country,
+        shipping,
+        ..
+    } = CheckoutOpening::of(
+        &cart,
+        checkout_draft(cx),
+        shopper.as_ref(),
+        business,
+        query.address.as_deref(),
+        query.billing.as_deref(),
+        DEFAULT_COUNTRY,
+    );
     let sign_in = sign_in_url(cx, Some(&href!(index).resolve(cx)), None);
     let currency = cart.currency.clone().unwrap_or_default();
-    let country = if draft.country.is_empty() {
-        DEFAULT_COUNTRY.to_owned()
-    } else {
-        draft.country.to_ascii_uppercase()
-    };
-    // Only where the shop delivers: a saved address elsewhere starts on the
-    // first country that is.
-    let country = if cart.ships_to(&country) {
-        country
-    } else {
-        countries_for(&cart.shipping_options)
-            .find(|code| cart.ships_to(code))
-            .map_or(country, |code| code.to_owned())
-    };
-    let (phone_code, phone_number) = draft.phone_parts();
-    let phone_country =
-        timada_storefront::country_of_dial(&phone_code, &country).unwrap_or(DEFAULT_COUNTRY);
-    let billing_country = if draft.billing_country.is_empty() {
-        country.clone()
-    } else {
-        draft.billing_country.to_ascii_uppercase()
-    };
     let bills_elsewhere = draft.bills_elsewhere();
-    // The shipping method: the one picked last when it ships here, else the
-    // first that does.
-    let shipping = cart
-        .shipping_options_to(&country)
-        .find(|option| option.id == draft.shipping_method)
-        .or_else(|| cart.shipping_options_to(&country).next())
-        .cloned();
     let shipping_text = match &shipping {
         Some(option) => option.price(),
         None if cart.shipping_required => "—".to_owned(),
@@ -1128,130 +1073,22 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     })
 }
 
-#[derive(serde::Deserialize)]
-pub struct CheckoutForm {
-    // A string: `flatten` hands every field to serde as text.
-    expected_total_cents: String,
-    /// Signed in: keep the address on the account.
-    #[serde(default)]
-    save_address: String,
-    /// Signed in: keep the billing address on the account too.
-    #[serde(default)]
-    save_billing_address: String,
-    /// Ticked: the shopper asks for the shop's news (confirmed from a mail).
-    #[serde(default)]
-    newsletter: String,
-    #[serde(flatten)]
-    draft: CheckoutDraft,
-}
-
-/// How a request to pay ended.
-pub(crate) enum Asked {
-    /// A payment is open; the browser confirms it with this secret.
-    Open(String),
-    /// Refused, with the reason; the cart is where some are fixed.
-    Refused {
-        code: Option<&'static str>,
-        to_cart: bool,
-    },
-}
-
-impl Asked {
-    /// The page a refusal sends the shopper back to.
-    pub(crate) fn back(&self, cx: &Cx) -> String {
-        match self {
-            Asked::Refused {
-                code,
-                to_cart: true,
-            } => cart_url(cx, *code),
-            Asked::Refused { code, .. } => checkout_url(cx, *code),
-            Asked::Open(_) => checkout_url(cx, None),
-        }
-    }
-}
-
-/// Asks to pay for the cart. The details are kept first, so a refused form
-/// comes back filled in; the payment opened for it is remembered for the
-/// return page.
-pub(crate) async fn ask(cx: &Cx, form: CheckoutForm) -> Result<Asked> {
-    let Some(cart_id) = cart_id(cx) else {
-        return Ok(Asked::Refused {
-            code: None,
+/// The page a refusal sends the shopper back to.
+pub(crate) fn back(cx: &Cx, asked: &Asked) -> String {
+    match asked {
+        Asked::Refused {
+            code,
             to_cart: true,
-        });
-    };
-    let mut draft = form.draft;
-    // A signed-in shopper orders under their account's address, whatever
-    // the form said.
-    let token = shopper_token(cx).filter(|_| accounts_enabled(cx));
-    if token.is_some()
-        && let Some(shopper) = signed_in(cx).await
-    {
-        draft.email = shopper.email.clone();
+        } => cart_url(cx, *code),
+        Asked::Refused { code, .. } => checkout_url(cx, *code),
+        Asked::Open(_) => checkout_url(cx, None),
     }
-    save_checkout_draft(cx, draft.clone())?;
-    let business = accepts_business_buyers(cx).await?;
-    let checkout = Checkout {
-        email: draft.email.clone(),
-        shipping: draft.shipping(),
-        note: Some(draft.note.clone()),
-        // Unreadable means not shown: treat it as a price that moved.
-        expected_total_cents: Some(form.expected_total_cents.trim().parse().unwrap_or(u64::MAX)),
-        // A number kept from before the shop stopped selling to businesses
-        // is not sent: the field is not shown any more.
-        vat_number: business.then(|| draft.vat_number.clone()),
-        billing: draft.billing(),
-        shipping_method: Some(draft.shipping_method.clone()),
-        // The shop mails about the order in the shopper's language, and
-        // the order names its goods in it.
-        language: timada_storefront::shopper_language(cx),
-        // A scheduled newsletter keeps the shopper's hours.
-        time_zone: request_time_zone(cx),
-        // What brought the shopper, as far as they allowed keeping it.
-        source: timada_storefront::browser::source(cx),
-        // Their browser, when they allowed advertising: the sale is then
-        // told to the shop's pixel from the server too.
-        browser: crate::app::tag::browser(cx).await?,
-        newsletter: !form.newsletter.is_empty(),
-    };
-    let err = match start_payment(cx, &cart_id, checkout).await? {
-        Ok(session) => {
-            // The addresses checked out: kept on the account for the next
-            // order. A refusal (ten kept already) does not stop the payment.
-            // The billing one first: the latest saved is the next delivery.
-            if let Some(token) = &token {
-                if let Some(billing) = draft
-                    .billing()
-                    .filter(|_| !form.save_billing_address.is_empty())
-                {
-                    let _ = save_address(cx, token, &billing).await?;
-                }
-                if !form.save_address.is_empty() {
-                    let _ = save_address(cx, token, &draft.shipping()).await?;
-                }
-            }
-            set_payment_in_progress(
-                cx,
-                PaymentInProgress {
-                    cart_id,
-                    request_id: session.request_id,
-                },
-            )?;
-            return Ok(Asked::Open(session.client_secret));
-        }
-        Err(err) => err,
-    };
-    let code = err.code();
-    let to_cart = matches!(err, OrderError::EmptyCart | OrderError::Unavailable { .. })
-        // The cart is where the code is changed or taken off.
-        || code.is_some_and(|code| code.starts_with("discount_"));
-    Ok(Asked::Refused { code, to_cart })
 }
 
 /// The form sent without the page's script: Stripe's form needs it, so a
 /// payment cannot be confirmed this way; a refusal is still worded.
 #[route(POST)]
 pub async fn place(cx: &Cx, Form(form): Form<CheckoutForm>) -> Result<SeeOther> {
-    let asked = ask(cx, form).await?;
-    Ok(see_other(asked.back(cx)))
+    let asked = ask_to_pay(cx, form).await?;
+    Ok(see_other(back(cx, &asked)))
 }
