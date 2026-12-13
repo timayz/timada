@@ -15,7 +15,7 @@ use topcoat::{
 };
 
 use crate::app::orders::order_id::order_id;
-use crate::shopper::holds_order;
+use timada_storefront::browser::holds_order;
 
 module_param!(pub document_id);
 

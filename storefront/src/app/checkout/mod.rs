@@ -35,11 +35,11 @@ use crate::app::account::sign_in::sign_in_url;
 use crate::app::cart::{cart_url, current_cart, discount, summary_line};
 use crate::app::words::t;
 use crate::app::{document, say};
-use crate::shopper::{
+use countries::{DEFAULT_COUNTRY, countries_for, country_name};
+use timada_storefront::browser::{
     CheckoutDraft, PaymentInProgress, accounts_enabled, cart_id, checkout_draft,
     save_checkout_draft, set_payment_in_progress, shopper_token, signed_in,
 };
-use countries::{DEFAULT_COUNTRY, countries_for, country_name};
 
 /// How many reviews the page shows beside the cart.
 const REVIEWS_SHOWN: u32 = 3;
@@ -729,7 +729,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     };
     let (phone_code, phone_number) = draft.phone_parts();
     let phone_country =
-        countries::country_of_dial(&phone_code, &country).unwrap_or(DEFAULT_COUNTRY);
+        timada_storefront::country_of_dial(&phone_code, &country).unwrap_or(DEFAULT_COUNTRY);
     let billing_country = if draft.billing_country.is_empty() {
         country.clone()
     } else {
@@ -935,8 +935,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 <label for="checkout-phone">(t!(checkout_phone))</label>
                                 <div class="phone" data-phone="">
                                     <select id="checkout-phone-code" name="phone_code" aria-label=(t!(checkout_phone_dial)) autocomplete="tel-country-code">
-                                        for (dial_country, dial) in countries::DIAL_CODES {
-                                            <option value=(dial) data-iso=(dial_country) selected=(*dial_country == phone_country)>(countries::flag(dial_country)) " +" (dial)</option>
+                                        for (dial_country, dial) in timada_storefront::DIAL_CODES {
+                                            <option value=(dial) data-iso=(dial_country) selected=(*dial_country == phone_country)>(timada_storefront::flag(dial_country)) " +" (dial)</option>
                                         }
                                     </select>
                                     <input id="checkout-phone" name="phone_number" type="tel" required="" autocomplete="tel-national" value=(&phone_number)>
@@ -1208,7 +1208,7 @@ pub(crate) async fn ask(cx: &Cx, form: CheckoutForm) -> Result<Asked> {
         // A scheduled newsletter keeps the shopper's hours.
         time_zone: request_time_zone(cx),
         // What brought the shopper, as far as they allowed keeping it.
-        source: crate::shopper::source(cx),
+        source: timada_storefront::browser::source(cx),
         // Their browser, when they allowed advertising: the sale is then
         // told to the shop's pixel from the server too.
         browser: crate::app::tag::browser(cx).await?,

@@ -359,7 +359,7 @@ for one Meta tagged, else the site it came from. The orders are counted by the l
 arrival's channel (`timada_orders::orders_by_source`); an order whose storefront said
 nothing counts apart.
 
-The storefront keeps the source ninety days in a private cookie (`shopper.rs`), reads
+The storefront keeps the source ninety days in a private cookie (`timada_storefront::browser`), reads
 arrivals in a layer over every page but the checkout's (a bank's page sending the
 shopper back is not what brought them), and has the banner's form carry the address it
 sat on and the site the visitor came from: a visitor who lands from an ad and only then

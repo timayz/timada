@@ -26,6 +26,9 @@
 mod announcements;
 mod articles;
 mod automations;
+/// What a browser holds for its shopper, in cookies: the cart, the orders
+/// placed, the checkout form as last filled, who is signed in.
+pub mod browser;
 mod cart;
 mod components;
 mod config;
@@ -45,6 +48,7 @@ mod newsletter;
 mod newsletter_popup;
 mod pages;
 mod paths;
+mod phone;
 mod places;
 mod query;
 mod read_in;
@@ -84,6 +88,7 @@ pub use newsletter::*;
 pub use newsletter_popup::*;
 pub use pages::*;
 pub use paths::*;
+pub use phone::*;
 pub use places::*;
 pub use query::*;
 pub use read_in::{AddressLanguage, ReadIn, Slugs, read_in, shopper_language};

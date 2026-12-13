@@ -47,7 +47,7 @@ pub async fn submit(cx: &Cx) -> Result<SeeOther> {
     let to = match confirm_subscription(cx, token).await? {
         Ok(Confirmation::Confirmed | Confirmation::AlreadyConfirmed) => {
             // Confirmed on a device that may not be the one they signed up on.
-            crate::shopper::note_subscribed(cx);
+            timada_storefront::browser::note_subscribed(cx);
             newsletter_url(cx, None, Some("confirmed"))
         }
         Err(refusal) => newsletter_url(cx, Some(refusal.code()), None),

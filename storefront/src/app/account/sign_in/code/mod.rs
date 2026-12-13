@@ -15,7 +15,7 @@ use topcoat::{
 
 use crate::app::words::t;
 use crate::app::{document, say};
-use crate::shopper::{forget_sign_in_flow, set_shopper_token, sign_in_flow};
+use timada_storefront::browser::{forget_sign_in_flow, set_shopper_token, sign_in_flow};
 
 #[topcoat::router::query_params(error = bad_request)]
 struct CodeQuery {

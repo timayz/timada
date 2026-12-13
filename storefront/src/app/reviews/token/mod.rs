@@ -16,7 +16,7 @@ use crate::app::account::sign_in::sign_in_url;
 use crate::app::document;
 use crate::app::orders::order_id::{index as order_page, order_id};
 use crate::app::words::t;
-use crate::shopper::remember_order;
+use timada_storefront::browser::remember_order;
 
 module_param!(pub token);
 

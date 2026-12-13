@@ -60,12 +60,12 @@ use topcoat::{
     view::{Child, NodeViewParts, PartsWriter, Unescaped, View, attributes, view},
 };
 
-use crate::shopper::accounts_enabled;
 use cart::drawer::{CART_SCRIPT, DRAWER_CSS, cart_drawer};
 use cookies::consent_banner;
 use indisponible::{StoreAway, UnavailablePage};
 use menu::{MENU_CSS, MENU_SCRIPT, site_menu};
 use search::{SEARCH_CSS, SEARCH_SCRIPT};
+use timada_storefront::browser::accounts_enabled;
 use topbar::announcement_bar;
 use words::{Worded, t};
 
@@ -122,7 +122,7 @@ fn remember_source<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a
         let path = lang::speaking(cx).await.internal;
         if *method(cx) == Method::GET
             && !path.starts_with("/checkout")
-            && let Err(err) = crate::shopper::remember_request(cx)
+            && let Err(err) = timada_storefront::browser::remember_request(cx)
         {
             // A sale is never lost to what measures it.
             tracing::warn!(error = %err, "cannot keep what brought the visitor");
@@ -302,7 +302,7 @@ pub async fn document(
         })
         .unwrap_or_else(|| money(0, "EUR").resolve(cx));
     let accounts = accounts_enabled(cx);
-    let signed_in = accounts && !away && crate::shopper::signed_in(cx).await.is_some();
+    let signed_in = accounts && !away && timada_storefront::browser::signed_in(cx).await.is_some();
     let announcements = timada_storefront::announcements(cx).await?;
     // The newsletter's pop-up, for a visitor it was never put to.
     let invitation = if away {
@@ -310,7 +310,7 @@ pub async fn document(
     } else {
         popup::popup_for(cx).await?
     };
-    let consent = crate::shopper::consent(cx);
+    let consent = timada_storefront::browser::consent(cx);
     // The shop's tag, unless the visitor's answer holds it back, and what
     // this page tells it. The note of an item added is taken either way: a
     // page without the tag tells nobody, now or later.
@@ -318,7 +318,7 @@ pub async fn document(
     let tag_head = tag
         .as_ref()
         .and_then(|tag| google_tag_head(tag, CONSENT_MODE, consent));
-    let added = crate::shopper::take_added(cx);
+    let added = timada_storefront::browser::take_added(cx);
     let mut told = Vec::new();
     if let (Some(tag), Some(_)) = (&tag, &tag_head) {
         if let Some(added) = &added {

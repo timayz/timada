@@ -12,7 +12,7 @@ use topcoat::{
 };
 
 use super::{back_url, drawer_url};
-use crate::shopper::{cart_id, set_cart_id};
+use timada_storefront::browser::{cart_id, set_cart_id};
 
 /// The form field of an option's menu: `option:<option id>`.
 pub const OPTION_FIELD_PREFIX: &str = "option:";

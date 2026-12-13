@@ -15,7 +15,7 @@ use topcoat::{
 use crate::app::account::{account_url, sign_in::sign_in_url};
 use crate::app::document;
 use crate::app::words::t;
-use crate::shopper::{forget_checkout_draft, forget_shopper, session, shopper_token};
+use timada_storefront::browser::{forget_checkout_draft, forget_shopper, session, shopper_token};
 
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
