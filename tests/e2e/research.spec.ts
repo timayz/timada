@@ -800,6 +800,97 @@ test("the first results say whether a specialist holds the niche", async ({ page
   }
 });
 
+// A main keyword no specialist holds starts a narrower study (#881): in the
+// parent's country and language, from what was said of its sale, its
+// keywords fetched at once as the form says before it is pressed. The two
+// studies name each other, and each keeps its own verdict in the list.
+test("a keyword no specialist holds starts a narrower study", async ({ page }) => {
+  const source = new FakeDataforseo();
+  await source.start();
+  const tag = Date.now().toString(36);
+  const seed = `fontaine ${tag}`;
+  const best = `meilleur ${seed}`;
+  const broad = `Fountains ${Date.now()}`;
+  try {
+    await registerWithEmail(page, uniqueEmail("narrower"));
+    await page.goto("/research/new");
+    await page.getByLabel("Name").fill(broad);
+    await page.getByLabel("Seed keywords, one a line").fill(seed);
+    await page.getByRole("button", { name: "Start the study" }).click();
+    await expect(page.getByRole("status")).toContainText("Study started.");
+    const broadUrl = page.url().split("?")[0];
+    await page.getByRole("button", { name: "Fetch the keywords of 1 seed" }).click();
+    await seedStands(page, seed, "fetched");
+    await keywordsListed(page, 5);
+    await page.getByLabel("Average price, VAT included").fill("60");
+    await page.getByLabel("Supplier's cost").fill("15");
+    await page.getByRole("button", { name: "Save and score again" }).click();
+    await expect(page.getByLabel("Average price, VAT included")).toHaveValue(/^60/);
+
+    // Nothing to narrow from until a keyword's every site is a generalist.
+    const competition = page.locator("#competition");
+    await competition.getByRole("button", { name: "Search the first results of 2 main keywords" }).click();
+    await sitesListed(page, 4);
+    await expect(page.locator("[data-narrow]")).toHaveCount(0);
+    for (const site of ["amazon.fr", "zooplus.fr", sitesFor(best)[2]]) {
+      const row = page.locator(`[data-site="${site}"]`);
+      await row.getByRole("button", { name: "Generalist" }).click();
+      await expect(row).toHaveAttribute("data-site-mark", "generalist");
+    }
+    await expect(page.locator("[data-keywords-free]")).toContainText(`No specialist holds: ${best}.`);
+
+    // The form offers that keyword, ticked, and says what pressing costs.
+    const narrow = page.locator("[data-narrow]");
+    const choice = narrow.locator(`[data-narrow-keyword="${best}"]`);
+    await expect(narrow.locator("[data-narrow-keyword]")).toHaveCount(1);
+    await expect(choice).toBeChecked();
+    await expect(narrow.locator("[data-narrow-fetched]")).toHaveCount(0);
+    const cost = narrow.locator("[data-narrow-cost]");
+    await expect(cost).toContainText("one paid call to the keyword source each");
+    await expect(cost).toContainText("answered from that fetch at no cost");
+    await expect(cost).toContainText("$0.0040 a keyword at the most");
+
+    // A study starts from one keyword at least.
+    await choice.uncheck();
+    await narrow.getByRole("button", { name: "Start a study from these keywords" }).click();
+    await expect(page.getByText("Tick one keyword at least for the new study to start from.")).toBeVisible();
+    expect(page.url().split("?")[0]).toBe(broadUrl);
+
+    // Left unnamed, the new study goes by its keyword; it is fetched at
+    // once, and holds the parent's sale.
+    await expect(choice).toBeChecked();
+    await narrow.getByRole("button", { name: "Start a study from these keywords" }).click();
+    await expect(page.getByRole("status")).toContainText("Study started. Its keywords are being fetched.");
+    const narrowUrl = page.url().split("?")[0];
+    expect(narrowUrl).not.toBe(broadUrl);
+    await expect(page.locator("[data-study-name]")).toHaveAttribute("data-study-name", best);
+    await seedStands(page, best, "fetched");
+    await keywordsListed(page, 5);
+    await expect(page.getByLabel("Average price, VAT included")).toHaveValue(/^60/);
+    await expect(page.getByLabel("Supplier's cost")).toHaveValue(/^15/);
+    // Its seed's fetch was paid, beside the parent's fetch and searches.
+    await spentToday(page, 12480 + 8000 + 12480);
+    expect(source.searches).toHaveLength(2);
+
+    // Each names the other.
+    const from = page.locator("[data-narrowed-from]");
+    await expect(from).toContainText(`Narrowed from ${broad}`);
+    await from.getByRole("link", { name: broad }).click();
+    await expect(page.locator("[data-study-name]")).toHaveAttribute("data-study-name", broad);
+    await expect(page.locator("[data-narrowed]")).toHaveAttribute("data-narrowed", "1");
+    await expect(page.locator(`[data-narrowed-study="${best}"]`)).toHaveAttribute("href", new URL(narrowUrl).pathname);
+    // Fetched for the narrower study, the keyword would now cost nothing.
+    await expect(page.locator("[data-narrow] [data-narrow-fetched]")).toHaveCount(1);
+
+    // Side by side in the list, the narrow one under its parent's name.
+    await page.goto("/research");
+    await expect(page.locator(`[data-study="${best}"] [data-study-narrowed-from]`)).toHaveText(`narrowed from ${broad}`);
+    await expect(page.locator(`[data-study="${broad}"] [data-study-narrowed-from]`)).toHaveCount(0);
+  } finally {
+    await source.stop();
+  }
+});
+
 test("a study needs a seed and a place the source covers", async ({ page }) => {
   const source = new FakeDataforseo();
   await source.start();

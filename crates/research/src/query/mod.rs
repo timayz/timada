@@ -167,6 +167,18 @@ mod tests {
             figures.iter().any(|step| step.starts_with("SEARCH")),
             "{figures:#?}"
         );
+        let narrowed = plan(
+            &db,
+            &super::studies::studies_narrowed_from_statement(),
+            ("study", 10),
+        )
+        .await;
+        assert!(
+            narrowed.iter().all(|step| step.starts_with("SEARCH")
+                && step.contains("research_studies_narrowed")
+                && !step.contains("TEMP B-TREE")),
+            "{narrowed:#?}"
+        );
         let plan = plan(
             &db,
             &super::studies::studies_of_user_statement(),

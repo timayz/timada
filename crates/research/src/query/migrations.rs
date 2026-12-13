@@ -34,6 +34,9 @@ pub const MIGRATION_APP: &str = "research";
 /// `research_look_keywords`: one row per keyword the last fetch of a look
 /// gave (`look` is the keyword looked around), read by look from the most
 /// searched down as a study's own are. None of them is scored.
+/// A study's row names the study it was narrowed from (`narrowed_from`,
+/// empty for one started on its own); `research_studies_narrowed` lists the
+/// studies narrowed from one.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[
@@ -163,6 +166,12 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         );
         CREATE INDEX research_look_keywords_volume ON research_look_keywords
             (study_id, look, sort_volume DESC, id DESC);",
+        ),
+        Migration::up(
+            "0008_narrowed",
+            "ALTER TABLE research_studies ADD COLUMN narrowed_from TEXT NOT NULL DEFAULT '';
+        CREATE INDEX research_studies_narrowed ON research_studies
+            (narrowed_from, created_at DESC, id DESC);",
         ),
     ],
 );

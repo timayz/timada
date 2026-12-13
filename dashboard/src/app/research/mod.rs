@@ -4,7 +4,9 @@
 //! keywords the platform's keyword source gave for each seed. It belongs to
 //! the user who made it, and nobody else opens it. The list sets a user's
 //! studies side by side, each with its verdict and the numbers three or
-//! four candidates are compared by before one is chosen.
+//! four candidates are compared by before one is chosen. A study narrowed
+//! from another names it: the broad niche and the narrow one each keep
+//! their own verdict.
 
 pub mod new;
 pub mod study_id;
@@ -64,6 +66,14 @@ fn verdict_label(verdict: &str) -> (&'static str, Tone) {
         "no_go" => ("No-go", Tone::Danger),
         _ => ("Incomplete", Tone::Neutral),
     }
+}
+
+/// The name of the study one was narrowed from, among the user's listed
+/// studies: a deleted one has no row left.
+fn parent_name<'a>(mine: &'a [timada_research::StudyRow], parent: &str) -> &'a str {
+    mine.iter()
+        .find(|row| row.id == parent)
+        .map_or("a study deleted since", |row| row.name.as_str())
 }
 
 /// A figure in hundredths the score may have nothing for.
@@ -134,6 +144,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     attrs: attributes! { data-study=(&row.name) data-study-verdict=(&row.verdict) },
                                     table_cell(
                                         <a class=(LINK) href=(href!(study_id::index, study_id::study_id: row.id.clone()))>(&row.name)</a>
+                                        if !row.narrowed_from.is_empty() {
+                                            <span class="block text-xs text-muted-foreground" data-study-narrowed-from=(&row.narrowed_from)>
+                                                "narrowed from " (parent_name(&mine, &row.narrowed_from))
+                                            </span>
+                                        }
                                     )
                                     table_cell(status_badge(tone: verdict_label(&row.verdict).1, (verdict_label(&row.verdict).0)))
                                     table_cell(attrs: attributes! { class="tabular-nums" data-study-main="" }, (row.main_count))

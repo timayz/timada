@@ -42,9 +42,9 @@ use crate::aggregator::{
     CategoryParked, CategoryPlaced, CategoryPriced, CategoryRefused, CategoryRemoved,
     ChecksDismissed, ChecksSuggested, ChecksTaken, Created, Deleted, FetchFailed, FetchRequested,
     FetchStarted, InputsSet, KeywordDropped, KeywordRestored, KeywordsFetched, KeywordsReused,
-    LookFailed, LookFetched, LookForgotten, LookRequested, LookReused, LookStarted, NicheWordsSet,
-    Renamed, ResultsFailed, ResultsFetched, ResultsRequested, ResultsStarted, SeedAdded, Study,
-    SuggestedSite,
+    LookFailed, LookFetched, LookForgotten, LookRequested, LookReused, LookStarted, NarrowedFrom,
+    NicheWordsSet, Renamed, ResultsFailed, ResultsFetched, ResultsRequested, ResultsStarted,
+    SeedAdded, Study, SuggestedSite,
 };
 use crate::error::ResearchError;
 use crate::score::{Sale, StudyInputs};
@@ -161,6 +161,9 @@ pub struct StudyState {
     pub name: String,
     pub country: String,
     pub language: String,
+    /// The study it was narrowed from: the one whose main keywords it
+    /// started from. `None` for a study started on its own.
+    pub narrowed_from: Option<String>,
     /// In the order they were added.
     pub seeds: Vec<SeedState>,
     /// The keywords whose first results were asked for, in the order they
@@ -300,6 +303,7 @@ pub fn study_projection<E: Executor>() -> Projection<E, StudyState> {
         .handler(on_look_reused())
         .handler(on_look_failed())
         .handler(on_look_forgotten())
+        .handler(on_narrowed_from())
         .strict()
 }
 
@@ -796,6 +800,16 @@ async fn on_look_forgotten(
     study
         .looks
         .retain(|look| look.keyword != event.data.keyword);
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_narrowed_from(
+    event: Event<NarrowedFrom>,
+    study: &mut StudyState,
+) -> anyhow::Result<()> {
+    study.narrowed_from = Some(event.data.parent.to_owned());
     study.updated_at = event.timestamp;
     Ok(())
 }
