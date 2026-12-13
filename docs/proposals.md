@@ -125,7 +125,7 @@ for all of them.
 A proposal may be **marked** (`Prepared.warnings`): what a person should
 see before saying yes. Preparing a product's price marks one at which a
 sale loses money, where the shop said what the product costs
-(`price_warnings`): its cost, the VAT of a sale at home, sending it, the
+(`price_warnings`): its cost, the VAT of where the shop sells, sending it, the
 border and the payment fee are taken off. A marked proposal is shown in
 red in the lists and on its page, and "Approve all shown" leaves it out:
 it is ticked, or opened, by whoever approves it.

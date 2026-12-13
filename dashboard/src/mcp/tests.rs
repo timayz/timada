@@ -1788,3 +1788,92 @@ async fn a_key_that_may_spend_asks_the_writer_for_a_text() {
     assert_eq!(answer.body.unwrap()["error"]["code"], -32602);
     assert_eq!(writer.calls(), 1);
 }
+
+/// A shop of a company that charges VAT at home: its margins hold the VAT
+/// of where its shipping methods say it sells (#867).
+#[tokio::test]
+async fn a_shop_that_only_ships_outside_the_eu_has_no_vat_in_its_margins() {
+    let rig = Rig::new().await;
+    let tenancy = timada_tenancy::Command(rig.store.clone());
+    let company = tenancy
+        .create_company(
+            ALICE,
+            timada_tenancy::LegalIdentity {
+                legal_name: "Acme Moto SAS".into(),
+                legal_form: "SAS".into(),
+                siret: "12002701600092".into(),
+                line1: "1 rue de la Paix".into(),
+                postal_code: "75002".into(),
+                city: "Paris".into(),
+                country: "FR".into(),
+                contact_email: "shop@example.org".into(),
+                vat_number: Some("FR85120027016".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    tenancy
+        .link_tenant(ALICE, &company.id, &rig.shop, None)
+        .await
+        .unwrap();
+    // The gloves cost 10.00 and sell 19.90.
+    timada_catalog::Command::new(rig.store.clone(), &rig.shop)
+        .set_cost(ALICE, &rig.product, Some(1000))
+        .await
+        .unwrap();
+    let left = || async {
+        crate::proposals::Costing::of(&rig.store, &rig.shop, &rig.product)
+            .await
+            .unwrap()
+            .unwrap()
+            .margin(None, 1990)
+            .unwrap()
+            .margin_cents()
+    };
+    let read_for = || async {
+        let (refused, product) = rig
+            .call(
+                "get_product",
+                json!({ "shop": "acme-moto", "product_id": rig.product }),
+            )
+            .await;
+        assert!(!refused, "{product}");
+        product["margins_read_for"].as_str().unwrap().to_owned()
+    };
+    // No method: it sells anywhere, and is read at home, 3.32 of VAT off.
+    assert_eq!(left().await, 658);
+    assert!(
+        read_for()
+            .await
+            .starts_with("A sale at home, VAT taken out")
+    );
+
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    let to = |countries: &[&str]| timada_orders::NewShippingMethod {
+        name: "Standard".into(),
+        price_cents: 490,
+        currency: "EUR".into(),
+        countries: countries.iter().map(|c| (*c).to_owned()).collect(),
+        free_above_cents: None,
+    };
+    // The United States only: every sale is an export.
+    orders
+        .add_shipping_method(ALICE, to(&["US"]))
+        .await
+        .unwrap();
+    assert_eq!(left().await, 990);
+    assert!(read_for().await.starts_with("A sale outside the EU"));
+
+    // France as well: at home again, and said so.
+    orders
+        .add_shipping_method(ALICE, to(&["FR"]))
+        .await
+        .unwrap();
+    assert_eq!(left().await, 658);
+    assert!(
+        read_for()
+            .await
+            .starts_with("A sale at home, VAT taken out")
+    );
+}

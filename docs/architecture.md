@@ -852,9 +852,16 @@ shopper or a storefront is ever told:
   one currency. The same stream says how margins are graded (`MarginTiers`: from which
   share of the price a margin is medium and high) and which of the feed's five labels
   carries the tier.
-- **The VAT in a price**, which the catalog does not know: whoever asks gives the rate
+- **The VAT in a price**, which the catalog does not know: whoever asks gives the rate,
+  and every reader of a margin takes it from `crate::margins::PriceVat` (the feed's
+  labels, the launch path, the product tab, the proposals, the MCP tools). It follows
+  where the shop sells, which its shipping methods say (`Sells`), as they do for its
+  feeds and campaigns: none for a shop whose methods name countries outside the EU VAT
+  area only (every sale is an export), else the rate of a sale at home
   (`timada_invoicing::tax::home_rate_bps`, France's for the product's kind of goods, or
-  none for an exempt seller).
+  none for an exempt seller). A shop that ships on both sides, or anywhere (a method
+  that names no country, or no method), is read at home, and the product tab and
+  `get_product` say so. An order's own VAT follows its address, not this rule.
 
 `timada_catalog::Margin` is the arithmetic, in one place: price, less VAT, cost,
 sending, border, fixed costs and payment fee; the break-even return on ad spend is the

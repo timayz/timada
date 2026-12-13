@@ -980,12 +980,11 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             };
             // What each thing on sale leaves, from the feed's own row.
             let shop = shop.as_ref().expect("a tool that takes a shop");
+            let vat = crate::margins::PriceVat::of(store, shop).await?;
             let margins = match timada_catalog::feed_product(db, tenant_id, product_id).await? {
                 Some(row) => {
                     let costs = timada_catalog::load_sale_costs(store, tenant_id).await?;
-                    let vat =
-                        crate::margins::home_vat(crate::margins::tax_profile(store, shop).await?);
-                    timada_catalog::item_margins(&row, &vat, costs.costs.as_ref())
+                    timada_catalog::item_margins(&row, &vat.by_category(), costs.costs.as_ref())
                         .iter()
                         .map(|margin| match margin {
                             Some(margin) => json!({
@@ -1017,6 +1016,13 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 "kept_out_of_ads": product.out_of_ads,
                 // In the order of what it sells: itself, or its variants.
                 "margins": margins,
+                "margins_read_for": if vat.exports_only() {
+                    "A sale outside the EU, the only kind the shop's shipping methods take: no VAT in the price."
+                } else if vat.home_among_exports() {
+                    "A sale at home, VAT taken out of the price. The shop also ships outside the EU, where a sale carries no VAT and leaves more."
+                } else {
+                    "A sale at home."
+                },
             })
         }
         "sales_report" => {

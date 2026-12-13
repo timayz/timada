@@ -502,6 +502,14 @@ pub fn home_rate_bps(profile: TaxProfile, category: &str) -> u32 {
     }
 }
 
+/// Whether goods sent to `country` (ISO 3166 alpha-2) leave the EU VAT
+/// area: a sale there is an export, and carries no VAT. Told of the country
+/// alone, so the few places a postal code sets apart ([`territory`]) stand
+/// with their country.
+pub fn is_export(country: &str) -> bool {
+    territory(&country.to_ascii_uppercase(), "") == Territory::Outside
+}
+
 /// The VAT a sale is expected to carry before it is invoiced: its lines
 /// `(tax category, price VAT included)` taxed as [`decide`] would a first
 /// sale of the year, the buyer's VAT number taken at its word, and that
@@ -546,6 +554,16 @@ pub fn expected_vat_cents(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_country_outside_the_vat_area_is_an_export() {
+        assert!(is_export("US"));
+        assert!(is_export("gb"));
+        assert!(is_export("CH"));
+        assert!(!is_export("FR"));
+        assert!(!is_export("MC"));
+        assert!(!is_export("de"));
+    }
 
     #[test]
     fn a_sale_s_expected_vat_follows_what_is_charged() {
