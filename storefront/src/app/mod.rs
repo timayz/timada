@@ -98,10 +98,11 @@ pub fn router(store: Store, cookie_key: Key, trusted_proxies: Vec<IpNet>) -> Rou
         .layer(LayerFn::new(Some("/"), remember_source))
         // Outside the layers above: they and the pages see the French
         // address, and what they answer is turned back on its way out.
-        .layer(lang::Localized)
+        .layer(timada_storefront::Localized)
         .trusted_proxies(TrustedProxies::new().networks(trusted_proxies))
         .layer(CookieLayer::new())
         .with(cookie_key)
+        .with(lang::SPEAKS)
         .store(store)
         .build()
 }
@@ -117,7 +118,7 @@ fn pass<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
 /// not what brought them.
 fn remember_source<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
     Box::pin(async move {
-        let path = lang::speaking(cx).await.internal;
+        let path = timada_storefront::speaking(cx).await.internal;
         if *method(cx) == Method::GET
             && !path.starts_with("/checkout")
             && let Err(err) = timada_storefront::browser::remember_request(cx)
@@ -165,7 +166,7 @@ pub fn write_rate(language: &str, rate_bps: u32) -> String {
 }
 
 /// `19,90€` or `€19.90`: an amount as the shop writes its prices in the
-/// language of the request, which [`Localized`](lang::Localized) carries
+/// language of the request, which [`Localized`](timada_storefront::Localized) carries
 /// as the library's `MoneyFormat`, so a page's own prices and the
 /// library's totals read alike. A view shows it as is; anywhere else,
 /// [`Money::resolve`] reads it.
@@ -242,7 +243,7 @@ pub async fn document(
     canonical: Option<&str>,
     /// The path of the page in the languages that read it at another one
     /// than `canonical`'s: a product, a category and an article go by a
-    /// slug of their own in each (see [`lang::Speaking::elsewhere`]).
+    /// slug of their own in each (see [`timada_storefront::Speaking::elsewhere`]).
     #[default]
     elsewhere: &[(&'static str, String)],
     /// A picture a shared link shows, as a whole address.
@@ -312,7 +313,7 @@ pub async fn document(
     // The shop's tag and pixel, as far as the visitor's answer lets them
     // load, and what this page tells them.
     let tags = page_tags(cx, events).await?;
-    let speaking = lang::speaking(cx).await;
+    let speaking = timada_storefront::speaking(cx).await;
     let language = speaking.language;
     let noindex = noindex || sitemap::is_private(&speaking.internal);
     let canonical_path = canonical.unwrap_or(&speaking.internal);
@@ -505,7 +506,7 @@ pub async fn site_footer(
                 </div>
             </div>
             if !alternates.is_empty() {
-                // `hreflang` first: it tells [`lang::Localized`] the link
+                // `hreflang` first: it tells [`timada_storefront::Localized`] the link
                 // goes to another language's address on purpose.
                 <nav class="languages" aria-label=(t!(footer_languages)) data-languages="">
                     <ul>
@@ -665,7 +666,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .unwrap_or_else(|| href!(boutique::index).resolve(cx));
 
     // Who the shop is, for the name a search result shows.
-    let home = lang::speaking(cx)
+    let home = timada_storefront::speaking(cx)
         .await
         .absolute(cx, &href!(index).resolve(cx));
     let structured = [

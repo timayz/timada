@@ -625,7 +625,7 @@ fn saved_url(cx: &Cx, address: Option<&str>, billing: Option<&str>) -> String {
 /// `dont 9,97€ TVA FR 20 %`, `incl. €9.97 VAT FR 20%`: the amount and the
 /// rate as the visitor's language writes them.
 fn vat_text(cx: &Cx, estimate: &VatEstimate) -> String {
-    let language = crate::app::lang::spoken(cx);
+    let language = timada_storefront::spoken(cx);
     let label = match estimate.rate_bps {
         Some(rate) => t!(
             checkout_vat_label,

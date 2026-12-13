@@ -19,7 +19,6 @@ use crate::app::{
     boutique::PER_PAGE,
     catalog_grid, document,
     filters::{Filters, Panel, filter_fields, filter_panel, shop_filters},
-    lang,
     words::{Worded, t},
 };
 
@@ -160,9 +159,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     } else {
         link(&Filters::default(), page.page)
     };
-    let speaking = crate::app::lang::speaking(cx).await;
-    let there = lang::category_elsewhere(cx, &category).await?;
-    let elsewhere = speaking.elsewhere(&canonical, |language| lang::there(&there, language, &own));
+    let speaking = timada_storefront::speaking(cx).await;
+    let there = timada_storefront::category_elsewhere(cx, &category).await?;
+    let elsewhere = speaking.elsewhere(&canonical, |language| {
+        timada_storefront::there(&there, language, &own)
+    });
     let home = speaking.absolute(cx, &href!(crate::app::index).resolve(cx));
     let trail: Vec<(String, String)> = crumbs
         .iter()

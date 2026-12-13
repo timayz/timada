@@ -19,6 +19,7 @@ topcoat = { version = "=0.12.1", features = ["tailwind", "anyhow", "mail", "mail
 topcoat-core = { version = "=0.12.1", features = ["anyhow"] }
 topcoat-core-macro = "=0.12.1"
 topcoat-cookie = "=0.12.1"
+topcoat-l10n = "=0.12.1"
 topcoat-router = "=0.12.1"
 topcoat-view = "=0.12.1"
 topcoat-view-macro = "=0.12.1"
