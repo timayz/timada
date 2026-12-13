@@ -1,0 +1,11 @@
+/target
+.git
+.github
+*.db
+*.db-wal
+*.db-shm
+*.db-log
+.env
+*.local.env
+README.md
+Dockerfile

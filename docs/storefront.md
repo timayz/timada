@@ -1472,3 +1472,39 @@ advertising to be allowed and a sale reaches a stand-in for the Conversions API 
 the id the browser sent; `storefront-accounts.spec.ts` reviews what
 it bought, is invoiced at the VAT of where the goods go, and signs a returning shopper in
 on a second browser.
+
+## Starting a shop outside this repository
+
+A merchant's shop does not live in this workspace. Each release publishes two things for
+it (the `storefront` job of `.github/workflows/publish.yaml`):
+
+- **The library on crates.io**: `timada-storefront` and the crates of the workspace it
+  depends on (`timada-core`, `-catalog`, `-orders`, `-discounts`, `-reviews`,
+  `-shoppers`, `-newsletter`, `-support`, `-pages`, `-invoicing`), at the version of the
+  release. `scripts/publish-crates.sh` finds them from the library's dependencies, so a
+  new one follows by itself, and leaves alone a version crates.io already holds.
+- **The shop to start from, in
+  [`timayz/timada-storefront-template`](https://github.com/timayz/timada-storefront-template)**:
+  `storefront/` as a crate that stands on its own, one commit and one tag a release.
+  The repository is a GitHub template: "Use this template" gives a merchant a
+  repository of their own, which builds with `cargo run` and nothing of the platform.
+
+`scripts/storefront-template.sh <dir>` writes that crate: the files of `storefront/`,
+those of `storefront/template/` at its root (the README a merchant reads, a Dockerfile,
+the ignore files and a workflow running the tests), a `Cargo.toml` where the path to the
+library is gone and every `name.workspace = true` is what the workspace says for that
+name, the workspace's release profile, and a `Cargo.lock` cut from the workspace's.
+A file that only makes sense in the template goes in `storefront/template/`; everything
+else in `storefront/` is shipped as it is, so nothing there may reach outside the
+directory (an `include_str!` of a file above it, a path dependency on another crate).
+
+Outside the workspace the shop is compiled with the features it names itself and no
+others, which nothing inside the workspace checks: `make storefront.template` writes
+the crate to a temporary directory, builds it and runs its tests there, on this
+checkout's library. The release does the same before it sends anything, since a crate
+on crates.io stays there; then it publishes, writes the crate again on the published
+versions, builds it, and pushes. Run by hand, the workflow stops before sending.
+
+The source of the shop stays here, with the browser suite that drives it: the template
+repository is written, never edited, and a change made there is lost at the next
+release.

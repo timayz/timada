@@ -1,0 +1,105 @@
+# A shop to start your own from
+
+A shop on the [`timada-storefront`](https://crates.io/crates/timada-storefront) library,
+with no brand and no colours: the structure to start your own from. It connects to a
+[timada](https://github.com/timayz/timada) store with an API key, keeps its own copy of
+the published catalogue in one local file, and serves the shop in plain HTML: home,
+categories, products, search, cart, checkout, orders, shopper accounts, reviews, blog,
+the shop's own pages. No asset bundle, no stylesheet build.
+
+This repository is written from `storefront/` in timada's repository at each release, and
+tagged with that release. Changes to the base are made there; what is here is yours to
+change once you have made your own repository from it ("Use this template").
+
+## Running it
+
+You need a tenant on a running timada, and an API key from its *API keys* page (tick
+`store:checkout` on the key to sell; without it the catalogue shows but nothing can be
+added to the cart). The same page shows the three values below.
+
+```sh
+export STORE_ADDR=store.example.com:4321   # the store API
+export STORE_TOKEN=tk_…                    # the key's token, shown once
+export STORE_MEDIA_URL=https://timada.example.com/media/<tenant id>
+export STORE_API_URL=https://timada.example.com
+cargo run
+```
+
+The shop is then at <http://127.0.0.1:3457/>. Its copy of the catalogue fills from the
+store on the first start, which takes a while for a large one.
+
+## Settings
+
+Each is a flag too (`cargo run -- serve --help`).
+
+| Variable | What it is |
+| --- | --- |
+| `STORE_ADDR` | The store API: one node, or a host name in front of several. `127.0.0.1:4321` by default |
+| `STORE_TOKEN` | The API key's token. Required |
+| `STORE_TLS_CA` | The CA to check the store's TLS certificate against. Without it the token travels in clear text: trusted networks only |
+| `STORE_TLS_SERVER_NAME` | The name that certificate must carry, when it is not the host of `STORE_ADDR` |
+| `STORE_MEDIA_URL` | Where the product pictures are loaded from |
+| `STORE_API_URL` | The dashboard's address, where the shop sells, hands in reviews and signs shoppers in. Without it the shop only shows its catalogue |
+| `STORE_COOKIE_KEY` | At least 32 bytes the shoppers' cookies are encrypted with, shared by every replica. Unset, a random one is made at startup and the cookies are lost on restart |
+| `PUBLIC_URL` | The address shoppers reach the shop at (`https://shop.example`): the sitemap and `robots.txt` are written under it, and over https the cookies are `Secure` |
+| `HOST`, `PORT` | Where to listen: `127.0.0.1` and `3457` by default |
+| `TRUSTED_PROXIES` | The reverse proxies in front of the shop, as addresses or CIDR networks, whose `X-Forwarded-For` names the shopper. Set it behind a proxy, or every shopper shares the proxy's address |
+| `STORE_DB` | The local file holding the copy of the catalogue: `storefront.db` by default. It belongs to one tenant: remove it before starting with another tenant's key |
+| `SHUTDOWN_TIMEOUT` | Seconds the requests under way get to finish when the shop is told to stop: 10 by default |
+| `RUST_LOG` | What is logged: `info` by default |
+
+`cargo run -- migrate` prepares the local file and exits, without reaching the store.
+
+## Making it yours
+
+- `src/app/theme.css` is the one stylesheet, inlined in every page: layout only, so the
+  colours and the type are yours to add.
+- `src/app/l10n/` holds every sentence the shop says, in French and English, a file per
+  area. `topcoat l10n check` (from [`topcoat-cli`](https://crates.io/crates/topcoat-cli),
+  at the version of `topcoat` in `Cargo.toml`) names a key a language lacks.
+- `src/app/` is the pages, a directory per address: `p/` is a product, `c/` a category,
+  `cart/`, `checkout/`, `account/`, and so on. The markup is all here; the data comes
+  from the library.
+- `pages/` holds starting texts for the shop's own pages (legal notice, terms of sale,
+  privacy, delivery, refunds, about), in Markdown. They are not read by the shop: the
+  pages are written in the dashboard, where these can be pasted and completed.
+
+## In a container
+
+```sh
+docker build -t my-shop .
+docker run --rm -p 3457:3457 \
+  -e STORE_ADDR -e STORE_TOKEN \
+  -e STORE_MEDIA_URL -e STORE_API_URL \
+  my-shop
+```
+
+The image holds the binary and nothing else. The copy of the catalogue is kept in
+`/var/lib/storefront`; it fills again from the store when lost, and a volume there
+spares a restart that wait.
+
+## Taking a later release
+
+What the library does (reading the store, the cart, the checkout, the tags, the
+languages) comes with a new version of `timada-storefront`: raise it in `Cargo.toml`,
+along with `topcoat` when the release moved it, and build.
+
+What changed in the base's own files is yours to take or leave. Each release is one
+commit and one tag in the template repository, so the difference between two of them is
+what to look at:
+
+```sh
+git remote add base https://github.com/timayz/timada-storefront-template
+git fetch base --tags
+git diff v0.1.1 v0.1.2            # what the base changed
+git diff v0.1.1 v0.1.2 | git apply --3way   # the same, onto your shop
+```
+
+`git apply --3way` leaves the usual conflict markers where you changed the same lines.
+
+## Licence
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you prefer: the shop you write
+from this is yours. The crates it builds on are timada's, under the
+[Business Source License 1.1](https://github.com/timayz/timada/blob/main/LICENSE), which
+lets you run them for shops you own.

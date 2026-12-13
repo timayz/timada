@@ -10,6 +10,7 @@ resolver = "2"
 edition = "2024"
 authors = ["timada team"]
 license = "BUSL-1.1"
+repository = "https://github.com/timayz/timada"
 
 [workspace.dependencies]
 tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "signal", "fs"] }

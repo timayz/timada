@@ -39,7 +39,7 @@ against it, see `seeds/README.md` and `docs/storefront.md`.
 |---|---|
 | `crates/*` | the bounded contexts (identity, tenancy, catalog, orders, discounts, invoicing, reviews, shoppers, newsletter, automations, pages, support, aliexpress, research, google), `timada-core` for what they share, `timada-storefront` for headless shops |
 | `dashboard/` | the composition root: the web app, the store API, the subscriptions, the CLI (`serve`, `migrate`, `reset`, `seed`, `snapshot`) |
-| `storefront/` | a shop on the storefront library with no brand and no colours, to start your own from |
+| `storefront/` | a shop on the storefront library with no brand and no colours, to start your own from; each release writes it to [timada-storefront-template](https://github.com/timayz/timada-storefront-template), the repository a merchant makes theirs from |
 | `tests/e2e` | the Playwright suite |
 | `docs/` | `architecture.md` first, then one file per area (`storefront`, `payments`, `invoicing`, `mail`, `automations`, `aliexpress`, `keywords`, `google`, `loadtest`) |
 

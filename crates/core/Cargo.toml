@@ -4,6 +4,8 @@ version = "0.1.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "What timada's bounded contexts share: refusal codes, sealed personal data, money, slugs, languages"
 
 [dependencies]
 evento.workspace = true
