@@ -24,10 +24,24 @@ const MAX_AGE_DAYS: i64 = 30;
 /// How many of its orders a browser remembers.
 const RECENT_ORDERS: usize = 10;
 
-// Not `Secure`: the app is served over plain HTTP on 127.0.0.1. A shop
-// behind HTTPS sets it (and may use a `__Host-` name).
+/// Whether an address is one browsers reach over HTTPS.
+fn is_https(url: Option<&str>) -> bool {
+    url.and_then(|url| url.trim_start().get(..8))
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}
+
+/// Whether the cookies are `Secure`, sent back over HTTPS only: when
+/// shoppers reach the shop over it, as
+/// [`StoreConfig::public_url`](crate::StoreConfig::public_url) says. A shop
+/// with no address, or a plain HTTP one (the app on 127.0.0.1), keeps them
+/// as they were, or its browsers would hold none.
+fn secure(cx: &Cx) -> bool {
+    is_https(store(cx).public_url())
+}
+
 fn jar(cx: &Cx) -> impl Cookies + '_ {
     private_cookies(cx)
+        .default_secure(secure(cx))
         .default_same_site(SameSite::Lax)
         .default_path("/")
         .default_http_only(true)
@@ -48,6 +62,7 @@ pub fn set_consent(cx: &Cx, consent: Consent) {
     cookies(cx).add(
         Cookie::build((CONSENT_COOKIE, consent.cookie_value()))
             .path("/")
+            .secure(secure(cx))
             .same_site(SameSite::Lax)
             .max_age(time::Duration::days(CONSENT_MAX_AGE_DAYS)),
     );
@@ -72,6 +87,7 @@ pub fn note_subscribed(cx: &Cx) {
     cookies(cx).add(
         Cookie::build((NEWSLETTER_COOKIE, "in"))
             .path("/")
+            .secure(secure(cx))
             .same_site(SameSite::Lax)
             .max_age(time::Duration::days(NEWSLETTER_MAX_AGE_DAYS)),
     );
@@ -529,6 +545,7 @@ pub struct SignInFlow {
 fn sign_in_store(cx: &Cx) -> UnparsedCookieStore<SignInFlow, impl Cookies + '_> {
     cookie_store(
         private_cookies(cx)
+            .default_secure(secure(cx))
             .default_same_site(SameSite::Lax)
             .default_path("/")
             .default_http_only(true)
@@ -568,6 +585,16 @@ pub fn safe_next(next: Option<&str>, fallback: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cookies_are_secure_for_a_shop_reached_over_https() {
+        assert!(is_https(Some("https://shop.example")));
+        assert!(is_https(Some(" HTTPS://shop.example/")));
+        assert!(!is_https(Some("http://127.0.0.1:3457")));
+        assert!(!is_https(Some("https")));
+        assert!(!is_https(Some("shop.example")));
+        assert!(!is_https(None));
+    }
 
     #[test]
     fn the_form_posts_the_phone_in_two_fields_and_a_wallet_whole() {

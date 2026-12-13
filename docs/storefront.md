@@ -1451,7 +1451,9 @@ reverse proxies whose `X-Forwarded-For` gives the shopper's address, and
 `STORE_COOKIE_KEY` (at least 32 bytes) encrypts the shopper cookies; unset, a random key
 is made at startup and the cookies do not survive a restart. `PUBLIC_URL` is the address
 shoppers reach the shop at (`https://shop.example`), which the sitemap and `robots.txt`
-are written under; unset, it is the address listened on, over http. `RUST_LOG` sets what is
+are written under; unset, it is the address listened on, over http. When it starts
+with `https://`, the shop's cookies are `Secure`: a browser sends them back over HTTPS
+only, so the shop must then be reached at that address and not over plain http. `RUST_LOG` sets what is
 logged; by default `info`, with the search index and the store engine kept to warnings.
 `storefront migrate` prepares the local database and exits, without reaching the store.
 
