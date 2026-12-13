@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = true
 description = "Timada's shoppers bounded context: the customers of one shop who chose to sign in"
 
 [package.metadata.cargo-machete]

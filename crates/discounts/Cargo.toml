@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = true
 description = "Timada's discounts bounded context: the codes a merchant hands out and how often each was used"
 
 [package.metadata.cargo-machete]

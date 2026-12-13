@@ -19,42 +19,45 @@ jobs:
       DOCKER_REGISTRY_USER: ${{ secrets.DOCKER_REGISTRY_USER }}
       DOCKER_REGISTRY_PASSWORD: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
 
-  # The storefront library on crates.io, then the shop to start from in its
-  # own repository, which merchants make theirs from ("Use this template").
-  # Run by hand, or on a tag that is not a release, nothing leaves: the
-  # crates are packaged and built, and so is the shop, from this checkout.
-  storefront:
+  # Before anything is sent: a crate on crates.io stays there, so the shop
+  # to start from must build outside the workspace first, on this
+  # checkout's library, and each crate must package and build alone.
+  shop:
     runs-on: ubuntu-24.04
-    env:
-      TEMPLATE_REPOSITORY: timayz/timada-storefront-template
-      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - run: scripts/storefront-template.sh "$RUNNER_TEMP/shop" --local --check
+      - run: scripts/publish-crates.sh --dry-run
 
-      # Before anything is sent: a crate on crates.io stays there, so the
-      # shop must build outside the workspace first.
-      - name: Build the shop outside the workspace
-        run: scripts/storefront-template.sh "$RUNNER_TEMP/shop-local" --local --check
+  # crates.io: the crates whose manifest says `publish = true`, the
+  # storefront library and what it depends on.
+  cargo:
+    needs: shop
+    uses: timayz/.github/.github/workflows/cargo-publish.yml@v3
+    with:
+      publish: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
-      - name: Package the crates
-        if: env.RELEASE != 'true'
-        run: scripts/publish-crates.sh --dry-run
-
-      - name: Publish the crates
-        if: env.RELEASE == 'true'
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: scripts/publish-crates.sh
-
-      # One commit and one tag a release, named after it: the difference
-      # between two tags is what a shop made from an earlier one looks at.
+  # The shop to start from, in the repository merchants make theirs from
+  # ("Use this template"): one commit and one tag a release, named after
+  # it, so that the difference between two tags is what a shop made from
+  # an earlier one looks at.
+  template:
+    needs: cargo
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    env:
+      TEMPLATE_REPOSITORY: timayz/timada-storefront-template
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Write the shop to its repository
-        if: env.RELEASE == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
-          TAG: ${{ github.ref_name }}
         run: |
           shop="$RUNNER_TEMP/shop"
           git clone "https://x-access-token:${GH_TOKEN}@github.com/${TEMPLATE_REPOSITORY}" "$shop"

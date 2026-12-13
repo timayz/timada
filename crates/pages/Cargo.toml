@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = true
 description = "Timada's pages bounded context: the text of a shop's own pages"
 
 [package.metadata.cargo-machete]

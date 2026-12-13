@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = true
 description = "Timada's invoicing bounded context: invoices and credit notes numbered the way French law asks"
 
 [package.metadata.cargo-machete]

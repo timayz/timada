@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = true
 description = "Timada's orders bounded context: the carts shoppers fill and the orders they place"
 
 [package.metadata.cargo-machete]

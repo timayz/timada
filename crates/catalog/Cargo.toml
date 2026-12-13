@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = true
 description = "Timada's catalog bounded context: the products and categories a merchant sells"
 
 [dependencies]

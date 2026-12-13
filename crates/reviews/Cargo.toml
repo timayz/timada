@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = true
 description = "Timada's reviews bounded context: what shoppers think of the products they bought"
 
 [package.metadata.cargo-machete]

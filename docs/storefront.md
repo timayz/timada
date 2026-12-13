@@ -1476,13 +1476,16 @@ on a second browser.
 ## Starting a shop outside this repository
 
 A merchant's shop does not live in this workspace. Each release publishes two things for
-it (the `storefront` job of `.github/workflows/publish.yaml`):
+it (`.github/workflows/publish.yaml`):
 
 - **The library on crates.io**: `timada-storefront` and the crates of the workspace it
   depends on (`timada-core`, `-catalog`, `-orders`, `-discounts`, `-reviews`,
   `-shoppers`, `-newsletter`, `-support`, `-pages`, `-invoicing`), at the version of the
-  release. `scripts/publish-crates.sh` finds them from the library's dependencies, so a
-  new one follows by itself, and leaves alone a version crates.io already holds.
+  release. They are the crates whose manifest says `publish = true`, sent by the
+  organisation's shared workflow (`cargo-publish.yml`, the one evento's crates go
+  through), each after the ones it depends on. A crate the library comes to depend on
+  needs that line, a description and the licence file, or the release stops before
+  sending anything.
 - **The shop to start from, in
   [`timayz/timada-storefront-template`](https://github.com/timayz/timada-storefront-template)**:
   `storefront/` as a crate that stands on its own, one commit and one tag a release.
@@ -1504,6 +1507,14 @@ the crate to a temporary directory, builds it and runs its tests there, on this
 checkout's library. The release does the same before it sends anything, since a crate
 on crates.io stays there; then it publishes, writes the crate again on the published
 versions, builds it, and pushes. Run by hand, the workflow stops before sending.
+
+`scripts/publish-crates.sh --dry-run` packages each of those crates and builds it alone
+from its packaged files, as the release does before sending. Without the flag it sends
+them, with `CARGO_REGISTRY_TOKEN` set: it leaves alone a version crates.io already
+holds, and waits when crates.io asks to (five crates it has never seen in a row, then
+one every ten minutes). That is for the two cases the shared workflow does not cover:
+the first release, where all eleven are new, and a release that stopped half-way, which
+the workflow cannot be run again on since it sends every crate anew.
 
 The source of the shop stays here, with the browser suite that drives it: the template
 repository is written, never edited, and a change made there is lost at the next

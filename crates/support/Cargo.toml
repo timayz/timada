@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = true
 description = "Timada's support bounded context: the messages shoppers send a shop through its contact form"
 
 [package.metadata.cargo-machete]

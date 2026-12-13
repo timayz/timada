@@ -3,6 +3,12 @@
 # on to crates.io, at the version this checkout holds: what a shop outside
 # the workspace builds on (#865). Needs CARGO_REGISTRY_TOKEN.
 #
+# A release sends them through the organisation's shared workflow (the
+# `cargo` job of `.github/workflows/publish.yaml`), which takes the crates
+# marked `publish = true`. This script is its rehearsal (--dry-run, which
+# the release runs first), and what is run by hand where that workflow
+# stops: the first release, and one that was left half-sent.
+#
 #   scripts/publish-crates.sh [--dry-run]
 #
 # A crate whose version is on crates.io already is left alone, so a run that
