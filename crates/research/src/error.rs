@@ -32,6 +32,8 @@ pub enum ResearchError {
     InvalidCurrency,
     #[error("a rate is between 0 and 100 %")]
     InvalidRate,
+    #[error("the border charges between 0 and 1000 % of what goods are worth")]
+    InvalidImportShare,
     #[error("a brand or an excluded word is 1 to {MAX_WORD_LEN} characters")]
     InvalidWord,
     #[error(
@@ -135,6 +137,7 @@ impl ResearchError {
             Self::NothingToFetch => "nothing_to_fetch",
             Self::InvalidCurrency => "invalid_study_currency",
             Self::InvalidRate => "invalid_study_rate",
+            Self::InvalidImportShare => "invalid_import_share",
             Self::InvalidWord => "invalid_study_word",
             Self::TooManyWords => "too_many_study_words",
             Self::InvalidKeyword => "invalid_keyword",

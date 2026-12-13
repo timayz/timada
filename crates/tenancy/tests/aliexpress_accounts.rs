@@ -47,6 +47,7 @@ fn market() -> ConfigureAliexpress {
         language: "FR".to_owned(),
         pricing: None,
         price_tolerance_bps: 0,
+        duty_paid: false,
     }
 }
 
@@ -303,6 +304,48 @@ async fn a_shop_may_let_small_moves_in_the_rule_leave_its_prices_alone() {
     // It goes with the rule: stopping keeps it.
     cmd.remove_aliexpress(&owner, &tenant.id).await.unwrap();
     assert_eq!(load().await.aliexpress_price_tolerance_bps, 150);
+}
+
+/// Whether AliExpress charges the shop's orders duty paid is said with the
+/// rest, written when it changes and not otherwise (#868).
+#[tokio::test]
+async fn a_shop_says_its_orders_are_charged_duty_paid() {
+    let (executor, _pool) = executor_with_pool().await;
+    let cmd = Command(executor.clone());
+    let owner = new_id();
+    let tenant = create_tenant(&cmd, "Ali Duty", &owner).await;
+    let load = async || cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
+    assert!(!load().await.aliexpress_duty_paid);
+
+    let with = |duty_paid| ConfigureAliexpress {
+        duty_paid,
+        ..market()
+    };
+    cmd.configure_aliexpress(&owner, &tenant.id, with(false))
+        .await
+        .unwrap();
+    let before = load().await;
+    assert!(!before.aliexpress_duty_paid);
+    cmd.configure_aliexpress(&owner, &tenant.id, with(true))
+        .await
+        .unwrap();
+    let paid = load().await;
+    assert!(paid.aliexpress_duty_paid);
+    assert_eq!(
+        paid.aggregate_version().unwrap(),
+        before.aggregate_version().unwrap() + 4
+    );
+    cmd.configure_aliexpress(&owner, &tenant.id, with(true))
+        .await
+        .unwrap();
+    assert_eq!(
+        load().await.aggregate_version().unwrap(),
+        paid.aggregate_version().unwrap() + 3
+    );
+    cmd.configure_aliexpress(&owner, &tenant.id, with(false))
+        .await
+        .unwrap();
+    assert!(!load().await.aliexpress_duty_paid);
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@
 //! fetches: the study is scored again from the rows it holds.
 
 use evento::Executor;
-use timada_catalog::MAX_FEE_BPS;
+use timada_catalog::{MAX_FEE_BPS, MAX_IMPORT_BPS};
 
 use crate::aggregator::{InputsSet, KeywordDropped, KeywordRestored};
 use crate::error::ResearchError;
@@ -53,6 +53,9 @@ impl<E: Executor> Command<E> {
         if input.sale.vat_bps > MAX_FEE_BPS || input.sale.payment_fee_bps > MAX_FEE_BPS {
             return Err(ResearchError::InvalidRate);
         }
+        if input.sale.import_bps > MAX_IMPORT_BPS {
+            return Err(ResearchError::InvalidImportShare);
+        }
         let sale = Sale {
             currency,
             ..input.sale
@@ -78,6 +81,7 @@ impl<E: Executor> Command<E> {
                 cost_cents: sale.cost_cents,
                 shipping_cents: sale.shipping_cents,
                 import_cents: sale.import_cents,
+                import_bps: sale.import_bps,
                 vat_bps: sale.vat_bps,
                 fixed_cents: sale.fixed_cents,
                 payment_fee_bps: sale.payment_fee_bps,

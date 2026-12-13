@@ -15,8 +15,61 @@ pub struct UnitCosts {
     pub cost_cents: Option<u64>,
     /// What sending it costs, when it is not the shop's usual.
     pub shipping_cents: Option<u64>,
-    /// What the border charges for it, when it is not the shop's usual.
+    /// What the border charges for it whatever it is worth, when it is not
+    /// the shop's usual.
     pub import_cents: Option<u64>,
+    /// And as a share of what it is worth, in basis points. A thing that
+    /// says either says both: the one left out is nothing.
+    pub import_bps: Option<u32>,
+    /// Nothing at the border, whatever the shop and the thing say: its
+    /// supplier ships it from inside the country, or duty paid.
+    pub border_free: bool,
+}
+
+impl UnitCosts {
+    /// What the border charges for the thing: nothing for one that passes
+    /// free, its own when it has one, else the shop's usual.
+    pub fn border(&self, shop: Option<&ShopCosts>) -> Border {
+        if self.border_free {
+            return Border::default();
+        }
+        if self.import_cents.is_some() || self.import_bps.is_some() {
+            return Border {
+                bps: self.import_bps.unwrap_or(0),
+                cents: self.import_cents.unwrap_or(0),
+            };
+        }
+        shop.map(ShopCosts::border).unwrap_or_default()
+    }
+}
+
+/// What the border charges for one kind of goods in a parcel: a share of
+/// what the goods are worth (a duty by value, as the United States charge
+/// on every parcel) and an amount whatever they are worth (a flat duty, a
+/// fee per parcel).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Border {
+    /// In basis points of the goods' value (`2500` is 25 %).
+    pub bps: u32,
+    pub cents: u64,
+}
+
+impl Border {
+    /// The share alone of goods worth `goods_cents`, to the nearest cent.
+    pub fn share_of(&self, goods_cents: u64) -> u64 {
+        let share = (u128::from(goods_cents) * u128::from(self.bps) + 5_000) / 10_000;
+        u64::try_from(share).unwrap_or(u64::MAX)
+    }
+
+    /// Everything it charges for one kind of goods worth `goods_cents`.
+    pub fn on(&self, goods_cents: u64) -> u64 {
+        self.share_of(goods_cents).saturating_add(self.cents)
+    }
+
+    /// Whether it charges nothing.
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// What the shop pays for the things one product sells, in the product's
@@ -31,8 +84,16 @@ pub struct ProductCosts {
     pub variants: BTreeMap<String, u64>,
     /// What sending one costs, when it is not the shop's usual.
     pub own_shipping_cents: Option<u64>,
-    /// What the border charges for one, when it is not the shop's usual.
+    /// What the border charges for one whatever it is worth, when it is not
+    /// the shop's usual.
     pub own_import_cents: Option<u64>,
+    /// And as a share of what one is worth, in basis points.
+    #[serde(default)]
+    pub own_import_bps: Option<u32>,
+    /// Nothing at the border for it: a supplier's read found it shipped
+    /// from inside the country, or charged duty paid.
+    #[serde(default)]
+    pub border_free: bool,
 }
 
 impl ProductCosts {
@@ -52,6 +113,8 @@ impl ProductCosts {
             cost_cents: self.cost_of(variant_id),
             shipping_cents: self.own_shipping_cents,
             import_cents: self.own_import_cents,
+            import_bps: self.own_import_bps,
+            border_free: self.border_free,
         }
     }
 
@@ -67,8 +130,11 @@ pub struct ShopCosts {
     pub currency: String,
     /// What sending a parcel costs the shop.
     pub shipping_cents: u64,
-    /// What the border charges for one kind of item in a parcel.
+    /// What the border charges for one kind of item in a parcel, whatever
+    /// it is worth.
     pub import_cents: u64,
+    /// And as a share of what the goods are worth, in basis points.
+    pub import_bps: u32,
     /// The share of the shop's fixed costs a sale carries.
     pub fixed_cents: u64,
     /// What the payment provider keeps of the amount paid, in basis points.
@@ -84,7 +150,19 @@ impl ShopCosts {
         let share = (u128::from(amount_cents) * u128::from(self.payment_fee_bps) + 5_000) / 10_000;
         share as u64 + self.payment_fee_cents
     }
+
+    /// What the border charges for the shop's goods, as a rule.
+    pub fn border(&self) -> Border {
+        Border {
+            bps: self.import_bps,
+            cents: self.import_cents,
+        }
+    }
 }
+
+/// The largest share of the goods' value the border may be said to charge:
+/// ten times what they are worth.
+pub const MAX_IMPORT_BPS: u32 = 100_000;
 
 /// The largest share a payment provider may be said to keep: all of it.
 pub const MAX_FEE_BPS: u32 = 10_000;
@@ -134,9 +212,7 @@ impl Margin {
             shipping_cents: unit
                 .shipping_cents
                 .unwrap_or(shop.map_or(0, |shop| shop.shipping_cents)),
-            import_cents: unit
-                .import_cents
-                .unwrap_or(shop.map_or(0, |shop| shop.import_cents)),
+            import_cents: unit.border(shop).on(cost_cents),
             fixed_cents: shop.map_or(0, |shop| shop.fixed_cents),
             payment_fee_cents: shop.map_or(0, |shop| shop.payment_fee(price_cents)),
         })
@@ -249,6 +325,7 @@ mod tests {
             currency: "EUR".into(),
             shipping_cents: 400,
             import_cents: 500,
+            import_bps: 0,
             fixed_cents: 100,
             payment_fee_bps: 150,
             payment_fee_cents: 25,
@@ -289,11 +366,51 @@ mod tests {
             cost_cents: Some(1_500),
             shipping_cents: Some(0),
             import_cents: Some(0),
+            ..UnitCosts::default()
         };
         let margin = Margin::of(6_000, "EUR", 2_000, unit, Some(&shop())).unwrap();
         assert_eq!(margin.shipping_cents, 0);
         assert_eq!(margin.import_cents, 0);
         assert_eq!(margin.margin_cents(), 3_285);
+    }
+
+    #[test]
+    fn the_border_takes_a_share_of_what_the_goods_are_worth_and_an_amount() {
+        let shop = ShopCosts {
+            import_bps: 2_550,
+            import_cents: 277,
+            ..shop()
+        };
+        // 25.5 % of 15.00 is 3.825: 3.83, and 2.77.
+        let margin = Margin::of(6_000, "EUR", 0, cost(1_500), Some(&shop)).unwrap();
+        assert_eq!(margin.import_cents, 383 + 277);
+
+        // A product that says its own share says the whole of its border:
+        // the amount it left out is nothing, not the shop's.
+        let own = UnitCosts {
+            import_bps: Some(1_250),
+            ..cost(1_500)
+        };
+        let margin = Margin::of(6_000, "EUR", 0, own, Some(&shop)).unwrap();
+        assert_eq!(margin.import_cents, 188);
+        // And so does one that said an amount before shares were known.
+        let own = UnitCosts {
+            import_cents: Some(0),
+            ..cost(1_500)
+        };
+        let margin = Margin::of(6_000, "EUR", 0, own, Some(&shop)).unwrap();
+        assert_eq!(margin.import_cents, 0);
+
+        // Shipped from inside the country, or duty paid: nothing, whatever
+        // the product and the shop say.
+        let free = UnitCosts {
+            import_bps: Some(1_250),
+            import_cents: Some(500),
+            border_free: true,
+            ..cost(1_500)
+        };
+        let margin = Margin::of(6_000, "EUR", 0, free, Some(&shop)).unwrap();
+        assert_eq!(margin.import_cents, 0);
     }
 
     #[test]

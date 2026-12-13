@@ -4,10 +4,10 @@ use std::sync::Arc;
 use evento::ProjectionAggregate;
 use timada_aliexpress::aggregator::NewSku;
 use timada_aliexpress::{
-    AeProduct, AeSku, AeSkuProperty, Fit, LinkState, LinkStatus, SyncRead, add_combinations,
-    apply_sync, fit, map_product, track_imported,
+    AeProduct, AeSku, AeSkuProperty, AtBorder, Fit, LinkState, LinkStatus, Pricer, SyncRead,
+    add_combinations, apply_sync, fit, map_product, track_imported,
 };
-use timada_catalog::{CreateProduct, DefineVariant, OptionSelection};
+use timada_catalog::{CreateProduct, DefineVariant, OptionSelection, OwnCosts, ShopCosts};
 use timada_catalog_import::{ImportOptions, NoImages, import_one};
 use timada_tenancy::{Pricing, PricingRule, Rounding};
 
@@ -1175,4 +1175,90 @@ async fn the_supplier_s_costs_are_the_catalog_s() {
         product.aggregate_version().unwrap(),
         "a cost is not the product's to carry"
     );
+}
+
+/// Where the border takes a share of what goods are worth, the rule prices
+/// from the cost with it: the shop's usual, the product's own when it has
+/// one, nothing for goods that pass free, which the catalog is told for the
+/// product's margin (#868).
+#[tokio::test]
+async fn the_rule_prices_from_the_cost_and_what_the_border_adds() {
+    let executor = executor().await;
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let links = timada_aliexpress::Command::new(executor.clone(), TENANT);
+    let (link_id, product_id) = imported(&executor).await;
+    let link = links.load_link_by_id(&link_id).await.unwrap().unwrap();
+    let prices = async || -> Vec<u64> {
+        let product = catalog.load_product(&product_id).await.unwrap().unwrap();
+        product
+            .variants
+            .iter()
+            .map(|variant| variant.price.amount_cents)
+            .collect()
+    };
+    let free = async || {
+        let costs = catalog.load_product_costs(&product_id).await.unwrap();
+        costs.border_free
+    };
+    assert_eq!(prices().await, [862, 1100]);
+
+    let shop = ShopCosts {
+        currency: "EUR".into(),
+        import_bps: 2_500,
+        import_cents: 277,
+        ..ShopCosts::default()
+    };
+    let charged = Pricer {
+        pricing: Some(&PRICING),
+        at_border: AtBorder::Charged(Some(&shop)),
+    };
+    // 4.31 + 25 % (1.08) + 2.77 is 8.16; 5.50 + 1.38 + 2.77 is 9.65.
+    let outcome = apply_sync(&catalog, "sync", &link, Some(&fixture()), charged, 0)
+        .await
+        .unwrap();
+    assert_eq!(outcome.repriced, 2);
+    assert_eq!(prices().await, [1632, 1930]);
+    assert!(!free().await);
+
+    // Its own share is the whole of its border: 10 %, and no amount.
+    catalog
+        .set_own_costs(
+            ALICE,
+            &product_id,
+            OwnCosts {
+                import_bps: Some(1_000),
+                ..OwnCosts::default()
+            },
+        )
+        .await
+        .unwrap();
+    apply_sync(&catalog, "sync", &link, Some(&fixture()), charged, 0)
+        .await
+        .unwrap();
+    assert_eq!(prices().await, [948, 1210]);
+
+    // Shipped from inside the country, or duty paid: the cost alone, and
+    // the catalog knows, whatever the product says of itself.
+    let passes = Pricer {
+        pricing: Some(&PRICING),
+        at_border: AtBorder::Free,
+    };
+    apply_sync(&catalog, "sync", &link, Some(&fixture()), passes, 0)
+        .await
+        .unwrap();
+    assert_eq!(prices().await, [862, 1100]);
+    assert!(free().await);
+
+    // The next read finds it shipped from abroad again.
+    apply_sync(&catalog, "sync", &link, Some(&fixture()), charged, 0)
+        .await
+        .unwrap();
+    assert_eq!(prices().await, [948, 1210]);
+    assert!(!free().await);
+
+    // A product no longer sold says nothing of the border.
+    apply_sync(&catalog, "sync", &link, None, passes, 0)
+        .await
+        .unwrap();
+    assert!(!free().await);
 }

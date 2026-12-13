@@ -4,9 +4,12 @@
 
 use evento::{Executor, Projection, ProjectionAggregate, metadata::Event};
 
-use crate::aggregator::{CostSet, MarginTiersSet, OwnCostsSet, SaleCostsSet, VariantCostsSet};
+use crate::aggregator::{
+    BorderFreeSet, CostSet, ImportShareSet, MarginTiersSet, OwnCostsSet, OwnImportShareSet,
+    SaleCostsSet, VariantCostsSet,
+};
 use crate::error::CatalogError;
-use crate::margin::{MAX_FEE_BPS, MarginTiers, ProductCosts, ShopCosts};
+use crate::margin::{MAX_FEE_BPS, MAX_IMPORT_BPS, MarginTiers, ProductCosts, ShopCosts};
 use crate::value_object::{
     FEED_LABELS, MAX_AMOUNT_CENTS, VariantCost, normalize_currency, product_cost_id, sale_costs_id,
 };
@@ -25,6 +28,8 @@ pub fn product_cost_projection<E: Executor>() -> Projection<E, ProductCostState>
         .handler(on_cost_set())
         .handler(on_variant_costs_set())
         .handler(on_own_costs_set())
+        .handler(on_own_import_share_set())
+        .handler(on_border_free_set())
         .strict()
 }
 
@@ -71,6 +76,28 @@ async fn on_own_costs_set(
     Ok(())
 }
 
+#[evento::handler]
+async fn on_own_import_share_set(
+    event: Event<OwnImportShareSet>,
+    state: &mut ProductCostState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    state.product_id = event.data.product_id.to_owned();
+    state.costs.own_import_bps = event.data.import_bps;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_border_free_set(
+    event: Event<BorderFreeSet>,
+    state: &mut ProductCostState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    state.product_id = event.data.product_id.to_owned();
+    state.costs.border_free = event.data.free;
+    Ok(())
+}
+
 /// What the shop pays for the things a product sells, as the store has
 /// it; `tenant` is the one the stream is in. Nothing said is the default.
 pub async fn load_product_costs<E: Executor>(
@@ -110,6 +137,7 @@ impl SaleCostsState {
 pub fn sale_costs_projection<E: Executor>() -> Projection<E, SaleCostsState> {
     Projection::new::<crate::aggregator::SaleCosts>()
         .handler(on_sale_costs_set())
+        .handler(on_import_share_set())
         .handler(on_margin_tiers_set())
         .strict()
 }
@@ -124,10 +152,24 @@ async fn on_sale_costs_set(
         currency: event.data.currency.to_owned(),
         shipping_cents: event.data.shipping_cents,
         import_cents: event.data.import_cents,
+        // The share has its own event, and stays through this one.
+        import_bps: state.costs.as_ref().map_or(0, |costs| costs.import_bps),
         fixed_cents: event.data.fixed_cents,
         payment_fee_bps: event.data.payment_fee_bps,
         payment_fee_cents: event.data.payment_fee_cents,
     });
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_import_share_set(
+    event: Event<ImportShareSet>,
+    state: &mut SaleCostsState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    if let Some(costs) = &mut state.costs {
+        costs.import_bps = event.data.import_bps;
+    }
     Ok(())
 }
 
@@ -164,6 +206,35 @@ fn require_amount(amount_cents: u64) -> Result<(), CatalogError> {
         return Err(CatalogError::InvalidAmount);
     }
     Ok(())
+}
+
+fn require_import_share(import_bps: u32) -> Result<(), CatalogError> {
+    if import_bps > MAX_IMPORT_BPS {
+        return Err(CatalogError::InvalidImportShare);
+    }
+    Ok(())
+}
+
+/// What a product costs the shop its own way, where that is not the shop's
+/// usual; `None` is the shop's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OwnCosts {
+    pub shipping_cents: Option<u64>,
+    /// What the border charges for one whatever it is worth.
+    pub import_cents: Option<u64>,
+    /// And as a share of what one is worth, in basis points.
+    pub import_bps: Option<u32>,
+}
+
+impl OwnCosts {
+    /// What `costs` say of them.
+    pub fn of(costs: &ProductCosts) -> Self {
+        Self {
+            shipping_cents: costs.own_shipping_cents,
+            import_cents: costs.own_import_cents,
+            import_bps: costs.own_import_bps,
+        }
+    }
 }
 
 #[evento::command]
@@ -283,32 +354,73 @@ impl<E: Executor> super::Command<E> {
 
     /// Says what sending one and importing one cost the shop for this
     /// product, where they are not the shop's usual; `None` goes back to
-    /// the shop's. The same is a no-op.
+    /// the shop's. The border is an amount and a share of what one is
+    /// worth: a product that says either says both, the one left out being
+    /// nothing. The same is a no-op.
     pub async fn set_own_costs(
         &self,
         actor: &str,
         product_id: &str,
-        shipping_cents: Option<u64>,
-        import_cents: Option<u64>,
+        own: OwnCosts,
         routing_key: Option<String>,
     ) -> Result<(), CatalogError> {
-        shipping_cents.map(require_amount).transpose()?;
-        import_cents.map(require_amount).transpose()?;
+        own.shipping_cents.map(require_amount).transpose()?;
+        own.import_cents.map(require_amount).transpose()?;
+        own.import_bps.map(require_import_share).transpose()?;
         self.require_editable(product_id).await?;
         let state = self.load_product_cost_state(product_id).await?;
         let known = state
             .as_ref()
-            .map(|state| (state.costs.own_shipping_cents, state.costs.own_import_cents))
+            .map(|state| OwnCosts::of(&state.costs))
             .unwrap_or_default();
-        if known == (shipping_cents, import_cents) {
+        if known == own {
+            return Ok(());
+        }
+        let mut write = write_product_cost(state.as_ref(), product_id)?;
+        if (known.shipping_cents, known.import_cents) != (own.shipping_cents, own.import_cents) {
+            write.event(&OwnCostsSet {
+                product_id: product_id.to_owned(),
+                shipping_cents: own.shipping_cents,
+                import_cents: own.import_cents,
+                set_by: actor.to_owned(),
+            });
+        }
+        if known.import_bps != own.import_bps {
+            write.event(&OwnImportShareSet {
+                product_id: product_id.to_owned(),
+                import_bps: own.import_bps,
+                set_by: actor.to_owned(),
+            });
+        }
+        write
+            .routing_key_opt(routing_key)
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(())
+    }
+
+    /// Says whether the product pays nothing at the border, as a supplier's
+    /// read found: shipped from inside the country it goes to, or charged
+    /// duty paid. The same is a no-op, and so is a product without costs
+    /// said not to be free.
+    pub async fn set_border_free(
+        &self,
+        actor: &str,
+        product_id: &str,
+        free: bool,
+        routing_key: Option<String>,
+    ) -> Result<(), CatalogError> {
+        self.require_editable(product_id).await?;
+        let state = self.load_product_cost_state(product_id).await?;
+        if state.as_ref().is_some_and(|state| state.costs.border_free) == free {
             return Ok(());
         }
         write_product_cost(state.as_ref(), product_id)?
             .routing_key_opt(routing_key)
-            .event(&OwnCostsSet {
+            .event(&BorderFreeSet {
                 product_id: product_id.to_owned(),
-                shipping_cents,
-                import_cents,
+                free,
                 set_by: actor.to_owned(),
             })
             .tenant(&self.tenant)
@@ -337,14 +449,21 @@ impl<E: Executor> super::Command<E> {
         if costs.payment_fee_bps > MAX_FEE_BPS {
             return Err(CatalogError::InvalidFee);
         }
+        require_import_share(costs.import_bps)?;
         let costs = ShopCosts { currency, ..costs };
         let state = self.load_sale_costs().await?;
         if state.costs.as_ref() == Some(&costs) {
             return Ok(());
         }
-        self.write_sale_costs(&state)?
-            .routing_key_opt(routing_key)
-            .event(&SaleCostsSet {
+        let known_share = state.costs.as_ref().map_or(0, |known| known.import_bps);
+        let mut write = self.write_sale_costs(&state)?;
+        // The share aside, which has its own event.
+        let rest = ShopCosts {
+            import_bps: known_share,
+            ..costs.clone()
+        };
+        if state.costs.as_ref() != Some(&rest) {
+            write.event(&SaleCostsSet {
                 currency: costs.currency,
                 shipping_cents: costs.shipping_cents,
                 import_cents: costs.import_cents,
@@ -352,7 +471,16 @@ impl<E: Executor> super::Command<E> {
                 payment_fee_bps: costs.payment_fee_bps,
                 payment_fee_cents: costs.payment_fee_cents,
                 set_by: actor.to_owned(),
-            })
+            });
+        }
+        if known_share != costs.import_bps {
+            write.event(&ImportShareSet {
+                import_bps: costs.import_bps,
+                set_by: actor.to_owned(),
+            });
+        }
+        write
+            .routing_key_opt(routing_key)
             .tenant(&self.tenant)
             .commit(&self.executor)
             .await?;

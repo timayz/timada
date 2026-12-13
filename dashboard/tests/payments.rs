@@ -1209,6 +1209,7 @@ async fn an_order_keeps_what_its_sale_cost_with_the_vat_expected() {
                 currency: "EUR".into(),
                 shipping_cents: 300,
                 import_cents: 0,
+                import_bps: 0,
                 fixed_cents: 50,
                 payment_fee_bps: 150,
                 payment_fee_cents: 25,

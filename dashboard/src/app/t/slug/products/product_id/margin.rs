@@ -3,7 +3,8 @@
 //! they are not the shop's usual, and what a sale of each leaves.
 
 use timada_catalog::{
-    Margin, MarginTiers, ProductCosts, ProductState, ShopCosts, format_money, tax_category_label,
+    Border, Margin, MarginTiers, ProductCosts, ProductState, ShopCosts, UnitCosts, format_money,
+    tax_category_label,
 };
 use timada_invoicing::format_rate_fr;
 use topcoat::{
@@ -51,9 +52,15 @@ pub struct MarginView {
     /// want them typed; empty for the shop's.
     pub own_shipping: String,
     pub own_import: String,
+    /// Its own share of what one costs that the border takes, as a
+    /// percentage; empty for the shop's.
+    pub own_import_share: String,
     /// The shop's usual, said under each field.
     pub shop_shipping: String,
     pub shop_import: String,
+    /// A supplier's read found it shipped from inside the country, or
+    /// charged duty paid: nothing at the border, whatever is typed.
+    pub border_free: bool,
     /// What a sale carries whatever the thing: (what it is, how much).
     pub shared: Vec<(&'static str, String)>,
     /// The price asked about with "what if", as typed; empty for each
@@ -127,7 +134,16 @@ impl MarginView {
         let money = |cents: u64| format_money(cents, &currency);
         let usable = shop.filter(|shop| shop.currency == currency);
         let shop_shipping = money(usable.map_or(0, |shop| shop.shipping_cents));
-        let shop_import = money(usable.map_or(0, |shop| shop.import_cents));
+        let border = |border: Border| match (border.bps, border.cents) {
+            (0, cents) => money(cents),
+            (bps, 0) => format!("{} % of what it costs", percent(bps)),
+            (bps, cents) => format!("{} % of what it costs and {}", percent(bps), money(cents)),
+        };
+        let shop_import = border(usable.map(ShopCosts::border).unwrap_or_default());
+        let own_border = UnitCosts {
+            border_free: false,
+            ..costs.unit_costs(None)
+        };
         let vat = if vat_bps == 0 {
             "None".to_owned()
         } else {
@@ -147,9 +163,14 @@ impl MarginView {
             ),
             (
                 "At the border",
-                costs
-                    .own_import_cents
-                    .map_or_else(|| format!("{shop_import} (the shop's)"), money),
+                if costs.border_free {
+                    "Nothing: its supplier ships it from inside the country, or duty paid"
+                        .to_owned()
+                } else if own_border.import_cents.is_some() || own_border.import_bps.is_some() {
+                    border(own_border.border(None))
+                } else {
+                    format!("{shop_import} (the shop's)")
+                },
             ),
         ];
         if let Some(shop) = usable {
@@ -168,8 +189,10 @@ impl MarginView {
             rows,
             own_shipping: amount(costs.own_shipping_cents),
             own_import: amount(costs.own_import_cents),
+            own_import_share: costs.own_import_bps.map(percent).unwrap_or_default(),
             shop_shipping,
             shop_import,
+            border_free: costs.border_free,
             shared,
             what_if: what_if.map(|(_, typed)| typed).unwrap_or_default(),
             other_currency: shop
@@ -178,6 +201,11 @@ impl MarginView {
             currency,
         }
     }
+}
+
+/// A share in basis points as the forms want it typed, `25.50`.
+fn percent(bps: u32) -> String {
+    timada_core::format_amount(u64::from(bps))
 }
 
 /// A share in basis points as a percentage with one decimal, `39.7 %`.
@@ -276,16 +304,27 @@ pub async fn margin_tab(cx: &Cx, editable: bool, margin: &MarginView) -> Result<
                             aria-describedby="own-shipping-hint" value=(&margin.own_shipping)
                         })
                     )
+                    if margin.border_free {
+                        <p class="text-sm text-muted-foreground" data-border-free="">"Its supplier ships it from inside the country it goes to, or charges the order duty paid: nothing is counted at the border, whatever the two fields below say. They count again if a later read finds otherwise."</p>
+                    }
+                    field(
+                        field_label(attrs: attributes! { for="own-import-share" }, "At the border, in % of what it costs")
+                        field_description(attrs: attributes! { id="own-import-share-hint" }, "The shop's: " (&margin.shop_import) ". The customs rate of this kind of goods, where it is not the shop's usual. This field and the next go together: one filled in alone leaves the other at nothing.")
+                        input(attrs: attributes! {
+                            id="own-import-share" name="import_share" type="text" inputmode="decimal" class="w-40"
+                            aria-describedby="own-import-share-hint" value=(&margin.own_import_share)
+                        })
+                    )
                     field(
                         field_label(attrs: attributes! { for="own-import" }, "At the border (" (currency) ")")
-                        field_description(attrs: attributes! { id="own-import-hint" }, "The shop's: " (&margin.shop_import) ". Enter 0 for goods that pay nothing there.")
+                        field_description(attrs: attributes! { id="own-import-hint" }, "A fixed amount, whatever it is worth. Enter 0 for goods that pay nothing there.")
                         input(attrs: attributes! {
                             id="own-import" name="import" type="text" inputmode="decimal" class="w-40"
                             aria-describedby="own-import-hint" value=(&margin.own_import)
                         })
                     )
                     if editable {
-                        <div>button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Record these two")</div>
+                        <div>button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Record these")</div>
                     }
                 </fieldset>
             </form>

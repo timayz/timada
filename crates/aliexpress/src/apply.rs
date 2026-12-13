@@ -15,11 +15,10 @@ use timada_catalog::{
 };
 use timada_catalog_import::Images;
 use timada_catalog_import::woocommerce::fit_sku;
-use timada_tenancy::Pricing;
 
 use crate::aggregator::{NewSku, SkuLink};
 use crate::command::LinkState;
-use crate::map::{MappedSku, picture_url, selections_of, shop_price};
+use crate::map::{AtBorder, MappedSku, Pricer, picture_url, selections_of};
 use crate::model::{AeProduct, AeSku};
 
 /// How many of a combination AliExpress has before it is plenty: the shop's
@@ -206,9 +205,11 @@ fn link_of(sku: &MappedSku, variant_id: Option<String>) -> SkuLink {
 }
 
 /// Brings the linked product in step with `product` as just read (`None`:
-/// AliExpress no longer has it). `pricing` is what applies, the link's own
-/// or the shop's; without one prices are left alone, and so is a price the
-/// rule's stays within `tolerance_bps` of (hundredths of a percent).
+/// AliExpress no longer has it). `pricer` is what applies, the link's own
+/// rule or the shop's, with what the border adds to a cost; without a rule
+/// prices are left alone, and so is a price the rule's stays within
+/// `tolerance_bps` of (hundredths of a percent). Whether the goods pass the
+/// border free is told to the catalog, for the product's margin.
 ///
 /// The product is the merchant's to edit and other reads' to bring in step
 /// at the same moment, so a write here that loses to another is no verdict
@@ -220,9 +221,10 @@ pub async fn apply_sync<E: Executor>(
     actor: &str,
     link: &LinkState,
     product: Option<&AeProduct>,
-    pricing: Option<&Pricing>,
+    pricer: impl Into<Pricer<'_>>,
     tolerance_bps: u32,
 ) -> Result<SyncOutcome, CatalogError> {
+    let pricer = pricer.into();
     // What the tries that lost had repriced before they lost.
     let mut repriced = 0;
     for attempt in 1..=APPLY_ATTEMPTS {
@@ -232,7 +234,7 @@ pub async fn apply_sync<E: Executor>(
             actor,
             link,
             product,
-            pricing,
+            pricer,
             tolerance_bps,
             &mut outcome,
         )
@@ -260,7 +262,7 @@ async fn apply_once<E: Executor>(
     actor: &str,
     link: &LinkState,
     product: Option<&AeProduct>,
-    pricing: Option<&Pricing>,
+    pricer: Pricer<'_>,
     tolerance_bps: u32,
     outcome: &mut SyncOutcome,
 ) -> Result<(), CatalogError> {
@@ -284,6 +286,22 @@ async fn apply_once<E: Executor>(
         return Ok(());
     }
     let currency = state.currency().map(str::to_owned);
+    // What the product says of its own border, read when the read has
+    // something to say of it: whether it passes free, which its margin
+    // then follows, and what the rule prices from.
+    let mut own = timada_catalog::ProductCosts::default();
+    if product.is_some() && !outcome.offline {
+        own = catalog.load_product_costs(product_id).await?;
+        let free = pricer.at_border == AtBorder::Free;
+        if own.border_free != free {
+            match catalog.set_border_free(actor, product_id, free).await {
+                Ok(()) => own.border_free = free,
+                Err(err) if err.is_user_facing() => outcome.warnings.push(format!("border: {err}")),
+                Err(err) => return Err(err),
+            }
+        }
+        own.border_free = free;
+    }
     let mut skus = Vec::with_capacity(link.skus.len());
     // The combinations' new prices, written in one event after the loop.
     let mut reprices: Vec<VariantPrice> = Vec::new();
@@ -341,12 +359,12 @@ async fn apply_once<E: Executor>(
             }
             Err(err) => return Err(err),
         }
-        if let (Some(pricing), Some(currency)) = (pricing, currency.as_deref())
+        if let (Some(_), Some(currency)) = (pricer.pricing, currency.as_deref())
             && !outcome.offline
             && read.is_some()
             && misquoted.is_none()
         {
-            let price = pricing.price(cost_cents);
+            let price = pricer.price(cost_cents, &own.unit_costs(linked.variant_id.as_deref()));
             let current = match linked.variant_id.as_deref() {
                 Some(variant_id) => state
                     .variant(variant_id)
@@ -614,20 +632,29 @@ pub struct AddOutcome {
 
 /// Adds combinations the link found (`sku_ids`; empty: every one offered)
 /// as variants of its product: the values their options lack, their
-/// picture (through `images`), a price by `pricing` (the cost without one)
-/// and their stock. One a variant is already (an add that was not recorded)
+/// picture (through `images`), a price by `pricer` (the cost without a
+/// rule) and their stock. One a variant is already (an add that was not recorded)
 /// is linked to it.
 pub async fn add_combinations<E: Executor>(
     catalog: &timada_catalog::Command<E>,
     actor: &str,
     link: &LinkState,
     sku_ids: &[String],
-    pricing: Option<&Pricing>,
+    pricer: impl Into<Pricer<'_>>,
     images: &dyn Images,
 ) -> Result<AddOutcome, CatalogError> {
+    let pricer = pricer.into();
     let mut outcome = AddOutcome::default();
     let Some(product_id) = link.product_id.as_deref() else {
         return Ok(outcome);
+    };
+    // The product's own border, as its last read left it.
+    let own = match pricer.at_border {
+        AtBorder::Charged(_) => catalog
+            .load_product_costs(product_id)
+            .await?
+            .unit_costs(None),
+        AtBorder::InCost | AtBorder::Free => timada_catalog::UnitCosts::default(),
     };
     let wanted: Vec<&NewSku> = link
         .offered()
@@ -658,7 +685,7 @@ pub async fn add_combinations<E: Executor>(
                 found,
                 selections,
                 new_values,
-                pricing,
+                pricer.price(found.cost_cents, &own),
                 images,
                 &mut pictures,
             )
@@ -710,7 +737,7 @@ async fn define<E: Executor>(
     found: &NewSku,
     selections: Vec<OptionSelection>,
     new_values: Vec<(String, String)>,
-    pricing: Option<&Pricing>,
+    amount_cents: u64,
     images: &dyn Images,
     pictures: &mut HashMap<String, String>,
 ) -> Result<String, CatalogError> {
@@ -735,7 +762,7 @@ async fn define<E: Executor>(
     let mut cmd = DefineVariant {
         selections,
         sku: fit_sku(&found.sku_id),
-        amount_cents: shop_price(pricing, found.cost_cents),
+        amount_cents,
         currency,
         image_id,
     };

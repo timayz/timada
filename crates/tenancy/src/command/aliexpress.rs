@@ -2,7 +2,7 @@ use evento::{Executor, ProjectionAggregate, WriteError};
 
 use crate::aggregator::company::{AliexpressAuthorized, AliexpressDisconnected, AliexpressLapsed};
 use crate::aggregator::{
-    AliexpressConfigured, AliexpressForwardingSet, AliexpressOrderPhoneSet,
+    AliexpressConfigured, AliexpressDutyPaidSet, AliexpressForwardingSet, AliexpressOrderPhoneSet,
     AliexpressPriceToleranceSet, AliexpressPricingSet, AliexpressRemoved,
 };
 use crate::command::CompanyState;
@@ -27,6 +27,9 @@ pub struct ConfigureAliexpress {
     /// How far from a price, in hundredths of a percent, the rule's price may
     /// go before a read changes it.
     pub price_tolerance_bps: u32,
+    /// AliExpress charges the shop's orders duty paid: what it imports is
+    /// priced and costed with nothing more at the border.
+    pub duty_paid: bool,
 }
 
 /// The tokens an AliExpress account gave the platform's app, sealed by the
@@ -75,9 +78,8 @@ impl<E: Executor> super::Command<E> {
         if !tenant.can(actor_user_id, PERMISSION_ALIEXPRESS_MANAGE) {
             return Err(TenancyError::Forbidden);
         }
-        tenant
-            .write()?
-            .routing_key_opt(routing_key)
+        let mut write = tenant.write()?;
+        write
             .event(&AliexpressConfigured {
                 ship_to_country: country,
                 currency,
@@ -91,9 +93,14 @@ impl<E: Executor> super::Command<E> {
             .event(&AliexpressPriceToleranceSet {
                 tolerance_bps: cmd.price_tolerance_bps,
                 set_by: actor_user_id.to_owned(),
-            })
-            .commit(&self.0)
-            .await?;
+            });
+        if tenant.aliexpress_duty_paid != cmd.duty_paid {
+            write.event(&AliexpressDutyPaidSet {
+                duty_paid: cmd.duty_paid,
+                set_by: actor_user_id.to_owned(),
+            });
+        }
+        write.routing_key_opt(routing_key).commit(&self.0).await?;
         Ok(())
     }
 
