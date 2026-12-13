@@ -1386,12 +1386,14 @@ French names the pages its own way.
 | `/chats/arbre-a-chat` | `/en/cats/cat-tree` |
 | `/mentions-legales` | `/en/legal-notice` |
 
-`storefront/src/app/lang.rs` holds it all. The pages stay routed at their French
-addresses; the `Localized` layer sends `/en/shop` to `/boutique` inside the router (the
+`storefront/src/app/lang.rs` says what the storefront speaks (`SPEAKS`: its languages,
+what each calls the pages, how each writes an amount), and the library does the rest
+from it. The pages stay routed at their French
+addresses; the library's `Localized` layer sends `/en/shop` to `/boutique` inside the router (the
 visitor's address stays in `original_uri`), and turns every root-relative `href`, form
 `action` and redirect of the answer back into the visitor's language, the links a
 merchant wrote in a page or an announcement among them. So a page is written once, with
-plain `href!`s. What is no link of a page is turned by hand, with `lang::speaking(cx)`:
+plain `href!`s. What is no link of a page is turned by hand, with `timada_storefront::speaking(cx)`:
 an address in the data for a search engine (`speaking.absolute(cx, path)`), or in an
 answer a script follows (`speaking.path(path)`).
 

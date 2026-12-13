@@ -43,7 +43,11 @@ pub async fn start(cx: &Cx, Form(form): Form<CheckoutForm>) -> Result<Json<Start
         // methods, the cart on a refusal it fixes): load it again.
         refused if refused.is_stale() => Started {
             // A script follows it: no link of a page, so turned here.
-            redirect: Some(crate::app::lang::speaking(cx).await.path(&back(cx, &asked))),
+            redirect: Some(
+                timada_storefront::speaking(cx)
+                    .await
+                    .path(&back(cx, &asked)),
+            ),
             ..Started::default()
         },
         Asked::Refused { code, .. } => Started {

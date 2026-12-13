@@ -143,10 +143,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     // For search engines: one address for the product whatever category
     // it was reached from and whatever variant or page of reviews is open,
     // and what this page shows as data.
-    let speaking = crate::app::lang::speaking(cx).await;
+    let speaking = timada_storefront::speaking(cx).await;
     let there = crate::app::lang::product_elsewhere(cx, &product).await?;
     let elsewhere = speaking.elsewhere(&path, |language| {
-        crate::app::lang::there(&there, language, &path)
+        timada_storefront::there(&there, language, &path)
     });
     let canonical = speaking.absolute(cx, &path);
     let home = speaking.absolute(cx, &href!(crate::app::index).resolve(cx));
