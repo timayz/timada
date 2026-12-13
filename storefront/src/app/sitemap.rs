@@ -76,7 +76,7 @@ fn xml(sitemap: String) -> impl IntoResponse {
 #[route(GET "/sitemap.xml")]
 pub async fn index(cx: &Cx) -> Result<impl IntoResponse> {
     // The files of each language, which list its own addresses.
-    let speaking = crate::app::lang::speaking(cx).await;
+    let speaking = timada_storefront::speaking(cx).await;
     let mut index = SitemapIndex::new();
     for file in speaking.in_each(cx, &href!(pages).resolve(cx)) {
         index = index.sitemap(&file);
@@ -92,7 +92,7 @@ pub async fn index(cx: &Cx) -> Result<impl IntoResponse> {
 
 #[route(GET "/sitemap-pages.xml")]
 pub async fn pages(cx: &Cx) -> Result<impl IntoResponse> {
-    let speaking = crate::app::lang::speaking(cx).await;
+    let speaking = timada_storefront::speaking(cx).await;
     let mut sitemap = Sitemap::new()
         .url(
             &speaking.absolute(cx, &href!(crate::app::index).resolve(cx)),
@@ -136,7 +136,7 @@ pub async fn pages(cx: &Cx) -> Result<impl IntoResponse> {
 #[route(GET "/sitemap-products.xml")]
 pub async fn products(cx: &Cx) -> Result<impl IntoResponse> {
     let part = query_params::<ProductsQuery>(cx)?.part.unwrap_or(1);
-    let speaking = crate::app::lang::speaking(cx).await;
+    let speaking = timada_storefront::speaking(cx).await;
     let entries = sitemap_products(cx, part).await?;
     // A file past the last is not an empty sitemap: there is no such file.
     if entries.is_empty() && part != 1 {

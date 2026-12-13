@@ -88,7 +88,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let blocks = shown(cx, std::mem::take(&mut article.blocks)).await?;
     let paths = crate::app::address::paths(cx).await?;
     let path = href!(index, slug: article.slug.clone()).resolve(cx);
-    let speaking = crate::app::lang::speaking(cx).await;
+    let speaking = timada_storefront::speaking(cx).await;
     let elsewhere = speaking.elsewhere(&path, |language| {
         href!(index, slug: slugs.in_language(language).to_owned()).resolve(cx)
     });

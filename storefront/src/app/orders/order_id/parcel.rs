@@ -9,8 +9,8 @@ use topcoat::{
 };
 
 use crate::app::blog::long_date;
-use crate::app::lang::spoken;
 use crate::app::words::{Worded, t};
+use timada_storefront::spoken;
 
 /// The legs of a parcel's journey, as the progress bar names them.
 const LEGS: [ParcelStatus; ParcelStatus::STAGES as usize] = [

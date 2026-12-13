@@ -60,7 +60,7 @@ async fn moved_to(cx: &Cx) -> Result<Option<String>> {
     // The French path: a redirect, a former slug and a page's own address
     // are kept in it, and the answer is turned to the visitor's language
     // on its way out.
-    let path = crate::app::lang::speaking(cx).await.internal;
+    let path = timada_storefront::speaking(cx).await.internal;
     let path = path.as_str();
     if let Some(to) = redirect_for(cx, path).await? {
         return Ok(Some(to));

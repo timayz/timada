@@ -6,7 +6,7 @@
 //! under the same keys in each. A page names a sentence by its key,
 //! `t!(cart_empty)`, and gives what it holds, `t!(cart_lines, count)`; the
 //! sentence is read in the language of the visitor's address, which
-//! [`Localized`](super::lang::Localized) puts in the request.
+//! [`Localized`](timada_storefront::Localized) puts in the request.
 //!
 //! To change a sentence, edit it in the files; to speak another language,
 //! add its directory and name it in [`SPOKEN`](super::lang::SPOKEN).
