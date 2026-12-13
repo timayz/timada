@@ -1803,6 +1803,34 @@ test("a visitor answers the cookie banner, and Google's consent mode follows", a
   expect(elsewhere.headers()["location"]).toBe("/");
 });
 
+test("a shop reached over https keeps its cookies to https", async ({ page, request }) => {
+  await registerWithEmail(page, uniqueEmail("storefront-secure"));
+  const { name, slug } = uniqueTenant("Storefront Secure");
+  await createTenant(page, name);
+  // The browser holds 127.0.0.1 as safe as https: it keeps a `Secure`
+  // cookie from it, and sends it back.
+  await app.start(request, await mintKey(page, slug), 0, {
+    PUBLIC_URL: "https://shop.example",
+  });
+  // Every cookie of the browser: asked by the shop's http address, the
+  // `Secure` ones would be left out.
+  const kept = async (name: string) =>
+    (await page.context().cookies()).find(
+      (cookie) => cookie.name === name && cookie.domain === "127.0.0.1",
+    );
+
+  await page.goto(`${app.url}/boutique?utm_source=lettre`);
+  const banner = page.locator("[data-consent]");
+  await banner.getByRole("button", { name: "Tout accepter" }).click();
+  await expect(banner).toHaveCount(0);
+  // The answer, in the clear, and what brought the visitor, encrypted.
+  expect((await kept("consent"))?.secure).toBe(true);
+  expect((await kept("source"))?.secure).toBe(true);
+  // The answer comes back with the next page.
+  await page.goto(`${app.url}/boutique`);
+  await expect(page.locator("[data-consent]")).toHaveCount(0);
+});
+
 test("the storefront stops cleanly when told to", async ({ page, request }) => {
   await registerWithEmail(page, uniqueEmail("storefront-stop"));
   const { name, slug } = uniqueTenant("Storefront Stop");

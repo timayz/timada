@@ -43,7 +43,7 @@ const POPUP_SCRIPT: &str = r#"(function () {
   function open() {
     if (done || document.querySelector("[data-consent], [data-cart-drawer].open")) return;
     done = true;
-    document.cookie = cookie + "=seen; path=/; max-age=31536000; samesite=lax";
+    document.cookie = cookie + "=seen; path=/; max-age=31536000; samesite=lax" + (location.protocol === "https:" ? "; secure" : "");
     dialog.showModal();
   }
   setTimeout(open, Number(dialog.getAttribute("data-delay")) * 1000);
