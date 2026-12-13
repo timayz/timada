@@ -355,6 +355,14 @@ pub enum Study {
     ChecksDismissed {
         dismissed_by: String,
     },
+    /// The study was started from main keywords of `parent`, another study
+    /// of its owner's, whose first results no specialist holds: a narrower
+    /// niche. Written with `Created`, its seeds, and an `InputsSet` of what
+    /// the parent said of its sale, as a starting point.
+    NarrowedFrom {
+        parent: String,
+        narrowed_by: String,
+    },
 }
 
 /// A site an agent says holds first results, and what it says it is.

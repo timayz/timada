@@ -675,6 +675,7 @@ pub fn describe_error(code: &str) -> &'static str {
         "invalid_seed" => "A seed keyword is 1 to 80 characters.",
         "study_without_seed" => "A study starts from one seed keyword at least, one a line.",
         "too_many_seeds" => "A study holds at most 20 seed keywords.",
+        "no_keyword_chosen" => "Tick one keyword at least for the new study to start from.",
         "look_of_seed" => "This keyword is a seed of the study: its keywords are the study's.",
         "unknown_look" => "The study has no look at this keyword.",
         "look_not_fetched" => "The keywords of this look are not there yet.",

@@ -12,10 +12,10 @@
 use serde_json::{Value, json};
 use timada_core::page::PageFrom;
 use timada_research::{
-    CreateStudy, DropReason, FetchStatus, Holder, KeywordRecord, ResearchError, StudyState,
-    SuggestChecks, Test, TestState, Thresholds, Tier, VARIANT, competition, domains_of_study,
-    holder, judge, keywords_by_site, keywords_of_outcome, main_keywords, outcome_counts,
-    results_of_study, study_row,
+    CreateStudy, DropReason, FetchStatus, Holder, KeywordRecord, NarrowStudy, ResearchError,
+    StudyState, SuggestChecks, Test, TestState, Thresholds, Tier, VARIANT, competition,
+    domains_of_study, holder, judge, keywords_by_site, keywords_of_outcome, main_keywords,
+    outcome_counts, results_of_study, studies_narrowed_from, study_row,
 };
 
 use super::tools::{needed, text};
@@ -26,6 +26,8 @@ use crate::research::{fetch_seed, format_usd};
 const LISTED: i64 = 100;
 /// How many of the keywords a reason dropped it names.
 const DROPPED_NAMED: i64 = 20;
+/// How many of the studies narrowed from it it names.
+const NARROWED_NAMED: i64 = 50;
 /// How many seeds one call fetches: each is a paid call.
 pub const MAX_FETCHED_SEEDS: usize = 5;
 /// How long, and how often, a call waits for a fetch another node took on.
@@ -203,11 +205,30 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
     }
     let said = &study.inputs;
     let amount = |cents: Option<u64>| cents.map(timada_core::format_amount);
+    // The study it was narrowed from, by its name while it exists, and the
+    // studies narrowed from it, each with its own verdict.
+    let narrowed_from = match &study.narrowed_from {
+        Some(parent) => {
+            let name = study_row(db, parent)
+                .await?
+                .filter(|row| row.owner_id == caller.user_id)
+                .map(|row| row.name);
+            Some(json!({ "id": parent, "name": name }))
+        }
+        None => None,
+    };
+    let narrowed = studies_narrowed_from(db, &study.id, NARROWED_NAMED).await?;
     Ok(json!({
         "id": study.id,
         "name": study.name,
         "country": study.country,
         "language": study.language,
+        "narrowed_from": narrowed_from,
+        "narrowed": narrowed.iter().map(|row| json!({
+            "id": row.id,
+            "name": row.name,
+            "verdict": row.verdict,
+        })).collect::<Vec<_>>(),
         "seeds": study.seeds.iter().map(|seed| json!({
             "seed": seed.seed,
             "status": seed.status.as_str(),
@@ -271,6 +292,7 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
                 .filter(|(_, holder)| **holder == Some(Holder::NoSpecialist))
                 .map(|(keyword, _)| keyword.keyword.as_str())
                 .collect::<Vec<_>>(),
+            "to_narrow": "fetch_keywords with « narrowed_from » set to this study's id and keywords of « without_specialist » as its seeds starts a narrower study: same country and language, this study's sale to start from, and a link back here. The first results of its main keywords are searched again there: a search is not shared between studies.",
         },
         // What an agent suggested that the owner has not answered.
         "suggested": study.suggested.as_ref().map(|suggested| json!({
@@ -286,8 +308,9 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
 }
 
 /// Fetches the keywords of seeds for a study of the key's user: an
-/// existing one (`study_id`), or one started here. Each seed is a paid
-/// call, made now, within the user's cap of the day and the platform's.
+/// existing one (`study_id`), or one started here, on its own or narrowed
+/// from another of theirs (`narrowed_from`). Each seed is a paid call, made
+/// now, within the user's cap of the day and the platform's.
 pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refused> {
     caller.may_spend()?;
     let Some(keywords) = caller.deps.keywords.filter(|keywords| keywords.enabled()) else {
@@ -307,7 +330,13 @@ pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refu
         )));
     }
     let studies = studies(caller);
+    let parent = text(arguments, "narrowed_from");
     let study = match text(arguments, "study_id") {
+        Some(_) if parent.is_some() => {
+            return Err(Refused::Arguments(
+                "« narrowed_from » starts a study: leave « study_id » out.".to_owned(),
+            ));
+        }
         Some(study_id) => {
             let study = owned(caller, study_id).await?;
             for seed in &seeds {
@@ -317,6 +346,21 @@ pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refu
                     .map_err(refused)?;
             }
             study
+        }
+        None if parent.is_some() => {
+            // In the parent's country and language, whatever the call says.
+            let parent = owned(caller, parent.unwrap_or_default()).await?;
+            studies
+                .narrow_study(
+                    caller.user_id,
+                    &parent.id,
+                    NarrowStudy {
+                        name: needed(arguments, "name")?.to_owned(),
+                        seeds: seeds.clone(),
+                    },
+                )
+                .await
+                .map_err(refused)?
         }
         None => studies
             .create_study(

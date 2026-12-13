@@ -250,7 +250,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_study",
-        description: "One niche study of the key's user, whole: its seeds, what its keywords came to, the kept ones (main and long-tail, the most searched first) and the dropped ones by reason, its verdict, each test of its score with what a test not checked yet waits for, who holds the first results (site by site with the main keywords each was found for and its place, and main keyword by main keyword with the sites of its first results in order; « without_specialist » names the main keywords whose every site is marked a generalist, where a narrower niche could start from), and what an agent suggested that waits.",
+        description: "One niche study of the key's user, whole: its seeds, what its keywords came to, the kept ones (main and long-tail, the most searched first) and the dropped ones by reason, its verdict, each test of its score with what a test not checked yet waits for, who holds the first results (site by site with the main keywords each was found for and its place, and main keyword by main keyword with the sites of its first results in order; « without_specialist » names the main keywords whose every site is marked a generalist, where a narrower niche could start from: they are what fetch_keywords takes as seeds, with « narrowed_from » this study's id), the study it was narrowed from and the studies narrowed from it, and what an agent suggested that waits.",
         permissions: &[],
         writes: false,
         arguments: &[(
@@ -577,7 +577,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "fetch_keywords",
-        description: "Fetches the keywords of seeds for a niche study of the key's user: one that exists (study_id), or one started here (name, country, language). Costs money: each seed is a paid call to the keyword source, made now, unless a fetch of the same seed, country and language made not long ago answers it for free. Only for a key its user let spend; counted against that user's cap of the day and the platform's, and refused with the cap named when there is no room.",
+        description: "Fetches the keywords of seeds for a niche study of the key's user: one that exists (study_id), or one started here (name, country, language), or one started here from main keywords of another no specialist holds (name, narrowed_from: that study's country and language, its sale to start from, and a link back to it). Costs money: each seed is a paid call to the keyword source, made now, unless a fetch of the same seed, country and language made not long ago answers it for free. Only for a key its user let spend; counted against that user's cap of the day and the platform's, and refused with the cap named when there is no room.",
         permissions: &[],
         writes: true,
         arguments: &[
@@ -595,6 +595,12 @@ pub const TOOLS: &[Tool] = &[
                 "Its country, two letters, as FR.",
             ),
             ("language", "string", false, "Its language, as fr."),
+            (
+                "narrowed_from",
+                "string",
+                false,
+                "A study of the key's user the one started is narrowed from: the seeds are main keywords of it, as get_study names them in « without_specialist ». Its country and language are the new study's.",
+            ),
             ("seeds", "array", true, "One to five seed keywords."),
         ],
     },
