@@ -76,7 +76,7 @@ pub async fn add(cx: &Cx, Form(form): Form<HashMap<String, String>>) -> Result<S
             let added = variant_id
                 .as_deref()
                 .and_then(|id| product.variants.iter().find(|variant| variant.id == id));
-            crate::app::tag::note_added(cx, &product, added, quantity).await?;
+            timada_storefront::note_added(cx, &product, added, quantity).await?;
             if !back.is_empty() {
                 let offer = field("offer");
                 let ended = !offer.is_empty()

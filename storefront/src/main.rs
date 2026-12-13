@@ -197,7 +197,8 @@ async fn serve(db: StoreDb, args: ServeArgs) -> anyhow::Result<()> {
     let store_host = store_host.trim_matches(['[', ']']).to_owned();
     // How an amount is written is each request's: its language decides
     // (`Localized`).
-    let mut config = StoreConfig::new(args.store_addr, args.store_token);
+    let mut config =
+        StoreConfig::new(args.store_addr, args.store_token).consent_mode(app::CONSENT_MODE);
     if let Some(ca) = args.store_tls_ca {
         let server_name = args.store_tls_server_name.unwrap_or(store_host);
         config = config.tls(StoreTls::from_ca_pem(&ca, &server_name)?);
