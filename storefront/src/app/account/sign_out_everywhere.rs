@@ -12,7 +12,7 @@ use topcoat::{
 };
 
 use crate::app::account::{account_done_url, account_url};
-use crate::shopper::{forget_shopper, shopper_token};
+use timada_storefront::browser::{forget_shopper, shopper_token};
 
 /// What the account page says once done.
 pub const DONE: &str = "signed_out_elsewhere";

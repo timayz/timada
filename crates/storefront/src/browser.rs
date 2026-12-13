@@ -6,20 +6,17 @@
 //! is kept in the clear.
 
 use serde::{Deserialize, Serialize};
-use timada_storefront::{
-    CONSENT_COOKIE, CONSENT_MAX_AGE_DAYS, Click, Consent, OrderSource, SOURCE_MAX_AGE_DAYS,
-    SavedAddress, ShippingAddress, Shopper, arriving_click, click_within, is_store_unavailable,
-    order, remember_click, shopper, source_within, store,
+use topcoat_cookie::{
+    Cookie, Cookies, SameSite, UnparsedCookieStore, cookie_store, cookies, private_cookies, time,
 };
+use topcoat_core::{context::Cx, error::Result};
+use topcoat_core_macro::memoize;
 
-use crate::app::checkout::countries;
-use crate::app::tag::Added;
-use topcoat::{
-    context::{Cx, memoize},
-    cookie::{
-        Cookie, Cookies, SameSite, UnparsedCookieStore, cookie_store, cookies, private_cookies,
-        time,
-    },
+use crate::{
+    Added, CONSENT_COOKIE, CONSENT_MAX_AGE_DAYS, Click, Consent, OrderSource, SOURCE_MAX_AGE_DAYS,
+    SavedAddress, ShippingAddress, Shopper, arriving_click, click_within, compose_phone,
+    dial_code_of, is_store_unavailable, order, remember_click, shopper, source_within, split_phone,
+    store,
 };
 
 /// How long a browser keeps its cart, its orders and its address.
@@ -107,7 +104,7 @@ pub fn source(cx: &Cx) -> Option<OrderSource> {
 
 /// Keeps `click` as this browser's last arrival (and its first, when it
 /// holds none), as far as `consent` covers it.
-pub fn remember_arrival(cx: &Cx, click: Click, consent: Consent) -> topcoat::Result<()> {
+pub fn remember_arrival(cx: &Cx, click: Click, consent: Consent) -> Result<()> {
     let Some(click) = click_within(click, consent) else {
         return Ok(());
     };
@@ -125,7 +122,7 @@ pub fn remember_arrival(cx: &Cx, click: Click, consent: Consent) -> topcoat::Res
 
 /// Keeps the arrival this request tells of, if it tells of one and the
 /// visitor allowed it. Called for every page asked for.
-pub fn remember_request(cx: &Cx) -> topcoat::Result<()> {
+pub fn remember_request(cx: &Cx) -> Result<()> {
     let Some(consent) = consent(cx) else {
         return Ok(());
     };
@@ -137,7 +134,7 @@ pub fn remember_request(cx: &Cx) -> topcoat::Result<()> {
 
 /// Drops of the kept source what a new answer to the cookie banner no
 /// longer covers.
-pub fn keep_source_within(cx: &Cx, consent: Consent) -> topcoat::Result<()> {
+pub fn keep_source_within(cx: &Cx, consent: Consent) -> Result<()> {
     let Some(source) = kept_source(cx) else {
         return Ok(());
     };
@@ -164,7 +161,7 @@ fn added_store(cx: &Cx) -> UnparsedCookieStore<Added, impl Cookies + '_> {
 }
 
 /// Notes what went into the cart, for the next page to tell the shop's tag.
-pub fn remember_added(cx: &Cx, added: Added) -> topcoat::Result<()> {
+pub fn remember_added(cx: &Cx, added: Added) -> Result<()> {
     added_store(cx).set(added).commit()?;
     Ok(())
 }
@@ -182,7 +179,7 @@ fn purchase_store(cx: &Cx) -> UnparsedCookieStore<String, impl Cookies + '_> {
 
 /// Notes that this order was just paid for: its page counts the sale on
 /// its next showing, and only then.
-pub fn remember_purchase(cx: &Cx, order_id: &str) -> topcoat::Result<()> {
+pub fn remember_purchase(cx: &Cx, order_id: &str) -> Result<()> {
     purchase_store(cx).set(order_id.to_owned()).commit()?;
     Ok(())
 }
@@ -221,7 +218,7 @@ pub fn cart_id(cx: &Cx) -> Option<String> {
         .map(|store| store.get())
 }
 
-pub fn set_cart_id(cx: &Cx, cart_id: &str) -> topcoat::Result<()> {
+pub fn set_cart_id(cx: &Cx, cart_id: &str) -> Result<()> {
     cart_store(cx).set(cart_id.to_owned()).commit()?;
     Ok(())
 }
@@ -239,7 +236,7 @@ pub fn placed(cx: &Cx, order_id: &str) -> bool {
 /// Whether this browser may look at that order: it placed it, or the
 /// shopper signed in on it did (with the same e-mail address, guest orders
 /// included).
-pub async fn holds_order(cx: &Cx, order_id: &str) -> topcoat::Result<bool> {
+pub async fn holds_order(cx: &Cx, order_id: &str) -> Result<bool> {
     if placed(cx, order_id) {
         return Ok(true);
     }
@@ -261,7 +258,7 @@ fn recent_orders(cx: &Cx) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn remember_order(cx: &Cx, order_id: &str) -> topcoat::Result<()> {
+pub fn remember_order(cx: &Cx, order_id: &str) -> Result<()> {
     let mut orders = recent_orders(cx);
     orders.retain(|id| id != order_id);
     orders.insert(0, order_id.to_owned());
@@ -360,7 +357,7 @@ impl CheckoutDraft {
             return (self.phone_code.clone(), self.phone_number.clone());
         }
         let fallback = || {
-            countries::dial_code_of(&self.country.to_ascii_uppercase())
+            dial_code_of(&self.country.to_ascii_uppercase())
                 .unwrap_or("33")
                 .to_owned()
         };
@@ -418,45 +415,6 @@ impl CheckoutDraft {
     }
 }
 
-/// A calling code and a national number as one phone: `+33 6 12 34 56 78`.
-/// The trunk `0` most countries dial at home goes (Italy keeps it); a
-/// number typed international already is kept whole.
-pub fn compose_phone(code: &str, national: &str) -> String {
-    let national = national.trim();
-    if national.is_empty() {
-        return String::new();
-    }
-    if national.starts_with('+') || national.starts_with("00") {
-        return national.to_owned();
-    }
-    let code = code.trim().trim_start_matches('+');
-    let national = match national.strip_prefix('0') {
-        Some(rest) if code != "39" => rest.trim_start(),
-        _ => national,
-    };
-    format!("+{code} {national}").trim_end().to_owned()
-}
-
-/// A phone split into the calling code it starts with (`+33`, `0033`), when
-/// it is one of the shop's countries', and the rest.
-pub fn split_phone(phone: &str) -> (Option<&'static str>, String) {
-    let phone = phone.trim();
-    let Some(international) = phone.strip_prefix('+').or_else(|| phone.strip_prefix("00")) else {
-        return (None, phone.to_owned());
-    };
-    let mut codes: Vec<&'static str> = countries::DIAL_CODES
-        .iter()
-        .map(|(_, code)| *code)
-        .collect();
-    codes.sort_by_key(|code| std::cmp::Reverse(code.len()));
-    codes.dedup();
-    let international = international.trim_start();
-    match codes.iter().find(|code| international.starts_with(*code)) {
-        Some(code) => (Some(code), international[code.len()..].trim().to_owned()),
-        None => (None, phone.to_owned()),
-    }
-}
-
 pub fn checkout_draft(cx: &Cx) -> CheckoutDraft {
     checkout_store(cx)
         .parse()
@@ -466,7 +424,7 @@ pub fn checkout_draft(cx: &Cx) -> CheckoutDraft {
         .unwrap_or_default()
 }
 
-pub fn save_checkout_draft(cx: &Cx, draft: CheckoutDraft) -> topcoat::Result<()> {
+pub fn save_checkout_draft(cx: &Cx, draft: CheckoutDraft) -> Result<()> {
     checkout_store(cx).set(draft).commit()?;
     Ok(())
 }
@@ -495,7 +453,7 @@ pub fn payment_in_progress(cx: &Cx) -> Option<PaymentInProgress> {
         .map(|store| store.get())
 }
 
-pub fn set_payment_in_progress(cx: &Cx, payment: PaymentInProgress) -> topcoat::Result<()> {
+pub fn set_payment_in_progress(cx: &Cx, payment: PaymentInProgress) -> Result<()> {
     payment_store(cx).set(payment).commit()?;
     Ok(())
 }
@@ -517,7 +475,7 @@ pub fn shopper_token(cx: &Cx) -> Option<String> {
         .map(|store| store.get())
 }
 
-pub fn set_shopper_token(cx: &Cx, token: &str) -> topcoat::Result<()> {
+pub fn set_shopper_token(cx: &Cx, token: &str) -> Result<()> {
     shopper_store(cx).set(token.to_owned()).commit()?;
     Ok(())
 }
@@ -532,7 +490,7 @@ pub fn forget_shopper(cx: &Cx) {
 /// moment, typically): for a page that needs the answer, which then shows
 /// the shopper that rather than a sign-in form.
 #[memoize(as_ref)]
-pub async fn session(cx: &Cx) -> topcoat::Result<Option<Shopper>> {
+pub async fn session(cx: &Cx) -> Result<Option<Shopper>> {
     let Some(token) = shopper_token(cx) else {
         return Ok(None);
     };
@@ -588,7 +546,7 @@ pub fn sign_in_flow(cx: &Cx) -> Option<SignInFlow> {
         .map(|store| store.get())
 }
 
-pub fn set_sign_in_flow(cx: &Cx, flow: SignInFlow) -> topcoat::Result<()> {
+pub fn set_sign_in_flow(cx: &Cx, flow: SignInFlow) -> Result<()> {
     sign_in_store(cx).set(flow).commit()?;
     Ok(())
 }
@@ -625,26 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_is_composed_from_its_code_and_split_back() {
-        assert_eq!(compose_phone("33", "06 12 34 56 78"), "+33 6 12 34 56 78");
-        assert_eq!(compose_phone("39", "06 1234 5678"), "+39 06 1234 5678");
-        assert_eq!(compose_phone("33", "+32 470 12 34 56"), "+32 470 12 34 56");
-        assert_eq!(compose_phone("33", "  "), "");
-        assert_eq!(
-            split_phone("+33 6 12 34 56 78"),
-            (Some("33"), "6 12 34 56 78".into())
-        );
-        assert_eq!(
-            split_phone("0032470123456"),
-            (Some("32"), "470123456".into())
-        );
-        assert_eq!(split_phone("+359 2 123"), (Some("359"), "2 123".into()));
-        assert_eq!(
-            split_phone("06 12 34 56 78"),
-            (None, "06 12 34 56 78".into())
-        );
-        assert_eq!(split_phone("+999 1"), (None, "+999 1".into()));
-
+    fn a_draft_shows_its_phone_in_two_fields_and_orders_it_whole() {
         let draft = CheckoutDraft {
             country: "be".into(),
             phone: "+33 6 12 34 56 78".into(),

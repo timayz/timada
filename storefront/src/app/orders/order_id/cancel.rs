@@ -9,7 +9,7 @@ use topcoat::{
 };
 
 use super::{cancelled_url, order_id};
-use crate::shopper::holds_order;
+use timada_storefront::browser::holds_order;
 
 /// The shopper cancels their order, then back to its page: cancelled,
 /// nothing charged, or why it no longer can be.

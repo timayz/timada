@@ -10,7 +10,7 @@ use topcoat::{
     },
 };
 
-use crate::shopper::{forget_shopper, shopper_token};
+use timada_storefront::browser::{forget_shopper, shopper_token};
 
 #[route(POST)]
 pub async fn sign_out(cx: &Cx) -> Result<SeeOther> {

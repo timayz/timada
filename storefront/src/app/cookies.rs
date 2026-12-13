@@ -9,7 +9,7 @@
 //! the next page tells Google's Consent Mode of it
 //! ([`consent_script`](timada_storefront::consent_script)).
 //!
-//! What brought the visitor ([`crate::shopper::source`]) follows the answer:
+//! What brought the visitor ([`timada_storefront::browser::source`]) follows the answer:
 //! the banner's form carries the address it sat on and the site the visitor
 //! came from, so a campaign's click is kept once it is allowed, and an
 //! answer taken back drops what it no longer covers.
@@ -32,7 +32,7 @@ use topcoat::{
 
 use crate::app::cart::site_path;
 use crate::app::{document, words::t};
-use crate::shopper::{consent, keep_source_within, remember_arrival, set_consent};
+use timada_storefront::browser::{consent, keep_source_within, remember_arrival, set_consent};
 
 #[topcoat::router::query_params(error = bad_request)]
 struct CookiesQuery {

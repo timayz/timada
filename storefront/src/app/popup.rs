@@ -16,7 +16,7 @@ use topcoat::{
 };
 
 use crate::app::{newsletter, sitemap, words::t};
-use crate::shopper::{NEWSLETTER_COOKIE, invited};
+use timada_storefront::browser::{NEWSLETTER_COOKIE, invited};
 
 /// The pop-up this page carries for this visitor, if any: the merchant
 /// shows one, the shop takes sign-ups, the visitor has not seen it and has

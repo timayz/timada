@@ -24,7 +24,7 @@ use topcoat::{
 use crate::app::orders::order_id::{index as order_page, order_id};
 use crate::app::words::{Worded, t};
 use crate::app::{document, say};
-use crate::shopper::{forget_shopper, session, shopper_token};
+use timada_storefront::browser::{forget_shopper, session, shopper_token};
 
 #[topcoat::router::query_params(error = bad_request)]
 struct AccountQuery {

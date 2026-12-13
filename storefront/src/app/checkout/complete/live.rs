@@ -15,7 +15,7 @@ use topcoat::{
 };
 
 use crate::app::orders::order_id::live::MovesQuery;
-use crate::shopper::payment_in_progress;
+use timada_storefront::browser::payment_in_progress;
 
 /// An event each time the shopper's own payment no longer stands as the
 /// page was drawn. The cart and the request are the browser's own, from

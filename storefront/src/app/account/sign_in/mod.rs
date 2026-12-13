@@ -18,7 +18,7 @@ use topcoat::{
 
 use crate::app::words::t;
 use crate::app::{document, say};
-use crate::shopper::{SignInFlow, safe_next, set_sign_in_flow, sign_in_flow};
+use timada_storefront::browser::{SignInFlow, safe_next, set_sign_in_flow, sign_in_flow};
 
 #[topcoat::router::query_params(error = bad_request)]
 struct SignInQuery {

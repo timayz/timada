@@ -12,7 +12,7 @@
 
 use serde_json::Value;
 use timada_storefront::{
-    Browser, CartView, GoogleTagSettings, OrderState, Product, TagItem, Variant,
+    Added, Browser, CartView, GoogleTagSettings, OrderState, Product, TagItem, Variant,
     add_to_cart_events, begin_checkout_events, checkout_browser, google_tag,
     initiate_checkout_event, meta_pixel, meta_profit_as_value, pixel_allowed, pixel_event_id,
     pixel_purchase_event, purchase_events, view_content_event,
@@ -20,7 +20,7 @@ use timada_storefront::{
 use topcoat::{Result, context::Cx};
 
 use crate::app::CONSENT_MODE;
-use crate::shopper::{consent, remember_added, take_purchase};
+use timada_storefront::browser::{consent, remember_added, take_purchase};
 
 /// The shop's tag when this visitor's pages carry it: the shop set one up
 /// and the answer to the cookie banner lets it load.
@@ -55,13 +55,6 @@ pub async fn browser(cx: &Cx) -> Result<Option<Browser>> {
         return Ok(None);
     }
     Ok(checkout_browser(cx, consent(cx)))
-}
-
-/// What went into the cart, kept for the next page to send.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Added {
-    pub currency: String,
-    pub items: Vec<TagItem>,
 }
 
 /// A product (one `variant` of it) as an event lists it, with the

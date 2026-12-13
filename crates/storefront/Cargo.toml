@@ -8,6 +8,9 @@ description = "Headless storefront library: connects a merchant's topcoat app to
 
 [dependencies]
 topcoat-core.workspace = true
+topcoat-core-macro.workspace = true
+# The cookies a browser holds for its shopper (`browser`).
+topcoat-cookie.workspace = true
 topcoat-router.workspace = true
 topcoat-view.workspace = true
 topcoat-view-macro.workspace = true
@@ -34,3 +37,6 @@ futures-util.workspace = true
 timada-invoicing = { path = "../invoicing", features = ["pdf"], version = "0.1.1" }
 rand.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+serde_urlencoded = "0.7.1"

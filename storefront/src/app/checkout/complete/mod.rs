@@ -25,7 +25,7 @@ use topcoat::{
 use crate::app::checkout::checkout_url;
 use crate::app::document;
 use crate::app::words::t;
-use crate::shopper::{
+use timada_storefront::browser::{
     checkout_draft, forget_cart, forget_payment, payment_in_progress, remember_order,
     remember_purchase, save_checkout_draft,
 };

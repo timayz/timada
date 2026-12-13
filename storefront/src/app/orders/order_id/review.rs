@@ -10,7 +10,7 @@ use topcoat::{
 };
 
 use super::{order_id, order_url};
-use crate::shopper::holds_order;
+use timada_storefront::browser::holds_order;
 
 /// Hands in the shopper's review of one product of the order, with its
 /// photos, then back to the order's page.
