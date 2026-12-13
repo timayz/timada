@@ -631,7 +631,7 @@ fn vat_text(cx: &Cx, estimate: &VatEstimate) -> String {
         Some(rate) => t!(
             checkout_vat_label,
             country: &estimate.country,
-            rate: crate::app::write_rate(&language, rate)
+            rate: timada_storefront::write_rate(&language, rate)
         ),
         None => t!(checkout_vat_label_rates, country: &estimate.country),
     };

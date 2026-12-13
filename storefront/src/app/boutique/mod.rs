@@ -1,7 +1,7 @@
 //! The whole catalogue at `/boutique`, newest first, searched with `?q=` and
 //! narrowed by the price band and the shop's filters.
 
-use timada_storefront::{ProductQuery, ProductSort, menu, option_values, products};
+use timada_storefront::{Filters, ProductQuery, ProductSort, menu, option_values, products};
 use topcoat::{
     Result,
     context::Cx,
@@ -11,7 +11,7 @@ use topcoat::{
 
 use crate::app::{
     catalog_grid, document,
-    filters::{Filters, Panel, filter_panel, shop_filters},
+    filters::{self, filter_panel, shop_filters},
     words::t,
 };
 
@@ -77,7 +77,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 .resolve(cx),
         )
     };
-    let panel = Panel::build(cx, &filters, &values, |filters| link(filters, 1));
+    let panel = filters::panel(cx, &filters, &values, |filters| link(filters, 1));
     let title = match &q {
         Some(q) => t!(listing_results_for, q).resolve(cx).into_owned(),
         None => t!(footer_products).resolve(cx).into_owned(),

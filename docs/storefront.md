@@ -598,7 +598,7 @@ characters) is left out. When the list changes, the copy files its products agai
 hundred at a time: until it is through, a new filter counts the products reached so far.
 
 The storefront offers the colour until the merchant chooses (`DEFAULT_FILTERS` in
-`storefront/src/app/filters.rs`), then theirs: a group of links an option, each under
+`storefront/src/app/filters.rs`, with the library's `FilterPanel`), then theirs: a group of links an option, each under
 the option's folded name in the address (`?taille=m&couleur=rose`). An option whose
 name folds to a parameter the listing uses itself (`page`, `sort`, `q`…) is left out.
 Every filter link is `rel="nofollow"`, a narrowed listing is `noindex` with the plain
