@@ -13,9 +13,9 @@ pub mod revise;
 pub mod tracking;
 
 use timada_storefront::{
-    DocumentKind, MAX_BODY_LEN, MAX_PHOTOS, MAX_TITLE_LEN, OrderStatus, Rendition, ReviewState,
-    ReviewStatus, documents as order_documents, format_amount_fr, menu, order, order_mark, parcels,
-    picture_url, review_of, stars, store,
+    DocumentKind, MAX_BODY_LEN, MAX_PHOTOS, MAX_TITLE_LEN, OrderStatus, ReviewStatus,
+    documents as order_documents, format_amount_fr, menu, order, order_mark, order_parcels,
+    order_reviews, stars,
 };
 use topcoat::{
     Result,
@@ -151,18 +151,6 @@ fn review_url(
     )
 }
 
-/// What the page shows under a product of the order: the shopper's review
-/// as it stands, or the form to write one.
-struct LineReview {
-    product_id: String,
-    name: String,
-    /// The review as it stands, once written.
-    review: Option<ReviewState>,
-    /// The id and address of each of its photos, for its author to keep or
-    /// drop while it waits.
-    photos: Vec<(String, String)>,
-}
-
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let order_id = order_id(cx);
@@ -178,44 +166,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     // The sale, for the shop's tag, on the first showing after the payment.
     let sale = timada_storefront::sale_events(cx, &order).await?;
     let documents = order_documents(cx, order_id).await?;
-    // Where the parcels are, once the shop's supplier has told.
-    let parcels = if order.status == OrderStatus::Fulfilled {
-        parcels(cx, order_id).await?
-    } else {
-        Vec::new()
-    };
-    // One review per product of the order, whatever variants of it it holds;
-    // none before it is paid, for a cancelled order or a shop that takes no
-    // reviews.
-    let mut line_reviews: Vec<LineReview> = Vec::new();
-    let reviewable = matches!(order.status, OrderStatus::Paid | OrderStatus::Fulfilled);
-    if reviewable && store(cx).takes_reviews() {
-        for line in &order.lines {
-            if line_reviews
-                .iter()
-                .any(|seen| seen.product_id == line.product_id)
-            {
-                continue;
-            }
-            let review = review_of(cx, order_id, &line.product_id).await?;
-            let photos = review
-                .iter()
-                .flat_map(|review| &review.photos)
-                .map(|photo| {
-                    (
-                        photo.id.clone(),
-                        picture_url(cx, &photo.id, Rendition::Listing),
-                    )
-                })
-                .collect();
-            line_reviews.push(LineReview {
-                product_id: line.product_id.clone(),
-                name: line.name.clone(),
-                review,
-                photos,
-            });
-        }
-    }
+    // Where the parcels are, once the shop's supplier has told, and one
+    // review per product of the order.
+    let parcels = order_parcels(cx, &order).await?;
+    let line_reviews = order_reviews(cx, &order).await?;
     let order_key = order_id.to_owned();
     let status = match order.status {
         OrderStatus::Authorized | OrderStatus::Paid if order.pending_cancellation.is_some() => {
