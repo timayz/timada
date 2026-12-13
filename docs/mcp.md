@@ -121,7 +121,7 @@ with the right to approve does.
 | `propose_category_change` | A category's name, description, text below the products, search engines' title and description | `proposals:prepare`, `products:read` |
 | `propose_category` | A new category, created as a draft once approved | `proposals:prepare`, `products:read` |
 | `propose_ads_exclusion` | A product kept out of ads; it stays in the shop | `proposals:prepare`, `orders:read` |
-| `fetch_keywords` | **Spends.** The keywords of one to five seeds, for a study of the key's user or one started here | a key that may spend |
+| `fetch_keywords` | **Spends.** The keywords of one to five seeds, for a study of the key's user or one started here, on its own or narrowed from another (`narrowed_from`) | a key that may spend |
 | `draft_text` | **Spends.** The writer's texts for a product or a category, as the proposal the writer prepares | a key that may spend, `proposals:prepare`, `products:read` |
 | `propose_study_checks` | A study's hand checks: brands to drop, products at the supplier, specialists and generalists of the first results | none |
 | `propose_import` | AliExpress products, by number or address, imported as drafts into a category; ten a call at most | `proposals:prepare`, `products:read` |
@@ -155,7 +155,11 @@ spend:
   ([keywords](keywords.md)): it is counted against the **user's** cap of
   the day and the platform's, and refused with the cap named and when it
   frees. A seed fetched not long ago for the same country and language
-  answers at no cost.
+  answers at no cost. With `narrowed_from`, the study started takes that
+  study's country, language and sale, and keeps a link back to it: the
+  seeds to give are the main keywords `get_study` names in
+  `first_results.without_specialist`
+  ([a narrower study](keywords.md#who-holds-the-first-results)).
 - `draft_text` makes the call the writer's pages make
   ([writer](writer.md)), counted against the **shop's** cap of the day and
   the platform's. Its proposal says `writer, agent {label}` prepared it,

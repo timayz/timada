@@ -304,6 +304,35 @@ for it: both readings come from `research_checks`, the results of each search.
 `get_study` answers the same (`first_results.sites[].found_for`,
 `first_results.by_keyword`, `first_results.without_specialist`).
 
+**A narrower study.** Under the keywords no specialist holds, *Start a study from these
+keywords* starts a new study from the ticked ones (the 20 most searched are ticked as
+the page opens, a study holding 20 seeds at the most). It is a study of its own, not a
+view of this one: a narrower niche has its own long tail, its own sale and its own
+count of products, so it earns its own verdict, read beside the broad one's in the
+list. The new study:
+
+- is searched in the same country and language;
+- starts from what was said of the parent's sale, its brands and its excluded words
+  (`InputsSet` written with it), to be corrected there; the count of products at the
+  supplier is left empty;
+- keeps where it was narrowed from (`Study::NarrowedFrom`,
+  `research_studies.narrowed_from`): its page links to its parent, the parent's page
+  lists the studies narrowed from it with their verdicts, and the list of studies says
+  it under the name. A deleted parent leaves the link without a name;
+- goes by its first keyword unless named.
+
+Pressing the button asks for the keywords of every seed at once, and the form says
+what that costs before: one paid call a keyword, unless it was fetched or looked
+around within `reuse_days` in the same country and language (the form marks those
+*no cost*). The first results of the new study's main keywords are searched again
+there when asked for, 0.004 USD a keyword: a search is not reused across studies, the
+parent's included. The marks are the user's, so every site marked on the parent is
+known on the new study at once.
+
+An agent does the same with `fetch_keywords`: `narrowed_from` set to the parent's id
+and keywords of `without_specialist` as seeds, five a call. `get_study` names the
+parent (`narrowed_from`) and the studies narrowed from it (`narrowed`).
+
 **The marks.** The owner marks a site as a *specialist* or a *generalist*. A mark
 belongs to the user, not to the study (`DomainMarks`, one stream per user): Amazon
 marked once is known on every study of theirs, and a mark changed changes them all.

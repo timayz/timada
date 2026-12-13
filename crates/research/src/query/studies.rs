@@ -1,4 +1,5 @@
-//! Queries over `research_studies`, for the list of a user's studies.
+//! Queries over `research_studies`, for the list of a user's studies and
+//! the studies narrowed from one.
 
 use anyhow::Result;
 use timada_core::db::{Db, FromRow};
@@ -49,6 +50,8 @@ pub struct StudyRow {
     pub tenant_id: String,
     /// How many categories it created there.
     pub created_count: i64,
+    /// The study it was narrowed from; empty for one started on its own.
+    pub narrowed_from: String,
 }
 
 impl StudyRow {
@@ -68,7 +71,7 @@ const STUDY_COLUMNS: &str =
     "SELECT id, owner_id, name, country, language, seed_count, keyword_count, created_at,
         updated_at, verdict, scored_keywords, main_count, long_tail_count, kept_volume,
         avg_cpc_millis, currency, break_even_roas, price_per_click, needed_price_per_click,
-        competition, searched_count, owed_count, tenant_id, created_count
+        competition, searched_count, owed_count, tenant_id, created_count, narrowed_from
      FROM research_studies";
 
 /// The statement of [`studies_of_user`].
@@ -82,6 +85,25 @@ pub(super) fn studies_of_user_statement() -> String {
 /// The studies a user owns, the most recent first, `limit` at most.
 pub async fn studies_of_user(db: &Db, user_id: &str, limit: i64) -> Result<Vec<StudyRow>> {
     db.fetch_all(&studies_of_user_statement(), (user_id, limit))
+        .await
+}
+
+/// The statement of [`studies_narrowed_from`].
+pub(super) fn studies_narrowed_from_statement() -> String {
+    format!(
+        "{STUDY_COLUMNS} INDEXED BY research_studies_narrowed
+         WHERE narrowed_from = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2"
+    )
+}
+
+/// The studies narrowed from `study_id`, the most recent first, `limit` at
+/// most. They are its owner's: only they narrow a study. One deleted is
+/// gone from them.
+pub async fn studies_narrowed_from(db: &Db, study_id: &str, limit: i64) -> Result<Vec<StudyRow>> {
+    if study_id.is_empty() {
+        return Ok(Vec::new());
+    }
+    db.fetch_all(&studies_narrowed_from_statement(), (study_id, limit))
         .await
 }
 

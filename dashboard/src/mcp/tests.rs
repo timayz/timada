@@ -1639,6 +1639,85 @@ async fn a_study_says_which_main_keywords_each_site_holds() {
         "{whole}"
     );
     assert_eq!(first["without_specialist"], json!(["gants moto cuir"]));
+
+    // What no specialist holds starts a narrower study, in the parent's
+    // country and language and from what was said of its sale (#881).
+    assert!(
+        first["to_narrow"]
+            .as_str()
+            .is_some_and(|how| how.contains("narrowed_from")),
+        "{whole}"
+    );
+    assert_eq!(whole["narrowed_from"], Value::Null);
+    assert_eq!(whole["narrowed"], json!([]));
+    studies
+        .set_inputs(
+            BOB,
+            &study_id,
+            timada_research::SetInputs {
+                sale: timada_research::Sale {
+                    currency: "EUR".into(),
+                    price_cents: Some(6_000),
+                    cost_cents: Some(1_500),
+                    ..Default::default()
+                },
+                supplier_products: Some(64),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    source.give(
+        "gants moto cuir",
+        vec![
+            keyword("gants moto cuir", 1_900, 60, 25),
+            keyword("gants moto cuir femme", 400, 50, 20),
+        ],
+    );
+    let (refused, narrowed) = rig
+        .call_with(
+            &token,
+            "fetch_keywords",
+            json!({
+                "name": "Gants moto cuir",
+                "narrowed_from": study_id,
+                "seeds": first["without_specialist"],
+            }),
+        )
+        .await;
+    assert!(!refused, "{narrowed}");
+    let narrowed_id = narrowed["study_id"].as_str().unwrap().to_owned();
+    assert_ne!(narrowed_id, study_id);
+    assert_eq!(narrowed["seeds"][0]["status"], "fetched", "{narrowed}");
+    let state = studies.load_study(&narrowed_id).await.unwrap().unwrap();
+    assert_eq!(state.narrowed_from.as_deref(), Some(study_id.as_str()));
+    assert_eq!(state.inputs.sale.price_cents, Some(6_000));
+    assert_eq!(state.inputs.supplier_products, None);
+    timada_research::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let (refused, child) = rig
+        .call_with(&token, "get_study", json!({ "study_id": narrowed_id }))
+        .await;
+    assert!(!refused, "{child}");
+    assert_eq!(
+        child["narrowed_from"],
+        json!({ "id": study_id, "name": "Gants moto" })
+    );
+    assert_eq!(
+        (child["country"].as_str(), child["language"].as_str()),
+        (Some("FR"), Some("fr"))
+    );
+    let (refused, parent) = rig
+        .call_with(&token, "get_study", json!({ "study_id": study_id }))
+        .await;
+    assert!(!refused, "{parent}");
+    assert_eq!(parent["narrowed"][0]["id"], json!(narrowed_id), "{parent}");
+    assert_eq!(parent["narrowed"][0]["name"], "Gants moto cuir");
+    // The marks are the user's: the narrower study knows them at once.
+    let marks = studies.load_marks(BOB).await.unwrap();
+    assert_eq!(marks.specialist("dafy.example"), Some(false));
 }
 
 /// The read models run behind the store, as on a node: a study read right

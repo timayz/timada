@@ -493,6 +493,7 @@ event timada-research/Study::LookForgotten { keyword: String, forgotten_by: Stri
 event timada-research/Study::LookRequested { keyword: String, requested_by: String }
 event timada-research/Study::LookReused { keyword: String, rows: Vec<KeywordRow>, from_study: String, fetched_at: u64, reused_by: String }
 event timada-research/Study::LookStarted { keyword: String, started_by: String }
+event timada-research/Study::NarrowedFrom { parent: String, narrowed_by: String }
 event timada-research/Study::NicheWordsSet { words: Vec<String>, set_by: String }
 event timada-research/Study::Renamed { name: String, renamed_by: String }
 event timada-research/Study::ResultsFailed { keyword: String, reason: String, failed_by: String }

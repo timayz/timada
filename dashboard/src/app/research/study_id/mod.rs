@@ -8,7 +8,9 @@
 //! agent of the owner's suggested for the hand checks waits here too, for
 //! the owner to take or dismiss. A keyword of the list opens a look around
 //! it (`look`): what is searched around that keyword, read apart from the
-//! study's own and out of its score.
+//! study's own and out of its score. The main keywords no specialist holds
+//! start a narrower study (`narrow`): the page names the study it was
+//! narrowed from, and the studies narrowed from it.
 
 pub mod checks;
 pub mod competition;
@@ -18,6 +20,7 @@ pub mod fetch;
 pub mod inputs;
 pub mod look;
 pub mod mark;
+pub mod narrow;
 pub mod rename;
 pub mod restore;
 pub mod seeds;
@@ -30,8 +33,8 @@ use timada_research::{
     MAX_CHECKED_KEYWORDS, MAX_SEEDS, ResearchError, SEVERAL_KEYWORDS, SeedState, SpendCap,
     StudyState, Tally, Test, TestState, Thresholds, Tier, VARIANT, Verdict,
     competition as judge_competition, domains_of_study, holder, judge, keywords_by_site,
-    keywords_of_outcome, keywords_of_study, main_keywords, outcome_counts, results_of_study,
-    spend_day, spend_day_ends, study_row,
+    keywords_of_outcome, keywords_of_study, last_fetch, main_keywords, normalize_seed,
+    outcome_counts, results_of_study, spend_day, spend_day_ends, studies_narrowed_from, study_row,
 };
 use topcoat::{
     Result,
@@ -42,7 +45,7 @@ use topcoat::{
 };
 
 use self::look::{LookLine, Offer, looked_keyword};
-use super::research;
+use super::{research, verdict_label};
 use crate::auth::require_user;
 use crate::cluster::LocalReads;
 use crate::components::alert::{AlertVariant, alert, alert_description};
@@ -70,6 +73,21 @@ module_param!(pub study_id);
 
 /// The page shows this many keywords at once.
 const PAGE_SIZE: i64 = 100;
+
+/// The page names this many of the studies narrowed from it.
+const NARROWED_LISTED: i64 = 50;
+
+/// A main keyword no specialist holds, as the form that starts a narrower
+/// study offers it.
+struct NarrowChoice {
+    keyword: String,
+    /// Ticked as the page opens: the most searched, as many as a study
+    /// holds seeds.
+    ticked: bool,
+    /// The day it was last fetched in the study's country and language,
+    /// when a fetch of it now would be answered from then at no cost.
+    fetched: Option<String>,
+}
 
 #[topcoat::router::query_params(error = bad_request)]
 struct StudyQuery {
@@ -882,6 +900,59 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             format_usd(spending.caps.user_usd_micros)
         )
     });
+    // What starts a narrower study: the keywords no specialist holds, the
+    // most searched first, each with whether a fetch of it would be paid.
+    // Where a keyword was last fetched is this node's read model, as the
+    // saga that fetches reads it.
+    let mut choices: Vec<NarrowChoice> = Vec::with_capacity(free.len());
+    if enabled {
+        let since = now.saturating_sub(spending.reuse_secs);
+        for (at, keyword) in free.iter().enumerate() {
+            let fetched = match normalize_seed(keyword) {
+                Ok(seed) if spending.reuse_secs > 0 => {
+                    last_fetch(db, &study.country, &study.language, &seed, since)
+                        .await
+                        .map_err(topcoat::Error::from_anyhow)?
+                }
+                _ => None,
+            };
+            choices.push(NarrowChoice {
+                keyword: keyword.clone(),
+                ticked: at < MAX_SEEDS,
+                fetched: fetched.map(|fetch| format_date(fetch.fetched_at as u64)),
+            });
+        }
+    }
+    let narrow_cost = source.as_ref().map_or_else(String::new, |source| {
+        let reused = match config.reuse_days {
+            0 => String::new(),
+            1 => ", unless it was fetched or looked around in the last day in the same country and language: it is then answered from that fetch at no cost".to_owned(),
+            days => format!(", unless it was fetched or looked around in the last {days} days in the same country and language: it is then answered from that fetch at no cost"),
+        };
+        format!(
+            "The new study is searched in {} · {} as this one is, starts from what you said of this one's sale, its brands and its excluded words, and keeps a link back here. The keywords of each ticked keyword are fetched at once: one paid call to the keyword source each, {} at the most{reused}. The first results of the new study's main keywords are searched again there when you ask for them, {} a keyword at the most: a search is not shared between studies. A study holds {MAX_SEEDS} seeds at the most.",
+            study.country,
+            study.language,
+            format_usd(source.most_usd_micros()),
+            format_usd(source.most_results_usd_micros()),
+        )
+    });
+    // The study this one was narrowed from, by its name while it exists,
+    // and the studies narrowed from this one.
+    let narrowed_from = match &study.narrowed_from {
+        Some(parent) => {
+            let name = study_row(db, parent)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?
+                .filter(|row| row.owner_id == user_id)
+                .map(|row| row.name);
+            Some((parent.clone(), name))
+        }
+        None => None,
+    };
+    let narrowed = studies_narrowed_from(db, &study.id, NARROWED_LISTED)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
     let seeds_description = match config.reuse_days {
         0 => "Each seed is fetched with the keywords that contain its words, up to 1,000 of them. A fetch is one paid call to the keyword source, and replaces what an earlier fetch of the seed gave.".to_owned(),
         days => format!("Each seed is fetched with the keywords that contain its words, up to 1,000 of them. A fetch is one paid call to the keyword source, unless the seed was fetched in the last {days} day{} for the same country and language, by you or anyone: its keywords are then those, at no cost.", if days == 1 { "" } else { "s" }),
@@ -1018,6 +1089,28 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 h1_attrs: attributes! { data-study-name=(&study.name) },
             )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
+            if let Some((parent, name)) = &narrowed_from {
+                <p class="mb-4 text-sm text-muted-foreground" data-narrowed-from=(parent)>
+                    "Narrowed from "
+                    if let Some(name) = name {
+                        <a class=(LINK) href=(href!(index, study_id: parent.clone()))>(name)</a>
+                    } else {
+                        "a study deleted since"
+                    }
+                    ": it started from main keywords of that study."
+                </p>
+            }
+            if !narrowed.is_empty() {
+                <p class="mb-4 text-sm text-muted-foreground" data-narrowed=(narrowed.len())>
+                    "Narrowed from this study: "
+                    for (i, row) in narrowed.iter().enumerate() {
+                        if i > 0 { ", " }
+                        <a class=(LINK) href=(href!(index, study_id: row.id.clone())) data-narrowed-study=(&row.name)>(&row.name)</a>
+                        " (" (verdict_label(&row.verdict).0) ")"
+                    }
+                    "."
+                </p>
+            }
             if let Some(suggested) = &study.suggested {
                 section_card(
                     title: Some("Suggested for your checks"),
@@ -1349,6 +1442,36 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             <p class="px-6 text-sm whitespace-normal text-success-text" data-keywords-free=(free.len())>
                                 "No specialist holds: " (free.join(", ")) "."
                             </p>
+                        }
+                        if !choices.is_empty() {
+                            <form method="post" action=(href!(narrow::narrow, study_id: id.clone())) class="flex flex-col gap-3 px-6" data-narrow="">
+                                <fieldset class="flex flex-col gap-2">
+                                    <legend class="text-sm font-medium">"A narrower study starts from"</legend>
+                                    <div class="flex flex-wrap gap-x-5 gap-y-2">
+                                        for choice in &choices {
+                                            <label class="flex items-center gap-2 text-sm">
+                                                <input type="checkbox" name="keyword" value=(&choice.keyword) checked=(choice.ticked) class="size-4" data-narrow-keyword=(&choice.keyword)>
+                                                <span>
+                                                    (&choice.keyword)
+                                                    if let Some(day) = &choice.fetched {
+                                                        <span class="text-muted-foreground" data-narrow-fetched="">" · fetched " (day) ", no cost"</span>
+                                                    }
+                                                </span>
+                                            </label>
+                                        }
+                                    </div>
+                                </fieldset>
+                                field(
+                                    attrs: attributes! { class="sm:max-w-sm" },
+                                    field_label(attrs: attributes! { for="narrow-name" }, "Name of the new study")
+                                    input(attrs: attributes! { id="narrow-name" name="name" maxlength="80" aria-describedby="narrow-name-hint" })
+                                    field_description(attrs: attributes! { id="narrow-name-hint" }, "Left empty, it goes by its first keyword.")
+                                )
+                                <div>
+                                    button(attrs: attributes! { type="submit" aria-describedby="narrow-cost" }, "Start a study from these keywords")
+                                </div>
+                                <p id="narrow-cost" class="text-sm whitespace-normal text-muted-foreground" data-narrow-cost="">(&narrow_cost)</p>
+                            </form>
                         }
                         table(
                             table_header(
