@@ -1,4 +1,4 @@
-.PHONY: start cert cert.install up stop down dev reset migrate seed snapshot.chatounette aliexpress.places keywords storefront storefront.prod storefront.migrate stripe.listen aliexpress.tunnel e2e e2e.cluster loadtest loadtest.compare limits wan lint fmt-check fmt test machete l10n check
+.PHONY: start cert cert.install up stop down dev reset migrate seed snapshot.chatounette aliexpress.places keywords storefront storefront.prod storefront.migrate storefront.template stripe.listen aliexpress.tunnel e2e e2e.cluster loadtest loadtest.compare limits wan lint fmt-check fmt test machete l10n check
 
 # What `make seed` writes and `make storefront` reads: the key and the addresses
 # of the seeded shop. Git ignores it.
@@ -130,6 +130,12 @@ storefront.prod:
 
 storefront.migrate:
 	cargo run -p storefront -- migrate
+
+# The shop as its template repository holds it (#865), written to a directory
+# of its own, built and tested there outside the workspace, on this checkout's
+# `timada-storefront`. A first build, so it takes a while.
+storefront.template:
+	scripts/storefront-template.sh "$$(mktemp -d)" --local --check
 
 # Forwards Stripe's test payments and refunds to the shop `make seed` filled, until stopped;
 # `stripe login` first, once (docs/payments.md). It goes to the dev server rather

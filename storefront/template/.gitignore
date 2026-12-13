@@ -1,0 +1,11 @@
+/target
+
+# The shop's own copy of the catalogue (`STORE_DB`)
+*.db
+*.db-wal
+*.db-shm
+*.db-log
+
+# Settings and secrets
+.env
+*.local.env

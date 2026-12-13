@@ -18,3 +18,49 @@ jobs:
     secrets:
       DOCKER_REGISTRY_USER: ${{ secrets.DOCKER_REGISTRY_USER }}
       DOCKER_REGISTRY_PASSWORD: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
+
+  # The shop to start from must build outside the workspace, on the
+  # features it names itself: checked here on this checkout's library.
+  shop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/storefront-template.sh "$RUNNER_TEMP/shop" --local --check
+
+  # The shop to start from, in the repository merchants make theirs from
+  # ("Use this template"), building on the library at the release's tag:
+  # one commit and one tag a release, named after it, so that the
+  # difference between two tags is what a shop made from an earlier one
+  # looks at.
+  template:
+    needs: shop
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    env:
+      TEMPLATE_REPOSITORY: timayz/timada-storefront-template
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Write the shop to its repository
+        run: |
+          shop="$RUNNER_TEMP/shop"
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${TEMPLATE_REPOSITORY}" "$shop"
+          if [ -n "$(git -C "$shop" tag --list "$TAG")" ]; then
+            echo "$TAG is in $TEMPLATE_REPOSITORY already"
+            exit 0
+          fi
+          find "$shop" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          scripts/storefront-template.sh "$shop" --tag "$TAG" --check
+          cd "$shop"
+          git checkout -B main
+          git add -A
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "$TAG"
+          git tag "$TAG"
+          git push origin main "$TAG"

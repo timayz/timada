@@ -1,0 +1,13 @@
+{{- if gt (int .Values.replicas) 1 }}
+# A machine being emptied takes one replica away at a time: the others go on
+# answering.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+{{- end }}
