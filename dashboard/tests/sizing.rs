@@ -30,10 +30,6 @@
 //! `#[path]` includes, which drag in items this test never calls.
 #![allow(dead_code)]
 
-#[path = "../src/cluster.rs"]
-mod cluster;
-#[path = "../src/config.rs"]
-mod config;
 #[path = "../src/db.rs"]
 mod db;
 #[path = "../src/mailroom/schema.rs"]
@@ -44,6 +40,10 @@ mod media;
 mod ports;
 #[path = "../src/store_copy.rs"]
 mod store_copy;
+
+// The kernel's modules, named here so the included ones reach them as
+// `crate::…`, as they do in the binary.
+use timada_dashboard_kernel::{cluster, config};
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::SocketAddr;
@@ -144,10 +144,18 @@ impl Node {
             absent_after_secs: 24 * 3600,
             write_backlog: 100_000,
         });
-        let (cluster, executor, _) =
-            cluster::open(config.as_ref(), None, None, &[], false, path, store.clone())
-                .await
-                .unwrap();
+        let (cluster, executor, _) = cluster::open(
+            config.as_ref(),
+            None,
+            None,
+            &[],
+            false,
+            path,
+            store.clone(),
+            &db::SCHEMA,
+        )
+        .await
+        .unwrap();
         Self {
             path: path.to_path_buf(),
             store,

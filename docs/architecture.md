@@ -36,6 +36,7 @@ consensus executor; read models are SQL tables fed by subscriptions. One binary,
 | `crates/storefront` | `timada-storefront` | The library a merchant app depends on (see `docs/storefront.md`) |
 | `crates/loadtest` | `timada-loadtest` | Crowds of random shoppers on a storefront over plain HTTP, paying through a stand-in for Stripe: latency, capacity and anomalies (see `docs/loadtest.md`) |
 | `crates/core` | `timada-core` | What every context shares and none owns: the paused-store refusal, languages and time zones, the personal-data keys (`keys`), the mailed-code MAC (`codes`), and the one form of an e-mail address, a slug, a currency, the clock, a calendar date, an amount and a `LIKE` pattern (`email`, `slug`, `currency`, `time`, `civil`, `money`, `sql`). Depends on evento only, never on a database driver or the web framework; every context depends on it |
+| `crates/dashboard-kernel` | `timada-dashboard-kernel` | What the dashboard's pages, sagas and workers all reach for, below them: the configuration, the store's file and the cluster over it, what tells an open page of a change, who the request is, the keys things are sealed with. It names no read model and no page; what comes out of the dashboard crate depends on it, and not on its siblings |
 | `dashboard` | `timada-dashboard` | The composition root: runtime, HTTP, auth, store API, CLI |
 | `storefront` | `storefront` | The merchant app on the library: a French shop with no brand and no colours, to start your own from, tried on the `seeds/chatounette` snapshot and driven by the browser suite |
 | `tests/e2e` | | Playwright suite against the running dashboard |
@@ -108,7 +109,7 @@ Recurring patterns:
   the subscription itself only writes what is owed into the mailroom's table. Only a
   store fault fails a pass. See `docs/mail.md`, "Sending in the background".
   The sagas that issue invoices, answer checkouts and take payments tell the two apart
-  with `dashboard/src/saga_fault.rs`: a typed domain error is the event's own and is
+  with `crates/dashboard-kernel/src/saga_fault.rs`: a typed domain error is the event's own and is
   recorded on its stream (`Order::InvoicingFailed`, `Order::CaptureFailed`, a refusal
   of the checkout), then given up on as an evento dead letter (the subscription's
   `.dead_letter()` mode, told by `saga_fault::fault` whose error it is), which
@@ -156,7 +157,7 @@ data/shopper-keys/<id>/   one per tenant: each shopper account's, newsletter sub
 ```
 
 The store is a Turso database (SQLite's format in a pure-Rust, in-process engine)
-opened for several writers at once (`dashboard/src/db.rs`, `open_store`): the node
+opened for several writers at once (`crates/dashboard-kernel/src/db.rs`, `open_store`): the node
 applies events on the store's own connection, the consensus journal writes on its own,
 and a read model in the file is written by its subscription through
 `Turso::transaction`. Every write is a `BEGIN CONCURRENT` transaction that runs
@@ -971,7 +972,7 @@ the file is posted as the page writes it, signed as a scenario's webhook is
 (`Timada-Signature`, HMAC-SHA256 of `"{t}.{body}"` under a secret of the schedule's
 own, shown to the owner) with an `Idempotency-Key` that is the same on every try
 (`{tenant}:{kind}:{first day}:{last day}`). The address has to be on the internet
-(`dashboard/src/net.rs`) and is kept sealed under `secrets.key`.
+(`crates/dashboard-kernel/src/net.rs`) and is kept sealed under `secrets.key`.
 
 Nothing in the store fires later, so every node sweeps each minute
 (`dashboard/src/scheduled_exports.rs`) the schedules whose time came
@@ -1174,7 +1175,7 @@ random, so a tenant's keys spread evenly over 64 directories, some sixteen thous
 files in each at a million accounts. Like a picture, a key is on a majority of the
 cluster before `Registered` commits (`PUT /cluster/keys/<tenant>/<key id>` on the
 nodes' port), and each node of that majority syncs it to its disk, name and all,
-before it answers (`dashboard/src/disk.rs`), as the store syncs each write: a power cut
+before it answers (`crates/dashboard-kernel/src/disk.rs`), as the store syncs each write: a power cut
 across the cluster keeps the key with the event.
 Nothing serves these files to the outside: a node lacking a key asks
 all its peers at once on the same route, with a `GET`, and takes a

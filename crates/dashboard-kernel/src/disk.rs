@@ -1,5 +1,5 @@
 //! Writing the files a node keeps beside the store: the personal-data keys
-//! ([`crate::key_vault`]). The pictures ([`crate::media`]) are written the
+//! ([`crate::key_vault`]). The pictures (the dashboard's `media`) are written the
 //! same way where they are on the disk, by the storage they go through.
 //!
 //! A file is written in full under a temporary name, then takes its own, so

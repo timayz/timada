@@ -2492,7 +2492,7 @@ mod tests {
 
     #[test]
     fn the_browser_suite_configuration_loads() {
-        let path = format!("{}/../config/e2e.toml", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/../../config/e2e.toml", env!("CARGO_MANIFEST_DIR"));
         let config = Config::load(Some(&path)).unwrap();
         assert_eq!(config.auth.root.email(), "root-e2e@example.com");
         assert!(config.dataforseo.credentials().is_some());

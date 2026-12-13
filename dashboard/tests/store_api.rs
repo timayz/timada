@@ -9,10 +9,6 @@
 //! test never calls.
 #![allow(dead_code)]
 
-#[path = "../src/cluster.rs"]
-mod cluster;
-#[path = "../src/config.rs"]
-mod config;
 #[path = "../src/db.rs"]
 mod db;
 #[path = "../src/mailroom/schema.rs"]
@@ -23,6 +19,10 @@ mod media;
 mod read_only_store;
 #[path = "../src/store_api.rs"]
 mod store_api;
+
+// The kernel's modules, named here so the included ones reach them as
+// `crate::…`, as they do in the binary.
+use timada_dashboard_kernel::{cluster, config};
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -92,10 +92,18 @@ async fn harness(tls: Option<(PathBuf, PathBuf)>) -> Harness {
     let store = evento::Turso::in_memory_concurrent().await.unwrap();
     db::migrate_store_read_models(&store).await.unwrap();
     let store_db = db::Db::from(store.clone());
-    let (cluster, platform, local) =
-        cluster::open(None, None, None, &[], false, &dir.join("timada.db"), store)
-            .await
-            .unwrap();
+    let (cluster, platform, local) = cluster::open(
+        None,
+        None,
+        None,
+        &[],
+        false,
+        &dir.join("timada.db"),
+        store,
+        &db::SCHEMA,
+    )
+    .await
+    .unwrap();
     let connections = StoreConnections::new();
     let (tls_cert, tls_key) = match tls {
         Some((cert, key)) => (Some(cert), Some(key)),

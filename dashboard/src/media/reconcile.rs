@@ -367,7 +367,7 @@ mod tests {
         // A temporary file a write left behind next to a file kept: a stray
         // of its own, whatever its name starts with.
         let i1_listing = dir.join("acme/400/i1.webp");
-        let leftover = crate::disk::write_partial(&i1_listing, b"half").unwrap();
+        let leftover = timada_dashboard_kernel::disk::write_partial(&i1_listing, b"half").unwrap();
         // The wanted rows the recording left: cleared, so the run's own show.
         fetcher
             .db

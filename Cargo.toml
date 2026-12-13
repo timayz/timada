@@ -130,6 +130,10 @@ debug = "line-tables-only"
 [profile.dev.package.timada-dashboard]
 opt-level = 0
 
+# What came out of the dashboard crate is built as it was inside it.
+[profile.dev.package.timada-dashboard-kernel]
+opt-level = 0
+
 [profile.dev.package.'*']
 opt-level = 3
 debug = false

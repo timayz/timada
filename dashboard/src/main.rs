@@ -9,13 +9,9 @@ mod best_sellers;
 mod campaigns;
 mod checkpoints;
 mod cli;
-mod cluster;
 mod code_mails;
 mod components;
-mod config;
 mod db;
-mod disk;
-mod ecb;
 mod export;
 mod feed;
 mod google;
@@ -23,10 +19,7 @@ mod hold_reminders;
 mod idle_carts;
 mod invitation_mails;
 mod invoicing;
-mod key_vault;
-mod keywords;
 mod launch_path;
-mod live;
 mod mail;
 mod mail_fault;
 mod mailroom;
@@ -40,7 +33,6 @@ mod message_keys;
 mod message_notifications;
 mod meta_conversions;
 mod metrics;
-mod net;
 mod newsletter;
 mod newsletter_confirmations;
 mod newsletter_keys;
@@ -48,20 +40,15 @@ mod newsletter_sends;
 mod order_mails;
 mod payments;
 mod peer_port;
-mod peers;
 mod promotions;
 mod proposals;
-mod rate_limit;
 mod read_only_store;
 mod readiness;
-mod reads;
 mod research;
 mod review_requests;
-mod saga_fault;
 mod sales_report;
 mod sales_tax;
 mod scheduled_exports;
-mod seal;
 mod search_passes;
 mod shop_mail;
 mod shopper_erasure;
@@ -73,11 +60,17 @@ mod study_shop;
 mod tuning;
 mod ui;
 mod vies;
-mod workers;
 mod writer;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+// What every area shares lives in the kernel crate, below this one (#893).
+// Named here so the areas go on reaching it as `crate::…`, as they did
+// while it was this crate's own.
+use timada_dashboard_kernel::{
+    cluster, config, ecb, key_vault, keywords, live, net, peers, rate_limit, reads, saga_fault,
+    seal, workers,
+};
 use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::config::Config;

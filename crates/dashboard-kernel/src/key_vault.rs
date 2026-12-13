@@ -13,13 +13,13 @@
 //! random, so one directory holds every context's keys, and the 64
 //! directories below a tenant share them evenly: a shop with a million
 //! accounts keeps some sixteen thousand files in each, not a million in one.
-//! Like a picture ([`crate::media`]) a key is copied to a majority of the
+//! Like a picture (the dashboard's `media`) a key is copied to a majority of the
 //! cluster before the event naming it is recorded, over a route only the
 //! nodes can use: unlike the pictures, nothing serves these files to the
 //! outside. A node missing a key asks every peer for it at once, and takes
 //! one that has not answered within [`FETCH_TIMEOUT`] for out of reach; each
-//! node follows the streams that name keys ([`crate::shopper_keys`],
-//! [`crate::message_keys`], [`crate::newsletter_keys`]) to fetch the keys of
+//! node follows the streams that name keys (the dashboard's `shopper_keys`,
+//! `message_keys`, `newsletter_keys`) to fetch the keys of
 //! new ones and destroy those of deleted ones. A node that joined by copying
 //! the store copies every key from a peer first, page by page
 //! ([`KeyVault::copy_from_peers`]), so its read models find them on its own

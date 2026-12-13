@@ -35,6 +35,7 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         config.server.also_works_for_ungrouped,
         &config.database.path,
         store.clone(),
+        &db::SCHEMA,
     )
     .await?;
     // The read models in the store's database.

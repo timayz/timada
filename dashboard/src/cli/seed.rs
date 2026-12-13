@@ -145,6 +145,7 @@ pub async fn seed(config: Config, args: SeedArgs) -> Result<()> {
         config.server.also_works_for_ungrouped,
         &config.database.path,
         store.clone(),
+        &db::SCHEMA,
     )
     .await?;
     let store_db = db::Db::from(store);

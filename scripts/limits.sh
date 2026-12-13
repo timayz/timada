@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What the rate limits cost (#602): a flood of password sign-ins on one node,
 # alone and then as one of three, where every check asks the two others what
-# they let through (`dashboard/src/rate_limit.rs`). Prints, for each case,
+# they let through (`crates/dashboard-kernel/src/rate_limit.rs`). Prints, for each case,
 # the answers per second, how long they took and what each node spent; the
 # figures in docs/sizing.md are from here.
 #

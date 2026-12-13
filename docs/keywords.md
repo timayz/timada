@@ -8,7 +8,7 @@ reach (0 to 100) and what the searcher is after.
 
 The one source is [DataForSEO](https://dataforseo.com), under the platform's own
 account. The code that asks sits behind the `KeywordSource` trait
-(`dashboard/src/keywords`), so nothing else names the vendor.
+(`crates/dashboard-kernel/src/keywords`), so nothing else names the vendor.
 
 ## Setting it up (operator, once)
 

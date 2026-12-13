@@ -1,0 +1,51 @@
+[package]
+name = "timada-dashboard-kernel"
+version = "0.1.1"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "What the dashboard's pages, sagas and workers all reach for: the configuration, the store and its cluster, who the request is"
+publish = false
+
+[features]
+# The stand-ins the tests of the crates above this one build on: peers over
+# plain HTTP, a node behind the others, a keyword source that answers from
+# memory. Never on in a build that is served.
+test-support = []
+
+[dependencies]
+tokio.workspace = true
+topcoat.workspace = true
+# Opens the store, full-text indexes included.
+evento = { workspace = true, features = ["turso-fts"] }
+timada-core = { path = "../core", version = "0.1.1" }
+# The signed-in user; the root account of the configuration.
+timada-identity = { path = "../identity", version = "0.1.1" }
+# The contexts the configuration carries a setting of, a saga's fault is
+# read from, or a stream of no shop says whose it is in (`live`).
+timada-tenancy = { path = "../tenancy", version = "0.1.1" }
+timada-catalog = { path = "../catalog", version = "0.1.1" }
+timada-orders = { path = "../orders", version = "0.1.1" }
+timada-discounts = { path = "../discounts", version = "0.1.1" }
+timada-invoicing = { path = "../invoicing", version = "0.1.1" }
+timada-research = { path = "../research", version = "0.1.1" }
+timada-google = { path = "../google", version = "0.1.1" }
+timada-writer = { path = "../writer", version = "0.1.1" }
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+config.workspace = true
+openidconnect.workspace = true
+base64.workspace = true
+async-trait.workspace = true
+ulid.workspace = true
+sha2.workspace = true
+aes-gcm.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+bytes.workspace = true
+
+[dev-dependencies]

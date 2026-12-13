@@ -63,7 +63,7 @@ use evento::cluster::host::RejoinMark;
 pub use evento::cluster::{Cluster, LiveNode, NodeHealth, NodeId, PeerState};
 
 use crate::config::ClusterConfig;
-use crate::db::Store;
+use crate::db::{Schema, Store};
 
 /// The store: the cluster over this node's file (see [`Store`]). Type-erased
 /// by [`Evento`], which also carries the node's default routing key.
@@ -201,7 +201,7 @@ pub fn clear_catch_up_mark(store: &Path) -> Result<()> {
 /// its files; `None` for a node alone. Given to [`open`], whose node reads
 /// it again every few seconds, so a renewal reaches every clone of it: the
 /// requests this node makes of the others and the port it answers them on
-/// ([`crate::peers`], [`crate::peer_port`]) present the same certificate as
+/// ([`crate::peers`], the dashboard's `peer_port`) present the same certificate as
 /// the store's port.
 pub fn node_tls(cluster: Option<&ClusterConfig>) -> Result<Option<NodeTls>> {
     cluster
@@ -230,6 +230,10 @@ pub fn node_tls(cluster: Option<&ClusterConfig>) -> Result<Option<NodeTls>> {
 ///
 /// The store comes back twice over the same node: as the node reads it
 /// (behind a read barrier with peers) and as [`LocalReads`].
+///
+/// `schema` lists the read models the store's file holds, as the host put
+/// them there: what is dropped and recreated before a copy.
+#[allow(clippy::too_many_arguments)]
 pub async fn open(
     cluster: Option<&ClusterConfig>,
     tls: Option<NodeTls>,
@@ -238,6 +242,7 @@ pub async fn open(
     also_works_for_ungrouped: bool,
     store_path: &Path,
     store: Store,
+    schema: &'static Schema,
 ) -> Result<(Arc<Cluster>, Executor, LocalReads)> {
     // The read models are derived data in the same file: dropped with the
     // store's rows, filled again by the subscriptions from the copied events.
@@ -262,7 +267,7 @@ pub async fn open(
     }
     let (cluster, executor) = builder
         .before_copy(move || async move {
-            crate::db::reset_store_read_models(&read_models)
+            crate::db::reset_store_read_models(&read_models, schema)
                 .await
                 .context("cannot empty the read models before copying the store")
         })
@@ -402,7 +407,7 @@ pub fn share_of(cluster: &Arc<Cluster>) -> ShareOf {
 }
 
 /// A node behind its peers, for the tests of what is read from its file.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod lagging {
     use evento::Evento;
 

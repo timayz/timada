@@ -415,7 +415,7 @@ fn replace_dir(from: &Path, to: &Path) -> Result<()> {
 
 /// Copies the tree at `from` to `to`; nothing when `from` does not exist (a
 /// node that never stored a picture). A file still being written
-/// ([`crate::disk::write_partial`]) is none of the tree's yet and is left
+/// ([`timada_dashboard_kernel::disk::write_partial`]) is none of the tree's yet and is left
 /// out, and so is one a serving node removed since it was listed.
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     if !from.exists() {
@@ -610,10 +610,18 @@ mod tests {
         evento::subscription::Subscription,
     ) {
         let store = crate::db::migrate_store(path).await.unwrap();
-        let (cluster, executor, _) =
-            crate::cluster::open(None, None, None, &[], false, path, store.clone())
-                .await
-                .unwrap();
+        let (cluster, executor, _) = crate::cluster::open(
+            None,
+            None,
+            None,
+            &[],
+            false,
+            path,
+            store.clone(),
+            &crate::db::SCHEMA,
+        )
+        .await
+        .unwrap();
         let catalog = read_model_subscription::<Executor>(Db::from(store.clone()))
             .start(&executor)
             .await

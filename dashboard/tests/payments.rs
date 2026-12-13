@@ -9,14 +9,8 @@
 //! `#[path]` includes, which drag in items this test never calls.
 #![allow(dead_code)]
 
-#[path = "../src/cluster.rs"]
-mod cluster;
-#[path = "../src/config.rs"]
-mod config;
 #[path = "../src/db.rs"]
 mod db;
-#[path = "../src/ecb.rs"]
-mod ecb;
 #[path = "../src/invoicing.rs"]
 mod invoicing;
 #[path = "../src/mailroom/schema.rs"]
@@ -25,12 +19,12 @@ mod mailroom;
 mod media;
 #[path = "../src/payments/mod.rs"]
 mod payments;
-#[path = "../src/saga_fault.rs"]
-mod saga_fault;
-#[path = "../src/seal.rs"]
-mod seal;
 #[path = "../src/vies.rs"]
 mod vies;
+
+// The kernel's modules, named here so the included ones reach them as
+// `crate::…`, as they do in the binary.
+use timada_dashboard_kernel::{cluster, ecb, saga_fault, seal};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -545,10 +539,18 @@ async fn harness_on<G: PaymentGateway + 'static>(
     let store = evento::Turso::in_memory_concurrent().await.unwrap();
     db::migrate_store_read_models(&store).await.unwrap();
     let store_db = db::Db::from(store.clone());
-    let (cluster, platform, _) =
-        cluster::open(None, None, None, &[], false, &dir.join("timada.db"), store)
-            .await
-            .unwrap();
+    let (cluster, platform, _) = cluster::open(
+        None,
+        None,
+        None,
+        &[],
+        false,
+        &dir.join("timada.db"),
+        store,
+        &db::SCHEMA,
+    )
+    .await
+    .unwrap();
     let payments = Arc::new(Payments::new(
         Some(seal::Sealer::new("payments", SEAL_KEY)),
         stripe.clone(),

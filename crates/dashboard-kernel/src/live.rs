@@ -118,7 +118,7 @@ const OWNERS_KEPT: usize = 8192;
 /// is followed the day its first event is added there.
 fn followed() -> &'static [(&'static str, &'static str)] {
     static FOLLOWED: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
-    FOLLOWED.get_or_init(|| followed_in(include_str!("../../events.lock")))
+    FOLLOWED.get_or_init(|| followed_in(include_str!("../../../events.lock")))
 }
 
 fn followed_in(lock: &'static str) -> Vec<(&'static str, &'static str)> {
@@ -1020,7 +1020,7 @@ mod tests {
 
     #[test]
     fn every_stream_has_a_topic() {
-        let lock = include_str!("../../events.lock");
+        let lock = include_str!("../../../events.lock");
         let types: HashSet<&str> = lock
             .lines()
             .filter_map(|line| line.strip_prefix("event "))
@@ -1122,7 +1122,7 @@ mod tests {
         }
         let mut files = Vec::new();
         sources(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app"),
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dashboard/src/app"),
             &mut files,
         );
         let mut named = 0;

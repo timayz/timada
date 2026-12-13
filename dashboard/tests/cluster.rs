@@ -13,10 +13,6 @@
 //! which drags in items this test never calls.
 #![allow(dead_code)]
 
-#[path = "../src/cluster.rs"]
-mod cluster;
-#[path = "../src/config.rs"]
-mod config;
 #[path = "../src/db.rs"]
 mod db;
 #[path = "../src/mailroom/schema.rs"]
@@ -33,6 +29,10 @@ mod store_api;
 mod store_carts;
 #[path = "../src/store_copy.rs"]
 mod store_copy;
+
+// The kernel's modules, named here so the included ones reach them as
+// `crate::…`, as they do in the binary.
+use timada_dashboard_kernel::{cluster, config};
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -182,6 +182,7 @@ impl Node {
             ungrouped,
             &path,
             store,
+            &db::SCHEMA,
         )
         .await
         .unwrap();
@@ -469,9 +470,18 @@ async fn bare_node(root: &Path, id: u64, peers: &[SocketAddr]) -> Arc<Cluster> {
         write_backlog: 100_000,
     };
     let tls = cluster::node_tls(Some(&config)).unwrap();
-    let (cluster, _, _) = cluster::open(Some(&config), tls, None, &[], false, &path, store)
-        .await
-        .unwrap();
+    let (cluster, _, _) = cluster::open(
+        Some(&config),
+        tls,
+        None,
+        &[],
+        false,
+        &path,
+        store,
+        &db::SCHEMA,
+    )
+    .await
+    .unwrap();
     cluster
 }
 
@@ -1153,9 +1163,10 @@ async fn concurrent_writers_never_see_stale_versions() {
     let root = temp_root("stress");
     let path = root.join("timada.db");
     let store = db::migrate_store(&path).await.unwrap();
-    let (cluster, store, _) = cluster::open(None, None, None, &[], false, &path, store)
-        .await
-        .unwrap();
+    let (cluster, store, _) =
+        cluster::open(None, None, None, &[], false, &path, store, &db::SCHEMA)
+            .await
+            .unwrap();
     let mut tasks = tokio::task::JoinSet::new();
     for t in 0..64 {
         let store = store.clone();

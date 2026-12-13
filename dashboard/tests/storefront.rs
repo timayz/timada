@@ -11,26 +11,22 @@
 //! test never calls.
 #![allow(dead_code)]
 
-#[path = "../src/cluster.rs"]
-mod cluster;
-#[path = "../src/config.rs"]
-mod config;
 #[path = "../src/db.rs"]
 mod db;
 #[path = "../src/mailroom/schema.rs"]
 mod mailroom;
 #[path = "../src/media/schema.rs"]
 mod media;
-#[path = "../src/peers.rs"]
-mod peers;
-#[path = "../src/rate_limit.rs"]
-mod rate_limit;
 #[path = "../src/read_only_store.rs"]
 mod read_only_store;
 #[path = "../src/store_api.rs"]
 mod store_api;
 #[path = "../src/store_carts.rs"]
 mod store_carts;
+
+// The kernel's modules, named here so the included ones reach them as
+// `crate::…`, as they do in the binary.
+use timada_dashboard_kernel::{cluster, config, rate_limit};
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -118,6 +114,7 @@ async fn harness(tls: Option<(PathBuf, PathBuf)>) -> Harness {
         false,
         &dir.join("timada.db"),
         store.clone(),
+        &db::SCHEMA,
     )
     .await
     .unwrap();

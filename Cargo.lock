@@ -8188,6 +8188,7 @@ dependencies = [
  "timada-catalog",
  "timada-catalog-import",
  "timada-core",
+ "timada-dashboard-kernel",
  "timada-discounts",
  "timada-google",
  "timada-identity",
@@ -8214,6 +8215,41 @@ dependencies = [
  "webauthn-rs",
  "webauthn-rs-proto",
  "webp",
+]
+
+[[package]]
+name = "timada-dashboard-kernel"
+version = "0.1.1"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "config",
+ "evento",
+ "futures-util",
+ "jiff 0.2.46",
+ "openidconnect",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "timada-catalog",
+ "timada-core",
+ "timada-discounts",
+ "timada-google",
+ "timada-identity",
+ "timada-invoicing",
+ "timada-orders",
+ "timada-research",
+ "timada-tenancy",
+ "timada-writer",
+ "tokio",
+ "topcoat",
+ "tracing",
+ "ulid",
 ]
 
 [[package]]

@@ -253,7 +253,7 @@ store, is opened by joining over its kept journal and an empty store
 (`recover_state_for_join`, `begin_join`, `start`, `join(contact)`,
 `start_recovery`): see `evento-cluster/OPERATIONS.md` §7. Reference:
 `examples/bank-axum-cluster` upstream; in this workspace
-`dashboard/src/cluster.rs`.
+`crates/dashboard-kernel/src/cluster.rs`.
 
 ## Raw paginated reads with `Reader` (SQL)
 

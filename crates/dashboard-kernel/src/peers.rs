@@ -1,5 +1,5 @@
 //! The other nodes of the cluster, as the files every node keeps reach them:
-//! the product pictures ([`crate::media`]) and the personal-data keys
+//! the product pictures (the dashboard's `media`) and the personal-data keys
 //! ([`crate::key_vault`]). A file is copied to a majority of the cluster
 //! before the event naming it is recorded, the same majority a commit needs,
 //! and each of those nodes syncs the file to its disk before it answers
@@ -9,7 +9,7 @@
 //! ([`crate::rate_limit`]).
 //!
 //! They are asked on the port each keeps for it (`cluster.web_listen`),
-//! where nothing else is served ([`crate::peer_port`]), over mutual TLS with
+//! where nothing else is served (the dashboard's `peer_port`), over mutual TLS with
 //! this node's certificate: a node is let in as the node its certificate
 //! names, as on the store's port, and no secret travels.
 
@@ -41,7 +41,7 @@ enum Client {
     /// certificate is renewed, which the node reads again as it runs.
     Tls { tls: NodeTls, built: RwLock<Built> },
     /// Plain HTTP, to the tests' stand-in peers.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Plain(reqwest::Client),
 }
 
@@ -115,7 +115,7 @@ impl Peers {
                 }
                 built.client.clone()
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Client::Plain(client) => client.clone(),
         }
     }
@@ -192,8 +192,8 @@ pub fn is_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-#[cfg(test)]
-pub(crate) mod test_support {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
     use std::sync::Arc;
 
     use super::*;

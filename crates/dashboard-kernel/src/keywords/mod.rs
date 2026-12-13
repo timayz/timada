@@ -15,7 +15,7 @@
 //! again may do, or it will not.
 
 pub mod dataforseo;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 
 use std::sync::Arc;

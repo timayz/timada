@@ -270,7 +270,7 @@ three taking writes, on the memory filesystem:
 
 The sign-in, code, contact, newsletter and cart limits are held for the whole
 cluster: before letting a client through, a node asks every other node what
-it let through (`dashboard/src/rate_limit.rs`). `make limits`
+it let through (`crates/dashboard-kernel/src/rate_limit.rs`). `make limits`
 (`scripts/limits.sh`) floods the password sign-in of one node, alone and then
 as one of three, and prints what each node spent. The figures are from
 2026-11-16 (#602): release build, 64 senders, the three nodes and the sender
