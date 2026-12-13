@@ -9,7 +9,6 @@
 //! inlined in every page, layout only, and no asset bundle.
 
 pub mod account;
-pub mod address;
 pub mod blog;
 pub mod boutique;
 pub mod c;
@@ -23,7 +22,6 @@ pub mod indisponible;
 pub mod lang;
 pub mod mentions_legales;
 pub mod menu;
-pub mod moved;
 pub mod newsletter;
 pub mod orders;
 pub mod own_page;
@@ -42,7 +40,7 @@ pub mod words;
 
 use timada_storefront::{
     CategoryNode, ConsentMode, PIXEL_EVENTS_SCRIPT, Product, ProductQuery, ProductSort,
-    RouterBuilderStoreExt, SocialCard, Store, TAG_EVENTS_SCRIPT, TIME_ZONE_SCRIPT,
+    RouterBuilderStoreExt, ShopRoutes, SocialCard, Store, TAG_EVENTS_SCRIPT, TIME_ZONE_SCRIPT,
     is_store_unavailable, json_ld, menu, organization_ld, page_tags, product_image, products,
     recent_reviews, website_ld,
 };
@@ -60,7 +58,6 @@ use topcoat::{
 
 use cart::drawer::{CART_SCRIPT, DRAWER_CSS, cart_drawer};
 use cookies::consent_banner;
-use indisponible::{StoreAway, UnavailablePage};
 use menu::{MENU_CSS, MENU_SCRIPT, site_menu};
 use search::{SEARCH_CSS, SEARCH_SCRIPT};
 use timada_storefront::browser::accounts_enabled;
@@ -90,9 +87,9 @@ const THEME_CSS: &str = include_str!("theme.css");
 pub fn router(store: Store, cookie_key: Key, trusted_proxies: Vec<IpNet>) -> Router {
     module_router!()
         .discover()
-        .layer(UnavailablePage)
-        .layer(address::Addresses)
-        .layer(moved::MovedAddress)
+        .layer(timada_storefront::UnavailablePage)
+        .layer(timada_storefront::Addresses)
+        .layer(timada_storefront::MovedAddress)
         .layer(LayerFn::new(Some("/orders"), pass).with(BodyLimit::max(REVIEW_LIMIT)))
         // At `/` and before the cookie layer, which then runs outside it.
         .layer(LayerFn::new(Some("/"), remember_source))
@@ -103,9 +100,19 @@ pub fn router(store: Store, cookie_key: Key, trusted_proxies: Vec<IpNet>) -> Rou
         .layer(CookieLayer::new())
         .with(cookie_key)
         .with(lang::SPEAKS)
+        .with(ROUTES)
         .store(store)
         .build()
 }
+
+/// Where this storefront routes the pages the library sends a visitor to.
+const ROUTES: ShopRoutes = ShopRoutes {
+    category: |cx, slug| href!(c::slug::index, c::slug::slug: slug.to_owned()).resolve(cx),
+    product: |cx, slug| href!(p::slug::index, p::slug::slug: slug.to_owned()).resolve(cx),
+    article: |cx, slug| href!(blog::slug::index, blog::slug::slug: slug.to_owned()).resolve(cx),
+    page: own_page::url,
+    unavailable: indisponible::PATH,
+};
 
 /// Lets a request through, for a layer that only carries route context.
 fn pass<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
@@ -273,7 +280,7 @@ pub async fn document(
     // The page answering an outage asks the dashboard nothing more; any
     // other page shows its cart, or says the cart is away when the
     // dashboard is, and goes on: the catalogue is the shop's own copy.
-    let away = try_context::<StoreAway>(cx).is_some();
+    let away = try_context::<timada_storefront::StoreAway>(cx).is_some();
     let (cart, cart_unavailable) = if away {
         (None, true)
     } else {
@@ -537,10 +544,10 @@ pub async fn product_card(
     product: &Product,
     #[default] under: Option<&str>,
 ) -> Result<impl View> {
-    let paths = address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     let link = match under {
-        Some(category_id) => address::product_href_under(cx, paths, category_id, product),
-        None => address::product_href(cx, paths, product),
+        Some(category_id) => timada_storefront::product_href_under(cx, paths, category_id, product),
+        None => timada_storefront::product_href(cx, paths, product),
     };
     let varies = product.price_range().is_some_and(|range| range.varies());
     let simple = product.options.is_empty();
@@ -624,7 +631,7 @@ struct Tile {
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let nav = menu(cx).await?;
-    let paths = address::paths(cx).await?;
+    let paths = timada_storefront::shop_paths(cx).await?;
     let newest = products(
         cx,
         &ProductQuery::default()
@@ -662,7 +669,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let quotes = recent_reviews(cx, QUOTES).await?;
     let discover = nav
         .first()
-        .map(|node| address::category_href(cx, paths, &node.category))
+        .map(|node| timada_storefront::category_href(cx, paths, &node.category))
         .unwrap_or_else(|| href!(boutique::index).resolve(cx));
 
     // Who the shop is, for the name a search result shows.
@@ -714,7 +721,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             for tile in &tiles {
                                 <li>
                                     <a class="tile" data-tile=(&tile.node.category.slug)
-                                        href=(address::category_href(cx, paths, &tile.node.category))>
+                                        href=(timada_storefront::category_href(cx, paths, &tile.node.category))>
                                         if let Some(image) = &tile.image {
                                             product_image(image: image, attrs: attributes! {})
                                         }

@@ -23,6 +23,7 @@
 //! `GET {prefix}/status`, is registered explicitly under the prefix the host
 //! chooses.
 
+mod addresses;
 mod announcements;
 mod articles;
 mod automations;
@@ -70,6 +71,7 @@ mod translations;
 mod wordings;
 mod words;
 
+pub use addresses::*;
 pub use announcements::*;
 pub use articles::*;
 pub use automations::*;

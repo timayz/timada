@@ -9,7 +9,7 @@
 //! ([`Localized`](timada_storefront::Localized)).
 
 use crate::app::words::t;
-use timada_storefront::{MoneyFormat, Product, Spoken, languages, paths_in, product_slugs};
+use timada_storefront::{MoneyFormat, Spoken};
 use topcoat::context::Cx;
 
 /// The language the pages are routed in, and the one a shop that set no
@@ -75,30 +75,6 @@ fn amounts(cx: &Cx, language: &str) -> MoneyFormat {
     let language = language.to_owned();
     MoneyFormat::new(move |cents, currency| super::write_money(&language, cents, currency))
         .free(t!(checkout_shipping_free).resolve(cx))
-}
-
-/// Where each language of the shop reads a product's default address:
-/// under its main category, by the slug it goes by in each language.
-/// Nothing for a shop read in one language.
-pub async fn product_elsewhere(
-    cx: &Cx,
-    product: &Product,
-) -> topcoat::Result<Vec<(&'static str, String)>> {
-    let languages = languages(cx).await;
-    let mut there = Vec::new();
-    if languages.others.is_empty() {
-        return Ok(there);
-    }
-    let slugs = product_slugs(cx, &product.id).await?;
-    for language in languages.all() {
-        let paths = paths_in(cx, (language != languages.main).then_some(language)).await?;
-        let slug = slugs.in_language(language);
-        there.push((
-            language,
-            super::address::filed_href(cx, &paths, &product.categories, slug),
-        ));
-    }
-    Ok(there)
 }
 
 #[cfg(test)]
