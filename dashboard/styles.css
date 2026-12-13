@@ -20,6 +20,7 @@
 
 /* The Lucide set under `icons/` is not markup: scan the sources only. */
 @source "./src/**/*.rs";
+@source "../crates/pages-spike/src/**/*.rs";
 
 /* `dark:` utilities apply under the class, or under the OS preference when
    no class says otherwise. */

@@ -10,6 +10,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=styles.css");
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=../crates/pages-spike/src");
     println!("cargo:rerun-if-changed=icons");
     println!("cargo:rerun-if-env-changed=TAILWIND_CLI");
     // `iconify_icon!("lucide:…")` is checked at compile time against this

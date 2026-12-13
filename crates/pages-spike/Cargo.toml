@@ -1,0 +1,11 @@
+[package]
+name = "timada-pages-spike"
+version = "0.1.1"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+topcoat.workspace = true
+serde.workspace = true

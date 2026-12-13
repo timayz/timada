@@ -6,11 +6,13 @@ pub mod auth;
 pub mod companies;
 pub mod feeds;
 pub mod google;
+mod graft;
 pub mod invitations;
 pub mod live;
 pub mod mcp;
 pub mod research;
 pub(crate) mod server_errors;
+pub mod spike_link;
 pub mod store;
 pub mod stripe;
 pub mod t;
@@ -29,8 +31,8 @@ use topcoat::{
     cookie::{CookieLayer, Key},
     icon::icon,
     router::{
-        Body, BodyLimit, LayerFn, LayerFuture, Method, Next, RouteFn, Router,
-        RouterBuilderDiscoverExt, TrustedProxies, href, module_router, page, query_params,
+        Body, BodyLimit, LayerFn, LayerFuture, Method, Next, RouteFn, Router, TrustedProxies, href,
+        page, query_params,
     },
     runtime::RuntimeLayer,
     session::SessionLifetime,
@@ -180,8 +182,16 @@ pub fn router(services: Services) -> Router {
     // A review carries up to three of them.
     const REVIEW_LIMIT: usize = 26 * 1024 * 1024;
 
-    module_router!()
-        .discover()
+    // Spike: the pages of `timada-pages-spike` join this router.
+    const SPIKE: &str = "timada_pages_spike::app";
+    timada_pages_spike::link();
+    let modules = topcoat::router::ModuleRouterBuilder::new(module_path!()).discover_segments();
+    let modules = graft::segments(modules, SPIKE, module_path!())
+        .discover_pages()
+        .discover_layouts()
+        .discover_routes()
+        .discover_layers();
+    topcoat::router::RouterBuilder::from(graft::handlers(modules, SPIKE, module_path!()))
         // Whether to send traffic here, for the balancer: unauthenticated,
         // never cached (`readiness.rs`).
         .route(RouteFn::new(

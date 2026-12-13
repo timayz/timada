@@ -6,6 +6,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+timada-pages-spike = { path = "../crates/pages-spike" }
 tokio.workspace = true
 topcoat = { workspace = true, features = ["ui", "icon-iconify"] }
 imagesize.workspace = true
