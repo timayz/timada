@@ -379,7 +379,9 @@ pub async fn path(store: &Executor, db: &Db, tenant: &TenantState) -> anyhow::Re
     );
     // Every thing on sale: what it leaves, when its cost is known.
     let costs = timada_catalog::load_sale_costs(store, tenant_id).await?;
-    let vat = crate::margins::home_vat(crate::margins::tax_profile(store, tenant).await?);
+    let vat = crate::margins::PriceVat::of(store, tenant)
+        .await?
+        .by_category();
     let (mut on_sale, mut unknown, mut losing) = (0usize, Vec::new(), Vec::new());
     let mut after: Option<String> = None;
     loop {
