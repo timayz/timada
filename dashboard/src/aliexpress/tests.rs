@@ -608,6 +608,7 @@ impl Shop {
                     language: "fr".into(),
                     pricing: Some(pricing.clone()),
                     price_tolerance_bps: 0,
+                    duty_paid: false,
                 },
             )
             .await
@@ -1022,6 +1023,121 @@ async fn the_charges_on_imports_follow_the_market_and_where_goods_ship_from() {
             .import_charge(&market("FR", "EUR"), Some("CN"), now)
             .await,
         None
+    );
+}
+
+/// What the border is to goods, by where they go and where they ship from:
+/// into the EU what AliExpress adds is in the cost, anywhere else the shop's
+/// own figures count, unless the goods are in the country already or the
+/// shop said its orders come duty paid (#868).
+#[test]
+fn the_border_follows_the_market_and_where_goods_ship_from() {
+    use super::Borders;
+    // Into the EU: in the cost from outside, nothing from inside, whatever
+    // the shop says of duty.
+    assert_eq!(
+        Borders::known("FR", false, Some("CN")),
+        Some(Borders::InCost)
+    );
+    assert_eq!(Borders::known("FR", false, None), Some(Borders::InCost));
+    assert_eq!(
+        Borders::known("FR", true, Some("CN")),
+        Some(Borders::InCost)
+    );
+    assert_eq!(Borders::known("FR", false, Some("es")), Some(Borders::Free));
+    // Outside it: the shop's costs say, for goods from abroad or from
+    // where AliExpress does not say.
+    assert_eq!(Borders::known("US", false, Some("CN")), None);
+    assert_eq!(Borders::known("US", false, None), None);
+    assert_eq!(Borders::known("US", false, Some("us")), Some(Borders::Free));
+    assert_eq!(Borders::known("US", true, Some("CN")), Some(Borders::Free));
+    // The EU is one territory, two other countries are not.
+    assert_eq!(Borders::known("US", false, Some("CA")), None);
+}
+
+/// A shop that buys for the United States says what the border takes there
+/// on its Costs page: its rule prices from the cost with it, the cost itself
+/// stays what AliExpress asks, and goods shipped from a warehouse in the
+/// country, or orders charged duty paid, count nothing (#868).
+#[tokio::test]
+async fn outside_the_eu_the_rule_prices_from_what_the_shop_says_the_border_takes() {
+    let shop = Shop::new().await;
+    let tenancy = timada_tenancy::Command(shop.store.clone());
+    let tenant_id = shop.tenant.id.clone();
+    let pricing = shop.tenant.aliexpress_pricing.clone();
+    let buying_for_the_us = async |shop: Shop, duty_paid: bool| {
+        tenancy
+            .configure_aliexpress(
+                ALICE,
+                &tenant_id,
+                ConfigureAliexpress {
+                    ship_to_country: "US".into(),
+                    currency: "EUR".into(),
+                    language: "en".into(),
+                    pricing: pricing.clone(),
+                    price_tolerance_bps: 0,
+                    duty_paid,
+                },
+            )
+            .await
+            .unwrap();
+        Shop {
+            tenant: tenancy.load_tenant(&tenant_id).await.unwrap().unwrap(),
+            ..shop
+        }
+    };
+    let shop = buying_for_the_us(shop, false).await;
+    let catalog = timada_catalog::Command::new(shop.store.clone(), &shop.tenant.id);
+    let costs = async || catalog.load_product_costs(&shop.product_id).await.unwrap();
+
+    // The shop said nothing of the border yet: the cost alone.
+    shop.sync(SyncMode::Asked { by: ALICE }).await;
+    assert_eq!(shop.rose().await.0, 862);
+
+    catalog
+        .set_sale_costs(
+            ALICE,
+            timada_catalog::ShopCosts {
+                currency: "EUR".into(),
+                import_bps: 2_500,
+                import_cents: 277,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // 4.31 + 25 % (1.08) + 2.77 is 8.16, doubled.
+    shop.sync(SyncMode::Asked { by: ALICE }).await;
+    assert_eq!(shop.rose().await.0, 1_632);
+    let known = costs().await;
+    assert!(!known.border_free);
+    assert_eq!(
+        known.variants.values().min(),
+        Some(&431),
+        "the border is not in the cost: the margin has its own line for it"
+    );
+
+    // From a warehouse in the country: no border, and the catalog knows.
+    *shop.stand_in.ships_from.lock().unwrap() = Some("US".to_owned());
+    shop.sync(SyncMode::Asked { by: ALICE }).await;
+    assert_eq!(shop.rose().await.0, 862);
+    assert!(costs().await.border_free);
+
+    // From China again, and the shop says its orders come duty paid.
+    *shop.stand_in.ships_from.lock().unwrap() = Some("CN".to_owned());
+    shop.sync(SyncMode::Asked { by: ALICE }).await;
+    assert_eq!(shop.rose().await.0, 1_632);
+    assert!(!costs().await.border_free);
+    let shop = buying_for_the_us(shop, true).await;
+    shop.sync(SyncMode::Asked { by: ALICE }).await;
+    assert_eq!(shop.rose().await.0, 862);
+    let catalog = timada_catalog::Command::new(shop.store.clone(), &shop.tenant.id);
+    assert!(
+        catalog
+            .load_product_costs(&shop.product_id)
+            .await
+            .unwrap()
+            .border_free
     );
 }
 
@@ -1959,6 +2075,7 @@ async fn a_price_stays_within_the_tolerance_unless_a_member_asks() {
                 language: "fr".into(),
                 pricing: shop.tenant.aliexpress_pricing.clone(),
                 price_tolerance_bps: 500,
+                duty_paid: false,
             },
         )
         .await

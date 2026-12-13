@@ -37,6 +37,7 @@ fn inputs() -> SetInputs {
             cost_cents: Some(1_500),
             shipping_cents: 400,
             import_cents: 500,
+            import_bps: 0,
             vat_bps: 2_000,
             fixed_cents: 100,
             payment_fee_bps: 150,
@@ -119,6 +120,12 @@ async fn what_the_owner_says_is_checked() {
     assert!(matches!(
         research.set_inputs(ALICE, &study.id, taxed).await,
         Err(ResearchError::InvalidRate)
+    ));
+    let mut dutied = inputs();
+    dutied.sale.import_bps = 100_001;
+    assert!(matches!(
+        research.set_inputs(ALICE, &study.id, dutied).await,
+        Err(ResearchError::InvalidImportShare)
     ));
     let many = SetInputs {
         brands: (0..=MAX_LISTED_WORDS)

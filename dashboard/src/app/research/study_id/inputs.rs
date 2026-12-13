@@ -29,6 +29,8 @@ pub struct InputsForm {
     #[serde(default)]
     import: String,
     #[serde(default)]
+    import_share: String,
+    #[serde(default)]
     vat_percent: String,
     #[serde(default)]
     fixed: String,
@@ -67,6 +69,8 @@ impl InputsForm {
                 cost_cents: said(&self.cost)?,
                 shipping_cents: amount(&self.shipping)?,
                 import_cents: amount(&self.import)?,
+                import_bps: amount(&self.import_share)
+                    .and_then(|bps| u32::try_from(bps).map_err(|_| "invalid_import_share"))?,
                 vat_bps: rate(&self.vat_percent)?,
                 fixed_cents: amount(&self.fixed)?,
                 payment_fee_bps: rate(&self.fee_percent)?,

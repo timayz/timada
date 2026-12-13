@@ -25,6 +25,8 @@ pub struct CostsForm {
     #[serde(default)]
     import: String,
     #[serde(default)]
+    import_share: String,
+    #[serde(default)]
     fixed: String,
     #[serde(default)]
     fee_percent: String,
@@ -42,9 +44,14 @@ impl CostsForm {
             "" => 0,
             text => parse_percent(text).ok_or(CatalogError::InvalidFee)?,
         };
+        let import_bps = match self.import_share.trim() {
+            "" => 0,
+            text => parse_percent(text).ok_or(CatalogError::InvalidImportShare)?,
+        };
         Ok(ShopCosts {
             shipping_cents: amount(&self.shipping)?,
             import_cents: amount(&self.import)?,
+            import_bps,
             fixed_cents: amount(&self.fixed)?,
             payment_fee_bps,
             payment_fee_cents: amount(&self.fee_fixed)?,

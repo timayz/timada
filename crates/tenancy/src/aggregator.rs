@@ -247,6 +247,14 @@ pub enum Tenant {
         tolerance_bps: u32,
         set_by: String,
     },
+    /// Whether AliExpress charges the shop's orders duty paid: what it asks
+    /// for the goods holds what the border of the country they go to
+    /// charges, so the shop counts nothing more for it on what it imports
+    /// (#868). A tenant starts without: the border is what its costs say.
+    AliexpressDutyPaidSet {
+        duty_paid: bool,
+        set_by: String,
+    },
 }
 
 /// Index: `slug → tenant`. One stream per slug, id = [`tenant_slug_id`](crate::tenant_slug_id).

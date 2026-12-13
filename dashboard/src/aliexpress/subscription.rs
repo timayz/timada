@@ -19,11 +19,13 @@ use evento::{
     subscription::{Context, SubscriptionBuilder},
 };
 use timada_aliexpress::aggregator::ImportRequested;
-use timada_aliexpress::{LinkStatus, link_of_product, map_product, note_tried, track_imported};
+use timada_aliexpress::{
+    LinkStatus, Pricer, link_of_product, map_product, note_tried, track_imported,
+};
 use timada_catalog_import::{ImportOptions, import_one};
 use timada_orders::aggregator::ItemAdded;
 
-use super::{ALIEXPRESS_ACTOR, Aliexpress, SyncMode};
+use super::{ALIEXPRESS_ACTOR, Aliexpress, Borders, SyncMode};
 use crate::db::Db;
 use crate::media::Media;
 
@@ -246,10 +248,21 @@ async fn import<E: Executor + Clone>(
                 format!("AliExpress refused: {}", err.message)
             }
         })?;
+    let borders = Borders::of(
+        catalog.executor(),
+        &merchant,
+        settings,
+        product.ships_from.as_deref(),
+    )
+    .await
+    .map_err(failed)?;
     let mapped = map_product(
         &product,
         &settings.currency,
-        merchant.aliexpress_pricing.as_ref(),
+        Pricer {
+            pricing: merchant.aliexpress_pricing.as_ref(),
+            at_border: borders.at(),
+        },
     )
     .map_err(|err| err.to_string())?;
     let images = Arc::new(aliexpress.images(media, &merchant));
@@ -279,6 +292,15 @@ async fn import<E: Executor + Clone>(
     )
     .await
     .map_err(|err| format!("The stock could not be set: {err}"))?;
+    // Goods that pass the border free say so from the start: the draft's
+    // margin then counts nothing for it. The next read says it again.
+    if borders == Borders::Free
+        && let Err(err) = catalog
+            .set_border_free(actor, &imported.product_id, true)
+            .await
+    {
+        tracing::warn!(%tenant_id, %ae_product_id, error = %err, "AliExpress border not noted");
+    }
     if let Err(err) = catalog
         .set_product_delivery_days(actor, &imported.product_id, product.delivery_days)
         .await

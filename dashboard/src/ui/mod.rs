@@ -145,6 +145,9 @@ pub fn describe_error(code: &str) -> &'static str {
             "This product is sold through its combinations: say what each of them costs."
         }
         "invalid_fee" => "A payment fee is between 0 and 100 % of the amount paid.",
+        "invalid_import_share" => {
+            "What the border takes of the goods' value is a percentage from 0 to 1000 (25.5)."
+        }
         "invalid_margin_tiers" => {
             "A high margin starts above a medium one, both between 0 and 100 % of the price."
         }

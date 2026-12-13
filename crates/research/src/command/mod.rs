@@ -412,6 +412,7 @@ async fn on_inputs_set(event: Event<InputsSet>, study: &mut StudyState) -> anyho
         cost_cents: data.cost_cents,
         shipping_cents: data.shipping_cents,
         import_cents: data.import_cents,
+        import_bps: data.import_bps,
         vat_bps: data.vat_bps,
         fixed_cents: data.fixed_cents,
         payment_fee_bps: data.payment_fee_bps,

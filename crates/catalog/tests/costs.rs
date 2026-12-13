@@ -3,10 +3,20 @@ mod common;
 use common::*;
 use evento::ProjectionAggregate;
 use timada_catalog::{
-    CatalogError, Command, DefineVariant, MAX_AMOUNT_CENTS, MarginTiers, OptionSelection,
-    ProductCosts, ShopCosts, UnitCosts, VariantCost, feed_products, product_cost_id, product_costs,
-    read_model_subscription,
+    CatalogError, Command, DefineVariant, MAX_AMOUNT_CENTS, MAX_IMPORT_BPS, MarginTiers,
+    OptionSelection, OwnCosts, ProductCosts, ShopCosts, UnitCosts, VariantCost, feed_products,
+    product_cost_id, product_costs, read_model_subscription,
 };
+
+/// A product's own sending and border amounts, its share of the border left
+/// to the shop's.
+fn own(shipping_cents: Option<u64>, import_cents: Option<u64>) -> OwnCosts {
+    OwnCosts {
+        shipping_cents,
+        import_cents,
+        import_bps: None,
+    }
+}
 
 /// How many events the product's cost stream holds.
 async fn cost_events(cmd: &Command<evento::Turso>, product_id: &str) -> u16 {
@@ -172,7 +182,7 @@ async fn a_product_has_sending_and_import_costs_of_its_own() {
     let cmd = command().await;
     let (id, beige, _) = harness(&cmd).await;
 
-    cmd.set_own_costs(ALICE, &id, Some(0), Some(500))
+    cmd.set_own_costs(ALICE, &id, own(Some(0), Some(500)))
         .await
         .unwrap();
     let known = cmd.load_product_costs(&id).await.unwrap();
@@ -182,20 +192,61 @@ async fn a_product_has_sending_and_import_costs_of_its_own() {
             cost_cents: None,
             shipping_cents: Some(0),
             import_cents: Some(500),
+            ..UnitCosts::default()
         }
     );
-    cmd.set_own_costs(ALICE, &id, Some(0), Some(500))
+    cmd.set_own_costs(ALICE, &id, own(Some(0), Some(500)))
         .await
         .unwrap();
     assert_eq!(cost_events(&cmd, &id).await, 1);
 
-    cmd.set_own_costs(ALICE, &id, None, None).await.unwrap();
+    // Its share of the border is an event of its own, written when it
+    // moves and not otherwise.
+    let with_share = OwnCosts {
+        import_bps: Some(2_550),
+        ..own(Some(0), Some(500))
+    };
+    cmd.set_own_costs(ALICE, &id, with_share).await.unwrap();
+    assert_eq!(cost_events(&cmd, &id).await, 2);
+    let known = cmd.load_product_costs(&id).await.unwrap();
+    assert_eq!(known.own_import_bps, Some(2_550));
+    assert_eq!(known.own_import_cents, Some(500));
+    cmd.set_own_costs(ALICE, &id, with_share).await.unwrap();
+    assert_eq!(cost_events(&cmd, &id).await, 2);
+    assert!(matches!(
+        cmd.set_own_costs(
+            ALICE,
+            &id,
+            OwnCosts {
+                import_bps: Some(MAX_IMPORT_BPS + 1),
+                ..with_share
+            }
+        )
+        .await,
+        Err(CatalogError::InvalidImportShare)
+    ));
+
+    cmd.set_own_costs(ALICE, &id, own(None, None))
+        .await
+        .unwrap();
     let back = cmd.load_product_costs(&id).await.unwrap();
     assert!(back.is_empty());
 
+    // What a supplier's read found of the border is kept apart from what
+    // the merchant says, and written once.
+    cmd.set_border_free(ALICE, &id, false).await.unwrap();
+    assert_eq!(cost_events(&cmd, &id).await, 4);
+    cmd.set_border_free(ALICE, &id, true).await.unwrap();
+    cmd.set_border_free(ALICE, &id, true).await.unwrap();
+    assert_eq!(cost_events(&cmd, &id).await, 5);
+    let free = cmd.load_product_costs(&id).await.unwrap();
+    assert!(free.border_free && free.unit_costs(None).border_free);
+    cmd.set_border_free(ALICE, &id, false).await.unwrap();
+    assert!(cmd.load_product_costs(&id).await.unwrap().is_empty());
+
     cmd.archive_product(ALICE, &id).await.unwrap();
     assert!(matches!(
-        cmd.set_own_costs(ALICE, &id, Some(1), None).await,
+        cmd.set_own_costs(ALICE, &id, own(Some(1), None)).await,
         Err(CatalogError::Archived)
     ));
     assert!(matches!(
@@ -216,6 +267,7 @@ async fn a_shop_says_what_a_sale_costs_it_and_grades_its_margins() {
         currency: "eur".into(),
         shipping_cents: 400,
         import_cents: 500,
+        import_bps: 0,
         fixed_cents: 100,
         payment_fee_bps: 150,
         payment_fee_cents: 25,
@@ -233,6 +285,38 @@ async fn a_shop_says_what_a_sale_costs_it_and_grades_its_margins() {
     cmd.set_sale_costs(ALICE, costs.clone()).await.unwrap();
     let again = cmd.load_sale_costs().await.unwrap();
     assert_eq!(again.aggregate_version().unwrap(), version);
+
+    // The border's share of the goods' value is an event of its own: one
+    // more when it alone moves, and it stays through a change of the rest.
+    let with_share = ShopCosts {
+        currency: "EUR".into(),
+        import_bps: 2_550,
+        ..costs.clone()
+    };
+    cmd.set_sale_costs(ALICE, with_share.clone()).await.unwrap();
+    let shared = cmd.load_sale_costs().await.unwrap();
+    assert_eq!(shared.costs, Some(with_share.clone()));
+    assert_eq!(shared.aggregate_version().unwrap(), version + 1);
+    let dearer = ShopCosts {
+        shipping_cents: 450,
+        ..with_share.clone()
+    };
+    cmd.set_sale_costs(ALICE, dearer.clone()).await.unwrap();
+    let moved = cmd.load_sale_costs().await.unwrap();
+    assert_eq!(moved.costs, Some(dearer));
+    assert_eq!(moved.aggregate_version().unwrap(), version + 2);
+    assert!(matches!(
+        cmd.set_sale_costs(
+            ALICE,
+            ShopCosts {
+                import_bps: MAX_IMPORT_BPS + 1,
+                ..with_share
+            }
+        )
+        .await,
+        Err(CatalogError::InvalidImportShare)
+    ));
+    cmd.set_sale_costs(ALICE, costs.clone()).await.unwrap();
 
     assert!(matches!(
         cmd.set_sale_costs(
@@ -359,7 +443,7 @@ async fn the_rows_carry_the_costs_to_the_feed() {
     cmd.set_variant_costs(ALICE, &id, &[cost(&beige, Some(700))])
         .await
         .unwrap();
-    cmd.set_own_costs(ALICE, &id, Some(250), None)
+    cmd.set_own_costs(ALICE, &id, own(Some(250), None))
         .await
         .unwrap();
     let mug = create_product(&cmd, "Blue Mug").await;
@@ -381,7 +465,9 @@ async fn the_rows_carry_the_costs_to_the_feed() {
     cmd.set_variant_costs(ALICE, &id, &[cost(&beige, None)])
         .await
         .unwrap();
-    cmd.set_own_costs(ALICE, &id, None, None).await.unwrap();
+    cmd.set_own_costs(ALICE, &id, own(None, None))
+        .await
+        .unwrap();
     cmd.set_cost(ALICE, &mug.id, Some(400)).await.unwrap();
     catch_up().await;
     let rows: Vec<(String,)> = pool

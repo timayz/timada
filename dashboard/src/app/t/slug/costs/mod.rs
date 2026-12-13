@@ -69,6 +69,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     };
     let shipping = amount(costs.shipping_cents);
     let import = amount(costs.import_cents);
+    let import_share = amount(u64::from(costs.import_bps));
     let fixed = amount(costs.fixed_cents);
     let fee_percent = amount(u64::from(costs.payment_fee_bps));
     let fee_fixed = amount(costs.payment_fee_cents);
@@ -112,8 +113,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             })
                         )
                         field(
+                            field_label(attrs: attributes! { for="costs-import-share" }, "At the border, in % of what the goods cost")
+                            field_description(attrs: attributes! { id="costs-import-share-hint" }, "Where the border takes a share of the goods' value, as the United States do on every parcel from abroad, whatever it is worth: the customs rate of what the shop mostly sells. It hangs on the kind of goods and where they are made, and changes often: a customs broker or the country's tariff schedule tells it. A product that pays another rate says so on its own page. Leave 0 where the border charges a fixed amount (the EU), or nothing.")
+                            input(attrs: attributes! {
+                                id="costs-import-share" name="import_share" type="text" inputmode="decimal" class="w-40"
+                                aria-describedby="costs-import-share-hint" value=(&import_share)
+                            })
+                        )
+                        field(
                             field_label(attrs: attributes! { for="costs-import" }, "At the border, for each kind of item")
-                            field_description(attrs: attributes! { id="costs-import-hint" }, "Goods shipped from outside the EU to a private buyer pay a customs duty of 3.00 € for each kind of item in a parcel worth up to 150 € (since July 2026) and a processing fee of 2.00 € (since November 2026): 5.00 € where the supplier passes both on. Leave 0 for goods that are in the EU already.")
+                            field_description(attrs: attributes! { id="costs-import-hint" }, "A fixed amount, whatever the goods are worth. Goods shipped from outside the EU to a private buyer pay a customs duty of 3.00 € for each kind of item in a parcel worth up to 150 € (since July 2026) and a processing fee of 2.00 € (since November 2026): 5.00 € where the supplier passes both on. Elsewhere, the fee a carrier or a broker charges to clear a parcel. Leave 0 for goods that are in the country already.")
                             input(attrs: attributes! {
                                 id="costs-import" name="import" type="text" inputmode="decimal" class="w-40"
                                 aria-describedby="costs-import-hint" value=(&import)

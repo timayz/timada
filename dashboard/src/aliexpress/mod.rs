@@ -18,10 +18,11 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use timada_aliexpress::{
-    AeError, AeProduct, AliexpressError, Client, DEFAULT_API_URL, DEFAULT_AUTHORIZE_URL,
-    IMPORT_LOW_VALUE_EURO_CENTS, ImportCharge, LinkState, Market, Renew, RenewedTokens, SyncRead,
-    TokenRenewal,
+    AeError, AeProduct, AliexpressError, AtBorder, Client, DEFAULT_API_URL, DEFAULT_AUTHORIZE_URL,
+    IMPORT_LOW_VALUE_EURO_CENTS, ImportCharge, LinkState, Market, Pricer, Renew, RenewedTokens,
+    SyncRead, TokenRenewal,
 };
+use timada_catalog::ShopCosts;
 use timada_core::Share;
 use timada_invoicing::rates::EURO;
 use timada_tenancy::{AliexpressSettings, CompanyState, TenantState};
@@ -40,6 +41,80 @@ pub const ALIEXPRESS_ACTOR: &str = timada_aliexpress::ALIEXPRESS_ACTOR;
 
 /// How many times a read's record is tried when a request came in between.
 const RECORD_ATTEMPTS: usize = 3;
+
+/// What the border is to the goods of one item a shop buys on AliExpress,
+/// as far as its price and its margin go ([`AtBorder`], with the shop's
+/// costs in hand).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Borders {
+    /// In what AliExpress is taken to charge already: the EU's charges
+    /// ([`Aliexpress::import_charge`]).
+    InCost,
+    /// None: shipped from inside the country, or charged duty paid.
+    Free,
+    /// What the product's own costs say, else these, the shop's usual in
+    /// the market's currency.
+    Charged(Option<ShopCosts>),
+}
+
+impl Borders {
+    /// What goods shipped from `ships_from` (`None`: AliExpress did not
+    /// say, or nothing was read) meet on their way to `country`, for a shop
+    /// that said whether its orders are charged `duty_paid`. `None` where a
+    /// border charges them and the shop's costs say how much.
+    ///
+    /// Into the EU, AliExpress adds the EU's charges to the order (#557):
+    /// they are in the cost, and nothing is left for the shop to say.
+    /// Anywhere else nothing a read gives tells what the border takes, and
+    /// the shop's own figures count (#868), unless it said its orders come
+    /// duty paid.
+    fn known(country: &str, duty_paid: bool, ships_from: Option<&str>) -> Option<Self> {
+        let into_eu = timada_invoicing::tax::in_eu(country);
+        let inside = ships_from.is_some_and(|from| {
+            from.eq_ignore_ascii_case(country) || (into_eu && timada_invoicing::tax::in_eu(from))
+        });
+        if inside {
+            Some(Self::Free)
+        } else if into_eu {
+            Some(Self::InCost)
+        } else if duty_paid {
+            Some(Self::Free)
+        } else {
+            None
+        }
+    }
+
+    /// [`Self::known`], with the shop's usual read from `store` where the
+    /// border charges: what it said in the market's currency, else none.
+    pub async fn of<E: evento::Executor>(
+        store: &E,
+        tenant: &TenantState,
+        settings: &AliexpressSettings,
+        ships_from: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        if let Some(known) = Self::known(
+            &settings.ship_to_country,
+            tenant.aliexpress_duty_paid,
+            ships_from,
+        ) {
+            return Ok(known);
+        }
+        let shop = timada_catalog::load_sale_costs(store, &tenant.id)
+            .await?
+            .costs
+            .filter(|costs| costs.currency.eq_ignore_ascii_case(&settings.currency));
+        Ok(Self::Charged(shop))
+    }
+
+    /// As a price is worked out from it.
+    pub fn at(&self) -> AtBorder<'_> {
+        match self {
+            Self::InCost => AtBorder::InCost,
+            Self::Free => AtBorder::Free,
+            Self::Charged(shop) => AtBorder::Charged(shop.as_ref()),
+        }
+    }
+}
 
 /// The platform's AliExpress app, one per node: what it may spend is this
 /// node's to count. It holds no store: a shop and its company are read from
@@ -900,7 +975,19 @@ impl Aliexpress {
                 return Ok(SyncResult::Failed(reason));
             }
         };
-        let pricing = link.pricing.as_ref().or(tenant.aliexpress_pricing.as_ref());
+        let borders = Borders::of(
+            store,
+            tenant,
+            settings,
+            product
+                .as_ref()
+                .and_then(|product| product.ships_from.as_deref()),
+        )
+        .await?;
+        let pricer = Pricer {
+            pricing: link.pricing.as_ref().or(tenant.aliexpress_pricing.as_ref()),
+            at_border: borders.at(),
+        };
         let tolerance_bps = match mode {
             SyncMode::Routine | SyncMode::Sale => tenant.aliexpress_price_tolerance_bps,
             SyncMode::Asked { .. } => 0,
@@ -910,7 +997,7 @@ impl Aliexpress {
             ALIEXPRESS_ACTOR,
             &link,
             product.as_ref(),
-            pricing,
+            pricer,
             tolerance_bps,
         )
         .await?;
@@ -1067,17 +1154,23 @@ impl Aliexpress {
         let Some((link, version)) = links.load_link_versioned(link_id).await? else {
             return Ok(AddResult::NotLinked);
         };
-        if tenant.aliexpress.is_none() || !link.is_linked() {
+        let Some(settings) = tenant.aliexpress.as_ref().filter(|_| link.is_linked()) else {
             return Ok(AddResult::NotLinked);
-        }
+        };
         let catalog = timada_catalog::Command::new(store.clone(), &tenant.id);
         let images = self.images(media, tenant);
+        // Nothing is read here: where the goods ship from is what the
+        // product's costs kept of its last read.
+        let borders = Borders::of(store, tenant, settings, None).await?;
         let outcome = timada_aliexpress::add_combinations(
             &catalog,
             actor,
             &link,
             sku_ids,
-            link.pricing.as_ref().or(tenant.aliexpress_pricing.as_ref()),
+            Pricer {
+                pricing: link.pricing.as_ref().or(tenant.aliexpress_pricing.as_ref()),
+                at_border: borders.at(),
+            },
             &images,
         )
         .await?;

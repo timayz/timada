@@ -342,6 +342,26 @@ pub enum ProductCost {
         import_cents: Option<u64>,
         set_by: String,
     },
+    /// What the border charges for one of this product as a share of what
+    /// it is worth, in basis points (`2500` is 25 %), where that is not the
+    /// shop's usual ([`SaleCosts`]): its customs heading pays another rate.
+    /// `None` is the shop's. Goes with the amount of `OwnCostsSet`: a
+    /// product that says either says the whole of its border (#868).
+    OwnImportShareSet {
+        product_id: String,
+        import_bps: Option<u32>,
+        set_by: String,
+    },
+    /// Whether the product pays nothing at the border, whatever it and the
+    /// shop say: what a supplier's read found (shipped from inside the
+    /// country it goes to, or an order charged duty paid), never a
+    /// merchant's word, who says a border of nothing with the two events
+    /// above (#868).
+    BorderFreeSet {
+        product_id: String,
+        free: bool,
+        set_by: String,
+    },
 }
 
 /// What a sale costs the shop beyond the goods, and how its margins are
@@ -368,6 +388,12 @@ pub enum SaleCosts {
         payment_fee_cents: u64,
         set_by: String,
     },
+    /// What the border charges as a share of what the goods are worth, in
+    /// basis points (`2500` is 25 %), on top of the amount of
+    /// `SaleCostsSet`: a duty by value, as the United States charge on
+    /// every parcel (#868). Counts for what is sold in the currency of
+    /// `SaleCostsSet`, which comes first.
+    ImportShareSet { import_bps: u32, set_by: String },
     /// From which share of the price, in basis points, a margin is
     /// `medium` and `high` ([`MarginTier`](crate::MarginTier)), and which of
     /// the feed's labels carries the tier (from 0) so campaigns group

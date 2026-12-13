@@ -12,14 +12,16 @@
 
 use std::collections::BTreeMap;
 
-use timada_aliexpress::{AeProduct, AliexpressError, LinkStatus, map_product, parse_product_id};
+use timada_aliexpress::{
+    AeProduct, AliexpressError, LinkStatus, Pricer, map_product, parse_product_id,
+};
 use timada_catalog::{Margin, UnitCosts};
 use timada_core::format_amount;
 use timada_proposals::aggregator::Change;
 use timada_proposals::{KIND_IMPORT, ProposalState};
 use timada_tenancy::TenantState;
 
-use super::Aliexpress;
+use super::{Aliexpress, Borders};
 use crate::campaigns::{Made, refused};
 use crate::cluster::Executor;
 use crate::proposals::{Catalog, Refusal, Subject};
@@ -289,10 +291,14 @@ pub async fn quote(
             .await;
         product.add_delivery(delivery, &market.currency, charge.as_ref());
     }
+    let borders = Borders::of(store, tenant, settings, product.ships_from.as_deref()).await?;
     let mapped = match map_product(
         &product,
         &settings.currency,
-        tenant.aliexpress_pricing.as_ref(),
+        Pricer {
+            pricing: tenant.aliexpress_pricing.as_ref(),
+            at_border: borders.at(),
+        },
     ) {
         Ok(mapped) => mapped,
         Err(err) => return Ok(Err(err.to_string())),
@@ -330,6 +336,7 @@ pub async fn quote(
                 vat_bps,
                 UnitCosts {
                     cost_cents: Some(sku.cost_cents),
+                    border_free: borders == Borders::Free,
                     ..UnitCosts::default()
                 },
                 shop.as_ref(),

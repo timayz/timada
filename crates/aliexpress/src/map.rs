@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use timada_catalog::{
     CURRENCIES, MAX_ATTRIBUTE_NAME_LEN, MAX_ATTRIBUTE_VALUE_LEN, MAX_ATTRIBUTES,
     MAX_DESCRIPTION_LEN, MAX_IMAGES_PER_PRODUCT, MAX_NAME_LEN, MAX_OPTION_NAME_LEN,
-    MAX_OPTION_VALUES, MAX_OPTIONS, MAX_VARIANTS, slugify_or,
+    MAX_OPTION_VALUES, MAX_OPTIONS, MAX_VARIANTS, ShopCosts, UnitCosts, slugify_or,
 };
 use timada_catalog_import::woocommerce::fit_sku;
 use timada_catalog_import::{
@@ -75,23 +75,79 @@ pub fn picture_url(url: &str) -> String {
     }
 }
 
-/// The shop's price of something that costs `cost_cents`: by `pricing`, or
-/// the cost itself without one (the merchant prices it before publishing).
-pub fn shop_price(pricing: Option<&Pricing>, cost_cents: u64) -> u64 {
-    pricing.map_or(cost_cents, |pricing| pricing.price(cost_cents))
+/// What the border adds to what a read says goods cost, as far as the
+/// shop's price is concerned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AtBorder<'a> {
+    /// Nothing the price rule adds: what AliExpress charges for it is in
+    /// the cost already (the EU's charges,
+    /// [`ImportCharge`](crate::ImportCharge)).
+    #[default]
+    InCost,
+    /// Nothing at all: the goods ship from inside the country they go to,
+    /// or the order is charged duty paid.
+    Free,
+    /// What the product's own costs say, else the shop's usual (`None`: it
+    /// said none, or in another currency): a share of what the goods cost
+    /// and an amount, which the price rule prices from with the cost
+    /// (#868).
+    Charged(Option<&'a ShopCosts>),
+}
+
+/// How the shop prices what a read says something costs: its rule
+/// (`None`: the merchant prices by hand), from the cost and what the
+/// border adds to it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Pricer<'a> {
+    pub pricing: Option<&'a Pricing>,
+    pub at_border: AtBorder<'a>,
+}
+
+impl<'a> From<Option<&'a Pricing>> for Pricer<'a> {
+    /// The rule alone, the border in the cost.
+    fn from(pricing: Option<&'a Pricing>) -> Self {
+        Self {
+            pricing,
+            at_border: AtBorder::InCost,
+        }
+    }
+}
+
+impl Pricer<'_> {
+    /// What the border adds to one thing costing `cost_cents`, whose own
+    /// costs are `own`.
+    pub fn border_on(&self, cost_cents: u64, own: &UnitCosts) -> u64 {
+        match self.at_border {
+            AtBorder::InCost | AtBorder::Free => 0,
+            AtBorder::Charged(shop) => own.border(shop).on(cost_cents),
+        }
+    }
+
+    /// The shop's price of one thing costing `cost_cents`, whose own costs
+    /// are `own`: by the rule, from the cost and what the border adds to
+    /// it; the cost itself without a rule (the merchant prices it before
+    /// publishing).
+    pub fn price(&self, cost_cents: u64, own: &UnitCosts) -> u64 {
+        self.pricing.map_or(cost_cents, |pricing| {
+            pricing.price(cost_cents.saturating_add(self.border_on(cost_cents, own)))
+        })
+    }
 }
 
 /// Maps `product`, priced in `currency` (what the shop asked AliExpress
-/// for), with `pricing` turning costs into prices.
+/// for), with `pricer` turning costs into prices: a product not yet in the
+/// catalog has no costs of its own, so the border is the shop's usual.
 ///
 /// AliExpress quotes each combination in the currency asked for, whatever
 /// the seller lists the product in ([`AeProduct::currency`], often CNY), so
 /// only a combination that names another currency refuses the product.
-pub fn map_product(
+pub fn map_product<'a>(
     product: &AeProduct,
     currency: &str,
-    pricing: Option<&Pricing>,
+    pricer: impl Into<Pricer<'a>>,
 ) -> Result<Mapped, MapError> {
+    let pricer = pricer.into();
+    let price = |cost_cents: u64| pricer.price(cost_cents, &UnitCosts::default());
     if !product.on_sale() {
         return Err(MapError::Offline);
     }
@@ -167,7 +223,7 @@ pub fn map_product(
 
     if !varies {
         let (sku, cost) = priced[0];
-        seed.amount_cents = Some(shop_price(pricing, cost));
+        seed.amount_cents = Some(price(cost));
         skus.push(MappedSku {
             sku_id: sku.id.clone(),
             cost_cents: cost,
@@ -240,7 +296,7 @@ pub fn map_product(
             seed.variants.push(VariantSeed {
                 selections,
                 sku: fit_sku(&sku.id),
-                amount_cents: shop_price(pricing, *cost),
+                amount_cents: price(*cost),
                 image,
             });
             skus.push(MappedSku {

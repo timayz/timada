@@ -55,6 +55,8 @@ pub enum CatalogError {
     CostOnVariants,
     #[error("a payment provider keeps between 0 and 100 % of a payment")]
     InvalidFee,
+    #[error("the border charges between 0 and 1000 % of what goods are worth")]
+    InvalidImportShare,
     #[error(
         "a high margin starts above a medium one, both under 100 %, and a feed has labels 0 to 4"
     )]
@@ -209,6 +211,7 @@ impl CatalogError {
             Self::InvalidAmount => "invalid_amount",
             Self::CostOnVariants => "cost_on_variants",
             Self::InvalidFee => "invalid_fee",
+            Self::InvalidImportShare => "invalid_import_share",
             Self::InvalidMarginTiers => "invalid_margin_tiers",
             Self::InvalidCurrency => "invalid_currency",
             Self::NotFound => "product_not_found",

@@ -90,8 +90,11 @@ pub struct Sale {
     pub cost_cents: Option<u64>,
     /// What sending it costs.
     pub shipping_cents: u64,
-    /// What the border charges for it.
+    /// What the border charges for it whatever it is worth.
     pub import_cents: u64,
+    /// And as a share of what the supplier charges, in basis points: a
+    /// duty by value, as the United States charge on every parcel.
+    pub import_bps: u32,
     /// The VAT rate in the price, in basis points.
     pub vat_bps: u32,
     /// The share of the fixed costs a sale carries.
@@ -110,6 +113,7 @@ impl Sale {
             currency: self.currency.clone(),
             shipping_cents: self.shipping_cents,
             import_cents: self.import_cents,
+            import_bps: self.import_bps,
             fixed_cents: self.fixed_cents,
             payment_fee_bps: self.payment_fee_bps,
             payment_fee_cents: self.payment_fee_cents,
@@ -1023,6 +1027,7 @@ mod tests {
             cost_cents: Some(1_500),
             shipping_cents: 400,
             import_cents: 500,
+            import_bps: 0,
             vat_bps: 2_000,
             fixed_cents: 100,
             payment_fee_bps: 150,

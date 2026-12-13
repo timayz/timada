@@ -791,6 +791,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let form_cost = optional(said.sale.cost_cents);
     let form_shipping = or_empty(amount(said.sale.shipping_cents));
     let form_import = or_empty(amount(said.sale.import_cents));
+    let form_import_share = or_empty(amount(u64::from(said.sale.import_bps)));
     let form_vat = or_empty(amount(u64::from(said.sale.vat_bps)));
     let form_fixed = or_empty(amount(said.sale.fixed_cents));
     let form_fee_percent = or_empty(amount(u64::from(said.sale.payment_fee_bps)));
@@ -1213,6 +1214,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     field(
                         field_label(attrs: attributes! { for="sale-shipping" }, "Sending a parcel")
                         input(attrs: attributes! { id="sale-shipping" name="shipping" type="text" inputmode="decimal" value=(&form_shipping) })
+                    )
+                    field(
+                        field_label(attrs: attributes! { for="sale-import-share" }, "Duty, in % of the supplier's price")
+                        input(attrs: attributes! { id="sale-import-share" name="import_share" type="text" inputmode="decimal" placeholder="0" value=(&form_import_share) })
                     )
                     field(
                         field_label(attrs: attributes! { for="sale-import" }, "At the border")
