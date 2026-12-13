@@ -14,8 +14,9 @@ use topcoat::{
 
 use crate::app::cart::add::add;
 use crate::app::words::t;
-use crate::app::{delivery_days, document, money, price_line, product_card, say};
+use crate::app::{delivery_days, document, money, product_card, say};
 use timada_storefront::OPTION_FIELD_PREFIX;
+use timada_storefront::price_line;
 
 module_param!(pub slug);
 
