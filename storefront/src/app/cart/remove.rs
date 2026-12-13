@@ -1,4 +1,4 @@
-use timada_storefront::remove_from_cart;
+use timada_storefront::{CartChange, LineForm, remove_line};
 use topcoat::{
     Result,
     context::Cx,
@@ -9,16 +9,13 @@ use topcoat::{
     },
 };
 
-use super::{LineForm, back_url, cart_url};
-use timada_storefront::browser::cart_id;
+use super::{back_url, cart_url};
 
 /// Takes a line out of the cart.
 #[route(POST)]
 pub async fn remove(cx: &Cx, Form(form): Form<LineForm>) -> Result<SeeOther> {
-    let Some(cart_id) = cart_id(cx) else {
-        return Ok(see_other(cart_url(cx, None)));
-    };
-    let outcome = remove_from_cart(cx, &cart_id, &form.product_id, form.variant_id()).await?;
-    let error = outcome.err().and_then(|err| err.code());
-    Ok(see_other(back_url(cx, &form.back, &form.from, error)))
+    Ok(see_other(match remove_line(cx, &form).await? {
+        CartChange::NoCart => cart_url(cx, None),
+        CartChange::Asked(error) => back_url(cx, &form.back, &form.from, error),
+    }))
 }
