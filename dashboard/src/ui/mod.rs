@@ -148,6 +148,9 @@ pub fn describe_error(code: &str) -> &'static str {
         "invalid_import_share" => {
             "What the border takes of the goods' value is a percentage from 0 to 1000 (25.5)."
         }
+        "invalid_supplier_tax" => {
+            "The tax a supplier adds is a percentage of what the goods cost, from 0 to 100 (8)."
+        }
         "invalid_margin_tiers" => {
             "A high margin starts above a medium one, both between 0 and 100 % of the price."
         }

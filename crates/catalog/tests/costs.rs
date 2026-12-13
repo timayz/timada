@@ -243,6 +243,16 @@ async fn a_product_has_sending_and_import_costs_of_its_own() {
     assert!(free.border_free && free.unit_costs(None).border_free);
     cmd.set_border_free(ALICE, &id, false).await.unwrap();
     assert!(cmd.load_product_costs(&id).await.unwrap().is_empty());
+    // And so is its being shipped from inside the country.
+    let before = cost_events(&cmd, &id).await;
+    cmd.set_shipped_inside(ALICE, &id, false).await.unwrap();
+    cmd.set_shipped_inside(ALICE, &id, true).await.unwrap();
+    cmd.set_shipped_inside(ALICE, &id, true).await.unwrap();
+    assert_eq!(cost_events(&cmd, &id).await, before + 1);
+    let inside = cmd.load_product_costs(&id).await.unwrap();
+    assert!(inside.shipped_inside && inside.unit_costs(None).inside);
+    cmd.set_shipped_inside(ALICE, &id, false).await.unwrap();
+    assert!(cmd.load_product_costs(&id).await.unwrap().is_empty());
 
     cmd.archive_product(ALICE, &id).await.unwrap();
     assert!(matches!(
@@ -268,6 +278,7 @@ async fn a_shop_says_what_a_sale_costs_it_and_grades_its_margins() {
         shipping_cents: 400,
         import_cents: 500,
         import_bps: 0,
+        supplier_tax_bps: 0,
         fixed_cents: 100,
         payment_fee_bps: 150,
         payment_fee_cents: 25,
@@ -315,6 +326,47 @@ async fn a_shop_says_what_a_sale_costs_it_and_grades_its_margins() {
         )
         .await,
         Err(CatalogError::InvalidImportShare)
+    ));
+    cmd.set_sale_costs(ALICE, costs.clone()).await.unwrap();
+
+    // And so is the tax a supplier adds on goods shipped from inside the
+    // country (#887).
+    let version = cmd
+        .load_sale_costs()
+        .await
+        .unwrap()
+        .aggregate_version()
+        .unwrap();
+    let taxed = ShopCosts {
+        currency: "EUR".into(),
+        supplier_tax_bps: 800,
+        ..costs.clone()
+    };
+    cmd.set_sale_costs(ALICE, taxed.clone()).await.unwrap();
+    let known = cmd.load_sale_costs().await.unwrap();
+    assert_eq!(known.costs, Some(taxed.clone()));
+    assert_eq!(known.aggregate_version().unwrap(), version + 1);
+    cmd.set_sale_costs(
+        ALICE,
+        ShopCosts {
+            fixed_cents: 120,
+            ..taxed.clone()
+        },
+    )
+    .await
+    .unwrap();
+    let moved = cmd.load_sale_costs().await.unwrap();
+    assert_eq!(moved.costs.map(|costs| costs.supplier_tax_bps), Some(800));
+    assert!(matches!(
+        cmd.set_sale_costs(
+            ALICE,
+            ShopCosts {
+                supplier_tax_bps: 10_001,
+                ..taxed
+            }
+        )
+        .await,
+        Err(CatalogError::InvalidSupplierTax)
     ));
     cmd.set_sale_costs(ALICE, costs.clone()).await.unwrap();
 

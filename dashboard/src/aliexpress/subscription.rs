@@ -292,13 +292,23 @@ async fn import<E: Executor + Clone>(
     )
     .await
     .map_err(|err| format!("The stock could not be set: {err}"))?;
-    // Goods that pass the border free say so from the start: the draft's
-    // margin then counts nothing for it. The next read says it again.
-    if borders == Borders::Free
-        && let Err(err) = catalog
-            .set_border_free(actor, &imported.product_id, true)
-            .await
-    {
+    // Goods that pass the border free, or ship from inside the country,
+    // say so from the start: the draft's margin then counts what it should
+    // for it. The next read says it again.
+    let noted = match &borders {
+        Borders::Free => {
+            catalog
+                .set_border_free(actor, &imported.product_id, true)
+                .await
+        }
+        Borders::Inside(_) => {
+            catalog
+                .set_shipped_inside(actor, &imported.product_id, true)
+                .await
+        }
+        Borders::InCost | Borders::Charged(_) => Ok(()),
+    };
+    if let Err(err) = noted {
         tracing::warn!(%tenant_id, %ae_product_id, error = %err, "AliExpress border not noted");
     }
     if let Err(err) = catalog

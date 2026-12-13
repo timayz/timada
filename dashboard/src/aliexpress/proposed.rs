@@ -337,6 +337,7 @@ pub async fn quote(
                 UnitCosts {
                     cost_cents: Some(sku.cost_cents),
                     border_free: borders == Borders::Free,
+                    inside: matches!(borders, Borders::Inside(_)),
                     ..UnitCosts::default()
                 },
                 shop.as_ref(),

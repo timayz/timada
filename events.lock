@@ -129,6 +129,7 @@ event timada-catalog/ProductCost::BorderFreeSet { product_id: String, free: bool
 event timada-catalog/ProductCost::CostSet { product_id: String, amount_cents: Option<u64>, set_by: String }
 event timada-catalog/ProductCost::OwnCostsSet { product_id: String, shipping_cents: Option<u64>, import_cents: Option<u64>, set_by: String }
 event timada-catalog/ProductCost::OwnImportShareSet { product_id: String, import_bps: Option<u32>, set_by: String }
+event timada-catalog/ProductCost::ShippedInsideSet { product_id: String, inside: bool, set_by: String }
 event timada-catalog/ProductCost::VariantCostsSet { product_id: String, costs: Vec<VariantCost>, set_by: String }
 event timada-catalog/ProductOrdered::Ordered { order_id: String, ordered_by: String }
 event timada-catalog/ProductSku::Claimed { product_id: String, variant_id: String, product_version: u16 }
@@ -138,6 +139,7 @@ event timada-catalog/ProductSlug::Released unit
 event timada-catalog/SaleCosts::ImportShareSet { import_bps: u32, set_by: String }
 event timada-catalog/SaleCosts::MarginTiersSet { medium_from_bps: u32, high_from_bps: u32, feed_label: Option<u8>, set_by: String }
 event timada-catalog/SaleCosts::SaleCostsSet { currency: String, shipping_cents: u64, import_cents: u64, fixed_cents: u64, payment_fee_bps: u32, payment_fee_cents: u64, set_by: String }
+event timada-catalog/SaleCosts::SupplierTaxSet { tax_bps: u32, set_by: String }
 event timada-catalog/SlugLanguages::Noted { language: String }
 event timada-catalog/StockItem::Consumed { cart_id: String, order_id: String, quantity: u32, consumed_by: String }
 event timada-catalog/StockItem::OnHandSet { on_hand: u32, set_by: String }
