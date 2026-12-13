@@ -114,6 +114,7 @@ impl Sale {
             shipping_cents: self.shipping_cents,
             import_cents: self.import_cents,
             import_bps: self.import_bps,
+            supplier_tax_bps: 0,
             fixed_cents: self.fixed_cents,
             payment_fee_bps: self.payment_fee_bps,
             payment_fee_cents: self.payment_fee_cents,

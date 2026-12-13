@@ -287,8 +287,9 @@ async fn apply_once<E: Executor>(
     }
     let currency = state.currency().map(str::to_owned);
     // What the product says of its own border, read when the read has
-    // something to say of it: whether it passes free, which its margin
-    // then follows, and what the rule prices from.
+    // something to say of it: whether it passes free or ships from inside
+    // the country, which its margin then follows, and what the rule prices
+    // from.
     let mut own = timada_catalog::ProductCosts::default();
     if product.is_some() && !outcome.offline {
         own = catalog.load_product_costs(product_id).await?;
@@ -301,6 +302,15 @@ async fn apply_once<E: Executor>(
             }
         }
         own.border_free = free;
+        let inside = matches!(pricer.at_border, AtBorder::Inside(_));
+        if own.shipped_inside != inside {
+            match catalog.set_shipped_inside(actor, product_id, inside).await {
+                Ok(()) => {}
+                Err(err) if err.is_user_facing() => outcome.warnings.push(format!("border: {err}")),
+                Err(err) => return Err(err),
+            }
+        }
+        own.shipped_inside = inside;
     }
     let mut skus = Vec::with_capacity(link.skus.len());
     // The combinations' new prices, written in one event after the loop.
@@ -650,7 +660,7 @@ pub async fn add_combinations<E: Executor>(
     };
     // The product's own border, as its last read left it.
     let own = match pricer.at_border {
-        AtBorder::Charged(_) => catalog
+        AtBorder::Charged(_) | AtBorder::Inside(_) => catalog
             .load_product_costs(product_id)
             .await?
             .unit_costs(None),

@@ -24,12 +24,24 @@ pub struct UnitCosts {
     /// Nothing at the border, whatever the shop and the thing say: its
     /// supplier ships it from inside the country, or duty paid.
     pub border_free: bool,
+    /// Its supplier ships it from inside the country it goes to, where no
+    /// border is crossed but the supplier adds the country's tax on what it
+    /// sells ([`ShopCosts::supplier_tax_bps`]): that tax stands in for the
+    /// border, whatever else the thing says (#887).
+    pub inside: bool,
 }
 
 impl UnitCosts {
-    /// What the border charges for the thing: nothing for one that passes
-    /// free, its own when it has one, else the shop's usual.
+    /// What the border charges for the thing: the supplier's tax for one
+    /// shipped from inside the country, nothing for one that passes free,
+    /// its own when it has one, else the shop's usual.
     pub fn border(&self, shop: Option<&ShopCosts>) -> Border {
+        if self.inside {
+            return Border {
+                bps: shop.map_or(0, |shop| shop.supplier_tax_bps),
+                cents: 0,
+            };
+        }
         if self.border_free {
             return Border::default();
         }
@@ -94,6 +106,10 @@ pub struct ProductCosts {
     /// from inside the country, or charged duty paid.
     #[serde(default)]
     pub border_free: bool,
+    /// A supplier's read found it shipped from inside the country it goes
+    /// to, outside the EU: the supplier's tax in place of the border.
+    #[serde(default)]
+    pub shipped_inside: bool,
 }
 
 impl ProductCosts {
@@ -115,6 +131,7 @@ impl ProductCosts {
             import_cents: self.own_import_cents,
             import_bps: self.own_import_bps,
             border_free: self.border_free,
+            inside: self.shipped_inside,
         }
     }
 
@@ -135,6 +152,11 @@ pub struct ShopCosts {
     pub import_cents: u64,
     /// And as a share of what the goods are worth, in basis points.
     pub import_bps: u32,
+    /// What the supplier adds as tax on goods it ships from inside the
+    /// country they go to, as a share of what they cost, in basis points:
+    /// the sales tax of the United States, which a price read there does
+    /// not hold. A usual rate, the real one following where the buyer is.
+    pub supplier_tax_bps: u32,
     /// The share of the shop's fixed costs a sale carries.
     pub fixed_cents: u64,
     /// What the payment provider keeps of the amount paid, in basis points.
@@ -326,6 +348,7 @@ mod tests {
             shipping_cents: 400,
             import_cents: 500,
             import_bps: 0,
+            supplier_tax_bps: 0,
             fixed_cents: 100,
             payment_fee_bps: 150,
             payment_fee_cents: 25,
@@ -410,6 +433,29 @@ mod tests {
             ..cost(1_500)
         };
         let margin = Margin::of(6_000, "EUR", 0, free, Some(&shop)).unwrap();
+        assert_eq!(margin.import_cents, 0);
+    }
+
+    #[test]
+    fn goods_shipped_from_inside_the_country_pay_the_suppliers_tax_and_no_border() {
+        let shop = ShopCosts {
+            import_bps: 2_550,
+            import_cents: 277,
+            supplier_tax_bps: 800,
+            ..shop()
+        };
+        // 8 % of 34.33 is 2.7464: 2.75, and nothing of the border, the
+        // shop's or its own.
+        let inside = UnitCosts {
+            import_bps: Some(1_250),
+            import_cents: Some(500),
+            inside: true,
+            ..cost(3_433)
+        };
+        let margin = Margin::of(9_000, "EUR", 0, inside, Some(&shop)).unwrap();
+        assert_eq!(margin.import_cents, 275);
+        // A shop that said no tax counts none.
+        let margin = Margin::of(9_000, "EUR", 0, inside, Some(&self::shop())).unwrap();
         assert_eq!(margin.import_cents, 0);
     }
 

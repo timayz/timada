@@ -58,57 +58,79 @@ pub enum Borders {
     /// In what AliExpress is taken to charge already: the EU's charges
     /// ([`Aliexpress::import_charge`]).
     InCost,
-    /// None: shipped from inside the country, or charged duty paid.
+    /// None: shipped within the EU, or charged duty paid.
     Free,
+    /// No border, but the tax the supplier adds on goods it ships from
+    /// inside the country, outside the EU: the shop's usual says how much,
+    /// in the market's currency.
+    Inside(Option<ShopCosts>),
     /// What the product's own costs say, else these, the shop's usual in
     /// the market's currency.
     Charged(Option<ShopCosts>),
 }
 
-impl Borders {
+/// What goods meet on their way, before the shop's costs are read
+/// ([`Borders`] without them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Met {
+    InCost,
+    Free,
+    Inside,
+    Charged,
+}
+
+impl Met {
     /// What goods shipped from `ships_from` (`None`: AliExpress did not
     /// say, or nothing was read) meet on their way to `country`, for a shop
-    /// that said whether its orders are charged `duty_paid`. `None` where a
-    /// border charges them and the shop's costs say how much.
+    /// that said whether its orders are charged `duty_paid`.
     ///
     /// Into the EU, AliExpress adds the EU's charges to the order (#557):
-    /// they are in the cost, and nothing is left for the shop to say.
+    /// they are in the cost, and nothing is left for the shop to say; from
+    /// inside the EU the price holds the VAT, and nothing is added.
     /// Anywhere else nothing a read gives tells what the border takes, and
     /// the shop's own figures count (#868), unless it said its orders come
-    /// duty paid.
-    fn known(country: &str, duty_paid: bool, ships_from: Option<&str>) -> Option<Self> {
+    /// duty paid. Goods already in such a country cross no border, but
+    /// AliExpress adds the country's tax to the order, which no read of the
+    /// product shows (#887: 8 % on an order sent from a warehouse in the
+    /// United States, seen on 2026-12-13), duty paid or not.
+    fn of(country: &str, duty_paid: bool, ships_from: Option<&str>) -> Self {
         let into_eu = timada_invoicing::tax::in_eu(country);
-        if ships_from.is_some_and(|from| crosses_no_border(from, country)) {
-            Some(Self::Free)
-        } else if into_eu {
-            Some(Self::InCost)
-        } else if duty_paid {
-            Some(Self::Free)
-        } else {
-            None
+        let inside = ships_from.is_some_and(|from| crosses_no_border(from, country));
+        match (inside, into_eu) {
+            (true, true) => Self::Free,
+            (true, false) => Self::Inside,
+            (false, true) => Self::InCost,
+            (false, false) if duty_paid => Self::Free,
+            (false, false) => Self::Charged,
         }
     }
+}
 
-    /// [`Self::known`], with the shop's usual read from `store` where the
-    /// border charges: what it said in the market's currency, else none.
+impl Borders {
+    /// [`Met::of`], with the shop's usual read from `store` where its costs
+    /// count: what it said in the market's currency, else none.
     pub async fn of<E: evento::Executor>(
         store: &E,
         tenant: &TenantState,
         settings: &AliexpressSettings,
         ships_from: Option<&str>,
     ) -> anyhow::Result<Self> {
-        if let Some(known) = Self::known(
+        let met = Met::of(
             &settings.ship_to_country,
             tenant.aliexpress_duty_paid,
             ships_from,
-        ) {
-            return Ok(known);
-        }
+        );
+        let with_costs = match met {
+            Met::InCost => return Ok(Self::InCost),
+            Met::Free => return Ok(Self::Free),
+            Met::Inside => Self::Inside,
+            Met::Charged => Self::Charged,
+        };
         let shop = timada_catalog::load_sale_costs(store, &tenant.id)
             .await?
             .costs
             .filter(|costs| costs.currency.eq_ignore_ascii_case(&settings.currency));
-        Ok(Self::Charged(shop))
+        Ok(with_costs(shop))
     }
 
     /// As a price is worked out from it.
@@ -116,6 +138,7 @@ impl Borders {
         match self {
             Self::InCost => AtBorder::InCost,
             Self::Free => AtBorder::Free,
+            Self::Inside(shop) => AtBorder::Inside(shop.as_ref()),
             Self::Charged(shop) => AtBorder::Charged(shop.as_ref()),
         }
     }

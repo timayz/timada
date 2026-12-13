@@ -10,6 +10,7 @@ fn shop_costs() -> ShopCosts {
         shipping_cents: 400,
         import_cents: 500,
         import_bps: 0,
+        supplier_tax_bps: 0,
         fixed_cents: 100,
         payment_fee_bps: 150,
         payment_fee_cents: 25,

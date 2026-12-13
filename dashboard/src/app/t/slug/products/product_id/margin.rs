@@ -61,6 +61,10 @@ pub struct MarginView {
     /// A supplier's read found it shipped from inside the country, or
     /// charged duty paid: nothing at the border, whatever is typed.
     pub border_free: bool,
+    /// A supplier's read found it shipped from inside the country, outside
+    /// the EU: the supplier's tax in place of the border, whatever is
+    /// typed.
+    pub shipped_inside: bool,
     /// What a sale carries whatever the thing: (what it is, how much).
     pub shared: Vec<(&'static str, String)>,
     /// The price asked about with "what if", as typed; empty for each
@@ -142,8 +146,10 @@ impl MarginView {
         let shop_import = border(usable.map(ShopCosts::border).unwrap_or_default());
         let own_border = UnitCosts {
             border_free: false,
+            inside: false,
             ..costs.unit_costs(None)
         };
+        let supplier_tax = usable.map_or(0, |shop| shop.supplier_tax_bps);
         let vat = if vat_bps == 0 {
             "None".to_owned()
         } else {
@@ -163,7 +169,12 @@ impl MarginView {
             ),
             (
                 "At the border",
-                if costs.border_free {
+                if costs.shipped_inside {
+                    format!(
+                        "No border: its supplier ships it from inside the country, and adds {} % of what it costs as tax (the shop's)",
+                        percent(supplier_tax)
+                    )
+                } else if costs.border_free {
                     "Nothing: its supplier ships it from inside the country, or duty paid"
                         .to_owned()
                 } else if own_border.import_cents.is_some() || own_border.import_bps.is_some() {
@@ -193,6 +204,7 @@ impl MarginView {
             shop_shipping,
             shop_import,
             border_free: costs.border_free,
+            shipped_inside: costs.shipped_inside,
             shared,
             what_if: what_if.map(|(_, typed)| typed).unwrap_or_default(),
             other_currency: shop
@@ -304,7 +316,9 @@ pub async fn margin_tab(cx: &Cx, editable: bool, margin: &MarginView) -> Result<
                             aria-describedby="own-shipping-hint" value=(&margin.own_shipping)
                         })
                     )
-                    if margin.border_free {
+                    if margin.shipped_inside {
+                        <p class="text-sm text-muted-foreground" data-shipped-inside="">"Its supplier ships it from inside the country it goes to: no border is crossed, and the tax the supplier adds there, which the shop's Costs page says, is counted in its place, whatever the two fields below say. They count again if a later read finds it shipped from abroad."</p>
+                    } else if margin.border_free {
                         <p class="text-sm text-muted-foreground" data-border-free="">"Its supplier ships it from inside the country it goes to, or charges the order duty paid: nothing is counted at the border, whatever the two fields below say. They count again if a later read finds otherwise."</p>
                     }
                     field(

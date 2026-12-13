@@ -84,9 +84,14 @@ pub enum AtBorder<'a> {
     /// [`ImportCharge`](crate::ImportCharge)).
     #[default]
     InCost,
-    /// Nothing at all: the goods ship from inside the country they go to,
-    /// or the order is charged duty paid.
+    /// Nothing at all: the goods ship from inside the EU to a country of
+    /// the EU, or the order is charged duty paid.
     Free,
+    /// No border, but the supplier's tax: the goods ship from inside the
+    /// country they go to, outside the EU, where the price read does not
+    /// hold the tax the supplier adds to the order. The shop's costs say
+    /// how much (`None`: it said none, or in another currency) (#887).
+    Inside(Option<&'a ShopCosts>),
     /// What the product's own costs say, else the shop's usual (`None`: it
     /// said none, or in another currency): a share of what the goods cost
     /// and an amount, which the price rule prices from with the cost
@@ -120,6 +125,12 @@ impl Pricer<'_> {
         match self.at_border {
             AtBorder::InCost | AtBorder::Free => 0,
             AtBorder::Charged(shop) => own.border(shop).on(cost_cents),
+            AtBorder::Inside(shop) => UnitCosts {
+                inside: true,
+                ..*own
+            }
+            .border(shop)
+            .on(cost_cents),
         }
     }
 

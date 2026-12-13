@@ -88,6 +88,15 @@ fn an_import_prices_from_the_cost_and_the_shop_s_border() {
     assert_eq!(priced(AtBorder::Charged(None)), 862);
     assert_eq!(priced(AtBorder::Free), 862);
     assert_eq!(priced(AtBorder::InCost), 862);
+    // From inside the country: the supplier's tax and no border (#887).
+    // 4.31 + 8 % (0.34) is 4.65.
+    let taxed = timada_catalog::ShopCosts {
+        supplier_tax_bps: 800,
+        ..shop.clone()
+    };
+    assert_eq!(priced(AtBorder::Inside(Some(&taxed))), 930);
+    assert_eq!(priced(AtBorder::Inside(Some(&shop))), 862);
+    assert_eq!(priced(AtBorder::Inside(None)), 862);
     // Without a rule the price is the cost, border or not.
     let unruled = Pricer {
         pricing: None,
