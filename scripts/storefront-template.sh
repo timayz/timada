@@ -3,7 +3,8 @@
 # own, outside this workspace: what the template repository holds, so that a
 # merchant starts a shop from it without cloning the platform (#865).
 #
-#   scripts/storefront-template.sh <dir> [--local] [--check]
+#   scripts/storefront-template.sh <dir> [--tag <tag> | --rev <commit>]
+#                                         [--local] [--check]
 #
 # <dir> is made, or must hold nothing besides a `.git` (the clone of the
 # template repository a release writes into). It receives the files of
@@ -13,34 +14,57 @@
 # workspace was tested with.
 #
 # The manifest is rewritten line by line: the path to `timada-storefront`
-# goes, leaving the released version; a `name.workspace = true` becomes what
-# the workspace's manifest says for that name. A line it cannot rewrite stops
-# the script, as does one of the workspace's it cannot copy.
+# becomes this repository on GitHub at a tag, from which cargo takes the
+# library and the crates of the workspace it depends on; a
+# `name.workspace = true` becomes what the workspace's manifest says for
+# that name. A line it cannot rewrite stops the script, as does one of the
+# workspace's it cannot copy.
+#
+# --tag names the release the shop builds on: `v` and the version of
+# `storefront/Cargo.toml` by default, the tag a release has just made.
+# --rev names a commit instead, to try the whole of it on one that is on
+# GitHub and not yet released.
 #
 # --check builds the crate and runs its tests where it was written.
 #
-# --local is for trying it before a release: `timada-storefront` and the
-# crates it depends on are taken from this checkout rather than crates.io,
-# where the version being worked on is not yet. No `Cargo.lock` is left
-# then: it would name this checkout's directories.
+# --local is for trying it on work that is not on GitHub: the library is
+# taken from this checkout, the manifest staying as a release writes it. No
+# `Cargo.lock` is left then: it would name this checkout's directories.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 
+# Where cargo takes the library from, outside the workspace.
+repository="https://github.com/timayz/timada"
+
 out=""
+at=""
 local_crates=0
 check=0
-for arg in "$@"; do
-  case "$arg" in
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tag | --rev)
+      if [ -z "${2:-}" ]; then
+        echo "$1 needs a value" >&2
+        exit 1
+      fi
+      at="${1#--} = \"$2\""
+      shift
+      ;;
     --local) local_crates=1 ;;
     --check) check=1 ;;
-    -*) echo "unknown option: $arg" >&2; exit 1 ;;
-    *) out="$arg" ;;
+    -*) echo "unknown option: $1" >&2; exit 1 ;;
+    *) out="$1" ;;
   esac
+  shift
 done
 if [ -z "$out" ]; then
-  echo "usage: scripts/storefront-template.sh <dir> [--local] [--check]" >&2
+  echo "usage: scripts/storefront-template.sh <dir> [--tag <tag> | --rev <commit>] [--local] [--check]" >&2
   exit 1
+fi
+if [ -z "$at" ]; then
+  version="$(sed -nE 's/^version = "([^"]+)"$/\1/p' storefront/Cargo.toml | head -n 1)"
+  at="tag = \"v$version\""
 fi
 
 mkdir -p "$out"
@@ -98,11 +122,10 @@ workspace_line() {
           exit 1
         fi
         ;;
-      *path\ =\ \"../crates/*)
-        # `{ path = "../crates/storefront", version = "0.1.1" }`: the
-        # version stays.
-        printf '%s\n' "$line" \
-          | sed -E 's/path = "[^"]*", //; s/\{ version = ("[^"]*") \}/\1/'
+      timada-storefront\ =\ *path\ =\ \"../crates/storefront\"*)
+        # The tag says which version: a version beside it would only be
+        # one more thing to raise.
+        printf 'timada-storefront = { git = "%s", %s }\n' "$repository" "$at"
         ;;
       *) printf '%s\n' "$line" ;;
     esac
@@ -124,18 +147,14 @@ if grep -nE 'workspace|path = "\.\.' "$out/Cargo.toml" >&2; then
 fi
 
 # The versions the workspace was tested with: cargo keeps the entries the
-# crate uses, drops the others and looks up the `timada-*` ones, which the
-# workspace's lock file names without a registry.
+# crate uses, drops the others and writes the `timada-*` ones anew, which
+# the workspace's lock file names without saying where they come from.
 cp Cargo.lock "$out/Cargo.lock"
 
 cargo_args=()
 if [ "$local_crates" = 1 ]; then
-  while read -r name path; do
-    cargo_args+=(--config "patch.crates-io.$name.path=\"$path\"")
-  done < <(
-    cargo tree -p timada-storefront -e normal,build,dev --prefix none -f '{p}' \
-      | sed -nE 's/^(timada-[a-z-]+) v[^ ]+ \(([^)]+)\).*/\1 \2/p' | sort -u
-  )
+  # The library alone: from this checkout it finds the crates beside it.
+  cargo_args+=(--config "patch.'$repository'.timada-storefront.path=\"$root/crates/storefront\"")
 fi
 
 cd "$out"

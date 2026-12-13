@@ -19,9 +19,8 @@ jobs:
       DOCKER_REGISTRY_USER: ${{ secrets.DOCKER_REGISTRY_USER }}
       DOCKER_REGISTRY_PASSWORD: ${{ secrets.DOCKER_REGISTRY_PASSWORD }}
 
-  # Before anything is sent: a crate on crates.io stays there, so the shop
-  # to start from must build outside the workspace first, on this
-  # checkout's library, and each crate must package and build alone.
+  # The shop to start from must build outside the workspace, on the
+  # features it names itself: checked here on this checkout's library.
   shop:
     runs-on: ubuntu-24.04
     steps:
@@ -29,24 +28,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: scripts/storefront-template.sh "$RUNNER_TEMP/shop" --local --check
-      - run: scripts/publish-crates.sh --dry-run
-
-  # crates.io: the crates whose manifest says `publish = true`, the
-  # storefront library and what it depends on.
-  cargo:
-    needs: shop
-    uses: timayz/.github/.github/workflows/cargo-publish.yml@v3
-    with:
-      publish: ${{ startsWith(github.ref, 'refs/tags/v') }}
-    secrets:
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   # The shop to start from, in the repository merchants make theirs from
-  # ("Use this template"): one commit and one tag a release, named after
-  # it, so that the difference between two tags is what a shop made from
-  # an earlier one looks at.
+  # ("Use this template"), building on the library at the release's tag:
+  # one commit and one tag a release, named after it, so that the
+  # difference between two tags is what a shop made from an earlier one
+  # looks at.
   template:
-    needs: cargo
+    needs: shop
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     env:
@@ -66,7 +55,7 @@ jobs:
             exit 0
           fi
           find "$shop" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          scripts/storefront-template.sh "$shop" --check
+          scripts/storefront-template.sh "$shop" --tag "$TAG" --check
           cd "$shop"
           git checkout -B main
           git add -A

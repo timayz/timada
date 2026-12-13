@@ -1,6 +1,7 @@
 # A shop to start your own from
 
-A shop on the [`timada-storefront`](https://crates.io/crates/timada-storefront) library,
+A shop on the `timada-storefront` library
+([what it does](https://github.com/timayz/timada/blob/main/docs/storefront.md)),
 with no brand and no colours: the structure to start your own from. It connects to a
 [timada](https://github.com/timayz/timada) store with an API key, keeps its own copy of
 the published catalogue in one local file, and serves the shop in plain HTML: home,
@@ -81,8 +82,15 @@ spares a restart that wait.
 ## Taking a later release
 
 What the library does (reading the store, the cart, the checkout, the tags, the
-languages) comes with a new version of `timada-storefront`: raise it in `Cargo.toml`,
-along with `topcoat` when the release moved it, and build.
+languages) comes from timada's repository at the tag `Cargo.toml` names:
+
+```toml
+timada-storefront = { git = "https://github.com/timayz/timada", tag = "v0.1.2" }
+```
+
+Change the tag to the release you want, along with `topcoat` when that release moved
+it, and build: cargo fetches the rest. The library still moves between releases, so
+expect the build to name what to adapt.
 
 What changed in the base's own files is yours to take or leave. Each release is one
 commit and one tag in the template repository, so the difference between two of them is

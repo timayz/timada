@@ -1475,46 +1475,41 @@ on a second browser.
 
 ## Starting a shop outside this repository
 
-A merchant's shop does not live in this workspace. Each release publishes two things for
-it (`.github/workflows/publish.yaml`):
+A merchant's shop does not live in this workspace. Each release writes `storefront/` as a
+crate that stands on its own to
+[`timayz/timada-storefront-template`](https://github.com/timayz/timada-storefront-template),
+one commit and one tag a release (the `template` job of `.github/workflows/publish.yaml`).
+The repository is a GitHub template: "Use this template" gives a merchant a repository
+of their own, which builds with `cargo run`.
 
-- **The library on crates.io**: `timada-storefront` and the crates of the workspace it
-  depends on (`timada-core`, `-catalog`, `-orders`, `-discounts`, `-reviews`,
-  `-shoppers`, `-newsletter`, `-support`, `-pages`, `-invoicing`), at the version of the
-  release. They are the crates whose manifest says `publish = true`, sent by the
-  organisation's shared workflow (`cargo-publish.yml`, the one evento's crates go
-  through), each after the ones it depends on. A crate the library comes to depend on
-  needs that line, a description and the licence file, or the release stops before
-  sending anything.
-- **The shop to start from, in
-  [`timayz/timada-storefront-template`](https://github.com/timayz/timada-storefront-template)**:
-  `storefront/` as a crate that stands on its own, one commit and one tag a release.
-  The repository is a GitHub template: "Use this template" gives a merchant a
-  repository of their own, which builds with `cargo run` and nothing of the platform.
+The shop takes the library from this repository at the release's tag:
 
-`scripts/storefront-template.sh <dir>` writes that crate: the files of `storefront/`,
+```toml
+timada-storefront = { git = "https://github.com/timayz/timada", tag = "v0.1.2" }
+```
+
+cargo fetches the repository once and finds `timada-storefront` and the crates of the
+workspace it depends on in it, so none of them is on crates.io: nothing there would be
+of use without the others, a version sent there stays for good, and the library still
+moves with every release. Taking a later release is changing the tag. Should the
+library settle, publishing it is one line to change in the shop.
+
+`scripts/storefront-template.sh <dir>` writes the crate: the files of `storefront/`,
 those of `storefront/template/` at its root (the README a merchant reads, a Dockerfile,
 the ignore files and a workflow running the tests), a `Cargo.toml` where the path to the
-library is gone and every `name.workspace = true` is what the workspace says for that
-name, the workspace's release profile, and a `Cargo.lock` cut from the workspace's.
-A file that only makes sense in the template goes in `storefront/template/`; everything
-else in `storefront/` is shipped as it is, so nothing there may reach outside the
-directory (an `include_str!` of a file above it, a path dependency on another crate).
+library is this repository at a tag and every `name.workspace = true` is what the
+workspace says for that name, the workspace's release profile, and a `Cargo.lock` cut
+from the workspace's. A file that only makes sense in the template goes in
+`storefront/template/`; everything else in `storefront/` is shipped as it is, so
+nothing there may reach outside the directory (an `include_str!` of a file above it, a
+path dependency on another crate than the library).
 
 Outside the workspace the shop is compiled with the features it names itself and no
 others, which nothing inside the workspace checks: `make storefront.template` writes
 the crate to a temporary directory, builds it and runs its tests there, on this
-checkout's library. The release does the same before it sends anything, since a crate
-on crates.io stays there; then it publishes, writes the crate again on the published
-versions, builds it, and pushes. Run by hand, the workflow stops before sending.
-
-`scripts/publish-crates.sh --dry-run` packages each of those crates and builds it alone
-from its packaged files, as the release does before sending. Without the flag it sends
-them, with `CARGO_REGISTRY_TOKEN` set: it leaves alone a version crates.io already
-holds, and waits when crates.io asks to (five crates it has never seen in a row, then
-one every ten minutes). That is for the two cases the shared workflow does not cover:
-the first release, where all eleven are new, and a release that stopped half-way, which
-the workflow cannot be run again on since it sends every crate anew.
+checkout's library (`--local`). The release does the same, then writes the crate on
+its own tag, builds it, and pushes. `--rev <commit>` in place of the tag tries all of
+it, the Dockerfile included, on a commit that is on GitHub and not yet released.
 
 The source of the shop stays here, with the browser suite that drives it: the template
 repository is written, never edited, and a change made there is lost at the next
