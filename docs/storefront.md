@@ -1472,3 +1472,45 @@ advertising to be allowed and a sale reaches a stand-in for the Conversions API 
 the id the browser sent; `storefront-accounts.spec.ts` reviews what
 it bought, is invoiced at the VAT of where the goods go, and signs a returning shopper in
 on a second browser.
+
+## Starting a shop outside this repository
+
+A merchant's shop does not live in this workspace. Each release writes `storefront/` as a
+crate that stands on its own to
+[`timayz/timada-storefront-template`](https://github.com/timayz/timada-storefront-template),
+one commit and one tag a release (the `template` job of `.github/workflows/publish.yaml`).
+The repository is a GitHub template: "Use this template" gives a merchant a repository
+of their own, which builds with `cargo run`.
+
+The shop takes the library from this repository at the release's tag:
+
+```toml
+timada-storefront = { git = "https://github.com/timayz/timada", tag = "v0.1.2" }
+```
+
+cargo fetches the repository once and finds `timada-storefront` and the crates of the
+workspace it depends on in it, so none of them is on crates.io: nothing there would be
+of use without the others, a version sent there stays for good, and the library still
+moves with every release. Taking a later release is changing the tag. Should the
+library settle, publishing it is one line to change in the shop.
+
+`scripts/storefront-template.sh <dir>` writes the crate: the files of `storefront/`,
+those of `storefront/template/` at its root (the README a merchant reads, a Dockerfile,
+a helm chart for its image, the ignore files and a workflow running the tests), a `Cargo.toml` where the path to the
+library is this repository at a tag and every `name.workspace = true` is what the
+workspace says for that name, the workspace's release profile, and a `Cargo.lock` cut
+from the workspace's. A file that only makes sense in the template goes in
+`storefront/template/`; everything else in `storefront/` is shipped as it is, so
+nothing there may reach outside the directory (an `include_str!` of a file above it, a
+path dependency on another crate than the library).
+
+Outside the workspace the shop is compiled with the features it names itself and no
+others, which nothing inside the workspace checks: `make storefront.template` writes
+the crate to a temporary directory, builds it and runs its tests there, on this
+checkout's library (`--local`). The release does the same, then writes the crate on
+its own tag, builds it, and pushes. `--rev <commit>` in place of the tag tries all of
+it, the Dockerfile included, on a commit that is on GitHub and not yet released.
+
+The source of the shop stays here, with the browser suite that drives it: the template
+repository is written, never edited, and a change made there is lost at the next
+release.

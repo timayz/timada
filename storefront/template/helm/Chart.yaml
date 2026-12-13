@@ -1,0 +1,6 @@
+apiVersion: v2
+name: storefront
+description: Helm chart for a shop on the timada-storefront library
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
