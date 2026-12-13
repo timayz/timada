@@ -2,8 +2,9 @@
 //! it, what shoppers said, and what goes with it.
 
 use timada_storefront::{
-    ProductPageLd, breadcrumb_ld, categories, menu_of, offer_terms, product_image, product_ld,
-    product_seo, related_products, require_product, reviews_of, stars,
+    ProductPageLd, ProductPlace, breadcrumb_ld, categories, gallery, menu_of, offer_terms,
+    product_image, product_ld, product_place, product_seo, related_products, require_product,
+    reviews_of, shown_variant, stars,
 };
 use topcoat::{
     Result,
@@ -50,25 +51,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let query = query_params::<ProductPageQuery>(cx)?;
     let product = require_product(cx, slug(cx)).await?;
     let paths = timada_storefront::shop_paths(cx).await?;
-    // Its default address: under its main category, which is the one
-    // search engines are told, or this route for a product filed nowhere.
-    let path = timada_storefront::product_href(cx, paths, &product);
-    // The category of the path it was asked under, when it was.
-    let under = timada_storefront::via(cx).and_then(|via| via.category_id.clone());
-    let here = match &under {
-        Some(category_id) => {
-            timada_storefront::product_href_under(cx, paths, category_id, &product)
-        }
-        // One address a language, and one place for a product: asked at
-        // this route though it is filed somewhere, or by another slug of
-        // its own (the main one, where it is translated), it moves to its
-        // default address.
-        None if product.slug != slug(cx) || paths.product(&product).is_some() => {
-            return Err(
-                redirect_permanent(format!("{path}{}", timada_storefront::query_of(cx))).into(),
-            );
-        }
-        None => path.clone(),
+    // Its default address (`path`, the one search engines are told), and
+    // the one it was asked at, under a category's path when it was.
+    let (path, here, under) = match product_place(cx, &product, slug(cx)).await? {
+        ProductPlace::Here { path, here, under } => (path, here, under),
+        ProductPlace::Moved(to) => return Err(redirect_permanent(to).into()),
     };
     let seo = product_seo(cx, &product).await?;
     let reviews = reviews_of(cx, &product, query.reviews.unwrap_or(1)).await?;
@@ -108,28 +95,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         Some((intro, more)) => (intro.trim().to_owned(), more.trim().to_owned()),
         None => (product.description.trim().to_owned(), String::new()),
     };
-    // The variant the address names, when the product sells it. The view
-    // keeps what it shows, so these are copies.
-    let shown = query
-        .v
-        .as_deref()
-        .and_then(|id| product.variants.iter().find(|variant| variant.id == id))
-        .cloned();
-    let shown_image = shown
-        .as_ref()
-        .and_then(|variant| variant.image_id.as_deref())
-        .and_then(|id| product.images.iter().find(|image| image.id == id));
-    // Its picture leads the gallery.
-    let gallery: Vec<timada_storefront::Image> = shown_image
-        .into_iter()
-        .chain(
-            product
-                .images
-                .iter()
-                .filter(|image| shown_image.is_none_or(|shown| shown.id != image.id)),
-        )
-        .cloned()
-        .collect();
+    // The variant the address names, when the product sells it, and its
+    // picture leading the gallery. The view keeps what it shows, so these
+    // are copies.
+    let shown = shown_variant(&product, query.v.as_deref()).cloned();
+    let gallery = gallery(&product, shown.as_ref());
     let shown_sold_out = shown
         .as_ref()
         .is_some_and(|variant| product.is_sold_out(Some(&variant.id)));
