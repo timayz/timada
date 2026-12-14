@@ -339,12 +339,12 @@ mod tests {
     #[tokio::test]
     async fn a_picture_is_copied_to_a_nodes_port_and_fetched_from_it() {
         let authority = Authority::new();
-        let b = Arc::new(crate::media::tests::media(vec![], 3));
+        let b = Arc::new(crate::media::test_support::media(vec![], 3));
         let limits = Arc::new(RateLimiter::new(None));
         let (server, b_url) = port(authority.node("127.0.0.1"), b.clone(), limits).await;
 
         // A keeps an upload: it is recorded only once B took the copies.
-        let a = crate::media::tests::media_over(peers(
+        let a = crate::media::test_support::media_over(peers(
             vec![b_url.clone()],
             2,
             authority.node("127.0.0.1"),
@@ -360,7 +360,11 @@ mod tests {
         }
 
         // C lacks it, and fetches it from B.
-        let c = crate::media::tests::media_over(peers(vec![b_url], 2, authority.node("127.0.0.1")));
+        let c = crate::media::test_support::media_over(peers(
+            vec![b_url],
+            2,
+            authority.node("127.0.0.1"),
+        ));
         c.fetch("acme", "i1", &picture).await.unwrap();
         for rendition in Rendition::ALL {
             let fetched = c.held("acme", rendition, "i1").await.unwrap();
@@ -405,7 +409,7 @@ mod tests {
         let b = Arc::new(RateLimiter::new(None));
         assert!(b.check("k", 10, MINUTE).await);
         assert!(b.check("k", 10, MINUTE).await);
-        let media = Arc::new(crate::media::tests::media(vec![], 3));
+        let media = Arc::new(crate::media::test_support::media(vec![], 3));
         let (server, b_url) = port(authority.node("127.0.0.1"), media, b).await;
 
         // A counts them with its own: a third pass is past a limit of two.
@@ -422,7 +426,7 @@ mod tests {
     #[tokio::test]
     async fn the_port_lets_in_the_nodes_of_the_cluster_and_nothing_else() {
         let authority = Authority::new();
-        let media = Arc::new(crate::media::tests::media(vec![], 3));
+        let media = Arc::new(crate::media::test_support::media(vec![], 3));
         let limits = Arc::new(RateLimiter::new(None));
         let (server, url) = port(authority.node("127.0.0.1"), media, limits).await;
         let keys = format!("{url}/cluster/keys");
@@ -469,7 +473,7 @@ mod tests {
     #[tokio::test]
     async fn a_renewed_certificate_is_presented_from_the_next_request_on() {
         let authority = Authority::new();
-        let media = Arc::new(crate::media::tests::media(vec![], 3));
+        let media = Arc::new(crate::media::test_support::media(vec![], 3));
         let limits = Arc::new(RateLimiter::new(Some(Arc::new(Peers::for_test(vec![], 3)))));
         let (server, url) = port(authority.node("127.0.0.1"), media, limits).await;
         let tls = authority.node("127.0.0.1");

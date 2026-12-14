@@ -1,0 +1,42 @@
+[package]
+name = "timada-dashboard-media"
+version = "0.1.1"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "The pictures' files on each node or in a bucket: renditions, copies between nodes, the quota, the daily reconcile and the read model that knows every file"
+publish = false
+
+[features]
+# Pictures in memory or in a fresh directory, for the tests of the crates
+# above this one.
+test-support = []
+
+[dependencies]
+tokio.workspace = true
+topcoat.workspace = true
+evento.workspace = true
+timada-core = { path = "../core", version = "0.1.1" }
+timada-dashboard-kernel = { path = "../dashboard-kernel", version = "0.1.1" }
+timada-tenancy = { path = "../tenancy", version = "0.1.1" }
+timada-catalog = { path = "../catalog", version = "0.1.1" }
+timada-catalog-import = { path = "../catalog-import", version = "0.1.1" }
+timada-pages = { path = "../pages", version = "0.1.1" }
+timada-reviews = { path = "../reviews", version = "0.1.1" }
+anyhow.workspace = true
+tracing.workspace = true
+image.workspace = true
+imagesize.workspace = true
+webp.workspace = true
+reqwest.workspace = true
+bytes.workspace = true
+object_store.workspace = true
+futures-util.workspace = true
+httpdate.workspace = true
+sha2.workspace = true
+ulid.workspace = true
+
+[dev-dependencies]
+# Opens the store, full-text indexes included.
+evento = { workspace = true, features = ["turso-fts"] }
+timada-dashboard-kernel = { path = "../dashboard-kernel", features = ["test-support"] }

@@ -64,6 +64,9 @@
 //! Every file name is checked before it touches the storage
 //! ([`Media::path_of`]): the ids come from events and from addresses, so a
 //! name is never trusted to stay inside the tenant's directory.
+//!
+//! Out of the dashboard crate (#894): over the kernel alone, so it builds
+//! without the pages and the sagas, and they build without it.
 
 use std::io::Cursor;
 use std::path::Path;
@@ -95,12 +98,15 @@ use topcoat::router::{
     response::Response,
 };
 
+use timada_dashboard_kernel::{config, db, net, peers};
+
 use crate::config::MediaConfig;
 use crate::db::Db;
 use crate::peers::{Peers, is_id};
 
 mod bucket;
 pub mod fetcher;
+pub mod images;
 pub mod quota;
 pub mod read_model;
 pub mod reconcile;
@@ -847,9 +853,46 @@ pub fn media_route(cx: &Cx, _body: Body) -> RouteFuture<'_> {
     })
 }
 
-#[cfg(test)]
-pub(crate) mod test_support {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
     use super::*;
+
+    /// The pictures' tables alone, for a store the tests open.
+    pub static SCHEMA: db::Schema = db::Schema {
+        read_models: &[db::ReadModel {
+            name: Some("media"),
+            subscriptions: &[SUBSCRIPTION, LOGO_SUBSCRIPTION],
+            sagas: &[],
+            migrations: &MIGRATIONS,
+            tables: TABLES,
+        }],
+        node_tables: &[&NODE_MIGRATIONS],
+    };
+
+    /// A media store on a disk, in a fresh directory, with these peers, and
+    /// the directory.
+    pub fn media_in(peers: Option<Peers>) -> (Media, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("timada-media-{}", ulid::Ulid::generate()));
+        let media =
+            Media::on_disk(&dir, "https://shop.example/media", peers.map(Arc::new)).unwrap();
+        (media, dir)
+    }
+
+    /// A media store on a disk, in a fresh directory, with these peers.
+    pub fn media(peers: Vec<String>, nodes: usize) -> Media {
+        media_in(Some(Peers::for_test(peers, nodes))).0
+    }
+
+    /// A media store on a disk, in a fresh directory, copying to and
+    /// fetching from `peers`.
+    pub fn media_over(peers: Peers) -> Media {
+        media_in(Some(peers)).0
+    }
+
+    /// A node alone, on a disk, in a fresh directory.
+    pub fn alone() -> Media {
+        media_in(None).0
+    }
 
     /// A PNG of `width` × `height` in one colour, as a browser would post it.
     pub fn png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
@@ -907,12 +950,10 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use std::path::PathBuf;
-
+mod tests {
     use futures_util::TryStreamExt;
 
-    use super::test_support::{png, rendered};
+    use super::test_support::{alone, media, media_in, png, rendered};
     use super::*;
 
     const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xFF\xFF\xFF";
@@ -1022,7 +1063,9 @@ pub(crate) mod tests {
             .unwrap();
 
         let store = evento::Turso::in_memory_concurrent().await.unwrap();
-        crate::db::migrate_store_read_models(&store).await.unwrap();
+        crate::db::migrate_store_read_models(&store, &test_support::SCHEMA)
+            .await
+            .unwrap();
         let router = Router::builder()
             .route(RouteFn::new(Method::GET, MEDIA_ROUTE, media_route))
             .with(Arc::new(Media::shared(bucket, url)))
@@ -1157,31 +1200,6 @@ pub(crate) mod tests {
             media.url("t-1", "img-1", Rendition::Page),
             "https://shop.example/media/t-1/1200/img-1.webp"
         );
-    }
-
-    /// A media store on a disk, in a fresh directory, with these peers, and
-    /// the directory.
-    pub(crate) fn media_in(peers: Option<Peers>) -> (Media, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("timada-media-{}", ulid::Ulid::generate()));
-        let media =
-            Media::on_disk(&dir, "https://shop.example/media", peers.map(Arc::new)).unwrap();
-        (media, dir)
-    }
-
-    /// A media store on a disk, in a fresh directory, with these peers.
-    pub(crate) fn media(peers: Vec<String>, nodes: usize) -> Media {
-        media_in(Some(Peers::for_test(peers, nodes))).0
-    }
-
-    /// A media store on a disk, in a fresh directory, copying to and
-    /// fetching from `peers`.
-    pub(crate) fn media_over(peers: Peers) -> Media {
-        media_in(Some(peers)).0
-    }
-
-    /// A node alone, on a disk, in a fresh directory.
-    pub(crate) fn alone() -> Media {
-        media_in(None).0
     }
 
     /// The same files, as a node with nobody to ask.

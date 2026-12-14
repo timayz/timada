@@ -37,6 +37,7 @@ consensus executor; read models are SQL tables fed by subscriptions. One binary,
 | `crates/loadtest` | `timada-loadtest` | Crowds of random shoppers on a storefront over plain HTTP, paying through a stand-in for Stripe: latency, capacity and anomalies (see `docs/loadtest.md`) |
 | `crates/core` | `timada-core` | What every context shares and none owns: the paused-store refusal, languages and time zones, the personal-data keys (`keys`), the mailed-code MAC (`codes`), and the one form of an e-mail address, a slug, a currency, the clock, a calendar date, an amount and a `LIKE` pattern (`email`, `slug`, `currency`, `time`, `civil`, `money`, `sql`). Depends on evento only, never on a database driver or the web framework; every context depends on it |
 | `crates/dashboard-kernel` | `timada-dashboard-kernel` | What the dashboard's pages, sagas and workers all reach for, below them: the configuration, the store's file and the cluster over it, what tells an open page of a change, who the request is, the keys things are sealed with. It names no read model and no page; what comes out of the dashboard crate depends on it, and not on its siblings |
+| `crates/dashboard-media` | `timada-dashboard-media` | The pictures' files, out of the dashboard crate: renditions, copies between nodes or a bucket, the quota, the daily reconcile, the read model that knows every file, and the pictures a catalogue import brings in. Over the kernel alone. |
 | `crates/dashboard-payments` | `timada-dashboard-payments` | Card payments on each tenant's own Stripe account, out of the dashboard crate: the gateway, the subscriptions that answer a request to pay and settle an order, the webhook, the sweeps |
 | `dashboard` | `timada-dashboard` | The composition root: runtime, HTTP, auth, store API, CLI |
 | `storefront` | `storefront` | The merchant app on the library: a French shop with no brand and no colours, to start your own from, tried on the `seeds/chatounette` snapshot and driven by the browser suite |
@@ -993,7 +994,7 @@ kept either: the node that takes it decodes it (JPEG, PNG, WebP or GIF, at most 
 and 25 million pixels, turned the way its EXIF orientation says) and renders two WebP
 files from it, a listing rendition of at most 400 px on its longest side and a page
 rendition of at most 1200 px, never enlarging (`timada_core::Picture`,
-`dashboard/src/media/mod.rs`). The event records the upload's dimensions and, for each
+`crates/dashboard-media/src/lib.rs`). The event records the upload's dimensions and, for each
 rendition, its dimensions, its size and the SHA-256 of its bytes. So a shop's pictures
 weigh a few tens of kilobytes each whatever the merchant uploaded, a listing sends a
 browser the small one, and a product page sends the large one with a `srcset` a phone
@@ -1033,7 +1034,7 @@ commit. Each node also runs the `media` read model (`timada-dashboard/media` for
 catalog, the pages and the reviews, `timada-dashboard/mail-logos` for the tenants):
 `media_files`, one row per rendition file the store knows with its size, digest and
 what references it, the same on every node; and `media_wanted`, the node's own list
-of files to fetch, which a per-node fetcher (`dashboard/src/media/fetcher.rs`) works
+of files to fetch, which a per-node fetcher (`crates/dashboard-media/src/fetcher.rs`) works
 off the subscription's cursor, several files at once (`GET
 /cluster/media/<tenant>/<400|1200>/<file>` on the peers),
 keeping a copy only if its size and digest are the ones recorded. A file every peer lacks is dropped with a warning
@@ -1045,7 +1046,7 @@ no stream read. A miss on `/media` for a file the store knows fetches it from a 
 before answering, so a node that has not got a picture yet serves it all the same; a
 miss for a file the store does not know is a 404 at once, no peer asked.
 
-With `[media.bucket]` (name, endpoint, region and a key; `dashboard/src/media/bucket.rs`)
+With `[media.bucket]` (name, endpoint, region and a key; `crates/dashboard-media/src/bucket.rs`)
 every node reads and writes the one bucket instead. That is for the libraries a volume
 a node no longer suits: a million pictures weigh 100 to 200 GB, which every node of
 the disk way holds whole and a new node takes from another. An upload is in the
@@ -1067,12 +1068,12 @@ against the other clouds `object_store` knows.
 A tenant's pictures may take `media.tenant_quota_bytes` (5 GiB by default; 0 is no
 quota) unless the platform set a quota apart for it on its admin page
 (`MediaQuotaSet` on the tenant, in MiB on the form); what it uses is the sum of its
-rows in `media_files` (`dashboard/src/media/quota.rs`), shown on its API keys page.
+rows in `media_files` (`crates/dashboard-media/src/quota.rs`), shown on its API keys page.
 An upload, a review's photos or an import's picture that would go past it is refused
 (`storage_full`, `review_storage_full`; an import leaves the picture out). The check
 reads the read model as it stands, so two uploads landing together may overshoot by a
 picture. Once a day (`media.reconcile_check_secs`) each node lists its files
-(`dashboard/src/media/reconcile.rs`): a file the store does not know is deleted once a
+(`crates/dashboard-media/src/reconcile.rs`): a file the store does not know is deleted once a
 day old (an upload whose commit failed, a node that died between storing and
 recording), a file held at another size than recorded is deleted and wanted again, and
 a file the store knows and the disk lacks is wanted; the run is logged. A bucket is

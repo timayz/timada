@@ -25,8 +25,6 @@ mod mail_fault;
 mod mailroom;
 mod margins;
 mod mcp;
-mod media;
-mod media_images;
 mod merchant_notices;
 mod merchant_passes;
 mod message_keys;
@@ -72,6 +70,7 @@ use timada_dashboard_kernel::{
 };
 // The areas that left this crate for one of their own (#894), under the
 // names they had here.
+use timada_dashboard_media::{self as media, images as media_images};
 use timada_dashboard_payments as payments;
 use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 

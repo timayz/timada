@@ -17,8 +17,7 @@
 mod db;
 #[path = "../src/mailroom/schema.rs"]
 mod mailroom;
-#[path = "../src/media/schema.rs"]
-mod media;
+use timada_dashboard_media as media;
 #[path = "common/ports.rs"]
 mod ports;
 #[path = "../src/read_only_store.rs"]

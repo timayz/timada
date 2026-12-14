@@ -8,18 +8,15 @@ license.workspace = true
 [dependencies]
 tokio.workspace = true
 topcoat = { workspace = true, features = ["ui", "icon-iconify"] }
-imagesize.workspace = true
-image.workspace = true
-webp.workspace = true
 bytes.workspace = true
 object_store.workspace = true
 futures-util.workspace = true
-httpdate.workspace = true
 http-body.workspace = true
 # Opens the store, full-text indexes included.
 evento = { workspace = true, features = ["turso-fts"] }
 timada-core = { path = "../crates/core", version = "0.1.1" }
 timada-dashboard-kernel = { path = "../crates/dashboard-kernel", version = "0.1.1" }
+timada-dashboard-media = { path = "../crates/dashboard-media", version = "0.1.1" }
 timada-dashboard-payments = { path = "../crates/dashboard-payments", version = "0.1.1" }
 jiff.workspace = true
 serde.workspace = true
@@ -71,6 +68,8 @@ topcoat = { version = "=0.12.1", default-features = false, features = ["tailwind
 [dev-dependencies]
 # The kernel's stand-ins (peers over plain HTTP, a node behind the others).
 timada-dashboard-kernel = { path = "../crates/dashboard-kernel", features = ["test-support"] }
+# Pictures in memory or in a fresh directory.
+timada-dashboard-media = { path = "../crates/dashboard-media", features = ["test-support"] }
 # The stand-in for Stripe.
 timada-dashboard-payments = { path = "../crates/dashboard-payments", features = ["test-support"] }
 # The live Stripe test speaks to Stripe itself.

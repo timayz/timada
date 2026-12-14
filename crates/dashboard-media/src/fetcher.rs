@@ -229,7 +229,7 @@ impl Fetcher {
                     _ = tick.tick() => {}
                     _ = self.wake.notified() => {}
                 }
-                if let Err(err) = self.beat(crate::auth::now()).await {
+                if let Err(err) = self.beat(timada_dashboard_kernel::auth::now()).await {
                     tracing::error!(error = %format!("{err:#}"), "wanted pictures not fetched");
                 }
             }
@@ -460,21 +460,25 @@ pub(crate) mod tests {
         nodes: usize,
     ) -> (evento::Turso, Arc<Fetcher>) {
         let store = evento::Turso::in_memory_concurrent().await.unwrap();
-        crate::db::migrate_store_read_models(&store).await.unwrap();
-        let media = Arc::new(super::super::tests::media(peers, nodes));
+        crate::db::migrate_store_read_models(&store, &crate::test_support::SCHEMA)
+            .await
+            .unwrap();
+        let media = Arc::new(super::super::test_support::media(peers, nodes));
         let fetcher = Fetcher::new(media, Db::from(store.clone()));
         (store, fetcher)
     }
 
     /// A single node: nothing to fetch from.
     pub(crate) async fn fetcher_alone() -> (evento::Turso, Arc<Fetcher>) {
-        fetcher_over(super::super::tests::alone()).await
+        fetcher_over(super::super::test_support::alone()).await
     }
 
     /// A fetcher over these pictures.
     pub(crate) async fn fetcher_over(media: Media) -> (evento::Turso, Arc<Fetcher>) {
         let store = evento::Turso::in_memory_concurrent().await.unwrap();
-        crate::db::migrate_store_read_models(&store).await.unwrap();
+        crate::db::migrate_store_read_models(&store, &crate::test_support::SCHEMA)
+            .await
+            .unwrap();
         let fetcher = Fetcher::new(Arc::new(media), Db::from(store.clone()));
         (store, fetcher)
     }

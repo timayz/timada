@@ -9,7 +9,7 @@ use timada_catalog::{MAX_IMAGE_BYTES, new_image_id};
 use timada_catalog_import::{BoxFuture, Images, StoredImage};
 use timada_tenancy::TenantState;
 
-use crate::media::{Media, Quota, Room};
+use crate::{Media, Quota, Room};
 
 pub struct MediaImages {
     client: reqwest::Client,

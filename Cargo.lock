@@ -8166,9 +8166,6 @@ dependencies = [
  "futures-util",
  "hmac 0.12.1",
  "http-body",
- "httpdate",
- "image",
- "imagesize",
  "jiff 0.2.46",
  "lettre",
  "object_store",
@@ -8186,6 +8183,7 @@ dependencies = [
  "timada-catalog-import",
  "timada-core",
  "timada-dashboard-kernel",
+ "timada-dashboard-media",
  "timada-dashboard-payments",
  "timada-discounts",
  "timada-google",
@@ -8212,7 +8210,6 @@ dependencies = [
  "uuid",
  "webauthn-rs",
  "webauthn-rs-proto",
- "webp",
 ]
 
 [[package]]
@@ -8248,6 +8245,34 @@ dependencies = [
  "topcoat",
  "tracing",
  "ulid",
+]
+
+[[package]]
+name = "timada-dashboard-media"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "evento",
+ "futures-util",
+ "httpdate",
+ "image",
+ "imagesize",
+ "object_store",
+ "reqwest 0.12.28",
+ "sha2 0.10.9",
+ "timada-catalog",
+ "timada-catalog-import",
+ "timada-core",
+ "timada-dashboard-kernel",
+ "timada-pages",
+ "timada-reviews",
+ "timada-tenancy",
+ "tokio",
+ "topcoat",
+ "tracing",
+ "ulid",
+ "webp",
 ]
 
 [[package]]

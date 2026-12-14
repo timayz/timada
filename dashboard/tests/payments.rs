@@ -15,8 +15,7 @@ mod db;
 mod invoicing;
 #[path = "../src/mailroom/schema.rs"]
 mod mailroom;
-#[path = "../src/media/schema.rs"]
-mod media;
+use timada_dashboard_media as media;
 #[path = "../src/vies.rs"]
 mod vies;
 

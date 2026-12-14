@@ -173,7 +173,7 @@ impl Reconcile {
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tick.tick().await;
-                match self.pass(crate::auth::now()).await {
+                match self.pass(timada_dashboard_kernel::auth::now()).await {
                     Ok(Some(report)) => {
                         tracing::info!(?report, "picture files reconciled with the store")
                     }
@@ -325,8 +325,8 @@ impl Reconcile {
 mod tests {
     use super::super::fetcher::tests::{fetcher_over, fetcher_sharing, wanted};
     use super::super::read_model::Source;
+    use super::super::test_support::media_in;
     use super::super::test_support::{png, rendered};
-    use super::super::tests::media_in;
     use super::*;
 
     /// A file the store knows and the disk holds as recorded stays; one
@@ -375,7 +375,7 @@ mod tests {
             .await
             .unwrap();
 
-        let now = crate::auth::now();
+        let now = timada_dashboard_kernel::auth::now();
         // A node's own disk is compared whatever its read model says.
         let report = reconcile.pass(now).await.unwrap().expect("compared");
         assert_eq!(
@@ -446,7 +446,7 @@ mod tests {
         // An upload whose write came back as an error: left by the handler.
         media.keep("acme", "orphan", upload.clone()).await.unwrap();
         media.discard("acme", "orphan").await;
-        let later = crate::auth::now() + ORPHAN_AFTER_SECS + 1;
+        let later = timada_dashboard_kernel::auth::now() + ORPHAN_AFTER_SECS + 1;
         let orphan = || media.held("acme", Rendition::Page, "orphan");
 
         // Told nothing of its read model, or behind the store, a node
@@ -472,7 +472,11 @@ mod tests {
         let reconcile =
             Reconcile::new(media.clone(), fetcher.clone()).sharing(share(mine, 2), lag(Some(2)));
         // Fresh, the orphan stays.
-        let report = reconcile.pass(crate::auth::now()).await.unwrap().unwrap();
+        let report = reconcile
+            .pass(timada_dashboard_kernel::auth::now())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!((report.orphans_young, report.orphans_removed), (2, 0));
         let report = reconcile.pass(later).await.unwrap().expect("compared");
         assert_eq!(
