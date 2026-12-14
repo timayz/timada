@@ -16,6 +16,7 @@ http-body.workspace = true
 evento = { workspace = true, features = ["turso-fts"] }
 timada-core = { path = "../crates/core", version = "0.1.1" }
 timada-dashboard-kernel = { path = "../crates/dashboard-kernel", version = "0.1.1" }
+timada-dashboard-google = { path = "../crates/dashboard-google", version = "0.1.1" }
 timada-dashboard-media = { path = "../crates/dashboard-media", version = "0.1.1" }
 timada-dashboard-payments = { path = "../crates/dashboard-payments", version = "0.1.1" }
 jiff.workspace = true
@@ -68,6 +69,8 @@ topcoat = { version = "=0.12.1", default-features = false, features = ["tailwind
 [dev-dependencies]
 # The kernel's stand-ins (peers over plain HTTP, a node behind the others).
 timada-dashboard-kernel = { path = "../crates/dashboard-kernel", features = ["test-support"] }
+# The stand-in for Google.
+timada-dashboard-google = { path = "../crates/dashboard-google", features = ["test-support"] }
 # Pictures in memory or in a fresh directory.
 timada-dashboard-media = { path = "../crates/dashboard-media", features = ["test-support"] }
 # The stand-in for Stripe.

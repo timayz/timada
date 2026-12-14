@@ -361,7 +361,7 @@ impl Google {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::google::tests::{SHOP, StandIn, connected, token_answer};
+    use crate::test_support::{SHOP, StandIn, connected, token_answer};
 
     #[tokio::test]
     async fn the_accounts_a_grant_reaches_are_listed_by_name() {

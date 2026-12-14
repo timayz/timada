@@ -1,0 +1,28 @@
+[package]
+name = "timada-dashboard-google"
+version = "0.1.1"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Google as the dashboard reaches it: the application the shops connect their accounts to, and what is read through a shop's grant (Search Console, Ads, Merchant Center)"
+publish = false
+
+[features]
+# The stand-in for Google the tests of the crates above this one speak to.
+test-support = []
+
+[dependencies]
+tokio.workspace = true
+evento.workspace = true
+timada-core = { path = "../core", version = "0.1.1" }
+timada-dashboard-kernel = { path = "../dashboard-kernel", version = "0.1.1" }
+timada-google = { path = "../google", version = "0.1.1" }
+timada-catalog = { path = "../catalog", version = "0.1.1" }
+anyhow.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+evento = { workspace = true, features = ["turso-fts"] }

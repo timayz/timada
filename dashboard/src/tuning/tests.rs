@@ -14,7 +14,7 @@ use timada_proposals::{ProposalStatus, waiting_proposals};
 use timada_tenancy::CreateTenant;
 
 use super::*;
-use crate::google::tests::{Request, StandIn, connected, token_answer};
+use crate::google::test_support::{Request, StandIn, connected, token_answer};
 use crate::proposals::apply::settle;
 use crate::proposals::{Proposals, approve};
 

@@ -7,7 +7,7 @@ use timada_google::{
 use timada_tenancy::CreateTenant;
 
 use super::*;
-use crate::google::tests::{Request, StandIn, connected, token_answer};
+use crate::google::test_support::{Request, StandIn, connected, token_answer};
 
 const ACCOUNT: &str = "1234567890";
 const ZONE: &str = "Europe/Paris";

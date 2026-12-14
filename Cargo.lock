@@ -8182,6 +8182,7 @@ dependencies = [
  "timada-catalog",
  "timada-catalog-import",
  "timada-core",
+ "timada-dashboard-google",
  "timada-dashboard-kernel",
  "timada-dashboard-media",
  "timada-dashboard-payments",
@@ -8210,6 +8211,23 @@ dependencies = [
  "uuid",
  "webauthn-rs",
  "webauthn-rs-proto",
+]
+
+[[package]]
+name = "timada-dashboard-google"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "evento",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "timada-catalog",
+ "timada-core",
+ "timada-dashboard-kernel",
+ "timada-google",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

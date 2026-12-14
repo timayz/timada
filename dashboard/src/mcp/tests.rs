@@ -631,10 +631,10 @@ async fn a_key_is_held_to_its_calls_a_minute() {
 /// What the stand-in's Google Ads pays a click in the ad group 601.
 fn ads_answer(
     bid: &std::sync::Mutex<u64>,
-    request: &crate::google::tests::Request,
+    request: &crate::google::test_support::Request,
 ) -> (u16, String) {
     if request.line.starts_with("POST /token") {
-        return crate::google::tests::token_answer("access-1");
+        return crate::google::test_support::token_answer("access-1");
     }
     let mut bid = bid.lock().unwrap();
     let body: Value = serde_json::from_str(&request.body).unwrap();
@@ -697,13 +697,13 @@ async fn an_agent_prepares_what_a_tuning_round_prepares() {
 
     // The shop's first campaign, created three weeks and more ago.
     let paid = std::sync::Arc::new(std::sync::Mutex::new(300_000_u64));
-    let stand_in = crate::google::tests::StandIn::start({
+    let stand_in = crate::google::test_support::StandIn::start({
         let paid = paid.clone();
         move |request| ads_answer(&paid, request)
     })
     .await;
     let google = stand_in.google();
-    crate::google::tests::connected(&rig.turso, &google, &rig.shop, "refresh-1").await;
+    crate::google::test_support::connected(&rig.turso, &google, &rig.shop, "refresh-1").await;
     let connections = timada_google::Command(rig.store.clone());
     connections
         .choose_ads_account(

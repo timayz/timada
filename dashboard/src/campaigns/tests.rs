@@ -11,7 +11,7 @@ use timada_tenancy::CreateTenant;
 
 use super::*;
 use crate::auth::now;
-use crate::google::tests::{Request, StandIn, connected, token_answer};
+use crate::google::test_support::{Request, StandIn, connected, token_answer};
 use crate::proposals::apply::settle;
 use crate::proposals::{Draft, Proposals, Refusal, approve, prepare};
 

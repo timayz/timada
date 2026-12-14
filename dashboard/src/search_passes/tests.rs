@@ -8,7 +8,7 @@ use timada_google::{
 use timada_tenancy::CreateTenant;
 
 use super::*;
-use crate::google::tests::{Request, StandIn, connected, token_answer};
+use crate::google::test_support::{Request, StandIn, connected, token_answer};
 
 const SITE: &str = "sc-domain:shop.example";
 

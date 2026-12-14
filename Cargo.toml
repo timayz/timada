@@ -134,6 +134,9 @@ opt-level = 0
 [profile.dev.package.timada-dashboard-kernel]
 opt-level = 0
 
+[profile.dev.package.timada-dashboard-google]
+opt-level = 0
+
 [profile.dev.package.timada-dashboard-media]
 opt-level = 0
 

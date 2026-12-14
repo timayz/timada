@@ -6,7 +6,7 @@ use timada_tenancy::CreateTenant;
 use topcoat::mail::{Mailbox, MemoryTransport};
 
 use super::*;
-use crate::google::tests::{StandIn, connected};
+use crate::google::test_support::{StandIn, connected};
 use crate::mailroom::tests::{BASE_URL, room, rows, store};
 
 const ACCOUNT: &str = "1234567890";

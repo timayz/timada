@@ -19,6 +19,9 @@
 //! at Google: Google withdraws per account and application, not per grant,
 //! so withdrawing one shop's would end every other shop's connected to the
 //! same account. The page says where the account withdraws it.
+//!
+//! Out of the dashboard crate (#894): over the kernel alone, so it builds
+//! without the pages and the sagas, and they build without it.
 
 mod ads;
 mod merchant;
@@ -31,6 +34,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use timada_google::{ConnectionState, GOOGLE_ACTOR, accesses_of, scope_of};
+
+use timada_dashboard_kernel::{config, seal};
 
 use crate::config::GoogleConfig;
 use crate::seal::Sealer;
@@ -540,5 +545,7 @@ impl Google {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

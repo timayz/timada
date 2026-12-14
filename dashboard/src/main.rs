@@ -14,7 +14,6 @@ mod components;
 mod db;
 mod export;
 mod feed;
-mod google;
 mod hold_reminders;
 mod idle_carts;
 mod invitation_mails;
@@ -70,6 +69,7 @@ use timada_dashboard_kernel::{
 };
 // The areas that left this crate for one of their own (#894), under the
 // names they had here.
+use timada_dashboard_google as google;
 use timada_dashboard_media::{self as media, images as media_images};
 use timada_dashboard_payments as payments;
 use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};

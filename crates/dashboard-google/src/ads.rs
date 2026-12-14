@@ -1000,7 +1000,7 @@ pub fn assemble_ads_days(rows: AdsRows, currency: &str) -> Vec<AdsDayReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::google::tests::StandIn;
+    use crate::test_support::StandIn;
 
     fn account(login: Option<&str>) -> AdsAccount {
         AdsAccount {
