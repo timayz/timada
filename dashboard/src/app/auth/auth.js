@@ -49,7 +49,7 @@ function showError(error) {
   const box = document.querySelector("[data-auth-error]");
   if (!box) return;
   box.textContent = error instanceof Error ? error.message : String(error);
-  box.classList.remove("hidden");
+  box.hidden = false;
 }
 
 // The buttons are rendered disabled and come alive here, once a listener is
