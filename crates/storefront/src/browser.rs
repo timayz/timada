@@ -68,6 +68,11 @@ pub fn set_consent(cx: &Cx, consent: Consent) {
     );
 }
 
+/// Forgets the answer, so the banner asks again.
+pub fn forget_consent(cx: &Cx) {
+    cookies(cx).remove(Cookie::build(CONSENT_COOKIE).path("/"));
+}
+
 /// The cookie that keeps the newsletter's pop-up from a visitor: `seen`
 /// once it opened for them (the pop-up's own script writes that), `in`
 /// once they gave their address. In the clear: it holds no secret, and no

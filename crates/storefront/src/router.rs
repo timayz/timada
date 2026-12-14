@@ -13,7 +13,9 @@ use topcoat_router::{
 use crate::store::Store;
 
 pub trait RouterBuilderStoreExt {
-    /// Puts `store` in the app context and serves `GET {prefix}/status`.
+    /// Puts `store` in the app context and serves `GET {prefix}/status`;
+    /// for a [preview](crate::preview), what is under `{prefix}/preview`
+    /// too.
     #[must_use]
     fn store(self, store: Store) -> Self;
 }
@@ -21,6 +23,10 @@ pub trait RouterBuilderStoreExt {
 impl RouterBuilderStoreExt for RouterBuilder {
     fn store(mut self, store: Store) -> Self {
         self = self.route(StatusRoute::new(&store));
+        // A preview answers its own dashboard and draws its own pictures.
+        if store.sample().is_some() {
+            self = self.route(crate::preview::PreviewRoute::new(&store));
+        }
         // A second registration of the same type would panic.
         if self.try_context::<Store>().is_none() {
             self = self.with(store);

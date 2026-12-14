@@ -25,4 +25,6 @@ serde_json.workspace = true
 serde_urlencoded = "0.7.1"
 
 [dev-dependencies]
+# Visits the preview's pages as a browser would, cookies kept.
+reqwest = { version = "0.12", default-features = false, features = ["cookies"] }
 rust_iso3166.workspace = true

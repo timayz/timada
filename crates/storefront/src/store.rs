@@ -35,8 +35,9 @@ struct Inner {
     config: StoreConfig,
     /// The connection to the store API. It exists whether the store answers
     /// or not: it dials in the background, again after a growing delay with
-    /// some chance in it, and says how it stands.
-    client: RemoteClient,
+    /// some chance in it, and says how it stands. `None` for a preview,
+    /// whose store is the local database.
+    client: Option<RemoteClient>,
     /// The store through that connection: events are read from and written
     /// to it, cursors and snapshots stay local.
     executor: Evento,
@@ -49,6 +50,9 @@ struct Inner {
     /// store was away longer than its retries) is gone on from, at the
     /// local cursor, after a growing delay.
     subscription: Subscription,
+    /// The sample shop and what stands in for its dashboard, when this is
+    /// a preview ([`Store::preview`]).
+    preview: Option<(crate::preview::Sample, crate::preview::Desk)>,
 }
 
 /// What the status endpoint reports.
@@ -151,14 +155,55 @@ impl Store {
         Ok(Store {
             inner: Arc::new(Inner {
                 config,
-                client,
+                client: Some(client),
                 executor,
                 answered: AtomicBool::new(answered),
                 db,
                 api,
                 subscription,
+                preview: None,
             }),
         })
+    }
+
+    /// A store that is nobody's: see [`Store::preview`].
+    pub(crate) fn of_sample(
+        config: StoreConfig,
+        db: StoreDb,
+        executor: Evento,
+        api: crate::reviews::Api,
+        subscription: Subscription,
+        sample: crate::preview::Sample,
+        desk: crate::preview::Desk,
+    ) -> Store {
+        Store {
+            inner: Arc::new(Inner {
+                config,
+                client: None,
+                executor,
+                answered: AtomicBool::new(true),
+                db,
+                api: Some(api),
+                subscription,
+                preview: Some((sample, desk)),
+            }),
+        }
+    }
+
+    /// The sample shop this store shows, when it is a preview
+    /// ([`Store::preview`]): `None` for a store that is a merchant's.
+    pub fn sample(&self) -> Option<&crate::preview::Sample> {
+        self.inner.preview.as_ref().map(|(sample, _)| sample)
+    }
+
+    /// What stands in for the dashboard, when this is a preview.
+    pub(crate) fn preview_desk(&self) -> Option<&crate::preview::Desk> {
+        self.inner.preview.as_ref().map(|(_, desk)| desk)
+    }
+
+    /// The store itself, for the preview's own writes.
+    pub(crate) fn local(&self) -> &Evento {
+        &self.inner.executor
     }
 
     /// The store's executor: events are read from and written to the store,
@@ -282,7 +327,10 @@ impl Inner {
         if self.answered.load(Ordering::Relaxed) {
             return true;
         }
-        let connected = self.client.state().is_connected();
+        let Some(client) = &self.client else {
+            return true;
+        };
+        let connected = client.state().is_connected();
         if connected {
             self.answered.store(true, Ordering::Relaxed);
         }
@@ -291,16 +339,18 @@ impl Inner {
 
     /// Where the catalog subscription stands, as the status says it.
     fn subscription_state(&self) -> SubscriptionState {
-        let client = self.client.state();
-        if matches!(client, ClientState::Refused) {
-            return SubscriptionState::Stopped {
-                reason: "the store refuses this key".to_owned(),
-            };
-        }
-        if !self.has_answered() {
-            return SubscriptionState::Connecting {
-                error: connecting_error(&client),
-            };
+        if let Some(client) = &self.client {
+            let client = client.state();
+            if matches!(client, ClientState::Refused) {
+                return SubscriptionState::Stopped {
+                    reason: "the store refuses this key".to_owned(),
+                };
+            }
+            if !self.has_answered() {
+                return SubscriptionState::Connecting {
+                    error: connecting_error(&client),
+                };
+            }
         }
         match self.subscription.state() {
             State::Running => SubscriptionState::Running,

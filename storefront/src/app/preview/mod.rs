@@ -1,0 +1,931 @@
+//! `/preview`: every page of the shop, in each state it can be in, one link
+//! each. Served by `storefront preview` only, on the library's sample shop
+//! ([`timada_storefront::preview`]): a real shop answers 404 here.
+//!
+//! The list is this storefront's, as the pages are: a page added to the
+//! shop is added below, with the states worth a look. A link either goes
+//! straight to a page, or through [`go`] when the page shows what the
+//! browser holds (a cart, an order it placed, who is signed in).
+//!
+//! While a preview is served, every page carries the same list in a bar on
+//! its left ([`sidebar`]), with a step to the previous and the next state,
+//! so the pages are gone through without coming back here.
+//!
+//! Its own words are not in `l10n/`: the list is read by whoever makes the
+//! shop, never by a shopper.
+
+pub mod away;
+pub mod go;
+
+use timada_storefront::preview::TRACKING_KEY;
+use timada_storefront::{Preview, Sample, drawer_url, languages, menu, store};
+use topcoat::{
+    Result,
+    context::Cx,
+    router::{error::not_found, href, page},
+    view::{Unescaped, View, view},
+};
+
+use crate::app::{
+    account, blog, boutique, c, cart, checkout, conditions_generales_de_vente, cookies, document,
+    emails, mentions_legales, newsletter, orders, own_page, p, politique_de_confidentialite,
+    politique_de_livraison, politique_de_remboursement, qui_sommes_nous, reviews, support_client,
+};
+use go::{NONE, Scene};
+
+/// The starting texts of the shop's own pages (`pages/`), by the slug each
+/// page reads its text by: what the back office holds once the merchant
+/// pasted them there.
+const OWN_PAGES: &[(&str, &str)] = &[
+    (
+        own_page::MENTIONS_LEGALES,
+        include_str!("../../../pages/mentions-legales.md"),
+    ),
+    (
+        own_page::CONDITIONS_GENERALES_DE_VENTE,
+        include_str!("../../../pages/conditions-generales-de-vente.md"),
+    ),
+    (
+        own_page::POLITIQUE_DE_CONFIDENTIALITE,
+        include_str!("../../../pages/politique-de-confidentialite.md"),
+    ),
+    (
+        own_page::POLITIQUE_DE_REMBOURSEMENT,
+        include_str!("../../../pages/politique-de-remboursement.md"),
+    ),
+    (
+        own_page::POLITIQUE_DE_LIVRAISON,
+        include_str!("../../../pages/politique-de-livraison.md"),
+    ),
+    (
+        own_page::QUI_SOMMES_NOUS,
+        include_str!("../../../pages/qui-sommes-nous.md"),
+    ),
+];
+
+/// The sample shop with this storefront's own pages in it.
+pub fn pages(mut preview: Preview) -> Preview {
+    for (slug, text) in OWN_PAGES {
+        let (title, body) = titled(text);
+        preview = preview.page(*slug, title.unwrap_or(slug), body);
+    }
+    preview
+}
+
+/// A starting text's title and its body: the file opens with `title:`
+/// between two `---` lines.
+fn titled(text: &str) -> (Option<&str>, &str) {
+    let Some((head, body)) = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+    else {
+        return (None, text);
+    };
+    let title = head
+        .lines()
+        .find_map(|line| line.strip_prefix("title:"))
+        .map(str::trim);
+    (title, body)
+}
+
+/// A page in one state.
+struct Case {
+    name: &'static str,
+    /// What to look for, when the name does not say.
+    note: &'static str,
+    href: String,
+    /// The language the link leads to, when it is not the page's own.
+    language: Option<&'static str>,
+}
+
+fn case(name: &'static str, note: &'static str, href: String) -> Case {
+    Case {
+        name,
+        note,
+        href,
+        language: None,
+    }
+}
+
+/// The pages of one part of the shop.
+struct Group {
+    title: &'static str,
+    cases: Vec<Case>,
+}
+
+/// `path` with `query` after it.
+fn with(path: String, query: &str) -> String {
+    format!("{path}?{query}")
+}
+
+/// The link that sets the browser as `scene` says, then shows its page.
+fn through(cx: &Cx, scene: Scene) -> String {
+    href!(go::go).query(scene).resolve(cx)
+}
+
+/// Everything there is to look at.
+async fn groups(cx: &Cx, sample: &Sample) -> Vec<Group> {
+    let home = || href!(crate::app::index).resolve(cx);
+    let shop = || href!(boutique::index).resolve(cx);
+    let product = |slug: &str| href!(p::slug::index, p::slug::slug: slug.to_owned()).resolve(cx);
+    let category = |slug: &str| href!(c::slug::index, c::slug::slug: slug.to_owned()).resolve(cx);
+    let article =
+        |slug: &str| href!(blog::slug::index, blog::slug::slug: slug.to_owned()).resolve(cx);
+    let order = |id: &str| {
+        href!(orders::order_id::index, orders::order_id::order_id: id.to_owned()).resolve(cx)
+    };
+    let tracking = |id: &str| {
+        with(
+            href!(orders::order_id::tracking::index, orders::order_id::order_id: id.to_owned())
+                .resolve(cx),
+            &format!("key={TRACKING_KEY}"),
+        )
+    };
+    let regular = || Some(sample.shoppers.regular.to_owned());
+    let nobody = || Some(NONE.to_owned());
+    // A page that shows the cart the browser holds.
+    let with_cart = |cart: &str, to: String| {
+        through(
+            cx,
+            Scene {
+                cart: Some(cart.to_owned()),
+                to,
+                ..Default::default()
+            },
+        )
+    };
+    // An order's page, for the shopper who placed it.
+    let placed = |id: &str, query: &str| {
+        let to = order(id);
+        through(
+            cx,
+            Scene {
+                shopper: regular(),
+                order: Some(id.to_owned()),
+                to: if query.is_empty() {
+                    to
+                } else {
+                    with(to, query)
+                },
+                ..Default::default()
+            },
+        )
+    };
+    let cart_page = || href!(cart::index).resolve(cx);
+    let checkout_page = || href!(checkout::index).resolve(cx);
+    let account_page = || href!(account::index).resolve(cx);
+    let english = languages(cx).await;
+    let in_english = |name, note, internal: &str| Case {
+        name,
+        note,
+        href: english.write("en", internal),
+        language: Some("en"),
+    };
+
+    vec![
+        Group {
+            title: "Home and listings",
+            cases: vec![
+                case("Home", "", home()),
+                case(
+                    "Home, cookie banner",
+                    "The banner asks again.",
+                    through(
+                        cx,
+                        Scene {
+                            ask_consent: Some("1".into()),
+                            to: home(),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case("Whole shop", "More products than a page holds.", shop()),
+                case("Whole shop, second page", "", with(shop(), "page=2")),
+                case(
+                    "Whole shop, one price band",
+                    "The filters are open.",
+                    with(shop(), "min_price=0&max_price=5000"),
+                ),
+                case("Whole shop, one colour", "", with(shop(), "couleur=sable")),
+                case(
+                    "Whole shop, filters that match nothing",
+                    "",
+                    with(shop(), "min_price=50000&max_price=200000"),
+                ),
+                case(
+                    "Category with subcategories",
+                    "Pinned products, a guide and questions below the products.",
+                    category(&sample.categories.parent),
+                ),
+                case(
+                    "Category, cheapest first",
+                    "",
+                    with(category(&sample.categories.leaf), "sort=price_asc"),
+                ),
+                case(
+                    "Category, narrowed by a fact",
+                    "",
+                    with(category(&sample.categories.leaf), "matiere=coton"),
+                ),
+                case("Empty category", "", category(&sample.categories.empty)),
+                case(
+                    "Search, several results",
+                    "Type in the search box for the dropdown.",
+                    with(shop(), &format!("q={}", sample.search)),
+                ),
+                case(
+                    "Search, nothing found",
+                    "",
+                    with(shop(), &format!("q={}", sample.search_none)),
+                ),
+            ],
+        },
+        Group {
+            title: "Product",
+            cases: vec![
+                case(
+                    "One picture, one price",
+                    "Reviews on two pages, with photos and a reply from the shop.",
+                    product(&sample.products.simple),
+                ),
+                case(
+                    "Second page of reviews",
+                    "",
+                    with(product(&sample.products.simple), "reviews=2"),
+                ),
+                case(
+                    "Options and variants",
+                    "A price and a picture per variant, one sold out, one nearly, one \
+                     reduced; facts and a delivery time.",
+                    product(&sample.products.with_options),
+                ),
+                case("Reduced, two left", "", product(&sample.products.few_left)),
+                case("Sold out", "", product(&sample.products.sold_out)),
+                case("No picture", "", product(&sample.products.without_picture)),
+                case(
+                    "Long name, long text, eight pictures",
+                    "Pictures of every shape, many facts.",
+                    product(&sample.products.long),
+                ),
+                case("No review yet", "", product(&sample.products.unreviewed)),
+                case(
+                    "Refused when added to the cart",
+                    "",
+                    with(product(&sample.products.simple), "error=out_of_stock"),
+                ),
+            ],
+        },
+        Group {
+            title: "Cart",
+            cases: vec![
+                case("Empty", "", with_cart(NONE, cart_page())),
+                case(
+                    "Several lines",
+                    "A variant among them, and an offer to add.",
+                    with_cart(&sample.carts.full, cart_page()),
+                ),
+                case(
+                    "Promo code applied",
+                    "",
+                    with_cart(&sample.carts.discounted, cart_page()),
+                ),
+                case(
+                    "Promo code that no longer works",
+                    "",
+                    with_cart(&sample.carts.code_refused, cart_page()),
+                ),
+                case(
+                    "A line no longer on sale",
+                    "",
+                    with_cart(&sample.carts.off_sale, cart_page()),
+                ),
+                case(
+                    "A change refused",
+                    "",
+                    with_cart(&sample.carts.full, with(cart_page(), "error=out_of_stock")),
+                ),
+                case(
+                    "Drawer open",
+                    "Over the home page.",
+                    with_cart(&sample.carts.full, drawer_url(&home(), None)),
+                ),
+                case(
+                    "Drawer open, empty",
+                    "",
+                    with_cart(NONE, drawer_url(&home(), None)),
+                ),
+            ],
+        },
+        Group {
+            title: "Checkout",
+            cases: vec![
+                case(
+                    "As a guest",
+                    "No card form unless the preview was given a Stripe key.",
+                    through(
+                        cx,
+                        Scene {
+                            cart: Some(sample.carts.full.clone()),
+                            shopper: nobody(),
+                            to: checkout_page(),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "Signed in",
+                    "Saved addresses to deliver and to bill to.",
+                    through(
+                        cx,
+                        Scene {
+                            cart: Some(sample.carts.full.clone()),
+                            shopper: regular(),
+                            to: checkout_page(),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "With a promo code",
+                    "",
+                    with_cart(&sample.carts.discounted, checkout_page()),
+                ),
+                case(
+                    "Payment refused",
+                    "",
+                    with_cart(
+                        &sample.carts.full,
+                        with(checkout_page(), "error=payment_failed"),
+                    ),
+                ),
+                case(
+                    "A line no longer on sale",
+                    "",
+                    with_cart(&sample.carts.off_sale, checkout_page()),
+                ),
+                case(
+                    "Waiting for the payment",
+                    "The page a shopper is sent back to by their bank.",
+                    through(
+                        cx,
+                        Scene {
+                            cart: Some(sample.carts.paying.clone()),
+                            paying: Some(sample.carts.paying_request.clone()),
+                            to: href!(checkout::complete::index).resolve(cx),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+            ],
+        },
+        Group {
+            title: "Order",
+            cases: vec![
+                case(
+                    "Recorded, the card not charged yet",
+                    "The shopper can still cancel it.",
+                    placed(&sample.orders.held, ""),
+                ),
+                case(
+                    "Recorded, the payment in progress",
+                    "",
+                    placed(&sample.orders.authorized, ""),
+                ),
+                case(
+                    "Paid a moment ago",
+                    "No invoice yet.",
+                    placed(&sample.orders.paid, ""),
+                ),
+                case(
+                    "Paid, with everything an order can carry",
+                    "An invoice, a promo code, shipping, another billing address, a note.",
+                    placed(&sample.orders.invoiced, ""),
+                ),
+                case(
+                    "Shipped, two parcels",
+                    "One on its way, one out for delivery.",
+                    placed(&sample.orders.shipped, ""),
+                ),
+                case(
+                    "Shipped, no news of the parcel",
+                    "",
+                    placed(&sample.orders.shipped_no_news, ""),
+                ),
+                case(
+                    "Shipped, late",
+                    "A parcel in trouble.",
+                    placed(&sample.orders.late, ""),
+                ),
+                case(
+                    "Delivered, with reviews",
+                    "One waiting, one published with a reply, one not published, one to \
+                     write.",
+                    placed(&sample.orders.delivered, ""),
+                ),
+                case(
+                    "Cancellation in progress",
+                    "",
+                    placed(&sample.orders.cancelling, ""),
+                ),
+                case(
+                    "Cancelled, nothing charged",
+                    "",
+                    placed(&sample.orders.cancelled, ""),
+                ),
+                case(
+                    "Just cancelled by the shopper",
+                    "",
+                    placed(&sample.orders.cancelled, "cancelled=1"),
+                ),
+                case(
+                    "Cancelled and refunded",
+                    "An invoice and a credit note.",
+                    placed(&sample.orders.refunded, ""),
+                ),
+                case(
+                    "Someone else's order",
+                    "Sent to sign in first.",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: nobody(),
+                            to: order(&sample.orders.someone_elses),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+            ],
+        },
+        Group {
+            title: "Parcel tracking",
+            cases: vec![
+                case(
+                    "Two parcels on their way",
+                    "",
+                    tracking(&sample.orders.shipped),
+                ),
+                case(
+                    "Shipped, no news",
+                    "",
+                    tracking(&sample.orders.shipped_no_news),
+                ),
+                case("Late", "", tracking(&sample.orders.late)),
+                case("Delivered", "", tracking(&sample.orders.delivered)),
+                case("Not shipped yet", "", tracking(&sample.orders.paid)),
+                case("Cancelled", "", tracking(&sample.orders.cancelled)),
+            ],
+        },
+        Group {
+            title: "Account",
+            cases: vec![
+                case(
+                    "Signing in",
+                    "Any address; the code is any six digits.",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: nobody(),
+                            to: account::sign_in::sign_in_url(cx, None, None),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "Entering the code",
+                    "",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: nobody(),
+                            code_sent_to: Some("camille.martin@example.com".into()),
+                            to: href!(account::sign_in::code::index).resolve(cx),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "A wrong code",
+                    "",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: nobody(),
+                            code_sent_to: Some("camille.martin@example.com".into()),
+                            to: with(
+                                href!(account::sign_in::code::index).resolve(cx),
+                                "error=wrong_code",
+                            ),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "A regular shopper",
+                    "Orders in every state, two saved addresses.",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: regular(),
+                            to: account_page(),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "A new account",
+                    "No order, no address.",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: Some(sample.shoppers.new.to_owned()),
+                            to: account_page(),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "Deleting the account",
+                    "",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: regular(),
+                            to: href!(account::delete::index).resolve(cx),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+            ],
+        },
+        Group {
+            title: "Blog and the shop's own pages",
+            cases: vec![
+                case("Blog", "", href!(blog::index).resolve(cx)),
+                case(
+                    "Article with a cover",
+                    "Headings, a list, a quote, a link.",
+                    article(&sample.articles.with_cover),
+                ),
+                case(
+                    "Article without a cover",
+                    "",
+                    article(&sample.articles.without_cover),
+                ),
+                case(
+                    "Legal notice",
+                    "",
+                    href!(mentions_legales::index).resolve(cx),
+                ),
+                case(
+                    "Terms of sale",
+                    "",
+                    href!(conditions_generales_de_vente::index).resolve(cx),
+                ),
+                case(
+                    "Privacy policy",
+                    "",
+                    href!(politique_de_confidentialite::index).resolve(cx),
+                ),
+                case(
+                    "Shipping policy",
+                    "",
+                    href!(politique_de_livraison::index).resolve(cx),
+                ),
+                case(
+                    "Refund policy",
+                    "",
+                    href!(politique_de_remboursement::index).resolve(cx),
+                ),
+                case("About", "", href!(qui_sommes_nous::index).resolve(cx)),
+            ],
+        },
+        Group {
+            title: "Forms and mailed links",
+            cases: vec![
+                case("Contact form", "", href!(support_client::index).resolve(cx)),
+                case(
+                    "Contact form, message sent",
+                    "",
+                    with(href!(support_client::index).resolve(cx), "sent=1"),
+                ),
+                case("Cookie choices", "", href!(cookies::index).resolve(cx)),
+                case(
+                    "Newsletter, confirming a sign-up",
+                    "",
+                    href!(
+                        newsletter::confirm::token::index,
+                        newsletter::confirm::token::token: sample.newsletter_token.to_owned()
+                    )
+                    .resolve(cx),
+                ),
+                case(
+                    "Newsletter, unsubscribing",
+                    "",
+                    href!(
+                        newsletter::unsubscribe::token::index,
+                        newsletter::unsubscribe::token::token: sample.newsletter_token.to_owned()
+                    )
+                    .resolve(cx),
+                ),
+                case(
+                    "Automated mails, opting out",
+                    "",
+                    href!(
+                        emails::opt_out::token::index,
+                        emails::opt_out::token::token: sample.newsletter_token.to_owned()
+                    )
+                    .resolve(cx),
+                ),
+                case(
+                    "Review link from a mail",
+                    "Opens the order to review, once signed in.",
+                    href!(reviews::token::index, reviews::token::token: sample.review_link.clone())
+                        .resolve(cx),
+                ),
+                case(
+                    "Review link, expired",
+                    "",
+                    href!(
+                        reviews::token::index,
+                        reviews::token::token: sample.review_link_expired.to_owned()
+                    )
+                    .resolve(cx),
+                ),
+            ],
+        },
+        Group {
+            title: "When the dashboard is away",
+            cases: vec![case(
+                "The dashboard is away",
+                "What the cart, the checkout and the account answer meanwhile.",
+                href!(away::index).resolve(cx),
+            )],
+        },
+        Group {
+            title: "In English",
+            cases: vec![
+                in_english("Home", "", "/"),
+                in_english(
+                    "A product worded in English",
+                    "",
+                    &format!("/p/{}", sample.in_english.product),
+                ),
+                in_english(
+                    "A product that is not",
+                    "Reads in French: the shop's main language.",
+                    &format!("/p/{}", sample.products.few_left),
+                ),
+                in_english(
+                    "A category worded in English",
+                    "",
+                    &format!("/c/{}", sample.in_english.category),
+                ),
+                in_english(
+                    "An article worded in English",
+                    "",
+                    &format!("/blog/{}", sample.in_english.article),
+                ),
+                in_english("Cart", "Holds what the browser's cart holds.", "/cart"),
+                in_english(
+                    "This list",
+                    "Its links then lead to English pages.",
+                    "/preview",
+                ),
+            ],
+        },
+    ]
+}
+
+/// The bar's look: its own rules and the system's colours, so it stands
+/// apart from the shop whatever the shop's sheet does. Beside the page on
+/// a wide screen, which keeps its own width less the bar's; over it on a
+/// narrow one.
+const BAR_CSS: &str = "
+.preview-bar { position: fixed; inset: 0 auto 0 0; z-index: 2147483000; width: 17rem; box-sizing: border-box; overflow-y: auto; padding: 0 0.75rem 2rem; background: Canvas; color: CanvasText; border-right: 1px solid; font: 13px/1.35 system-ui, sans-serif; text-align: left; }
+.preview-bar * { font: inherit; color: inherit; }
+.preview-bar-head { position: sticky; top: 0; display: flex; gap: 0.25rem; align-items: center; padding: 0.6rem 0; background: Canvas; border-bottom: 1px solid; }
+.preview-bar-head a { flex: 1; font-weight: 700; }
+.preview-bar button, .preview-bar-show { cursor: pointer; padding: 0.2rem 0.5rem; border: 1px solid; border-radius: 0; background: Canvas; color: CanvasText; font: 13px/1.35 system-ui, sans-serif; }
+.preview-bar details { margin-top: 0.75rem; }
+.preview-bar summary { cursor: pointer; font-weight: 700; }
+.preview-bar ul { list-style: none; margin: 0.25rem 0 0; padding: 0; }
+.preview-bar li a { display: block; padding: 0.2rem 0.4rem; text-decoration: none; }
+.preview-bar li a:hover { text-decoration: underline; }
+.preview-bar li a[aria-current] { font-weight: 700; outline: 2px solid; outline-offset: -2px; }
+.preview-bar-show { position: fixed; left: 0; bottom: 1rem; z-index: 2147483000; border-left: 0; }
+.preview-closed .preview-bar, html:not(.preview-closed) .preview-bar-show { display: none; }
+@media (min-width: 900px) { html:not(.preview-closed) body { margin-left: 17rem; } }
+@media print { .preview-bar, .preview-bar-show { display: none; } html body { margin-left: 0; } }
+";
+
+/// Hides and shows the bar, as last left (hidden at first on a narrow
+/// screen); remembers which state was opened, a link through [`go`] ending
+/// at an address that does not say; and steps to the one before or after.
+const BAR_SCRIPT: &str = r#"
+(() => {
+  const root = document.documentElement;
+  const bar = document.querySelector("[data-preview-bar]");
+  const read = (store, key) => { try { return store.getItem(key); } catch { return null; } };
+  const write = (store, key, value) => { try { store.setItem(key, value); } catch {} };
+  const kept = read(localStorage, "preview-bar");
+  const closed = kept ? kept === "closed" : innerWidth < 900;
+  root.classList.toggle("preview-closed", closed);
+  for (const button of document.querySelectorAll("[data-preview-toggle]")) {
+    button.addEventListener("click", () => {
+      const now = root.classList.toggle("preview-closed");
+      write(localStorage, "preview-bar", now ? "closed" : "open");
+    });
+  }
+  const links = [...bar.querySelectorAll("[data-preview-go]")];
+  const at = Number(read(sessionStorage, "preview-at") ?? -1);
+  const open = (index) => {
+    const link = links[index];
+    if (!link) return;
+    write(sessionStorage, "preview-at", String(index));
+    write(sessionStorage, "preview-scroll", String(bar.scrollTop));
+    location.assign(link.href);
+  };
+  links.forEach((link, index) => link.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.button) return;
+    event.preventDefault();
+    open(index);
+  }));
+  // The list's own links are the same ones, in the same order.
+  document.querySelectorAll("[data-preview-case]").forEach((link, index) =>
+    link.addEventListener("click", () => write(sessionStorage, "preview-at", String(index))));
+  bar.querySelector("[data-preview-previous]").addEventListener("click", () => open(at - 1));
+  bar.querySelector("[data-preview-next]").addEventListener("click", () => open(at + 1));
+  bar.querySelector("[data-preview-previous]").disabled = at < 1;
+  bar.querySelector("[data-preview-next]").disabled = at >= links.length - 1;
+  const current = links[at];
+  if (current) {
+    current.setAttribute("aria-current", "page");
+    bar.querySelector("[data-preview-position]").textContent = `${at + 1} / ${links.length}`;
+  }
+  bar.scrollTop = Number(read(sessionStorage, "preview-scroll") ?? 0);
+  current?.scrollIntoView({ block: "nearest" });
+})();
+"#;
+
+/// The list beside every page of a preview, for the shell to carry: one
+/// link per page and state, as [`index`] lists them, and nothing at all in
+/// a shop that is a merchant's.
+#[topcoat::view::component]
+pub async fn sidebar(cx: &Cx) -> Result<impl View> {
+    let groups = match store(cx).sample() {
+        Some(sample) => groups(cx, sample).await,
+        None => Vec::new(),
+    };
+    Ok(view! {
+        if !groups.is_empty() {
+            <style>(Unescaped::new_unchecked(BAR_CSS))</style>
+            <aside class="preview-bar" aria-label="Preview" data-preview-bar="">
+                <div class="preview-bar-head">
+                    <a href=(href!(index))>"Preview"</a>
+                    <span data-preview-position=""></span>
+                    <button type="button" data-preview-previous="" aria-label="Previous state">"←"</button>
+                    <button type="button" data-preview-next="" aria-label="Next state">"→"</button>
+                    <button type="button" data-preview-toggle="">"Hide"</button>
+                </div>
+                <nav aria-label="Pages and states">
+                    for group in &groups {
+                        <details open="">
+                            <summary>(group.title)</summary>
+                            <ul>
+                                for case in &group.cases {
+                                    <li>
+                                        <a href=(&case.href) hreflang=(case.language) title=(case.note) data-preview-go="">(case.name)</a>
+                                    </li>
+                                }
+                            </ul>
+                        </details>
+                    }
+                </nav>
+            </aside>
+            <button type="button" class="preview-bar-show" data-preview-toggle="">"Preview"</button>
+            <script>(Unescaped::new_unchecked(BAR_SCRIPT))</script>
+        }
+    })
+}
+
+/// What the list looks like: its own few rules, so it reads the same
+/// whatever the shop's sheet does.
+const LIST_CSS: &str = "
+.preview-list h2 { margin: 2rem 0 0.5rem; }
+.preview-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.25rem 2rem; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); }
+.preview-list li { padding: 0.35rem 0; }
+.preview-list small { display: block; opacity: 0.7; }
+";
+
+#[page]
+pub async fn index(cx: &Cx) -> Result<impl View> {
+    let Some(sample) = store(cx).sample() else {
+        return Err(not_found().into());
+    };
+    let nav = menu(cx).await?;
+    let groups = groups(cx, sample).await;
+    let pages: usize = groups.iter().map(|group| group.cases.len()).sum();
+    Ok(view! {
+        document(
+            title: "Preview",
+            nav: &nav,
+            noindex: true,
+            <div class="wrap preview-list" data-preview="">
+                <style>(LIST_CSS)</style>
+                <h1>"Preview"</h1>
+                <p>
+                    "A sample shop: " (pages) " pages and states to look at. Nothing here \
+                     is sold, charged or mailed, and everything is as it was when the \
+                     preview next starts. The promo code is "
+                    <code>(sample.discount_code)</code> "."
+                </p>
+                for group in &groups {
+                    <section data-preview-group=(group.title)>
+                        <h2>(group.title)</h2>
+                        <ul>
+                            for case in &group.cases {
+                                <li>
+                                    <a href=(&case.href) hreflang=(case.language) data-preview-case="">(case.name)</a>
+                                    if !case.note.is_empty() {
+                                        <small>(case.note)</small>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                    </section>
+                }
+            </div>
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use timada_storefront::Store;
+    use topcoat::{cookie::Key, router::RouterService};
+
+    /// The preview served on a port of its own, and every link of its list
+    /// followed as a browser follows it, cookies kept from one to the next.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_page_of_the_list_shows() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let store = Store::preview(pages(Preview::at(&url))).await.unwrap();
+        let service = RouterService::new(crate::app::router(
+            store.clone(),
+            Key::generate(),
+            Vec::new(),
+        ));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(topcoat::serve_until(listener, service, async {
+            let _ = stopped.await;
+        }));
+
+        let browser = reqwest::Client::builder()
+            .cookie_store(true)
+            .build()
+            .unwrap();
+        let list = browser.get(format!("{url}/preview")).send().await.unwrap();
+        assert_eq!(list.status(), 200);
+        let list = list.text().await.unwrap();
+        let links: Vec<String> = list
+            .split("<a href=\"")
+            .skip(1)
+            .filter_map(|rest| {
+                let (href, rest) = rest.split_once('"')?;
+                let (tag, _) = rest.split_once('>')?;
+                tag.contains("data-preview-case")
+                    .then(|| href.replace("&amp;", "&"))
+            })
+            .collect();
+        assert!(links.len() > 80, "{} links", links.len());
+        for link in &links {
+            let page = browser.get(format!("{url}{link}")).send().await.unwrap();
+            // The one page that says the dashboard is away says so as it
+            // would for good.
+            let expected = if link.ends_with("/preview/away") {
+                503
+            } else {
+                200
+            };
+            assert_eq!(page.status(), expected, "{link} -> {}", page.url());
+            let html = page.text().await.unwrap();
+            assert!(html.contains("</html>"), "{link}");
+        }
+
+        let _ = stop.send(());
+        server.await.unwrap().unwrap();
+        store.shutdown().await;
+    }
+
+    #[test]
+    fn every_starting_text_has_a_title_and_a_body() {
+        for (slug, text) in OWN_PAGES {
+            let (title, body) = titled(text);
+            assert!(title.is_some_and(|title| !title.is_empty()), "{slug}");
+            assert!(!body.trim().is_empty(), "{slug}");
+            assert!(!body.starts_with("---"), "{slug}");
+        }
+    }
+}

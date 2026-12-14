@@ -29,6 +29,28 @@ cargo run
 The shop is then at <http://127.0.0.1:3457/>. Its copy of the catalogue fills from the
 store on the first start, which takes a while for a large one.
 
+## Looking at the pages without a store
+
+```sh
+cargo run -- preview
+```
+
+serves the same pages on a sample shop, with no timada to connect to and no key.
+<http://127.0.0.1:3457/preview> lists every page in each state it can be in, a link
+each: a product sold out, with options or with no picture, a cart with a promo code or a
+line that left the shop, an order recorded, paid, shipped, late, delivered, cancelled or
+refunded, an account with orders and one without, the blog, the legal pages, the page
+shown while timada is away. It is what to open while you work on `theme.css` and on the
+markup: change, build, reload. Every page of the preview carries the same list in a bar
+on its left, with arrows to the previous and the next state and a button to hide it.
+
+The sample shop is real to the pages: a cart takes what you add and prices it, a promo
+code applies, an address is saved, any e-mail address signs in with any six digits.
+Nothing is sold, charged or mailed, and everything is as it was at the next start.
+`PREVIEW_STRIPE_KEY=pk_test_…` shows Stripe's own form on the checkout; without it the
+checkout says the shop takes no card yet. A page you add to the shop goes in the list in
+`src/app/preview/mod.rs`.
+
 ## Settings
 
 Each is a flag too (`cargo run -- serve --help`).
@@ -61,6 +83,8 @@ Each is a flag too (`cargo run -- serve --help`).
 - `src/app/` is the pages, a directory per address: `p/` is a product, `c/` a category,
   `cart/`, `checkout/`, `account/`, and so on. The markup is all here; the data comes
   from the library.
+- `src/app/preview/` is the list `cargo run -- preview` serves at `/preview`: add a page
+  of yours to it, with the states worth a look.
 - `pages/` holds starting texts for the shop's own pages (legal notice, terms of sale,
   privacy, delivery, refunds, about), in Markdown. They are not read by the shop: the
   pages are written in the dashboard, where these can be pasted and completed.
