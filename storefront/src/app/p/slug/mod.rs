@@ -196,13 +196,24 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 <div class="product">
                     <div>
                         if !product.images.is_empty() {
-                            <ul class="gallery" data-gallery="">
-                                // The first spans the gallery: the page rendition, with
-                                // the small one for phones; the others are tiles.
+                            // Plain HTML: one picture spans the gallery, the page
+                            // rendition with the small one for phones, and the tiles
+                            // under it are the labels of radio buttons, so the
+                            // stylesheet alone shows the one picked. A lone picture
+                            // has no tile.
+                            <div class="gallery" data-gallery="">
                                 for (position, image) in gallery.iter().enumerate() {
-                                    <li>product_image(image: image, large: position == 0, attrs: attributes! { class="photo" })</li>
+                                    if gallery.len() > 1 {
+                                        <input type="radio" name="picture" id=(format!("picture-{position}")) class="unseen" checked=(position == 0) aria-label=(t!(product_picture, n: position + 1, count: gallery.len()))>
+                                    }
+                                    product_image(image: image, large: true, attrs: attributes! { class="photo shown" })
+                                    if gallery.len() > 1 {
+                                        <label for=(format!("picture-{position}")) data-picture=(&image.id)>
+                                            <img src=(&image.thumb_url) width=(image.thumb_width) height=(image.thumb_height) loading="lazy" decoding="async" alt="" class="photo">
+                                        </label>
+                                    }
                                 }
-                            </ul>
+                            </div>
                         }
                     </div>
                     <div class="buy">
