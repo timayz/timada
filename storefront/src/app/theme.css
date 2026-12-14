@@ -167,9 +167,14 @@ nav.pages a:hover { text-decoration: underline; }
 /* Product page */
 .product { display: grid; gap: 2.5rem; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); align-items: start; }
 @media (max-width: 900px) { .product { grid-template-columns: 1fr; gap: 1.5rem; } }
-.gallery { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; grid-template-columns: repeat(5, 1fr); }
-.gallery li:first-child { grid-column: 1 / -1; }
+.gallery { position: relative; display: grid; gap: .6rem; grid-template-columns: repeat(5, 1fr); }
 .gallery img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
+.gallery .shown { grid-column: 1 / -1; grid-row: 1; }
+.gallery input:not(:checked) + .shown { display: none; }
+.gallery label { cursor: pointer; opacity: .6; }
+.gallery label:hover, .gallery input:checked + .shown + label { opacity: 1; }
+.gallery input:checked + .shown + label { outline: 1px solid; outline-offset: 2px; }
+.gallery input:focus-visible + .shown + label { outline: 2px solid; outline-offset: 2px; }
 .buy h1 { font-size: 1.6rem; }
 .buy .price { font-size: 1.6rem; font-weight: 700; }
 .buy .price small { font-size: .75rem; font-weight: 400; display: block; }

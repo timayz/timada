@@ -62,6 +62,12 @@ test("the shop serves the tenant's published catalogue with its key", async ({
   await page.getByLabel("What it shows (optional)").fill("A blue mug");
   await page.getByRole("button", { name: "Upload" }).click();
   await expect(page.getByRole("status")).toContainText("Picture added.");
+  await page
+    .getByLabel("Add a picture")
+    .setInputFiles({ name: "side.png", mimeType: "image/png", buffer: PNG });
+  await page.getByLabel("What it shows (optional)").fill("The mug from the side");
+  await page.getByRole("button", { name: "Upload" }).click();
+  await expect(page.locator("[data-image]")).toHaveCount(2);
   await page.getByRole("button", { name: "Publish" }).click();
   await expect(page.locator("[data-product-status]")).toHaveAttribute(
     "data-product-status",
@@ -90,6 +96,16 @@ test("the shop serves the tenant's published catalogue with its key", async ({
   await expect(photo).toHaveAttribute("alt", "A blue mug");
   await expect(photo).toHaveAttribute("src", /timada\.localhost\/media\//);
   await expect(photo).toHaveJSProperty("naturalWidth", 1);
+  // Each picture has its tile under the one shown, and picking a tile shows
+  // its picture in the first one's place.
+  const side = page.locator('[data-gallery] img[alt="The mug from the side"]');
+  await expect(page.locator("[data-gallery] label")).toHaveCount(2);
+  await expect(side).toBeHidden();
+  await page.locator("[data-gallery] label").nth(1).click();
+  await expect(side).toBeVisible();
+  await expect(side).toHaveJSProperty("naturalWidth", 1);
+  await expect(photo).toBeHidden();
+  await expect(page.getByRole("radio", { name: "Image 2 sur 2" })).toBeChecked();
   expect((await page.goto(`${SHOP}/p/nothing-here`))?.status()).toBe(404);
 
   // Taken off sale in the dashboard, gone from the shop.

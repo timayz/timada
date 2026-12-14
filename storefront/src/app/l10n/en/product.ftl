@@ -24,6 +24,7 @@ product_facts = Additional information
 product_reviews = Customer reviews
     .pages = Review pages
 product_reviews_none = No reviews yet. Bought it? Leave your review from your order's page.
+product_picture = Picture { $n } of { $count }
 product_review_photo = A photo from the customer
 product_review_reply = Reply from the shop
 product_reviews_newer = Newer reviews
