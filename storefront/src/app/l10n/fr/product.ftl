@@ -20,6 +20,7 @@ product_facts = Informations complémentaires
 product_reviews = Avis de nos clients
     .pages = Pages d'avis
 product_reviews_none = Aucun avis pour le moment. Vous l'avez acheté ? Donnez votre avis depuis la page de votre commande.
+product_picture = Image { $n } sur { $count }
 product_review_photo = Une photo du client
 product_review_reply = Réponse de la boutique
 product_reviews_newer = Avis plus récents
