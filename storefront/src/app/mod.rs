@@ -349,6 +349,8 @@ pub async fn document(
                 }
             </head>
             <body>
+                // The list of every page and state, while a preview is served.
+                preview::sidebar()
                 if consent.is_none() && !no_banner {
                     consent_banner()
                 }

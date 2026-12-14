@@ -1262,7 +1262,9 @@ order's tracking page opens with `preview::TRACKING_KEY`.
 
 The base does all of this: `storefront preview` (`make storefront.preview` here, on port
 3458) serves it, and `/preview` lists every page in each state, a link each, from
-`storefront/src/app/preview/`. A test follows every one of them.
+`storefront/src/app/preview/`. A test follows every one of them. The shell carries the
+same list in a bar on the left of every page while a preview is served
+(`preview::sidebar`), with a step to the previous and the next state.
 
 ## Seeding a catalogue
 

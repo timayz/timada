@@ -41,7 +41,8 @@ each: a product sold out, with options or with no picture, a cart with a promo c
 line that left the shop, an order recorded, paid, shipped, late, delivered, cancelled or
 refunded, an account with orders and one without, the blog, the legal pages, the page
 shown while timada is away. It is what to open while you work on `theme.css` and on the
-markup: change, build, reload.
+markup: change, build, reload. Every page of the preview carries the same list in a bar
+on its left, with arrows to the previous and the next state and a button to hide it.
 
 The sample shop is real to the pages: a cart takes what you add and prices it, a promo
 code applies, an address is saved, any e-mail address signs in with any six digits.

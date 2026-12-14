@@ -7,6 +7,10 @@
 //! straight to a page, or through [`go`] when the page shows what the
 //! browser holds (a cart, an order it placed, who is signed in).
 //!
+//! While a preview is served, every page carries the same list in a bar on
+//! its left ([`sidebar`]), with a step to the previous and the next state,
+//! so the pages are gone through without coming back here.
+//!
 //! Its own words are not in `l10n/`: the list is read by whoever makes the
 //! shop, never by a shopper.
 
@@ -19,7 +23,7 @@ use topcoat::{
     Result,
     context::Cx,
     router::{error::not_found, href, page},
-    view::{View, view},
+    view::{Unescaped, View, view},
 };
 
 use crate::app::{
@@ -690,6 +694,118 @@ async fn groups(cx: &Cx, sample: &Sample) -> Vec<Group> {
             ],
         },
     ]
+}
+
+/// The bar's look: its own rules and the system's colours, so it stands
+/// apart from the shop whatever the shop's sheet does. Beside the page on
+/// a wide screen, which keeps its own width less the bar's; over it on a
+/// narrow one.
+const BAR_CSS: &str = "
+.preview-bar { position: fixed; inset: 0 auto 0 0; z-index: 2147483000; width: 17rem; box-sizing: border-box; overflow-y: auto; padding: 0 0.75rem 2rem; background: Canvas; color: CanvasText; border-right: 1px solid; font: 13px/1.35 system-ui, sans-serif; text-align: left; }
+.preview-bar * { font: inherit; color: inherit; }
+.preview-bar-head { position: sticky; top: 0; display: flex; gap: 0.25rem; align-items: center; padding: 0.6rem 0; background: Canvas; border-bottom: 1px solid; }
+.preview-bar-head a { flex: 1; font-weight: 700; }
+.preview-bar button, .preview-bar-show { cursor: pointer; padding: 0.2rem 0.5rem; border: 1px solid; border-radius: 0; background: Canvas; color: CanvasText; font: 13px/1.35 system-ui, sans-serif; }
+.preview-bar details { margin-top: 0.75rem; }
+.preview-bar summary { cursor: pointer; font-weight: 700; }
+.preview-bar ul { list-style: none; margin: 0.25rem 0 0; padding: 0; }
+.preview-bar li a { display: block; padding: 0.2rem 0.4rem; text-decoration: none; }
+.preview-bar li a:hover { text-decoration: underline; }
+.preview-bar li a[aria-current] { font-weight: 700; outline: 2px solid; outline-offset: -2px; }
+.preview-bar-show { position: fixed; left: 0; bottom: 1rem; z-index: 2147483000; border-left: 0; }
+.preview-closed .preview-bar, html:not(.preview-closed) .preview-bar-show { display: none; }
+@media (min-width: 900px) { html:not(.preview-closed) body { margin-left: 17rem; } }
+@media print { .preview-bar, .preview-bar-show { display: none; } html body { margin-left: 0; } }
+";
+
+/// Hides and shows the bar, as last left (hidden at first on a narrow
+/// screen); remembers which state was opened, a link through [`go`] ending
+/// at an address that does not say; and steps to the one before or after.
+const BAR_SCRIPT: &str = r#"
+(() => {
+  const root = document.documentElement;
+  const bar = document.querySelector("[data-preview-bar]");
+  const read = (store, key) => { try { return store.getItem(key); } catch { return null; } };
+  const write = (store, key, value) => { try { store.setItem(key, value); } catch {} };
+  const kept = read(localStorage, "preview-bar");
+  const closed = kept ? kept === "closed" : innerWidth < 900;
+  root.classList.toggle("preview-closed", closed);
+  for (const button of document.querySelectorAll("[data-preview-toggle]")) {
+    button.addEventListener("click", () => {
+      const now = root.classList.toggle("preview-closed");
+      write(localStorage, "preview-bar", now ? "closed" : "open");
+    });
+  }
+  const links = [...bar.querySelectorAll("[data-preview-go]")];
+  const at = Number(read(sessionStorage, "preview-at") ?? -1);
+  const open = (index) => {
+    const link = links[index];
+    if (!link) return;
+    write(sessionStorage, "preview-at", String(index));
+    write(sessionStorage, "preview-scroll", String(bar.scrollTop));
+    location.assign(link.href);
+  };
+  links.forEach((link, index) => link.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.button) return;
+    event.preventDefault();
+    open(index);
+  }));
+  // The list's own links are the same ones, in the same order.
+  document.querySelectorAll("[data-preview-case]").forEach((link, index) =>
+    link.addEventListener("click", () => write(sessionStorage, "preview-at", String(index))));
+  bar.querySelector("[data-preview-previous]").addEventListener("click", () => open(at - 1));
+  bar.querySelector("[data-preview-next]").addEventListener("click", () => open(at + 1));
+  bar.querySelector("[data-preview-previous]").disabled = at < 1;
+  bar.querySelector("[data-preview-next]").disabled = at >= links.length - 1;
+  const current = links[at];
+  if (current) {
+    current.setAttribute("aria-current", "page");
+    bar.querySelector("[data-preview-position]").textContent = `${at + 1} / ${links.length}`;
+  }
+  bar.scrollTop = Number(read(sessionStorage, "preview-scroll") ?? 0);
+  current?.scrollIntoView({ block: "nearest" });
+})();
+"#;
+
+/// The list beside every page of a preview, for the shell to carry: one
+/// link per page and state, as [`index`] lists them, and nothing at all in
+/// a shop that is a merchant's.
+#[topcoat::view::component]
+pub async fn sidebar(cx: &Cx) -> Result<impl View> {
+    let groups = match store(cx).sample() {
+        Some(sample) => groups(cx, sample).await,
+        None => Vec::new(),
+    };
+    Ok(view! {
+        if !groups.is_empty() {
+            <style>(Unescaped::new_unchecked(BAR_CSS))</style>
+            <aside class="preview-bar" aria-label="Preview" data-preview-bar="">
+                <div class="preview-bar-head">
+                    <a href=(href!(index))>"Preview"</a>
+                    <span data-preview-position=""></span>
+                    <button type="button" data-preview-previous="" aria-label="Previous state">"←"</button>
+                    <button type="button" data-preview-next="" aria-label="Next state">"→"</button>
+                    <button type="button" data-preview-toggle="">"Hide"</button>
+                </div>
+                <nav aria-label="Pages and states">
+                    for group in &groups {
+                        <details open="">
+                            <summary>(group.title)</summary>
+                            <ul>
+                                for case in &group.cases {
+                                    <li>
+                                        <a href=(&case.href) hreflang=(case.language) title=(case.note) data-preview-go="">(case.name)</a>
+                                    </li>
+                                }
+                            </ul>
+                        </details>
+                    }
+                </nav>
+            </aside>
+            <button type="button" class="preview-bar-show" data-preview-toggle="">"Preview"</button>
+            <script>(Unescaped::new_unchecked(BAR_SCRIPT))</script>
+        }
+    })
 }
 
 /// What the list looks like: its own few rules, so it reads the same
