@@ -25,7 +25,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      # The builder image's Rust (`builder.Dockerfile`): the store's
+      # full-text search (turso_core 0.8.4) does not compile on 1.100.
+      - uses: dtolnay/rust-toolchain@1.99.0
       - uses: Swatinem/rust-cache@v2
       - run: scripts/storefront-template.sh "$RUNNER_TEMP/shop" --local --check
 
@@ -44,7 +46,7 @@ jobs:
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.0
       - uses: Swatinem/rust-cache@v2
       - name: Write the shop to its repository
         run: |

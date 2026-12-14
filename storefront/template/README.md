@@ -29,6 +29,9 @@ cargo run
 The shop is then at <http://127.0.0.1:3457/>. Its copy of the catalogue fills from the
 store on the first start, which takes a while for a large one.
 
+Build it with Rust 1.99, the version the `Dockerfile` and the workflow name: the store's
+full-text search does not compile on 1.100 yet.
+
 ## Looking at the pages without a store
 
 ```sh
