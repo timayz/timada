@@ -37,6 +37,7 @@ consensus executor; read models are SQL tables fed by subscriptions. One binary,
 | `crates/loadtest` | `timada-loadtest` | Crowds of random shoppers on a storefront over plain HTTP, paying through a stand-in for Stripe: latency, capacity and anomalies (see `docs/loadtest.md`) |
 | `crates/core` | `timada-core` | What every context shares and none owns: the paused-store refusal, languages and time zones, the personal-data keys (`keys`), the mailed-code MAC (`codes`), and the one form of an e-mail address, a slug, a currency, the clock, a calendar date, an amount and a `LIKE` pattern (`email`, `slug`, `currency`, `time`, `civil`, `money`, `sql`). Depends on evento only, never on a database driver or the web framework; every context depends on it |
 | `crates/dashboard-kernel` | `timada-dashboard-kernel` | What the dashboard's pages, sagas and workers all reach for, below them: the configuration, the store's file and the cluster over it, what tells an open page of a change, who the request is, the keys things are sealed with. It names no read model and no page; what comes out of the dashboard crate depends on it, and not on its siblings |
+| `crates/dashboard-payments` | `timada-dashboard-payments` | Card payments on each tenant's own Stripe account, out of the dashboard crate: the gateway, the subscriptions that answer a request to pay and settle an order, the webhook, the sweeps |
 | `dashboard` | `timada-dashboard` | The composition root: runtime, HTTP, auth, store API, CLI |
 | `storefront` | `storefront` | The merchant app on the library: a French shop with no brand and no colours, to start your own from, tried on the `seeds/chatounette` snapshot and driven by the browser suite |
 | `tests/e2e` | | Playwright suite against the running dashboard |
@@ -121,7 +122,7 @@ Recurring patterns:
   twenty, or the call counts as no answer.
 - **A saga whose step is slow answers off its cursor.** The payments subscription
   queues each request to pay with the node's `Checkouts`
-  (`dashboard/src/payments/subscription.rs`) and acknowledges it; the lanes answer up
+  (`crates/dashboard-payments/src/subscription.rs`) and acknowledges it; the lanes answer up
   to 16 carts at once, a cart's requests in order, and a store fault puts a request
   back for a growing while rather than holding the cursor (#467). A request the
   retries cannot answer is refused by the sweep of unanswered requests at its claim's

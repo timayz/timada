@@ -38,7 +38,6 @@ mod newsletter_confirmations;
 mod newsletter_keys;
 mod newsletter_sends;
 mod order_mails;
-mod payments;
 mod peer_port;
 mod promotions;
 mod proposals;
@@ -71,6 +70,9 @@ use timada_dashboard_kernel::{
     cluster, config, ecb, key_vault, keywords, live, net, peers, rate_limit, reads, saga_fault,
     seal, workers,
 };
+// The areas that left this crate for one of their own (#894), under the
+// names they had here.
+use timada_dashboard_payments as payments;
 use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::config::Config;

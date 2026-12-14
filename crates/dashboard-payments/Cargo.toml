@@ -1,0 +1,44 @@
+[package]
+name = "timada-dashboard-payments"
+version = "0.1.1"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Card payments on each tenant's own Stripe account: the gateway, the subscriptions that answer a request to pay, the webhook and the sweeps"
+publish = false
+
+[features]
+# The stand-in for Stripe the tests of the crates above this one pay through.
+test-support = []
+
+[dependencies]
+tokio.workspace = true
+tokio-rustls.workspace = true
+evento.workspace = true
+timada-core = { path = "../core", version = "0.1.1" }
+timada-dashboard-kernel = { path = "../dashboard-kernel", version = "0.1.1" }
+timada-tenancy = { path = "../tenancy", version = "0.1.1" }
+timada-catalog = { path = "../catalog", version = "0.1.1" }
+timada-orders = { path = "../orders", version = "0.1.1" }
+timada-discounts = { path = "../discounts", version = "0.1.1" }
+timada-invoicing = { path = "../invoicing", version = "0.1.1" }
+# The supplied goods of a cart are read again before it is priced.
+timada-aliexpress = { path = "../aliexpress", version = "0.1.1" }
+# Which languages a shop writes in, for the pages a payment links to.
+timada-pages = { path = "../pages", version = "0.1.1" }
+anyhow.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+async-stripe.workspace = true
+async-stripe-core.workspace = true
+async-stripe-types.workspace = true
+miniserde.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+# Opens the store, full-text indexes included.
+evento = { workspace = true, features = ["turso-fts"] }
+timada-dashboard-kernel = { path = "../dashboard-kernel", features = ["test-support"] }

@@ -17,14 +17,13 @@ mod invoicing;
 mod mailroom;
 #[path = "../src/media/schema.rs"]
 mod media;
-#[path = "../src/payments/mod.rs"]
-mod payments;
 #[path = "../src/vies.rs"]
 mod vies;
 
 // The kernel's modules, named here so the included ones reach them as
 // `crate::…`, as they do in the binary.
 use timada_dashboard_kernel::{cluster, ecb, saga_fault, seal};
+use timada_dashboard_payments as payments;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

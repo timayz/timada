@@ -8155,7 +8155,6 @@ dependencies = [
  "anyhow",
  "async-stripe",
  "async-stripe-core",
- "async-stripe-types",
  "async-trait",
  "base64 0.22.1",
  "bytes",
@@ -8172,7 +8171,6 @@ dependencies = [
  "imagesize",
  "jiff 0.2.46",
  "lettre",
- "miniserde",
  "object_store",
  "openidconnect",
  "rand 0.9.5",
@@ -8188,6 +8186,7 @@ dependencies = [
  "timada-catalog-import",
  "timada-core",
  "timada-dashboard-kernel",
+ "timada-dashboard-payments",
  "timada-discounts",
  "timada-google",
  "timada-identity",
@@ -8249,6 +8248,35 @@ dependencies = [
  "topcoat",
  "tracing",
  "ulid",
+]
+
+[[package]]
+name = "timada-dashboard-payments"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "async-stripe",
+ "async-stripe-core",
+ "async-stripe-types",
+ "async-trait",
+ "evento",
+ "hmac 0.12.1",
+ "miniserde",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "timada-aliexpress",
+ "timada-catalog",
+ "timada-core",
+ "timada-dashboard-kernel",
+ "timada-discounts",
+ "timada-invoicing",
+ "timada-orders",
+ "timada-pages",
+ "timada-tenancy",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
 ]
 
 [[package]]

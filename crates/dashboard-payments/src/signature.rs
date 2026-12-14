@@ -42,7 +42,7 @@ pub fn verify(body: &[u8], header: &str, secret: &str, now: i64) -> bool {
 
 /// The header Stripe would send for `body` at `timestamp`; for tests and
 /// local tools.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn sign(body: &[u8], secret: &str, timestamp: i64) -> String {
     // HMAC takes a key of any length: this cannot fail.
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {

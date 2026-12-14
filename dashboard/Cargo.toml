@@ -20,6 +20,7 @@ http-body.workspace = true
 evento = { workspace = true, features = ["turso-fts"] }
 timada-core = { path = "../crates/core", version = "0.1.1" }
 timada-dashboard-kernel = { path = "../crates/dashboard-kernel", version = "0.1.1" }
+timada-dashboard-payments = { path = "../crates/dashboard-payments", version = "0.1.1" }
 jiff.workspace = true
 serde.workspace = true
 anyhow.workspace = true
@@ -57,10 +58,6 @@ casbin.workspace = true
 async-trait.workspace = true
 tokio-rustls.workspace = true
 ulid.workspace = true
-async-stripe.workspace = true
-async-stripe-core.workspace = true
-async-stripe-types.workspace = true
-miniserde.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 rand.workspace = true
@@ -74,6 +71,11 @@ topcoat = { version = "=0.12.1", default-features = false, features = ["tailwind
 [dev-dependencies]
 # The kernel's stand-ins (peers over plain HTTP, a node behind the others).
 timada-dashboard-kernel = { path = "../crates/dashboard-kernel", features = ["test-support"] }
+# The stand-in for Stripe.
+timada-dashboard-payments = { path = "../crates/dashboard-payments", features = ["test-support"] }
+# The live Stripe test speaks to Stripe itself.
+async-stripe.workspace = true
+async-stripe-core.workspace = true
 evento = { workspace = true, features = ["turso-fts", "lock"] }
 timada-storefront = { path = "../crates/storefront" }
 rcgen.workspace = true

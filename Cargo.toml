@@ -134,6 +134,9 @@ opt-level = 0
 [profile.dev.package.timada-dashboard-kernel]
 opt-level = 0
 
+[profile.dev.package.timada-dashboard-payments]
+opt-level = 0
+
 [profile.dev.package.'*']
 opt-level = 3
 debug = false

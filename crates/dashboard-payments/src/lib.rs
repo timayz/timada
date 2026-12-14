@@ -18,9 +18,12 @@
 //! The tenant's Stripe secrets are recorded sealed ([`Sealer`]) under the
 //! operator's `secrets.key`; without a
 //! `[payments]` section no tenant takes payments.
+//!
+//! Out of the dashboard crate (#894): over the kernel alone, so it builds
+//! beside the other areas.
 
 mod capture;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 mod gateway;
 mod goods;
@@ -44,6 +47,9 @@ pub use setup::*;
 pub use subscription::*;
 pub use unanswered::*;
 
+// The kernel's modules, named here so this crate's own reach them as
+// `crate::…`, as they did inside the dashboard.
+use timada_dashboard_kernel::{cluster, db, ecb, saga_fault, seal};
 use timada_orders::{OrderState, PROVIDER_STRIPE};
 use timada_tenancy::{CompanyState, TenantState};
 
