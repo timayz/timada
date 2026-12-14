@@ -1,6 +1,6 @@
 [package]
 name = "timada-reviews"
-version = "1.0.0"
+version = "0.2.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -9,9 +9,9 @@ license.workspace = true
 ignored = ["bitcode"]
 
 [dependencies]
-timada-orders = { path = "../orders", version = "1.0.0" }
+timada-orders = { path = "../orders", version = "0.2.0" }
 evento.workspace = true
-timada-core = { path = "../core", version = "1.0.0" }
+timada-core = { path = "../core", version = "0.2.0" }
 bitcode.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
