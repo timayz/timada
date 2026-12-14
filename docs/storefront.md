@@ -1215,6 +1215,55 @@ store, as of the last time the subscription recorded its cursor (`null` until it
 ran). A new replica, or one that was away, reads high and falls as it catches up: a
 balancer can keep shoppers off it until it reads low.
 
+## Looking at the pages without a store
+
+`Store::preview` opens a store that is nobody's: a sample shop, in memory, served as a
+connected one is. No timada, no key, nothing to seed.
+
+```rust
+use timada_storefront::{Preview, RouterBuilderStoreExt, Store};
+
+let store = Store::preview(Preview::at("http://127.0.0.1:3457")).await?;
+let router = Router::builder().store(store).build();
+let sample = store.sample().expect("a preview");   // slugs, ids and tokens to link with
+```
+
+`Preview::at` takes the address the host itself is reached at: what the library asks the
+dashboard over HTTP (carts, orders, shopper accounts, the forms) is answered by the host,
+under `/store/preview/dashboard`, and the pictures are drawn under `/store/preview/media`
+(tinted shapes, tall, wide and square on purpose). `.store(store)` registers both for a
+preview and neither for a real store. `.stripe_key("pk_test_…")` gives the sample shop a
+way to be paid, so the checkout shows Stripe's form; `.page(slug, title, markdown)` adds
+one of the shop's own pages.
+
+Nothing in it is canned. The catalogue is written with the commands the back office
+writes a shop with and copied by the same subscription; the carts are real carts, priced
+by the same quote with the shop's offers and codes; the orders, parcels, invoices and
+reviews are the events a sale leaves. So a page reads the sample through the code it
+reads a merchant's shop through. What the dashboard does with the world is not done: a
+payment asked for is refused, a sign-in code is any six digits, a message, a review or a
+newsletter sign-up is thanked for and dropped. Everything is forgotten when the process
+stops, and the ids a browser keeps are the same at the next start.
+
+`store.sample()` names what is there by what it shows (`None` for a real store):
+
+| | |
+| --- | --- |
+| `products` | one picture and reviews on two pages; options and variants (one sold out, one nearly, one reduced); reduced with two left; sold out; no picture; a long name, a long text and eight pictures; no review |
+| `categories` | a parent with subcategories, a guide, questions and pinned products; a leaf; an empty one |
+| `carts` | several lines; a promo code; a code that lapsed; a line that left the shop; a payment waited on |
+| `orders` | held, being paid, paid, invoiced with a code, shipping, a billing address and a note; shipped in two parcels, without news, late; delivered and reviewed; being cancelled, cancelled, refunded; someone else's |
+| `shoppers` | one with those orders and two addresses, one with nothing |
+| `articles`, `in_english` | an article with and without a cover; what also reads in English |
+
+A page that shows what the browser holds needs the cookie set first:
+`browser::set_cart_id`, `browser::remember_order`, `browser::set_shopper_token`. An
+order's tracking page opens with `preview::TRACKING_KEY`.
+
+The base does all of this: `storefront preview` (`make storefront.preview` here, on port
+3458) serves it, and `/preview` lists every page in each state, a link each, from
+`storefront/src/app/preview/`. A test follows every one of them.
+
 ## Seeding a catalogue
 
 A tenant can be filled from a snapshot in `seeds/` instead of the back-office forms,

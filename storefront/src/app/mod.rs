@@ -30,6 +30,7 @@ pub mod politique_de_confidentialite;
 pub mod politique_de_livraison;
 pub mod politique_de_remboursement;
 pub mod popup;
+pub mod preview;
 pub mod qui_sommes_nous;
 pub mod reviews;
 pub mod search;
