@@ -30,6 +30,7 @@ pub mod politique_de_confidentialite;
 pub mod politique_de_livraison;
 pub mod politique_de_remboursement;
 pub mod popup;
+pub mod preview;
 pub mod qui_sommes_nous;
 pub mod reviews;
 pub mod search;
@@ -348,6 +349,8 @@ pub async fn document(
                 }
             </head>
             <body>
+                // The list of every page and state, while a preview is served.
+                preview::sidebar()
                 if consent.is_none() && !no_banner {
                     consent_banner()
                 }

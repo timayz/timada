@@ -1,4 +1,4 @@
-.PHONY: start cert cert.install up stop down dev reset migrate seed snapshot.chatounette aliexpress.places keywords storefront storefront.prod storefront.migrate storefront.template stripe.listen aliexpress.tunnel e2e e2e.cluster loadtest loadtest.compare limits wan lint fmt-check fmt test machete l10n check
+.PHONY: start cert cert.install up stop down dev reset migrate seed snapshot.chatounette aliexpress.places keywords storefront storefront.preview storefront.prod storefront.migrate storefront.template stripe.listen aliexpress.tunnel e2e e2e.cluster loadtest loadtest.compare limits wan lint fmt-check fmt test machete l10n check
 
 # What `make seed` writes and `make storefront` reads: the key and the addresses
 # of the seeded shop. Git ignores it.
@@ -127,6 +127,13 @@ storefront.prod:
 	STORE_API_URL=$${STORE_API_URL-https://timada.co} \
 	PUBLIC_URL=$${PUBLIC_URL-https://storefront.localhost} \
 	STORE_COOKIE_KEY=$$(printf 'local-prod-cookie-key-%.0s' 1 2) cargo run -p storefront
+
+# The shop's pages on a sample shop, with nothing behind them: no timada, no
+# key, no `make seed`. http://127.0.0.1:3458/preview lists every page in each
+# state it can be in (docs/storefront.md, "Looking at the pages without a store").
+# PREVIEW_STRIPE_KEY=pk_test_... shows Stripe's form on the checkout.
+storefront.preview:
+	PORT=$${PORT-3458} cargo run -p storefront -- preview
 
 storefront.migrate:
 	cargo run -p storefront -- migrate

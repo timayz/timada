@@ -13,7 +13,8 @@ topcoat-core-macro.workspace = true
 topcoat-cookie.workspace = true
 # The locale of a request, which `Localized` sets from its address.
 topcoat-l10n.workspace = true
-topcoat-router.workspace = true
+# `sse`: a preview keeps open what tells a page that its order moved.
+topcoat-router = { workspace = true, features = ["sse"] }
 topcoat-view.workspace = true
 topcoat-view-macro.workspace = true
 # Opens the store, full-text indexes included.
@@ -34,6 +35,8 @@ timada-shoppers = { path = "../shoppers", version = "0.1.1" }
 timada-newsletter = { path = "../newsletter", version = "0.1.1" }
 timada-support = { path = "../support", version = "0.1.1" }
 timada-pages = { path = "../pages", version = "0.1.1" }
+# The sample shop's promo codes and offers (`preview`).
+timada-discounts = { path = "../discounts", version = "0.1.1" }
 reqwest.workspace = true
 bytes.workspace = true
 futures-util.workspace = true

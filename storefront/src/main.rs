@@ -8,6 +8,10 @@
 //!
 //! Selling (the cart and checkout) needs a key holding `store:checkout`; with
 //! a read-only key the catalog shows but adding to the cart fails.
+//!
+//! `storefront preview` needs no store at all: it serves the pages on a
+//! sample shop, and `/preview` lists them in each state they can be in
+//! ([`app::preview`]).
 
 mod app;
 
@@ -17,7 +21,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use timada_storefront::{
-    Store, StoreConfig, StoreDb, StoreTls, cookie_key, shutdown_signal, trusted_proxies,
+    Preview, Store, StoreConfig, StoreDb, StoreTls, cookie_key, shutdown_signal, trusted_proxies,
 };
 use topcoat::router::RouterService;
 
@@ -43,6 +47,31 @@ enum Commands {
     Serve(Box<ServeArgs>),
     /// Prepare the local database and exit, without reaching the store
     Migrate,
+    /// Serve the pages on a sample shop, with no store to connect to: every
+    /// page in each state it can be in, listed at /preview
+    Preview(PreviewArgs),
+}
+
+#[derive(Parser)]
+struct PreviewArgs {
+    /// The address to listen on
+    #[arg(long, env = "HOST", default_value = "127.0.0.1")]
+    host: String,
+
+    /// The port to listen on
+    #[arg(long, env = "PORT", default_value_t = 3457)]
+    port: u16,
+
+    /// The address the preview is reached at, when it is not the one
+    /// listened on (behind a proxy): see `serve --public-url`
+    #[arg(long, env = "PUBLIC_URL")]
+    public_url: Option<String>,
+
+    /// A Stripe publishable key (`pk_test_…`), for the checkout to show
+    /// Stripe's form. Without one the sample shop takes no card and the
+    /// checkout says so; paying is refused either way
+    #[arg(long, env = "PREVIEW_STRIPE_KEY")]
+    stripe_key: Option<String>,
 }
 
 #[derive(Parser)]
@@ -135,6 +164,10 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    // A preview keeps nothing: it opens no file.
+    if let Commands::Preview(args) = command {
+        return preview(args).await;
+    }
     let db = StoreDb::open(cli.db)
         .await
         .context("cannot open the local database")?;
@@ -145,7 +178,51 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("local database ready");
             Ok(())
         }
+        Commands::Preview(_) => unreachable!("served above"),
     }
+}
+
+/// What the cookies of a preview are encrypted with: the same at every
+/// start, so a browser still stands where it stood after a restart. No
+/// secret: nothing in a preview is anyone's.
+const PREVIEW_COOKIE_KEY: &str = "storefront preview: a sample shop, nobody's cookies";
+
+async fn preview(args: PreviewArgs) -> anyhow::Result<()> {
+    // Bound first: the sample shop asks this very address for its carts
+    // and its orders.
+    let listener = tokio::net::TcpListener::bind((args.host.as_str(), args.port))
+        .await
+        .with_context(|| format!("cannot bind {}:{}", args.host, args.port))?;
+    let port = listener.local_addr()?.port();
+    // An address that listens everywhere is reached on this machine.
+    let own_host = match args.host.as_str() {
+        "0.0.0.0" => "127.0.0.1".to_owned(),
+        "::" | "[::]" => "[::1]".to_owned(),
+        host if host.contains(':') && !host.starts_with('[') => format!("[{host}]"),
+        host => host.to_owned(),
+    };
+    let own_url = format!("http://{own_host}:{port}");
+    let mut preview = app::preview::pages(
+        Preview::at(&own_url)
+            .consent_mode(app::CONSENT_MODE)
+            .public_url(
+                args.public_url
+                    .filter(|url| !url.trim().is_empty())
+                    .unwrap_or_else(|| own_url.clone()),
+            ),
+    );
+    if let Some(key) = args.stripe_key {
+        preview = preview.stripe_key(key);
+    }
+    let store = Store::preview(preview).await?;
+    let cookie_key = cookie_key(Some(PREVIEW_COOKIE_KEY))?;
+
+    tracing::info!("every page, in each state: {own_url}/preview");
+    let service = RouterService::new(app::router(store.clone(), cookie_key, Vec::new()))
+        .shutdown_timeout(Duration::from_secs(2));
+    topcoat::serve_until(listener, service, shutdown_signal()).await?;
+    store.shutdown().await;
+    Ok(())
 }
 
 async fn serve(db: StoreDb, args: ServeArgs) -> anyhow::Result<()> {
@@ -239,6 +316,16 @@ mod tests {
             assert_eq!(cli.db, "x.db");
             assert!(matches!(cli.command, Some(Commands::Migrate)));
         }
+    }
+
+    #[test]
+    fn a_preview_asks_for_no_store() {
+        let cli = Cli::try_parse_from(["storefront", "preview", "--port", "4000"]).unwrap();
+        let Some(Commands::Preview(args)) = cli.command else {
+            panic!("not a preview");
+        };
+        assert_eq!((args.host.as_str(), args.port), ("127.0.0.1", 4000));
+        assert!(args.stripe_key.is_none());
     }
 
     #[test]

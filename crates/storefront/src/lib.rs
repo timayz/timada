@@ -56,6 +56,8 @@ mod pages;
 mod paths;
 mod phone;
 mod places;
+/// A sample shop to look at, with no store behind it.
+pub mod preview;
 mod query;
 mod read_in;
 mod read_model;
@@ -105,6 +107,7 @@ pub use pages::*;
 pub use paths::*;
 pub use phone::*;
 pub use places::*;
+pub use preview::{Preview, Sample};
 pub use query::*;
 pub use read_in::{AddressLanguage, ReadIn, Slugs, read_in, shopper_language};
 pub use read_model::*;
