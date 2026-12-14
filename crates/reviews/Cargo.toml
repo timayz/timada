@@ -1,6 +1,6 @@
 [package]
 name = "timada-reviews"
-version = "0.1.1"
+version = "0.2.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -9,9 +9,9 @@ license.workspace = true
 ignored = ["bitcode"]
 
 [dependencies]
-timada-orders = { path = "../orders", version = "0.1.1" }
+timada-orders = { path = "../orders", version = "0.2.0" }
 evento.workspace = true
-timada-core = { path = "../core", version = "0.1.1" }
+timada-core = { path = "../core", version = "0.2.0" }
 bitcode.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
@@ -19,6 +19,5 @@ rand.workspace = true
 base64.workspace = true
 
 [dev-dependencies]
-# The tests apply migrations that make a full-text index.
 evento = { workspace = true, features = ["turso-fts"] }
 tokio.workspace = true

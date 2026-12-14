@@ -1,6 +1,6 @@
 [package]
 name = "timada-storefront"
-version = "0.1.1"
+version = "0.2.0"
 edition.workspace = true
 authors.workspace = true
 license = "MIT OR Apache-2.0"
@@ -9,17 +9,13 @@ description = "Headless storefront library: connects a merchant's topcoat app to
 [dependencies]
 topcoat-core.workspace = true
 topcoat-core-macro.workspace = true
-# The cookies a browser holds for its shopper (`browser`).
 topcoat-cookie.workspace = true
-# The locale of a request, which `Localized` sets from its address.
 topcoat-l10n.workspace = true
-# `sse`: a preview keeps open what tells a page that its order moved.
 topcoat-router = { workspace = true, features = ["sse"] }
 topcoat-view.workspace = true
 topcoat-view-macro.workspace = true
-# Opens the store, full-text indexes included.
 evento = { workspace = true, features = ["turso-fts"] }
-timada-core = { path = "../core", version = "0.1.1" }
+timada-core = { path = "../core", version = "0.2.0" }
 tokio.workspace = true
 tokio-rustls.workspace = true
 serde.workspace = true
@@ -28,19 +24,18 @@ serde_urlencoded = "0.7.1"
 anyhow.workspace = true
 deunicode.workspace = true
 tracing.workspace = true
-timada-catalog = { path = "../catalog", version = "0.1.1" }
-timada-orders = { path = "../orders", version = "0.1.1" }
-timada-reviews = { path = "../reviews", version = "0.1.1" }
-timada-shoppers = { path = "../shoppers", version = "0.1.1" }
-timada-newsletter = { path = "../newsletter", version = "0.1.1" }
-timada-support = { path = "../support", version = "0.1.1" }
-timada-pages = { path = "../pages", version = "0.1.1" }
-# The sample shop's promo codes and offers (`preview`).
-timada-discounts = { path = "../discounts", version = "0.1.1" }
+timada-catalog = { path = "../catalog", version = "0.2.0" }
+timada-orders = { path = "../orders", version = "0.2.0" }
+timada-reviews = { path = "../reviews", version = "0.2.0" }
+timada-shoppers = { path = "../shoppers", version = "0.2.0" }
+timada-newsletter = { path = "../newsletter", version = "0.2.0" }
+timada-support = { path = "../support", version = "0.2.0" }
+timada-pages = { path = "../pages", version = "0.2.0" }
+timada-discounts = { path = "../discounts", version = "0.2.0" }
 reqwest.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
-timada-invoicing = { path = "../invoicing", features = ["pdf"], version = "0.1.1" }
+timada-invoicing = { path = "../invoicing", features = ["pdf"], version = "0.2.0" }
 rand.workspace = true
 sha2.workspace = true
 
