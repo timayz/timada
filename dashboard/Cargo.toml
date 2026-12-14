@@ -63,7 +63,6 @@ async-stripe-types.workspace = true
 miniserde.workspace = true
 hmac.workspace = true
 sha2.workspace = true
-aes-gcm.workspace = true
 rand.workspace = true
 rust_iso3166.workspace = true
 reqwest.workspace = true
