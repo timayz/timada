@@ -55,8 +55,10 @@ pub async fn notice(
                 alert_description((message))
             )
         }
-        // `auth.js` fills this one in and takes `hidden` off it.
-        <p role="alert" data-auth-error="" class="mb-4 hidden rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive-text"></p>
+        // `auth.js` fills this one in and takes `hidden` off it. The
+        // attribute, not a class: the box is out of sight before the
+        // stylesheet has come, so a page never has a second, empty alert.
+        <p role="alert" data-auth-error="" hidden="" class="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive-text"></p>
     })
 }
 
