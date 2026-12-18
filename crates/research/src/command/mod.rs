@@ -198,6 +198,18 @@ pub struct StudyState {
     /// What an agent suggests for the hand checks, while the owner has not
     /// answered it.
     pub suggested: Option<SuggestedChecks>,
+    /// The sale an agent suggests, while the owner has not answered it.
+    pub suggested_sale: Option<SuggestedSale>,
+}
+
+/// A sale an agent suggests for a study, which waits for its owner.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SuggestedSale {
+    pub sale: crate::score::Sale,
+    pub reason: String,
+    pub source: String,
+    /// Unix seconds.
+    pub suggested_at: u64,
 }
 
 /// A suggestion for a study's hand checks that waits for its owner.
@@ -297,6 +309,9 @@ pub fn study_projection<E: Executor>() -> Projection<E, StudyState> {
         .handler(on_checks_suggested())
         .handler(on_checks_taken())
         .handler(on_checks_dismissed())
+        .handler(on_sale_suggested())
+        .handler(on_sale_taken())
+        .handler(on_sale_dismissed())
         .handler(on_look_requested())
         .handler(on_look_started())
         .handler(on_look_fetched())
@@ -722,6 +737,53 @@ async fn on_checks_dismissed(
     study: &mut StudyState,
 ) -> anyhow::Result<()> {
     study.suggested = None;
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_sale_suggested(
+    event: Event<crate::aggregator::SaleSuggested>,
+    study: &mut StudyState,
+) -> anyhow::Result<()> {
+    let said = &event.data;
+    study.suggested_sale = Some(SuggestedSale {
+        sale: crate::score::Sale {
+            currency: said.currency.to_owned(),
+            price_cents: said.price_cents,
+            cost_cents: said.cost_cents,
+            shipping_cents: said.shipping_cents,
+            import_cents: said.import_cents,
+            import_bps: said.import_bps,
+            vat_bps: said.vat_bps,
+            fixed_cents: said.fixed_cents,
+            payment_fee_bps: said.payment_fee_bps,
+            payment_fee_cents: said.payment_fee_cents,
+        },
+        reason: said.reason.to_owned(),
+        source: said.source.to_owned(),
+        suggested_at: event.timestamp,
+    });
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_sale_taken(
+    event: Event<crate::aggregator::SaleTaken>,
+    study: &mut StudyState,
+) -> anyhow::Result<()> {
+    study.suggested_sale = None;
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_sale_dismissed(
+    event: Event<crate::aggregator::SaleDismissed>,
+    study: &mut StudyState,
+) -> anyhow::Result<()> {
+    study.suggested_sale = None;
     study.updated_at = event.timestamp;
     Ok(())
 }

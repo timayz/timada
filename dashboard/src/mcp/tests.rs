@@ -2530,6 +2530,242 @@ async fn a_study_says_which_main_keywords_each_site_holds() {
 /// The read models run behind the store, as on a node: a study read right
 /// after its fetch is answered once they show it (#843).
 #[tokio::test]
+async fn an_agent_suggests_a_sale_asks_for_the_first_results_and_links_the_study() {
+    use crate::keywords::fake::{FakeKeywords, keyword};
+
+    let mut rig = Rig::new().await;
+    let source = FakeKeywords::new();
+    source.give(
+        "gants moto",
+        vec![
+            keyword("gants moto été", 2_400, 45, 20),
+            keyword("gants moto cuir", 1_900, 60, 25),
+        ],
+    );
+    source.find("gants moto été", &["amazon.fr", "gants-moto.example"]);
+    source.find("gants moto cuir", &["dafy.example"]);
+    rig.keywords = Some(crate::keywords::Keywords(Some(source.clone())));
+    let (token, key_id) = rig
+        .spender(&[PERMISSION_PRODUCTS_READ, PERMISSION_PROPOSALS_PREPARE])
+        .await;
+    let (refused, fetched) = rig
+        .call_with(
+            &token,
+            "fetch_keywords",
+            json!({ "name": "Gants moto", "country": "fr", "language": "FR", "seeds": ["gants moto"] }),
+        )
+        .await;
+    assert!(!refused, "{fetched}");
+    let study_id = fetched["study_id"].as_str().unwrap().to_owned();
+    let studies = timada_research::Command(rig.store.clone());
+    let shown = async || {
+        timada_research::read_model_subscription::<Evento>(rig.db.clone())
+            .run_once(&rig.store)
+            .await
+            .unwrap();
+    };
+    shown().await;
+
+    // The sale: it waits on the study, and counts once its owner takes it.
+    // Without what the supplier charges it works nothing out.
+    let answer = rig
+        .ask(
+            Some(&token),
+            json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": { "name": "propose_study_sale", "arguments": { "study_id": study_id, "currency": "EUR", "price": "59.90", "reason": "x" } },
+            }),
+        )
+        .await;
+    assert_eq!(answer.body.unwrap()["error"]["code"], -32602);
+    let (refused, suggested) = rig
+        .call_with(
+            &token,
+            "propose_study_sale",
+            json!({
+                "study_id": study_id, "currency": "eur",
+                "price": "59.90", "supplier_cost": "21.40", "delivery": "4.50",
+                "vat_percent": "20", "payment_fee_percent": "1.5", "payment_fee_fixed": "0.25",
+                "reason": "The item 1005009999999999, delivered to France.",
+            }),
+        )
+        .await;
+    assert!(!refused, "{suggested}");
+    assert_eq!(suggested["status"], "waiting");
+    assert_eq!(suggested["at_a_loss"], false);
+    assert!(suggested["a_sale_would_leave"].is_string());
+    let study = studies.load_study(&study_id).await.unwrap().unwrap();
+    // Nothing of it counts yet.
+    assert_eq!(study.inputs.sale.price_cents, None);
+    let waiting = study.suggested_sale.unwrap();
+    assert_eq!(waiting.source, "agent Spender");
+    assert_eq!(waiting.sale.currency, "EUR");
+    assert_eq!(waiting.sale.price_cents, Some(5_990));
+    assert_eq!(waiting.sale.vat_bps, 2_000);
+    assert_eq!(waiting.sale.payment_fee_bps, 150);
+    let (_, whole) = rig
+        .call_with(&token, "get_study", json!({ "study_id": study_id }))
+        .await;
+    assert_eq!(whole["suggested_sale"]["price"], "59.90", "{whole}");
+    studies
+        .take_sale(BOB, &study_id, Some(1_080_000))
+        .await
+        .unwrap();
+    let taken = studies.load_study(&study_id).await.unwrap().unwrap();
+    assert_eq!(taken.suggested_sale, None);
+    assert_eq!(taken.inputs.sale.price_cents, Some(5_990));
+    assert_eq!(taken.inputs.sale.cost_cents, Some(2_140));
+    assert_eq!(taken.inputs.usd_micros, Some(1_080_000));
+    // A second one, dismissed, changes nothing.
+    let (refused, _) = rig
+        .call_with(
+            &token,
+            "propose_study_sale",
+            json!({ "study_id": study_id, "price": "10.00", "supplier_cost": "20.00", "reason": "x" }),
+        )
+        .await;
+    assert!(!refused);
+    studies.dismiss_sale(BOB, &study_id).await.unwrap();
+    let kept = studies.load_study(&study_id).await.unwrap().unwrap();
+    assert_eq!(kept.inputs.sale.price_cents, Some(5_990));
+    assert_eq!(kept.suggested_sale, None);
+    shown().await;
+
+    // The first results: asked for through the tool, searched by the
+    // node's own saga, which a task stands in for here.
+    let searcher = {
+        let (store, keywords, spending) = (
+            rig.store.clone(),
+            rig.keywords.clone().unwrap(),
+            rig.spending,
+        );
+        tokio::spawn(async move {
+            loop {
+                crate::research::results_subscription::<Evento>(
+                    keywords.clone(),
+                    store.clone(),
+                    spending,
+                )
+                .retry(0)
+                .run_once(&store)
+                .await
+                .unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+    };
+    let (refused, why) = rig
+        .call_with(
+            &token,
+            "fetch_first_results",
+            json!({ "study_id": study_id, "keywords": ["gants de ski"] }),
+        )
+        .await;
+    assert!(refused);
+    assert!(
+        why.as_str()
+            .unwrap()
+            .contains("not one of the study's main keywords"),
+        "{why}"
+    );
+    let (refused, searched) = rig
+        .call_with(
+            &token,
+            "fetch_first_results",
+            json!({ "study_id": study_id }),
+        )
+        .await;
+    searcher.abort();
+    assert!(!refused, "{searched}");
+    assert_eq!(searched["asked_for"], 2);
+    assert_eq!(searched["searched"], 2, "{searched}");
+    assert_eq!(searched["on_their_way"], 0);
+    assert_eq!(searched["failed"], json!([]));
+    assert!(searched["cost_so_far_usd"].as_f64().unwrap() > 0.0);
+    assert_eq!(source.searched().len(), 2);
+    // What the searches cost is logged with the call.
+    assert!(rig.last_call(&key_id).await.cost_usd_micros > 0);
+    // Nothing is left to search: said, and nothing more is paid.
+    let (refused, why) = rig
+        .call_with(
+            &token,
+            "fetch_first_results",
+            json!({ "study_id": study_id }),
+        )
+        .await;
+    assert!(refused, "{why}");
+    assert_eq!(source.searched().len(), 2);
+    // A key that may not spend does not search.
+    let (refused, why) = rig
+        .call("fetch_first_results", json!({ "study_id": study_id }))
+        .await;
+    assert!(refused);
+    assert!(why.as_str().unwrap().starts_with("This key may not spend"));
+
+    // The study is linked to the shop once a member approves it.
+    let (refused, prepared) = rig
+        .call_with(
+            &token,
+            "propose_study_link",
+            json!({ "shop": "acme-moto", "study_id": study_id, "reason": "The niche this shop is built on." }),
+        )
+        .await;
+    assert!(!refused, "{prepared}");
+    let id = prepared["proposal_id"].as_str().unwrap();
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let waiting = proposals.load_proposal(id).await.unwrap().unwrap();
+    assert_eq!(waiting.kind, "study_link");
+    assert_eq!(waiting.subject_name, "Gants moto");
+    assert_eq!(waiting.change("link").unwrap().before, "not linked");
+    assert_eq!(waiting.change("link").unwrap().after, "linked");
+    assert_eq!(
+        studies.load_study(&study_id).await.unwrap().unwrap().shop,
+        None
+    );
+    crate::proposals::approve(&rig.store, &rig.shop, ALICE, &waiting, Vec::new(), rig.now)
+        .await
+        .unwrap();
+    let google = crate::google::Google::new(None, &Default::default());
+    crate::proposals::apply::settle(&rig.store, &google, &rig.shop, id)
+        .await
+        .unwrap();
+    assert_eq!(
+        proposals.load_proposal(id).await.unwrap().unwrap().status,
+        ProposalStatus::Applied
+    );
+    assert_eq!(
+        studies.load_study(&study_id).await.unwrap().unwrap().shop,
+        Some(rig.shop.clone())
+    );
+    // The launch path's first step reads it.
+    shown().await;
+    let linked = timada_research::study_of_shop(&rig.db, &rig.shop)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(linked.id, study_id);
+    // Linked already: nothing to propose. And a study that is not the
+    // key's user's is no study to the key.
+    let (refused, why) = rig
+        .call_with(
+            &token,
+            "propose_study_link",
+            json!({ "shop": "acme-moto", "study_id": study_id, "reason": "x" }),
+        )
+        .await;
+    assert!(refused, "{why}");
+    let (refused, why) = rig
+        .call_with(
+            &token,
+            "propose_study_link",
+            json!({ "shop": "acme-moto", "study_id": "01NOSUCHSTUDY", "reason": "x" }),
+        )
+        .await;
+    assert!(refused);
+    assert!(why.as_str().unwrap().starts_with("No such study"), "{why}");
+}
+
+#[tokio::test]
 async fn a_study_read_right_after_its_fetch_is_scored() {
     use crate::keywords::fake::{FakeKeywords, keyword};
     use crate::workers::Workers;

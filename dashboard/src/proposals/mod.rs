@@ -76,6 +76,10 @@ pub fn permissions_of(kind: &str) -> Option<(&'static str, &'static str)> {
         KIND_ADS_CAMPAIGN | KIND_ADS_BID | KIND_ADS_EXCLUSION | KIND_ADS_NEGATIVE_TERM => {
             Some((PERMISSION_ORDERS_READ, PERMISSION_ADS_MANAGE))
         }
+        // What creating a study's categories in the shop asks.
+        timada_proposals::KIND_STUDY_LINK => {
+            Some((PERMISSION_PRODUCTS_READ, PERMISSION_PRODUCTS_MANAGE))
+        }
         // What importing an item by hand asks.
         kind if crate::aliexpress::proposed::is_kind(kind) => {
             Some((PERMISSION_PRODUCTS_READ, PERMISSION_ALIEXPRESS_MANAGE))
@@ -108,6 +112,7 @@ pub fn field_label(field: &str) -> String {
         FIELD_META_TITLE => "Search engines' title".to_owned(),
         FIELD_META_DESCRIPTION => "Search engines' description".to_owned(),
         FIELD_PRICE => "Price".to_owned(),
+        timada_proposals::FIELD_LINK => "Niche study of the shop".to_owned(),
         FIELD_CATEGORIES => "Categories it is filed under (their ids)".to_owned(),
         FIELD_PARENT => "Category above it (its id)".to_owned(),
         FIELD_QUESTIONS => "Questions its page answers".to_owned(),
@@ -154,6 +159,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         KIND_ADS_NEGATIVE_TERM => "Negative search term",
         KIND_ADS_CAMPAIGN => "Campaign",
         timada_proposals::KIND_IMPORT => "Import from the supplier",
+        timada_proposals::KIND_STUDY_LINK => "Niche study",
         timada_proposals::KIND_NEW_OFFER => "New checkout offer",
         timada_proposals::KIND_NEW_DISCOUNT => "New discount code",
         timada_proposals::KIND_OFFER => "Checkout offer",
@@ -200,6 +206,12 @@ pub fn normalized(
     }
     if crate::aliexpress::proposed::is_kind(kind) {
         return Ok(value.trim().to_owned());
+    }
+    if kind == timada_proposals::KIND_STUDY_LINK {
+        return one_of(
+            value,
+            [timada_proposals::LINKED, timada_proposals::NOT_LINKED],
+        );
     }
     if let Some(structure) = normalized_structure(kind, field, value) {
         return structure;
@@ -438,6 +450,24 @@ pub async fn subject(
                 currency: None,
             }))
         }
+        // The study, while it is there: linked to this shop or not.
+        timada_proposals::KIND_STUDY_LINK => Ok(timada_research::Command(store.clone())
+            .load_study(subject_id)
+            .await?
+            .filter(|study| !study.deleted)
+            .map(|study| Subject {
+                values: BTreeMap::from([(
+                    timada_proposals::FIELD_LINK.to_owned(),
+                    if study.shop.as_deref() == Some(tenant_id) {
+                        timada_proposals::LINKED
+                    } else {
+                        timada_proposals::NOT_LINKED
+                    }
+                    .to_owned(),
+                )]),
+                name: study.name,
+                currency: None,
+            })),
         KIND_PRODUCT => Ok(catalog
             .load_product(subject_id)
             .await?

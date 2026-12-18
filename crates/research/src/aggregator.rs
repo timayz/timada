@@ -355,6 +355,40 @@ pub enum Study {
     ChecksDismissed {
         dismissed_by: String,
     },
+    /// What an agent of the owner's suggests for the study's typical sale:
+    /// nothing of it counts until the owner takes it. It replaces a sale
+    /// suggested that still waited.
+    SaleSuggested {
+        /// ISO 4217, uppercase: the currency of the amounts.
+        currency: String,
+        /// The average price a shopper would pay, VAT included.
+        price_cents: Option<u64>,
+        /// What the supplier charges.
+        cost_cents: Option<u64>,
+        shipping_cents: u64,
+        import_cents: u64,
+        /// What the border takes of the supplier's charge, in basis points.
+        import_bps: u32,
+        /// The VAT rate in the price, in basis points.
+        vat_bps: u32,
+        fixed_cents: u64,
+        payment_fee_bps: u32,
+        payment_fee_cents: u64,
+        /// Why: what it read, for the owner.
+        reason: String,
+        /// What suggested it (an agent's key).
+        source: String,
+        suggested_by: String,
+    },
+    /// The owner took the sale suggested: it is in the `InputsSet` written
+    /// with this.
+    SaleTaken {
+        taken_by: String,
+    },
+    /// The owner dismissed the sale suggested.
+    SaleDismissed {
+        dismissed_by: String,
+    },
     /// The study was started from main keywords of `parent`, another study
     /// of its owner's, whose first results no specialist holds: a narrower
     /// niche. Written with `Created`, its seeds, and an `InputsSet` of what

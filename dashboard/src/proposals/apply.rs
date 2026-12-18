@@ -375,6 +375,31 @@ pub(crate) async fn settle(
             .await?;
         return Ok(());
     }
+    if proposal.kind == timada_proposals::KIND_STUDY_LINK {
+        // A study is its user's: only one of whoever prepared the
+        // proposal is linked, and a link is never taken off this way.
+        let links = proposal
+            .change(timada_proposals::FIELD_LINK)
+            .is_some_and(|change| change.after == timada_proposals::LINKED);
+        if !links {
+            return fail("Nothing applies this change.").await;
+        }
+        let research = timada_research::Command(store.clone());
+        let owned = research
+            .load_study(&proposal.subject_id)
+            .await?
+            .is_some_and(|study| !study.deleted && study.is_owner(&proposal.prepared_by));
+        if !owned {
+            return fail("The study is not one of whoever prepared this.").await;
+        }
+        research
+            .link_shop(&proposal.answered_by, &proposal.subject_id, tenant_id)
+            .await?;
+        proposals
+            .record_applied(PROPOSALS_ACTOR, proposal_id)
+            .await?;
+        return Ok(());
+    }
     if crate::aliexpress::proposed::is_kind(&proposal.kind) {
         return match crate::aliexpress::proposed::apply(store, tenant_id, &proposal, &held).await? {
             crate::campaigns::Made::Done => {

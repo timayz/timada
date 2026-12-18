@@ -156,6 +156,7 @@ impl Tool {
                 ],
             )],
             "fetch_keywords" => &[("seeds", &[])],
+            "fetch_first_results" => &[("keywords", &[])],
             "propose_study_checks" => {
                 &[("brands", &[]), ("specialists", &[]), ("generalists", &[])]
             }
@@ -863,6 +864,113 @@ pub const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        name: "propose_study_sale",
+        description: "Suggests the typical sale a study is scored from: the price a shopper would pay, what the supplier charges, and what a sale costs beyond the goods (delivery, the border, VAT, fixed costs, the payment provider). The margin and cost-per-click tests of the score read it, and stay « not checked » without it. Like the hand checks, it waits on the study's own page, and nothing of it counts until its owner takes it there. The answer says what one such sale would leave.",
+        permissions: &[],
+        writes: true,
+        arguments: &[
+            ("study_id", "string", true, "The study's id."),
+            (
+                "currency",
+                "string",
+                false,
+                "The currency of every amount, as EUR. The study's own when left out.",
+            ),
+            (
+                "price",
+                "string",
+                true,
+                "The average price a shopper would pay, VAT included, as 59.90.",
+            ),
+            (
+                "supplier_cost",
+                "string",
+                true,
+                "What the supplier charges for one, as 21.40.",
+            ),
+            (
+                "delivery",
+                "string",
+                false,
+                "What sending one costs, as 4.50. Nothing when left out.",
+            ),
+            (
+                "border_charge",
+                "string",
+                false,
+                "What the border charges for one whatever it is worth, as 2.00.",
+            ),
+            (
+                "border_share_percent",
+                "string",
+                false,
+                "What the border takes of the supplier's charge, in %, as 15.",
+            ),
+            (
+                "vat_percent",
+                "string",
+                false,
+                "The VAT rate in the price, in %, as 20.",
+            ),
+            (
+                "fixed_costs",
+                "string",
+                false,
+                "The share of the shop's fixed costs one sale carries, as 1.50.",
+            ),
+            (
+                "payment_fee_percent",
+                "string",
+                false,
+                "What the payment provider keeps of the price, in %, as 1.5.",
+            ),
+            (
+                "payment_fee_fixed",
+                "string",
+                false,
+                "And for each payment whatever its amount, as 0.25.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_study_link",
+        description: "Prepares linking a niche study of the key's user to a shop, for a person to approve: once approved, the shop's launch path reads that study's verdict for its first step (« A niche study says go »). A study stays its user's; a shop goes by one study at a time, the last linked.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "study_id",
+                "string",
+                true,
+                "The study's id, as list_studies gives it.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "fetch_first_results",
+        description: "Asks who holds the first results of a study's main keywords, which the competition test of its score reads: every main keyword that still wants its search (get_study says how many under still_to_search), or only the ones named. Costs money: one paid search a keyword, only for a key its user let spend, counted against that user's cap of the day and the platform's as fetch_keywords is, and refused keyword by keyword with the cap named once there is no room. The searches are made one after the other off the call: the answer says how many were asked for, how many came back while it waited, and what they cost so far; get_study reads the rest as they come.",
+        permissions: &[],
+        writes: true,
+        arguments: &[
+            ("study_id", "string", true, "The study's id."),
+            (
+                "keywords",
+                "array",
+                false,
+                "Main keywords of the study to search, as get_study names them. Every one that still wants its results when left out.",
+            ),
+            (
+                "again",
+                "boolean",
+                false,
+                "true to search again those already searched. Costs again.",
+            ),
+        ],
+    },
+    Tool {
         name: "draft_text",
         description: "Asks the writer for the texts of a product (its name, description, search engines' title and description) or of a category, written for a search. Costs money: one paid call, made now, only for a key its user let spend, within the shop's cap of the day and the platform's. The texts wait as the proposal the writer prepares, which says what they state that the shop's data does not; nothing changes until a person approves it.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
@@ -1533,6 +1641,12 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "get_study" => super::studies::get(caller, arguments).await?,
         "fetch_keywords" => super::studies::fetch(caller, arguments).await?,
         "propose_study_checks" => super::studies::suggest_checks(caller, arguments).await?,
+        "propose_study_sale" => super::studies::suggest_sale(caller, arguments).await?,
+        "propose_study_link" => {
+            let draft = super::studies::link(caller, arguments).await?;
+            proposed(caller, tenant_id, draft).await?
+        }
+        "fetch_first_results" => super::studies::first_results(caller, arguments).await?,
         "draft_text" => super::drafts::draft(caller, tenant_id, arguments).await?,
         "list_imports" => super::imports::listed(caller, tenant_id, arguments).await?,
         "search_supplier" => {

@@ -23,6 +23,7 @@ pub mod mark;
 pub mod narrow;
 pub mod rename;
 pub mod restore;
+pub mod sale;
 pub mod seeds;
 pub mod tree;
 
@@ -1041,6 +1042,52 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let place = format!("Searched in {} · {}", study.country, study.language);
 
     let checks_url = href!(checks::checks, study_id: study.id.clone()).resolve(cx);
+    let sale_url = href!(sale::sale, study_id: study.id.clone()).resolve(cx);
+    // The sale an agent suggested, line by line, as the form names them.
+    let suggested_sale: Vec<(&str, String)> = study
+        .suggested_sale
+        .as_ref()
+        .map(|suggested| {
+            let sale = &suggested.sale;
+            let money = |cents: u64| timada_core::money::format_money(cents, &sale.currency);
+            let share = |bps: u32| format!("{}.{:02} %", bps / 100, bps % 100);
+            let mut lines = vec![
+                ("Price", sale.price_cents.map(money).unwrap_or_default()),
+                (
+                    "Supplier cost",
+                    sale.cost_cents.map(money).unwrap_or_default(),
+                ),
+            ];
+            for (label, cents) in [
+                ("Delivery", sale.shipping_cents),
+                ("Border charge", sale.import_cents),
+                ("Fixed costs", sale.fixed_cents),
+                ("Payment fee, each payment", sale.payment_fee_cents),
+            ] {
+                if cents > 0 {
+                    lines.push((label, money(cents)));
+                }
+            }
+            for (label, bps) in [
+                ("Border, share of the supplier's charge", sale.import_bps),
+                ("VAT in the price", sale.vat_bps),
+                ("Payment fee, share of the price", sale.payment_fee_bps),
+            ] {
+                if bps > 0 {
+                    lines.push((label, share(bps)));
+                }
+            }
+            if let Some(margin) = sale.margin() {
+                let cents = margin.margin_cents();
+                let sign = if cents < 0 { "-" } else { "" };
+                lines.push((
+                    "What one sale would leave",
+                    format!("{sign}{}", money(cents.unsigned_abs())),
+                ));
+            }
+            lines
+        })
+        .unwrap_or_default();
     let suggested_how = match study
         .suggested
         .as_ref()
@@ -1138,6 +1185,24 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     )
                     <form method="post" action=(&checks_url) class="mt-4 flex flex-wrap gap-2">
                         button(size: ButtonSize::Sm, attrs: attributes! { type="submit" name="verdict" value="take" }, "Take these")
+                        button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" name="verdict" value="dismiss" }, "Dismiss")
+                    </form>
+                )
+            }
+            if let Some(suggested) = &study.suggested_sale {
+                section_card(
+                    title: Some("A sale suggested for the score"),
+                    description: Some("What an agent of yours reckons one typical sale comes to. The study is scored from it only once you take it; your brands, excluded words and count of products stay as they are."),
+                    attrs: attributes! { data-study-suggested-sale=(&suggested.source) },
+                    facts(
+                        fact(term: "By", (crate::proposals::source_label(&suggested.source)))
+                        fact(term: "Why", attrs: attributes! { class="whitespace-pre-line" data-suggested-sale-reason="" }, (&suggested.reason))
+                        for (label, value) in &suggested_sale {
+                            fact(term: label, attrs: attributes! { data-suggested-sale-line=(label) }, (value))
+                        }
+                    )
+                    <form method="post" action=(&sale_url) class="mt-4 flex flex-wrap gap-2">
+                        button(size: ButtonSize::Sm, attrs: attributes! { type="submit" name="verdict" value="take" }, "Take this sale")
                         button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" name="verdict" value="dismiss" }, "Dismiss")
                     </form>
                 )
