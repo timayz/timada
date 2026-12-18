@@ -27,10 +27,10 @@ async fn users_and_sessions_are_listed_and_stay_idempotent() {
     let carol = register_via_email(&cmd, "carol@example.com").await;
     let laptop = [1u8; 32];
     let phone = [2u8; 32];
-    cmd.start_session(&laptop, &alice, NOW + 600, context())
+    cmd.start_session(&laptop, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
-    cmd.start_session(&phone, &alice, NOW + 600, context())
+    cmd.start_session(&phone, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
 
@@ -105,10 +105,10 @@ async fn revocations_deletions_and_sign_outs_show_up() {
     let alice = register_via_oauth2(&cmd, "google", "alice").await;
     let laptop = [1u8; 32];
     let phone = [2u8; 32];
-    cmd.start_session(&laptop, &alice, NOW + 600, context())
+    cmd.start_session(&laptop, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
-    cmd.start_session(&phone, &alice, NOW + 600, context())
+    cmd.start_session(&phone, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;

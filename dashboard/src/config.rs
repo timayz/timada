@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use config::{ConfigError, Environment, File};
 use serde::Deserialize;
-use timada_identity::{IdentityError, RootAccount};
+use timada_identity::{IdentityError, RootAccount, RootSeal};
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct Config {
@@ -96,8 +96,9 @@ pub struct Config {
 pub struct AuthConfig {
     /// Encrypts the cookies that carry sign-in attempts still in progress
     /// (OIDC state and PKCE verifier, passkey challenges). Fed to the cookie
-    /// crate's `Key::derive_from`, which needs at least 32 bytes. Sessions are
-    /// not affected by a rotation: only in-flight sign-ins are interrupted.
+    /// crate's `Key::derive_from`, which needs at least 32 bytes. A rotation
+    /// interrupts the sign-ins in flight and ends root's sessions
+    /// ([`AuthConfig::root_seal`]); everyone else's are not affected.
     pub secret_key: String,
     /// How long a signed-in session stays valid, in seconds.
     pub session_lifetime_secs: u64,
@@ -120,7 +121,8 @@ pub struct AuthConfig {
     pub login_window_secs: u64,
     /// The root account: an address and the hash of a password, above every
     /// user and out of their reach. It signs in with that pair alone, so it
-    /// gets in while no mail leaves; only it makes administrators.
+    /// gets in while no mail leaves; only it makes administrators. Changing
+    /// the address or the password ends the sessions root had open.
     #[serde(deserialize_with = "root_account")]
     pub root: RootAccount,
     /// Who creates an account: anyone, or only the people root invites.
@@ -1728,6 +1730,13 @@ impl ServerConfig {
 }
 
 impl AuthConfig {
+    /// What root's sessions are opened under: the configured address and
+    /// password hash, marked under a key derived from `secret_key`. A
+    /// session of root opened under other values is refused.
+    pub fn root_seal(&self) -> RootSeal {
+        self.root.seal(&self.secret_key)
+    }
+
     /// The cookie crate panics on a short key, so reject it here with a
     /// readable message. Provider names become URL segments.
     fn validate(&self) -> Result<(), ConfigError> {

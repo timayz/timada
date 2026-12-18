@@ -459,7 +459,11 @@ by construction.
    password's hash, from `timada-dashboard hash-password`) and no page changes. The
    login form signs it in on that pair alone, with no mailed code, so it gets in while
    no mail leaves; its stream (`ROOT_USER_ID`, written at its first sign-in) never
-   holds the password, and it takes no passkey or provider. Registering makes nobody
+   holds the password, and it takes no passkey or provider. A session of root records
+   the seal it was opened under (`Session::OpenedAsRoot`, a keyed mark of the
+   configured address and hash, `RootAccount::seal`), and `resolve_session` refuses one
+   whose seal the configuration no longer makes: changing root's address or password
+   ends the sessions opened before, with nothing written. Registering makes nobody
    an administrator: root makes and unmakes them and deletes them, administrators
    delete members, nobody demotes, deletes or signs out root, and a tenant counts root
    as an owner without a seat (`TenantState::is_owner`). Anyone creates an account

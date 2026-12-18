@@ -235,7 +235,7 @@ async fn deleting_a_user_voids_sessions_and_frees_identities() {
         .await
         .unwrap();
     let hash = [1u8; 32];
-    cmd.start_session(&hash, &bob, NOW + 600, context())
+    cmd.start_session(&hash, &bob, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
 
@@ -253,7 +253,12 @@ async fn deleting_a_user_voids_sessions_and_frees_identities() {
     cmd.delete_user(&root, &bob).await.unwrap();
     assert!(cmd.load_user(&bob).await.unwrap().is_none());
     assert!(cmd.load_user_any(&bob).await.unwrap().unwrap().deleted);
-    assert!(cmd.resolve_session(&hash, NOW).await.unwrap().is_none());
+    assert!(
+        cmd.resolve_session(&hash, NOW, &root_seal())
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         cmd.load_oauth2_account("google", "bob")
             .await
