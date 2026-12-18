@@ -9,6 +9,9 @@
 //! import a member's own goes through: the category is said first
 //! (`ImportFiling`), then the import asked for, and the node that imports
 //! the item files the draft there. Nothing imported this way is published.
+//!
+//! An import that failed leaves the item as it was before any: the same
+//! proposal, into the same category, is prepared again (#923).
 
 use std::collections::BTreeMap;
 
@@ -42,8 +45,15 @@ pub fn field_label(field: &str) -> Option<&'static str> {
 }
 
 /// What an import's proposal is about, as the shop holds it now: the
-/// category the item's import was last asked to be filed in, empty before
-/// any. `None` for what is no item's number.
+/// category the item's import on its way, or the one that made its draft,
+/// was asked to be filed in; empty before any import, and after one that
+/// failed or whose link is over, as nothing of the item is in the shop
+/// then. `None` for what is no item's number.
+///
+/// The category wanted stays in the filing's own stream after a failure,
+/// for a member who asks for the import again by hand; it is only not
+/// what a new proposal is compared against, or the item could never be
+/// proposed into that category again (#923).
 pub async fn subject(
     store: &Executor,
     tenant_id: &str,
@@ -52,14 +62,20 @@ pub async fn subject(
     if parse_product_id(ae_product_id).as_deref() != Some(ae_product_id) {
         return Ok(None);
     }
-    let filing = Links::new(store.clone(), tenant_id)
-        .load_import_filing(ae_product_id)
-        .await?;
+    let links = Links::new(store.clone(), tenant_id);
+    let held = links
+        .load_link(ae_product_id)
+        .await?
+        .is_some_and(|link| link.is_held());
+    let filed = match held {
+        true => links.load_import_filing(ae_product_id).await?,
+        false => None,
+    };
     Ok(Some(Subject {
         name: format!("AliExpress {ae_product_id}"),
         values: BTreeMap::from([(
             IMPORT_CATEGORY.to_owned(),
-            filing.map(|filing| filing.category_id).unwrap_or_default(),
+            filed.map(|filing| filing.category_id).unwrap_or_default(),
         )]),
         currency: None,
     }))

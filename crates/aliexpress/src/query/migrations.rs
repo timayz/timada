@@ -14,8 +14,9 @@ pub const MIGRATION_APP: &str = "aliexpress";
 /// which the index on `aliexpress_forwards` holds to.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
-    &[Migration::up(
-        "0001_products",
+    &[
+        Migration::up(
+            "0001_products",
         "CREATE TABLE aliexpress_products (
                 tenant_id TEXT NOT NULL,
                 id TEXT NOT NULL,
@@ -59,7 +60,14 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         CREATE INDEX aliexpress_forwards_retry ON aliexpress_forwards (retry_at);
         CREATE INDEX aliexpress_forwards_account ON aliexpress_forwards (company_id, asked_at);
         CREATE UNIQUE INDEX aliexpress_forwards_order ON aliexpress_forwards (tenant_id, order_id);",
-    )],
+        ),
+        // When an import put off is tried again (#923).
+        Migration::up(
+            "0002_import_retry",
+            "ALTER TABLE aliexpress_products ADD COLUMN retry_at INTEGER;
+        CREATE INDEX aliexpress_products_retry ON aliexpress_products (retry_at);",
+        ),
+    ],
 );
 
 /// The read-model tables the migrations create: what a node drops and creates

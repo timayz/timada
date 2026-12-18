@@ -24,12 +24,12 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 use timada_tenancy::Pricing;
 
 use crate::aggregator::{
-    CombinationIgnored, CombinationRestored, CombinationsAdded, CombinationsFound, ImportFailed,
-    ImportRequested, ImportStarted, Imported, NewSku, PricingSet, SkuLink, SyncFailed, Synced,
-    Unlinked,
+    CombinationIgnored, CombinationRestored, CombinationsAdded, CombinationsFound, ImportDeferred,
+    ImportFailed, ImportRequested, ImportStarted, Imported, NewSku, PricingSet, SkuLink,
+    SyncFailed, Synced, Unlinked,
 };
 use crate::error::AliexpressError;
-use crate::value_object::{IMPORT_STALE_SECS, aliexpress_product_id};
+use crate::value_object::{IMPORT_RETRY_DELAYS_SECS, IMPORT_STALE_SECS, aliexpress_product_id};
 
 /// The command gateway. Cheap to clone when `E` is.
 pub struct Command<E: Executor> {
@@ -151,11 +151,28 @@ pub struct LinkState {
     pub requested_at: u64,
     /// Unix seconds of the last event.
     pub updated_at: u64,
+    /// How many attempts imported nothing for a reason that may pass, since
+    /// the import was last asked for.
+    pub failures: u32,
+    /// Unix seconds from which the import is tried again on its own: set by
+    /// an attempt put off, until a node takes the next one on.
+    pub retry_at: Option<u64>,
 }
 
 impl LinkState {
     pub fn is_linked(&self) -> bool {
         self.status == LinkStatus::Linked
+    }
+
+    /// Whether an import of the item is on its way or made its draft: what
+    /// a new import of it would run into. A failed or unlinked one is over.
+    pub fn is_held(&self) -> bool {
+        matches!(self.status, LinkStatus::Importing | LinkStatus::Linked)
+    }
+
+    /// Why the last import made nothing, for an item whose import failed.
+    pub fn import_failure(&self) -> Option<&str> {
+        (self.status == LinkStatus::Failed).then(|| self.last_error.as_deref().unwrap_or_default())
     }
 
     /// What is offered to the merchant: found, and not ignored.
@@ -179,6 +196,7 @@ pub fn link_projection<E: Executor>() -> Projection<E, LinkState> {
         .handler(on_import_started())
         .handler(on_imported())
         .handler(on_import_failed())
+        .handler(on_import_deferred())
         .handler(on_synced())
         .handler(on_sync_failed())
         .handler(on_pricing_set())
@@ -187,6 +205,8 @@ pub fn link_projection<E: Executor>() -> Projection<E, LinkState> {
         .handler(on_combinations_added())
         .handler(on_combination_ignored())
         .handler(on_combination_restored())
+        // The state gained `failures` and `retry_at`.
+        .revision(1)
         .strict()
 }
 
@@ -208,6 +228,8 @@ async fn on_import_requested(
     link.requested_by = event.data.requested_by.to_owned();
     link.requested_at = event.timestamp;
     link.updated_at = event.timestamp;
+    link.failures = 0;
+    link.retry_at = None;
     Ok(())
 }
 
@@ -217,6 +239,7 @@ async fn on_import_started(
     link: &mut LinkState,
 ) -> anyhow::Result<()> {
     link.started = true;
+    link.retry_at = None;
     link.updated_at = event.timestamp;
     Ok(())
 }
@@ -236,6 +259,23 @@ async fn on_imported(event: Event<Imported>, link: &mut LinkState) -> anyhow::Re
 async fn on_import_failed(event: Event<ImportFailed>, link: &mut LinkState) -> anyhow::Result<()> {
     link.status = LinkStatus::Failed;
     link.last_error = Some(event.data.reason.to_owned());
+    link.retry_at = None;
+    link.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_import_deferred(
+    event: Event<ImportDeferred>,
+    link: &mut LinkState,
+) -> anyhow::Result<()> {
+    // To import still, taken on by no node.
+    link.started = false;
+    link.last_error = Some(event.data.reason.to_owned());
+    link.retry_at = IMPORT_RETRY_DELAYS_SECS
+        .get(link.failures as usize)
+        .map(|delay| event.timestamp + delay);
+    link.failures += 1;
     link.updated_at = event.timestamp;
     Ok(())
 }
@@ -490,6 +530,37 @@ impl<E: Executor> Command<E> {
             .commit(&self.executor)
             .await?;
         Ok(())
+    }
+
+    /// Records that an attempt imported nothing for a `reason` that may
+    /// pass. Whether the import is tried again on its own: once the tries
+    /// ran out ([`IMPORT_RETRY_DELAYS_SECS`]) it is recorded as failed
+    /// instead.
+    pub async fn defer_import(
+        &self,
+        actor: &str,
+        link_id: &str,
+        reason: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, AliexpressError> {
+        let link = self.require_link(link_id).await?;
+        let again = (link.failures as usize) < IMPORT_RETRY_DELAYS_SECS.len();
+        let reason: String = reason.chars().take(500).collect();
+        let mut write = link.write()?;
+        write.routing_key_opt(routing_key);
+        if again {
+            write.event(&ImportDeferred {
+                reason,
+                deferred_by: actor.to_owned(),
+            });
+        } else {
+            write.event(&ImportFailed {
+                reason,
+                failed_by: actor.to_owned(),
+            });
+        }
+        write.tenant(&self.tenant).commit(&self.executor).await?;
+        Ok(again)
     }
 
     /// Records a read of a linked item, written against `version` (the one

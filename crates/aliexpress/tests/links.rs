@@ -103,3 +103,62 @@ async fn the_index_is_written_once_and_the_latest_import_wins() {
         .unwrap();
     assert_eq!(found.id, second);
 }
+
+/// An attempt that made nothing for a reason that may pass leaves the item
+/// to import, each try further off than the one before; past the last, the
+/// import failed, and asking again starts the tries over (#923).
+#[tokio::test]
+async fn an_import_put_off_is_due_again_until_its_tries_run_out() {
+    use timada_aliexpress::{IMPORT_RETRY_DELAYS_SECS, LinkStatus};
+
+    let links = gateway().await;
+    let link_id = links
+        .request_import(ALICE, "1005000000000001")
+        .await
+        .unwrap();
+    for (tries, delay) in IMPORT_RETRY_DELAYS_SECS.iter().enumerate() {
+        assert!(links.start_import(ALICE, &link_id).await.unwrap());
+        let taken = links.load_link_by_id(&link_id).await.unwrap().unwrap();
+        assert_eq!(taken.retry_at, None, "taken on, it waits for nothing");
+        assert!(
+            links
+                .defer_import(ALICE, &link_id, "AliExpress did not answer.")
+                .await
+                .unwrap()
+        );
+        let waiting = links.load_link_by_id(&link_id).await.unwrap().unwrap();
+        assert_eq!(waiting.status, LinkStatus::Importing);
+        assert!(!waiting.started, "any node may take the next try on");
+        assert_eq!(waiting.failures as usize, tries + 1);
+        assert_eq!(waiting.retry_at, Some(waiting.updated_at + delay));
+        assert_eq!(
+            waiting.last_error.as_deref(),
+            Some("AliExpress did not answer.")
+        );
+        assert_eq!(waiting.import_failure(), None);
+        assert!(waiting.is_held());
+    }
+
+    // The last try made nothing either: failed, with what it met.
+    assert!(links.start_import(ALICE, &link_id).await.unwrap());
+    assert!(
+        !links
+            .defer_import(ALICE, &link_id, "AliExpress did not answer.")
+            .await
+            .unwrap()
+    );
+    let failed = links.load_link_by_id(&link_id).await.unwrap().unwrap();
+    assert_eq!(failed.status, LinkStatus::Failed);
+    assert_eq!(failed.retry_at, None);
+    assert_eq!(failed.import_failure(), Some("AliExpress did not answer."));
+    assert!(!failed.is_held());
+
+    // Asked for again, it has every try again.
+    links
+        .request_import(ALICE, "1005000000000001")
+        .await
+        .unwrap();
+    let asked = links.load_link_by_id(&link_id).await.unwrap().unwrap();
+    assert_eq!((asked.failures, asked.retry_at), (0, None));
+    assert_eq!(asked.last_error, None);
+}

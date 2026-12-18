@@ -282,8 +282,23 @@ pub const TOOLS: &[Tool] = &[
         arguments: &[SHOP],
     },
     Tool {
+        name: "list_imports",
+        description: "The AliExpress items a shop asked to import, as its « AliExpress » page lists them, the latest asked for first, 100 at most: each with its number, where it stands (importing, linked, failed, unlinked), the product it made, and for a failed one why nothing was imported. An approved import proposal that made no product is found here as failed. propose_import takes a failed item again.",
+        permissions: &[PERMISSION_ALIEXPRESS_MANAGE],
+        writes: false,
+        arguments: &[
+            SHOP,
+            (
+                "status",
+                "string",
+                false,
+                "Only the imports that stand so: failed, importing, linked or unlinked. All of them when left out.",
+            ),
+        ],
+    },
+    Tool {
         name: "search_supplier",
-        description: "Searches AliExpress with the company's account, as the shop's « Find products » page does: twenty results a page for a keyword, in the shop's market, each with its number, title, picture, price, orders, rating, and whether the shop sells it already (in_shop). The price, the rating and the delivery asked narrow the page read, not the search: ask the next page for more. A page is one call of the part of the day's calls to AliExpress the searches have, and so is each delivery read (delivery, within_days, ships_from, no_border): once it is spent the tool says in how long to search again. The same search asked again within ten minutes costs nothing. propose_import takes the numbers found.",
+        description: "Searches AliExpress with the company's account, as the shop's « Find products » page does: twenty results a page for a keyword, in the shop's market, each with its number, title, picture, price, orders, rating, and whether the shop sells it already (in_shop, which also says an import of it failed, and why). The price, the rating and the delivery asked narrow the page read, not the search: ask the next page for more. A page is one call of the part of the day's calls to AliExpress the searches have, and so is each delivery read (delivery, within_days, ships_from, no_border): once it is spent the tool says in how long to search again. The same search asked again within ten minutes costs nothing. propose_import takes the numbers found.",
         permissions: &[PERMISSION_ALIEXPRESS_MANAGE],
         writes: false,
         arguments: &[
@@ -662,7 +677,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_import",
-        description: "Prepares importing AliExpress products into a category for a person to approve, ten a call at most, by their number or address. Each is read from AliExpress first, so its proposal says its picture, what the supplier charges and for delivery, the price the shop's rule gives it and what a sale would leave. Once approved a product is imported as a draft, priced by that rule: nothing is published until a person publishes it. One the shop sells already, or that cannot be read, is named under left_out.",
+        description: "Prepares importing AliExpress products into a category for a person to approve, ten a call at most, by their number or address. Each is read from AliExpress first, so its proposal says its picture, what the supplier charges and for delivery, the price the shop's rule gives it and what a sale would leave. Once approved a product is imported as a draft, priced by that rule: nothing is published until a person publishes it. One the shop sells already, or that cannot be read, is named under left_out. An approved import may still make no product, when AliExpress then refuses the item or does not answer for a day: list_imports says which failed and why, and such an item may be proposed again.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[
@@ -1377,6 +1392,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "fetch_keywords" => super::studies::fetch(caller, arguments).await?,
         "propose_study_checks" => super::studies::suggest_checks(caller, arguments).await?,
         "draft_text" => super::drafts::draft(caller, tenant_id, arguments).await?,
+        "list_imports" => super::imports::listed(caller, tenant_id, arguments).await?,
         "search_supplier" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
             super::supplier::search(caller, shop, arguments).await?

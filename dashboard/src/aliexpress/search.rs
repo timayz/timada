@@ -248,6 +248,9 @@ pub enum Held {
     Importing,
     /// Sold already, as this product.
     Linked(Option<String>),
+    /// Asked for, and nothing was imported, for this reason: it may be
+    /// asked for again.
+    Failed(String),
 }
 
 impl Held {
@@ -256,7 +259,14 @@ impl Held {
             Self::No => "no",
             Self::Importing => "importing",
             Self::Linked(_) => "linked",
+            Self::Failed(_) => "failed",
         }
+    }
+
+    /// Whether the item may be imported: not the shop's, or its last
+    /// import failed.
+    pub fn importable(&self) -> bool {
+        matches!(self, Self::No | Self::Failed(_))
     }
 
     /// Where the item `ae_product_id` stands in the shop `links` is of.
@@ -267,6 +277,9 @@ impl Held {
         Ok(match links.load_link(ae_product_id).await? {
             Some(link) if link.status == LinkStatus::Linked => Self::Linked(link.product_id),
             Some(link) if link.status == LinkStatus::Importing => Self::Importing,
+            Some(link) if link.status == LinkStatus::Failed => {
+                Self::Failed(link.last_error.unwrap_or_default())
+            }
             _ => Self::No,
         })
     }

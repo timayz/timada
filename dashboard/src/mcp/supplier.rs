@@ -225,8 +225,11 @@ pub async fn search(
             "ae_category": result.own_category(),
             "in_shop": held.as_str(),
         });
-        if let Held::Linked(Some(product_id)) = &held {
-            row["product_id"] = json!(product_id);
+        match &held {
+            Held::Linked(Some(product_id)) => row["product_id"] = json!(product_id),
+            // Why its last import made nothing: whether to ask again.
+            Held::Failed(reason) => row["import_failed"] = json!(reason),
+            _ => {}
         }
         if read_delivery {
             unread += usize::from(delivered.is_none());
@@ -236,7 +239,7 @@ pub async fn search(
     }
     let market = searcher.market();
     let mut note = format!(
-        "AliExpress answers {SEARCH_PAGE_SIZE} results a page: the price, the rating and the delivery narrow the page read, so ask the next page for more. in_shop says « linked » for what the shop sells already and « importing » for what is on its way in; propose_import takes the ae_product_id of the others."
+        "AliExpress answers {SEARCH_PAGE_SIZE} results a page: the price, the rating and the delivery narrow the page read, so ask the next page for more. in_shop says « linked » for what the shop sells already, « importing » for what is on its way in, and « failed » for what was asked for and not imported, with why under import_failed; propose_import takes the ae_product_id of the others, a failed one included."
     );
     if unread > 0 {
         note.push_str(match listed.wait {

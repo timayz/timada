@@ -459,8 +459,8 @@ pub async fn upsert_link(db: &Db, tenant_id: &str, link: &LinkState) -> anyhow::
     db.execute(
         "INSERT INTO aliexpress_products (tenant_id, id, ae_product_id, product_id, status,
             offline, own_pricing, last_synced_at, last_error, requested_at, updated_at,
-            new_combinations, shard, skus)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            new_combinations, shard, skus, retry_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (tenant_id, id) DO UPDATE SET
             product_id = excluded.product_id, status = excluded.status,
             offline = excluded.offline, own_pricing = excluded.own_pricing,
@@ -468,6 +468,7 @@ pub async fn upsert_link(db: &Db, tenant_id: &str, link: &LinkState) -> anyhow::
             last_error = excluded.last_error,
             requested_at = excluded.requested_at, updated_at = excluded.updated_at,
             new_combinations = excluded.new_combinations, skus = excluded.skus,
+            retry_at = excluded.retry_at,
             wanted_at = CASE WHEN product_id IS excluded.product_id THEN wanted_at END,
             published = CASE WHEN product_id IS excluded.product_id THEN published ELSE 0 END",
         (
@@ -485,6 +486,7 @@ pub async fn upsert_link(db: &Db, tenant_id: &str, link: &LinkState) -> anyhow::
             link.offered().count() as i64,
             i64::from(shard_of(&link.id)),
             skus.as_str(),
+            link.retry_at.map(|at| at as i64),
         ),
     )
     .await?;
@@ -597,6 +599,8 @@ pub struct LinkRow {
     /// whether or not it worked: the later of the last one recorded and this
     /// node's own ([`super::read_times::note_tried`]).
     pub last_tried_at: Option<i64>,
+    /// Unix seconds from which an import put off is tried again on its own.
+    pub retry_at: Option<i64>,
 }
 
 /// The columns of a [`LinkRow`], shared by the queries below: the two read
@@ -609,7 +613,8 @@ macro_rules! link_columns {
                 AS last_synced_at,
             p.last_error, p.requested_at, p.updated_at, p.new_combinations,
             NULLIF(MAX(COALESCE(p.last_synced_at, 0), COALESCE(r.tried_at, 0)), 0)
-                AS last_tried_at"
+                AS last_tried_at,
+            p.retry_at"
     };
 }
 
@@ -658,6 +663,46 @@ pub async fn links_of_tenant(db: &Db, tenant_id: &str, limit: i64) -> anyhow::Re
             "WHERE p.tenant_id = ?1 ORDER BY p.requested_at DESC, p.id DESC LIMIT ?2"
         ),
         (tenant_id, limit),
+    )
+    .await
+}
+
+/// A shop's imports that stand as `status` (`importing`, `linked`, `failed`
+/// or `unlinked`), most recently asked for first.
+pub async fn links_of_tenant_standing(
+    db: &Db,
+    tenant_id: &str,
+    status: &str,
+    limit: i64,
+) -> anyhow::Result<Vec<LinkRow>> {
+    db.fetch_all(
+        concat!(
+            columns!(),
+            "WHERE p.tenant_id = ?1 AND p.status = ?2
+             ORDER BY p.requested_at DESC, p.id DESC LIMIT ?3"
+        ),
+        (tenant_id, status, limit),
+    )
+    .await
+}
+
+/// The imports of every shop that `share` holds whose last attempt was put
+/// off and that are due to be tried again at `now` (unix seconds,
+/// [`LinkState::retry_at`]): the sweep imports them (#923). The longest
+/// waiting first; the write model decides.
+pub async fn imports_to_retry(
+    db: &Db,
+    now: i64,
+    share: Share,
+    limit: i64,
+) -> anyhow::Result<Vec<LinkRow>> {
+    db.fetch_all(
+        concat!(
+            columns!(),
+            "WHERE p.status = 'importing' AND p.retry_at <= ?1 AND p.shard % ?3 = ?4
+             ORDER BY p.retry_at, p.tenant_id, p.id LIMIT ?2"
+        ),
+        (now, limit, share.of as i64, share.index as i64),
     )
     .await
 }

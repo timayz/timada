@@ -4,6 +4,12 @@
 //! variant is. Every node runs it; the first to take
 //! an import on does it, the others leave it.
 //!
+//! An attempt that made nothing for a reason that may pass (AliExpress did
+//! not answer, the store failed) is put off, not failed: the sweep of the
+//! node the item belongs to makes the next one ([`import_link`], #923), a
+//! few times over a day. Only what would go the same way again (AliExpress
+//! saying no, a shop not set up) fails the import at once.
+//!
 //! When a shopper puts an imported item in a cart, the node the item belongs
 //! to reads it again, on a cursor of its own so a long import does not hold
 //! it up ([`reads_subscription`]): what the checkout shows is then already
@@ -75,22 +81,70 @@ async fn on_import_requested<E: Executor>(
     if now.saturating_sub(event.timestamp) > REQUEST_WINDOW_SECS {
         return Ok(());
     }
-    let links = timada_aliexpress::Command::new(store.0.clone(), &event.tenant);
-    let link_id = event.aggregate_id.clone();
-    let Some(link) = links.load_link_by_id(&link_id).await? else {
-        return Ok(());
-    };
-    if link.status != LinkStatus::Importing || link.started {
-        return Ok(());
-    }
-    if !links.start_import(ALIEXPRESS_ACTOR, &link_id).await? {
-        return Ok(());
-    }
-    let catalog = timada_catalog::Command::new(store.0.clone(), &event.tenant);
-    let outcome = import(
+    import_link(
         &aliexpress,
         media,
+        &store.0,
         &event.tenant,
+        &event.aggregate_id,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Why an import made nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unmade {
+    /// What the merchant reads.
+    reason: String,
+    /// Whether it may go differently next time: tried again on its own.
+    passes: bool,
+}
+
+impl Unmade {
+    /// What would go the same way again.
+    fn stands(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            passes: false,
+        }
+    }
+
+    /// What may go differently next time.
+    fn passing(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            passes: true,
+        }
+    }
+}
+
+/// Imports the item of the link `link_id` of the shop `tenant_id` if it is
+/// to import and no node took it on, and records how it went: imported,
+/// failed, or put off to be tried again. Whether this call took it on. The
+/// saga calls it for an import asked for, the sweep for one put off.
+pub async fn import_link(
+    aliexpress: &Aliexpress,
+    media: Arc<Media>,
+    store: &Evento,
+    tenant_id: &str,
+    link_id: &str,
+) -> anyhow::Result<bool> {
+    let links = timada_aliexpress::Command::new(store.clone(), tenant_id);
+    let Some(link) = links.load_link_by_id(link_id).await? else {
+        return Ok(false);
+    };
+    if link.status != LinkStatus::Importing || link.started {
+        return Ok(false);
+    }
+    if !links.start_import(ALIEXPRESS_ACTOR, link_id).await? {
+        return Ok(false);
+    }
+    let catalog = timada_catalog::Command::new(store.clone(), tenant_id);
+    let outcome = import(
+        aliexpress,
+        media,
+        tenant_id,
         &catalog,
         &link.requested_by,
         &link.ae_product_id,
@@ -99,27 +153,33 @@ async fn on_import_requested<E: Executor>(
     match outcome {
         Ok((product_id, skus)) => {
             links
-                .record_import(ALIEXPRESS_ACTOR, &link_id, &product_id, skus)
+                .record_import(ALIEXPRESS_ACTOR, link_id, &product_id, skus)
                 .await?;
             // In the category an approved proposal wanted for it.
             super::proposed::file_imported(
-                &store.0,
-                &event.tenant,
+                store,
+                tenant_id,
                 &link.requested_by,
                 &link.ae_product_id,
                 &product_id,
             )
             .await?;
-            tracing::info!(tenant = %event.tenant, ae_product_id = %link.ae_product_id, %product_id, "AliExpress product imported");
+            tracing::info!(tenant = %tenant_id, ae_product_id = %link.ae_product_id, %product_id, "AliExpress product imported");
         }
-        Err(reason) => {
-            tracing::warn!(tenant = %event.tenant, ae_product_id = %link.ae_product_id, %reason, "AliExpress product not imported");
+        Err(unmade) if unmade.passes => {
+            let again = links
+                .defer_import(ALIEXPRESS_ACTOR, link_id, &unmade.reason)
+                .await?;
+            tracing::warn!(tenant = %tenant_id, ae_product_id = %link.ae_product_id, reason = %unmade.reason, failures = link.failures + 1, again, "AliExpress product not imported this time");
+        }
+        Err(unmade) => {
+            tracing::warn!(tenant = %tenant_id, ae_product_id = %link.ae_product_id, reason = %unmade.reason, "AliExpress product not imported");
             links
-                .record_import_failure(ALIEXPRESS_ACTOR, &link_id, &reason)
+                .record_import_failure(ALIEXPRESS_ACTOR, link_id, &unmade.reason)
                 .await?;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Reads the linked items shoppers put in a cart. `db` is the read-model
@@ -199,7 +259,8 @@ async fn on_item_added<E: Executor>(
 }
 
 /// Fetches, maps and imports one item: the draft's id and the links of its
-/// variants, or what the merchant reads about why there is none.
+/// variants, or what the merchant reads about why there is none, and
+/// whether that may pass.
 async fn import<E: Executor + Clone>(
     aliexpress: &Aliexpress,
     media: Arc<Media>,
@@ -207,33 +268,38 @@ async fn import<E: Executor + Clone>(
     catalog: &timada_catalog::Command<E>,
     actor: &str,
     ae_product_id: &str,
-) -> Result<(String, Vec<timada_aliexpress::aggregator::SkuLink>), String> {
+) -> Result<(String, Vec<timada_aliexpress::aggregator::SkuLink>), Unmade> {
+    // Nothing was made yet where this is said: the store, back, takes it.
     let failed = |err: anyhow::Error| {
         tracing::error!(%tenant_id, %ae_product_id, error = %err, "AliExpress import failed");
-        "The import failed on our side; try again.".to_owned()
+        Unmade::passing("The import failed on our side.")
     };
     let Some(merchant) = aliexpress
         .active_tenant(catalog.executor(), tenant_id)
         .await
         .map_err(failed)?
     else {
-        return Err("The shop is suspended.".into());
+        return Err(Unmade::stands("The shop is suspended."));
     };
     let Some(settings) = merchant.aliexpress.as_ref() else {
-        return Err("Set what the shop buys on AliExpress first.".into());
+        return Err(Unmade::stands(
+            "Set what the shop buys on AliExpress first.",
+        ));
     };
     let Some(company) = aliexpress
         .company_of(catalog.executor(), &merchant)
         .await
         .map_err(failed)?
     else {
-        return Err("Link the shop to its company first.".into());
+        return Err(Unmade::stands("Link the shop to its company first."));
     };
     let Some(client) = aliexpress
         .client_of(catalog.executor(), &company)
         .map_err(failed)?
     else {
-        return Err("Connect the company's AliExpress account first.".into());
+        return Err(Unmade::stands(
+            "Connect the company's AliExpress account first.",
+        ));
     };
     let market = Aliexpress::market_of(settings);
     let product = aliexpress
@@ -241,11 +307,13 @@ async fn import<E: Executor + Clone>(
         .await
         .map_err(|err| {
             if err.gone {
-                "AliExpress does not sell this product.".to_owned()
-            } else if err.retryable {
-                "AliExpress did not answer; try again in a moment.".to_owned()
+                Unmade::stands("AliExpress does not sell this product.")
+            } else if err.said_no() {
+                Unmade::stands(format!("AliExpress refused: {}", err.message))
             } else {
-                format!("AliExpress refused: {}", err.message)
+                // The network, a limit, AliExpress itself: nothing it said
+                // of the item.
+                Unmade::passing("AliExpress did not answer.")
             }
         })?;
     let borders = Borders::of(
@@ -264,7 +332,7 @@ async fn import<E: Executor + Clone>(
             at_border: borders.at(),
         },
     )
-    .map_err(|err| err.to_string())?;
+    .map_err(|err| Unmade::stands(err.to_string()))?;
     let images = Arc::new(aliexpress.images(media, &merchant));
     let imported = import_one(
         catalog,
@@ -279,7 +347,7 @@ async fn import<E: Executor + Clone>(
         },
     )
     .await
-    .map_err(|err| format!("The catalog refused it: {err:#}"))?;
+    .map_err(|err| Unmade::stands(format!("The catalog refused it: {err:#}")))?;
     for warning in mapped.warnings.iter().chain(&imported.warnings) {
         tracing::info!(%tenant_id, %ae_product_id, %warning, "AliExpress import");
     }
@@ -291,7 +359,7 @@ async fn import<E: Executor + Clone>(
         &mapped.skus,
     )
     .await
-    .map_err(|err| format!("The stock could not be set: {err}"))?;
+    .map_err(|err| Unmade::stands(format!("The stock could not be set: {err}")))?;
     // Goods that pass the border free, or ship from inside the country,
     // say so from the start: the draft's margin then counts what it should
     // for it. The next read says it again.

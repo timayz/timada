@@ -3,10 +3,10 @@ use timada_aliexpress::{
     AeOrderState, Delivery, DeliveryRead, ForwardRow, ForwardState, ForwardStatus, LinkRow,
     LinkState, LinkStatus, LinkedProduct, MIGRATIONS, NODE_MIGRATIONS, Placement, PlannedItem,
     TABLES, delivery_read, forget_parcels_followed_before, forget_unrecorded, forward_of_order,
-    forward_plan_shown, forwards_due, forwards_stalled, keep_unrecorded, link_of_product,
-    linked_products, links_due, note_delivery, note_forward_read, note_parcels_followed,
-    note_published, note_read, note_tried, note_unrecorded_try, note_wanted, unrecorded,
-    upsert_forward, upsert_link,
+    forward_plan_shown, forwards_due, forwards_stalled, imports_to_retry, keep_unrecorded,
+    link_of_product, linked_products, links_due, links_of_tenant_standing, note_delivery,
+    note_forward_read, note_parcels_followed, note_published, note_read, note_tried,
+    note_unrecorded_try, note_wanted, unrecorded, upsert_forward, upsert_link,
 };
 use timada_catalog::DeliveryDays;
 use timada_core::Share;
@@ -1011,4 +1011,71 @@ async fn the_parcels_followed_past_their_watch_are_forgotten() {
         .unwrap();
     let ids: Vec<&str> = rows.iter().map(|(id,)| id.as_str()).collect();
     assert_eq!(ids, ["an-item", "parcels:recent"]);
+}
+
+/// The sweep looks at the imports put off whose wait is over, each node at
+/// its own, and a listing names a shop's imports by where they stand (#923).
+#[tokio::test]
+async fn an_import_put_off_is_due_once_its_wait_is_over() {
+    let db = database().await;
+    let link = |id: &str, status: LinkStatus, retry_at: Option<u64>| LinkState {
+        id: id.to_owned(),
+        ae_product_id: id.to_owned(),
+        status,
+        retry_at,
+        last_error: retry_at.map(|_| "AliExpress did not answer.".to_owned()),
+        ..Default::default()
+    };
+    for (id, status, retry_at) in [
+        ("due", LinkStatus::Importing, Some(900)),
+        ("later", LinkStatus::Importing, Some(2_000)),
+        ("first-try", LinkStatus::Importing, None),
+        ("failed", LinkStatus::Failed, None),
+    ] {
+        upsert_link(&db, "acme", &link(id, status, retry_at))
+            .await
+            .unwrap();
+    }
+    seed(&db, "acme", 2, Some(100)).await;
+
+    let ids = |rows: Vec<LinkRow>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
+    let due = imports_to_retry(&db, 1_000, Share::ALONE, 10)
+        .await
+        .unwrap();
+    assert_eq!(due[0].retry_at, Some(900));
+    assert_eq!(ids(due), ["due"]);
+    let later = imports_to_retry(&db, 2_000, Share::ALONE, 10)
+        .await
+        .unwrap();
+    assert_eq!(ids(later), ["due", "later"]);
+    // Each is one node's to try again.
+    let mut shared = Vec::new();
+    for index in 0..3 {
+        let share = Share { index, of: 3 };
+        shared.extend(ids(imports_to_retry(&db, 2_000, share, 10).await.unwrap()));
+    }
+    shared.sort();
+    assert_eq!(shared, ["due", "later"]);
+
+    // Taken on again, it waits for nothing.
+    upsert_link(&db, "acme", &link("due", LinkStatus::Importing, None))
+        .await
+        .unwrap();
+    let due = imports_to_retry(&db, 1_000, Share::ALONE, 10)
+        .await
+        .unwrap();
+    assert!(due.is_empty());
+
+    let failed = links_of_tenant_standing(&db, "acme", "failed", 10)
+        .await
+        .unwrap();
+    assert_eq!(ids(failed), ["failed"]);
+    let linked = links_of_tenant_standing(&db, "acme", "linked", 10)
+        .await
+        .unwrap();
+    assert_eq!(linked.len(), 2);
+    let other = links_of_tenant_standing(&db, "other", "failed", 10)
+        .await
+        .unwrap();
+    assert!(other.is_empty());
 }

@@ -139,6 +139,14 @@ pub const ALIEXPRESS_SUPPLIER: &str = "aliexpress";
 /// that took it on and stopped leaves it there.
 pub const IMPORT_STALE_SECS: u64 = 10 * 60;
 
+/// How long after an attempt that imported nothing for a reason that may
+/// pass an import is tried again on its own, try after try (#923): five
+/// tries over about a day, the first soon, as AliExpress not answering one
+/// read is common and passes at once. Past the last, the import failed and
+/// whoever asked for it decides.
+pub const IMPORT_RETRY_DELAYS_SECS: [u64; 5] =
+    [2 * 60, 15 * 60, 60 * 60, 6 * 60 * 60, 12 * 60 * 60];
+
 /// The AliExpress product number in what the merchant typed: the number
 /// itself, or an item address (`https://www.aliexpress.com/item/1005006.html`).
 pub fn parse_product_id(input: &str) -> Option<String> {
