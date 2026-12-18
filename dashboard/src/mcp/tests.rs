@@ -30,6 +30,8 @@ struct Rig {
     writers: Option<crate::writer::Writers>,
     /// What waits for the node's read models, when a test runs some.
     live: Option<crate::live::Hub>,
+    /// Where the shop's pictures are loaded from.
+    media: crate::media::Media,
 }
 
 impl Rig {
@@ -123,6 +125,7 @@ impl Rig {
             },
             writers: None,
             live: None,
+            media: crate::media::Media::in_memory("https://media.example"),
         }
     }
 
@@ -143,6 +146,7 @@ impl Rig {
                     },
                 }),
                 live: self.live.as_ref(),
+                media: Some(&self.media),
                 ..Deps::default()
             },
             authorization.as_deref(),
@@ -879,6 +883,328 @@ async fn an_agent_proposes_where_things_sit_and_what_leaves_the_shop() {
     assert_eq!(held.variants.len(), 2);
     let held = catalog.load_category(vrac).await.unwrap().unwrap();
     assert!(!held.archived);
+}
+
+#[tokio::test]
+async fn a_product_is_read_whole_and_the_list_says_what_each_lacks() {
+    use timada_catalog::{AddImage, CreateCategory, DefineVariant, OptionSelection, VariantCost};
+    use timada_core::picture::{Picture, RenditionFile};
+
+    let rig = Rig::new().await;
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    let boots = catalog
+        .create_product(
+            ALICE,
+            CreateProduct {
+                name: "Bottes cuir".to_owned(),
+                slug: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let category = catalog
+        .create_category(
+            ALICE,
+            CreateCategory {
+                name: "Bottes".to_owned(),
+                slug: None,
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    catalog
+        .categorize_product(ALICE, &boots, &category)
+        .await
+        .unwrap();
+    catalog
+        .describe_product(ALICE, &boots, "Des bottes en cuir pleine fleur.")
+        .await
+        .unwrap();
+    for (name, value) in [("Matière", "Cuir"), ("Origin", "CN")] {
+        catalog
+            .set_attribute(ALICE, &boots, name, value)
+            .await
+            .unwrap();
+    }
+    let file = RenditionFile {
+        width: 900,
+        height: 600,
+        size: 1_000,
+        sha256: [7; 32],
+    };
+    catalog
+        .add_image(
+            ALICE,
+            &boots,
+            AddImage {
+                image_id: "01PICTURE".to_owned(),
+                picture: Picture {
+                    width: 900,
+                    height: 600,
+                    listing: file,
+                    page: file,
+                },
+                alt: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let size = catalog
+        .define_option(
+            ALICE,
+            &boots,
+            "Taille",
+            vec!["42".to_owned(), "47".to_owned()],
+        )
+        .await
+        .unwrap();
+    let mut variants = Vec::new();
+    for (value, cents) in [("42", 6_290), ("47", 18_090)] {
+        let id = catalog
+            .define_variant(
+                ALICE,
+                &boots,
+                DefineVariant {
+                    selections: vec![OptionSelection {
+                        option_id: size.clone(),
+                        value: value.to_owned(),
+                    }],
+                    sku: Some(format!("BOT-{value}")),
+                    amount_cents: cents,
+                    currency: "EUR".to_owned(),
+                    image_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        variants.push(id);
+    }
+    catalog
+        .set_variant_costs(
+            ALICE,
+            &boots,
+            &[VariantCost {
+                variant_id: variants[0].clone(),
+                amount_cents: Some(2_000),
+            }],
+        )
+        .await
+        .unwrap();
+    timada_catalog::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+
+    let (refused, product) = rig
+        .call(
+            "get_product",
+            json!({ "shop": "acme-moto", "product_id": boots }),
+        )
+        .await;
+    assert!(!refused, "{product}");
+    assert_eq!(product["status"], "draft");
+    assert_eq!(
+        product["attributes"],
+        json!([{ "name": "Matière", "value": "Cuir" }, { "name": "Origin", "value": "CN" }])
+    );
+    assert_eq!(product["options"][0]["name"], "Taille");
+    assert_eq!(product["options"][0]["values"], json!(["42", "47"]));
+    assert_eq!(product["category_ids"], json!([category]));
+    // Which variant is which, and what each costs.
+    let dear = &product["variants"][1];
+    assert_eq!(dear["id"], json!(variants[1]));
+    assert_eq!(dear["price"], "180.90");
+    assert_eq!(
+        dear["selections"],
+        json!([{ "option": "Taille", "value": "47" }])
+    );
+    assert_eq!(dear["label"], "47");
+    assert_eq!(dear["sku"], "BOT-47");
+    assert_eq!(dear["on_sale"], true);
+    assert_eq!(dear["in_stock"], true);
+    assert_eq!(dear["cost"], Value::Null);
+    assert_eq!(product["variants"][0]["cost"], "20.00");
+    assert_eq!(
+        product["images"],
+        json!([{
+            "id": "01PICTURE",
+            "url": format!("https://media.example/{}/1200/01PICTURE.webp", rig.shop),
+            "alt": "",
+            "width": 900,
+            "height": 600,
+        }])
+    );
+    // A draft is in no feed: its margins are read from its price all the
+    // same, where the shop said what the thing costs.
+    assert_eq!(product["margins"].as_array().unwrap().len(), 2, "{product}");
+    assert!(product["margins"][0]["margin"].is_string(), "{product}");
+    assert_eq!(product["margins"][1]["margin"], Value::Null);
+
+    // The list, a page at a time.
+    let (refused, listed) = rig
+        .call(
+            "list_products",
+            json!({ "shop": "acme-moto", "details": true }),
+        )
+        .await;
+    assert!(!refused, "{listed}");
+    assert_eq!(listed["more"], false);
+    assert_eq!(listed["cursor"], Value::Null);
+    let rows = listed["products"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let row = rows.iter().find(|row| row["id"] == json!(boots)).unwrap();
+    assert_eq!(row["description"], "Des bottes en cuir pleine fleur.");
+    assert_eq!(row["description_chars"], 32);
+    assert_eq!(row["attributes"], 2);
+    assert_eq!(row["pictures"], 1);
+    assert_eq!(row["lacks"], json!(["meta_title", "meta_description"]));
+    // Only what lacks a description: the rig's own product.
+    let (refused, lacking) = rig
+        .call(
+            "list_products",
+            json!({ "shop": "acme-moto", "missing": "description" }),
+        )
+        .await;
+    assert!(!refused, "{lacking}");
+    assert_eq!(lacking["read"], 2);
+    let rows = lacking["products"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], json!(rig.product));
+    assert!(
+        rows[0]["lacks"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("picture"))
+    );
+    for arguments in [
+        json!({ "shop": "acme-moto", "missing": "taste" }),
+        json!({ "shop": "acme-moto", "cursor": "nowhere" }),
+    ] {
+        let answer = rig
+            .ask(
+                Some(&rig.token),
+                json!({
+                    "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                    "params": { "name": "list_products", "arguments": arguments },
+                }),
+            )
+            .await;
+        assert_eq!(answer.body.unwrap()["error"]["code"], -32602);
+    }
+
+    // Facts are set, changed and removed, and a picture is described.
+    let (refused, prepared) = rig
+        .call(
+            "propose_product_change",
+            json!({
+                "shop": "acme-moto", "product_id": boots,
+                "attributes": [
+                    { "name": "Matière", "value": "Cuir pleine fleur" },
+                    { "name": "Origin" },
+                    { "name": "Hauteur du talon", "value": "3 cm" },
+                ],
+                "image_alts": [{ "image_id": "01PICTURE", "alt": "Bottes en cuir noir, de profil" }],
+                "reason": "The supplier's facts, cleaned.",
+            }),
+        )
+        .await;
+    assert!(!refused, "{prepared}");
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let id = prepared["proposal_id"].as_str().unwrap();
+    let waiting = proposals.load_proposal(id).await.unwrap().unwrap();
+    assert_eq!(waiting.changes.len(), 4);
+    assert_eq!(waiting.change("attribute:Origin").unwrap().before, "CN");
+    assert_eq!(waiting.change("attribute:Origin").unwrap().after, "");
+    assert_eq!(
+        waiting.change("attribute:Hauteur du talon").unwrap().before,
+        ""
+    );
+    crate::proposals::approve(&rig.store, &rig.shop, ALICE, &waiting, Vec::new(), rig.now)
+        .await
+        .unwrap();
+    crate::proposals::apply::settle(
+        &rig.store,
+        &crate::google::Google::new(None, &Default::default()),
+        &rig.shop,
+        id,
+    )
+    .await
+    .unwrap();
+    let cleaned = catalog.load_product(&boots).await.unwrap().unwrap();
+    let facts: Vec<(&str, &str)> = cleaned
+        .attributes
+        .iter()
+        .map(|fact| (fact.name.as_str(), fact.value.as_str()))
+        .collect();
+    assert_eq!(
+        facts,
+        vec![
+            ("Matière", "Cuir pleine fleur"),
+            ("Hauteur du talon", "3 cm")
+        ]
+    );
+    assert_eq!(cleaned.images[0].alt, "Bottes en cuir noir, de profil");
+    assert_eq!(
+        proposals.load_proposal(id).await.unwrap().unwrap().status,
+        ProposalStatus::Applied
+    );
+
+    // The same in bulk, a fact an entry; a picture the product does not
+    // have is refused.
+    let (refused, batch) = rig
+        .call(
+            "propose_product_changes",
+            json!({
+                "shop": "acme-moto", "reason": "Cleaning.",
+                "changes": [
+                    { "product_id": boots, "attribute": "Matière", "attribute_value": "Cuir" },
+                    { "product_id": boots, "attribute": "Hauteur du talon" },
+                ],
+            }),
+        )
+        .await;
+    assert!(!refused, "{batch}");
+    assert_eq!(batch["prepared"].as_array().unwrap().len(), 1, "{batch}");
+    let (refused, why) = rig
+        .call(
+            "propose_product_change",
+            json!({
+                "shop": "acme-moto", "product_id": boots,
+                "image_alts": [{ "image_id": "01NOSUCH", "alt": "x" }],
+                "reason": "x",
+            }),
+        )
+        .await;
+    assert!(refused, "{why}");
+
+    // How the shop prices what it imports: the rule a shop starts with,
+    // in words and in numbers, before it chose a market to buy for.
+    let shop = timada_tenancy::Command(rig.store.clone())
+        .load_tenant(&rig.shop)
+        .await
+        .unwrap()
+        .unwrap();
+    let settings = super::products::supplier_settings(&shop);
+    assert_eq!(settings["buys_for"], Value::Null);
+    let rule = shop.aliexpress_pricing.as_ref().unwrap();
+    assert_eq!(
+        settings["pricing_rule"]["in_words"],
+        json!(crate::app::t::slug::aliexpress::pricing_label(
+            Some(rule),
+            "EUR"
+        ))
+    );
+    assert_eq!(
+        settings["pricing_rule"]["above"]["multiplier"],
+        json!(f64::from(rule.above.multiplier_bps) / 10_000.0)
+    );
+    assert_eq!(
+        settings["pricing_rule"]["bands"].as_array().unwrap().len(),
+        rule.bands.len()
+    );
 }
 
 #[tokio::test]

@@ -7,7 +7,6 @@
 //! itself waits for a person.
 
 use serde_json::{Value, json};
-use timada_catalog::{ProductFilter, ProductStatus};
 use timada_core::format_amount;
 use timada_core::page::PageFrom;
 use timada_google::{
@@ -106,10 +105,53 @@ impl Tool {
                         false,
                         "The category the product moves to: it leaves every one it is filed under.",
                     ),
+                    (
+                        "attribute",
+                        "string",
+                        false,
+                        "The name of a fact of its table to set, with attribute_value. One more entry for each other fact of the same product.",
+                    ),
+                    (
+                        "attribute_value",
+                        "string",
+                        false,
+                        "The fact's value. Empty or left out removes the fact.",
+                    ),
                 ],
             )],
             "propose_import" => &[("products", &[])],
             "propose_product_removal" => &[("variant_ids", &[])],
+            "propose_product_change" => &[
+                (
+                    "attributes",
+                    &[
+                        (
+                            "name",
+                            "string",
+                            true,
+                            "The fact's name, 40 characters at most.",
+                        ),
+                        (
+                            "value",
+                            "string",
+                            false,
+                            "Its value, 400 characters at most. Empty or left out removes the fact.",
+                        ),
+                    ],
+                ),
+                (
+                    "image_alts",
+                    &[
+                        ("image_id", "string", true, "The picture's id."),
+                        (
+                            "alt",
+                            "string",
+                            true,
+                            "What it shows, 200 characters at most.",
+                        ),
+                    ],
+                ),
+            ],
             "propose_category_change" => &[(
                 "questions",
                 &[
@@ -186,7 +228,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_products",
-        description: "A shop's products, the most recently changed first, 100 at most: id, name, slug, status, price. Narrow with a search, a category or a status.",
+        description: "A shop's products, the most recently changed first, 100 a page: id, name, slug, status, price. Narrow with a search, a category or a status. « cursor » reads the next page. With details, each also says the start of its description and how long it is, what search engines show, its categories, how many pictures and facts it has, and what it lacks; with missing, only the products that lack that one thing are answered, among up to 300 read a call.",
         permissions: &[PERMISSION_PRODUCTS_READ],
         writes: false,
         arguments: &[
@@ -204,14 +246,39 @@ pub const TOOLS: &[Tool] = &[
                 "Only the products of this category.",
             ),
             ("status", "string", false, "draft, published or archived."),
+            (
+                "cursor",
+                "string",
+                false,
+                "Where to go on from, as the answer before gave it.",
+            ),
+            (
+                "details",
+                "boolean",
+                false,
+                "true to read each product's texts and what it lacks.",
+            ),
+            (
+                "missing",
+                "string",
+                false,
+                "Only the products without this: description, meta_title, meta_description, category, picture or attributes.",
+            ),
         ],
     },
     Tool {
         name: "get_product",
-        description: "One product as the shop holds it: its texts, what search engines show, its price and its variants', whether it is kept out of ads, and for each thing it sells what it leaves and the return on ad spend at which an ad pays for itself, when its cost is known.",
+        description: "One product as the shop holds it: its texts, what search engines show, its categories, the facts of its table (attributes), the ways it varies (options) and for each variant its price, the value it takes of each option, its code, its picture, whether it is on sale and in stock and what it costs the shop; its pictures with their addresses and what each is said to show; the supplier's item it came from; whether it is kept out of ads; and for each thing it sells what it leaves and the return on ad spend at which an ad pays for itself, when its cost is known, for a draft too.",
         permissions: &[PERMISSION_PRODUCTS_READ],
         writes: false,
         arguments: &[SHOP, ("product_id", "string", true, "The product's id.")],
+    },
+    Tool {
+        name: "supplier_settings",
+        description: "What the shop buys for on AliExpress (country, currency, language) and how it prices what it imports: its rule by cost band, in words and in numbers, how far a price may sit from the rule's before a read changes it, and whether its orders are charged duty paid.",
+        permissions: &[PERMISSION_ALIEXPRESS_MANAGE],
+        writes: false,
+        arguments: &[SHOP],
     },
     Tool {
         name: "sales_report",
@@ -382,7 +449,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_product_change",
-        description: "Prepares a change to a product for a person to approve: any of its name, description, search engines' title and description, price, and the category it is filed under. Nothing changes until it is approved. Give only the fields to change. A name or a description written through this tool is declared as written by a machine once approved, as Merchant Center asks; the merchant can take the mark off on the product's page.",
+        description: "Prepares a change to a product for a person to approve: any of its name, description, search engines' title and description, price, the category it is filed under, the facts of its table (attributes) and what its pictures are said to show. Nothing changes until it is approved. Give only the fields to change. A name or a description written through this tool is declared as written by a machine once approved, as Merchant Center asks; the merchant can take the mark off on the product's page.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[
@@ -414,12 +481,24 @@ pub const TOOLS: &[Tool] = &[
                 false,
                 "The category it moves to, as list_categories gives it: it leaves every one it is filed under.",
             ),
+            (
+                "attributes",
+                "array",
+                false,
+                "Facts of its table to set, by name: one that exists takes the value, a new name is added, an empty value removes it. The others stay.",
+            ),
+            (
+                "image_alts",
+                "array",
+                false,
+                "What pictures are said to show, by the picture's id as get_product gives it.",
+            ),
             REASON,
         ],
     },
     Tool {
         name: "propose_product_changes",
-        description: "Prepares the same kind of change for many products in one call, a hundred at most: prices (a product's, or each variant's), what search engines show, and the category a product moves to. One proposal a product, all in one batch a person reads and answers together, with the reason said once. A product the shop would refuse is named under left_out and the others are prepared. A price that would sell below break-even, where the product's cost is known, is prepared but marked.",
+        description: "Prepares the same kind of change for many products in one call, a hundred at most: prices (a product's, or each variant's), what search engines show, the category a product moves to, and the facts of its table. One proposal a product, all in one batch a person reads and answers together, with the reason said once. A product the shop would refuse is named under left_out and the others are prepared. A price that would sell below break-even, where the product's cost is known, is prepared but marked.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[
@@ -1032,90 +1111,13 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 .collect();
             json!({ "categories": categories })
         }
-        "list_products" => {
-            let status = match text(arguments, "status") {
-                None => None,
-                Some(status) => Some(ProductStatus::parse(status).ok_or_else(|| {
-                    Refused::Arguments("« status » is draft, published or archived.".to_owned())
-                })?),
-            };
-            let filter = ProductFilter::default()
-                .search(text(arguments, "search"))
-                .category(text(arguments, "category_id"))
-                .status(status);
-            let page =
-                timada_catalog::products_of_tenant(db, tenant_id, &filter, PageFrom::First, LISTED)
-                    .await?;
-            let products: Vec<Value> = page
-                .rows
-                .iter()
-                .map(|product| {
-                    json!({
-                        "id": product.id,
-                        "name": product.name,
-                        "slug": product.slug,
-                        "status": product.status,
-                        "price_from": product.min_amount_cents.map(amount),
-                        "price_to": product.max_amount_cents.map(amount),
-                        "currency": product.currency,
-                        "variants": product.variant_count,
-                    })
-                })
-                .collect();
-            json!({ "products": products, "more": page.older.is_some() })
-        }
+        "list_products" => super::products::list(caller, tenant_id, arguments).await?,
         "get_product" => {
-            let product_id = needed(arguments, "product_id")?;
-            let catalog = timada_catalog::Command::new(store.clone(), tenant_id);
-            let Some(product) = catalog.load_product(product_id).await? else {
-                return Err(Refused::Tool("No such product.".to_owned()));
-            };
-            // What each thing on sale leaves, from the feed's own row.
             let shop = shop.as_ref().expect("a tool that takes a shop");
-            let vat = crate::margins::PriceVat::of(store, shop).await?;
-            let margins = match timada_catalog::feed_product(db, tenant_id, product_id).await? {
-                Some(row) => {
-                    let costs = timada_catalog::load_sale_costs(store, tenant_id).await?;
-                    timada_catalog::item_margins(&row, &vat.by_category(), costs.costs.as_ref())
-                        .iter()
-                        .map(|margin| match margin {
-                            Some(margin) => json!({
-                                "margin": amount(margin.margin_cents()),
-                                "break_even_return_on_ad_spend": margin
-                                    .break_even_roas()
-                                    .map(|even| even as f64 / 100.0),
-                            }),
-                            None => json!({ "margin": null, "note": "Its cost is not known." }),
-                        })
-                        .collect()
-                }
-                None => Vec::new(),
-            };
-            json!({
-                "id": product.id,
-                "name": product.name,
-                "slug": product.slug,
-                "status": product.status.as_str(),
-                "description": product.description,
-                "meta_title": product.meta_title,
-                "meta_description": product.meta_description,
-                "price": product.price.as_ref().map(|price| format_amount(price.amount_cents)),
-                "currency": product.currency(),
-                "variants": product.variants.iter().map(|variant| json!({
-                    "id": variant.id,
-                    "price": format_amount(variant.price.amount_cents),
-                })).collect::<Vec<_>>(),
-                "kept_out_of_ads": product.out_of_ads,
-                // In the order of what it sells: itself, or its variants.
-                "margins": margins,
-                "margins_read_for": if vat.exports_only() {
-                    "A sale outside the EU, the only kind the shop's shipping methods take: no VAT in the price."
-                } else if vat.home_among_exports() {
-                    "A sale at home, VAT taken out of the price. The shop also ships outside the EU, where a sale carries no VAT and leaves more."
-                } else {
-                    "A sale at home."
-                },
-            })
+            super::products::get(caller, shop, arguments).await?
+        }
+        "supplier_settings" => {
+            super::products::supplier_settings(shop.as_ref().expect("a tool that takes a shop"))
         }
         "sales_report" => {
             let days = days(arguments)?;
@@ -1433,6 +1435,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             let mut values = given(arguments, fields);
             let subject_id = needed(arguments, id)?;
             let placed = if product {
+                values.extend(super::products::facts_and_texts(arguments)?);
                 super::catalog::product_place(caller, tenant_id, arguments).await?
             } else {
                 super::catalog::category_place(caller, tenant_id, subject_id, arguments).await?

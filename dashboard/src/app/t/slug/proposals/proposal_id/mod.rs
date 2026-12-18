@@ -75,6 +75,9 @@ pub async fn require_proposal(cx: &Cx, access: &TenantAccess) -> Result<Proposal
 
 /// One field of the form that answers a proposal.
 struct Edit {
+    /// What its control goes by on the page: a field's own name may hold
+    /// spaces (a fact's), which an id does not.
+    id: String,
     field: String,
     label: String,
     before: String,
@@ -166,7 +169,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let edits: Vec<Edit> = proposal
         .changes
         .iter()
-        .map(|change| Edit {
+        .enumerate()
+        .map(|(at, change)| Edit {
+            id: format!("after-{at}"),
             label: label_of(&change.field),
             long: matches!(
                 change.field.as_str(),
@@ -265,17 +270,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         for edit in &edits {
                             field(
                                 attrs: attributes! { data-proposal-change=(&edit.field) },
-                                field_label(attrs: attributes! { for=(format!("after-{}", edit.field)) }, (&edit.label))
+                                field_label(attrs: attributes! { for=(&edit.id) }, (&edit.label))
                                 <p class="whitespace-pre-line text-sm text-muted-foreground" data-proposal-before="">
                                     "Now: " (if edit.before.is_empty() { "(empty)" } else { edit.before.as_str() })
                                 </p>
                                 if edit.long {
                                     textarea(
-                                        attrs: attributes! { id=(format!("after-{}", edit.field)) name=(format!("{AFTER_PREFIX}{}", edit.field)) rows="8" },
+                                        attrs: attributes! { id=(&edit.id) name=(format!("{AFTER_PREFIX}{}", edit.field)) rows="8" },
                                         (&edit.after)
                                     )
                                 } else {
-                                    input(attrs: attributes! { id=(format!("after-{}", edit.field)) name=(format!("{AFTER_PREFIX}{}", edit.field)) type="text" value=(&edit.after) })
+                                    input(attrs: attributes! { id=(&edit.id) name=(format!("{AFTER_PREFIX}{}", edit.field)) type="text" value=(&edit.after) })
                                 }
                             )
                         }

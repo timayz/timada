@@ -40,8 +40,8 @@ use timada_proposals::{
     FIELD_PRICE, FIELD_QUESTIONS, FIELD_REMOVED, KIND_ADS_BID, KIND_ADS_CAMPAIGN,
     KIND_ADS_EXCLUSION, KIND_ADS_NEGATIVE_TERM, KIND_CATEGORY, KIND_NEW_CATEGORY, KIND_PRODUCT,
     NEW_CATEGORY_FIELDS, NO, PRODUCT_FIELDS, Prepare, ProposalError, ProposalState, ProposalStatus,
-    VARIANT_KEPT, VARIANT_REMOVED, YES, placed_variant, priced_variant, proposed_category_id,
-    variant_field, variant_price_field,
+    VARIANT_KEPT, VARIANT_REMOVED, YES, alt_field, attribute_field, attributed, described_picture,
+    placed_variant, priced_variant, proposed_category_id, variant_field, variant_price_field,
 };
 use timada_tenancy::{
     PERMISSION_ADS_MANAGE, PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_DISCOUNTS_MANAGE,
@@ -113,6 +113,10 @@ pub fn field_label(field: &str) -> String {
         FIELD_QUESTIONS => "Questions its page answers".to_owned(),
         FIELD_REMOVED => "Retired for good".to_owned(),
         _ if placed_variant(field).is_some() => "Variant".to_owned(),
+        _ if described_picture(field).is_some() => "What a picture shows".to_owned(),
+        _ if attributed(field).is_some() => {
+            format!("Fact: {}", attributed(field).unwrap_or_default())
+        }
         _ if crate::tuning::field_label(field).is_some() => crate::tuning::field_label(field)
             .unwrap_or_default()
             .to_owned(),
@@ -247,6 +251,18 @@ fn normalized_structure(kind: &str, field: &str, value: &str) -> Option<Result<S
                 one_of(value, [VARIANT_KEPT, VARIANT_REMOVED])
             }
         }
+        // Empty takes the fact off the table.
+        _ if product && attributed(field).is_some() => {
+            let value = value.trim();
+            if value.chars().count() > timada_catalog::MAX_ATTRIBUTE_VALUE_LEN {
+                Err(CatalogError::InvalidAttribute.into())
+            } else {
+                Ok(value.to_owned())
+            }
+        }
+        _ if product && described_picture(field).is_some() => {
+            timada_catalog::normalize_alt(value).map_err(Refusal::from)
+        }
         FIELD_PARENT if kind == KIND_CATEGORY => Ok(value.trim().to_owned()),
         FIELD_ADS if kind == KIND_CATEGORY => one_of(value, [ADS_SHOWN, ADS_KEPT_OUT]),
         FIELD_QUESTIONS if kind == KIND_CATEGORY => {
@@ -288,9 +304,15 @@ pub struct Subject {
 }
 
 impl Subject {
-    /// What `field` holds; `None` for a variant that is no longer there.
+    /// What `field` holds; `None` for a variant or a picture that is no
+    /// longer there. A fact the product does not have holds nothing: it is
+    /// there to be set.
     pub fn value(&self, field: &str) -> Option<&str> {
-        self.values.get(field).map(String::as_str)
+        match self.values.get(field) {
+            Some(value) => Some(value.as_str()),
+            None if attributed(field).is_some() => Some(""),
+            None => None,
+        }
     }
 
     fn of_product(product: &ProductState) -> Self {
@@ -317,6 +339,12 @@ impl Subject {
                 format_amount(variant.price.amount_cents),
             );
             values.insert(variant_field(&variant.id), VARIANT_KEPT.to_owned());
+        }
+        for attribute in &product.attributes {
+            values.insert(attribute_field(&attribute.name), attribute.value.clone());
+        }
+        for image in &product.images {
+            values.insert(alt_field(&image.id), image.alt.clone());
         }
         let filed: Vec<&str> = product.categories.iter().map(String::as_str).collect();
         values.insert(FIELD_CATEGORIES.to_owned(), filed.join(", "));
@@ -645,6 +673,28 @@ async fn placed(
             Some(_) => Ok(()),
         }
     };
+    // A fact more than its table holds is refused before anyone reads it.
+    if kind == KIND_PRODUCT
+        && changes
+            .iter()
+            .any(|change| attributed(&change.field).is_some() && change.before.is_empty())
+    {
+        let held = catalog
+            .load_product(subject_id)
+            .await?
+            .map_or(0, |product| product.attributes.len());
+        let (mut added, mut removed) = (0, 0);
+        for change in changes.iter().filter(|c| attributed(&c.field).is_some()) {
+            match (change.before.is_empty(), change.after.is_empty()) {
+                (true, false) => added += 1,
+                (false, true) => removed += 1,
+                _ => {}
+            }
+        }
+        if held + added > timada_catalog::MAX_ATTRIBUTES + removed {
+            return Err(CatalogError::TooManyAttributes.into());
+        }
+    }
     for change in changes {
         match change.field.as_str() {
             FIELD_REMOVED if change.after != YES => {

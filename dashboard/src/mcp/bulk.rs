@@ -78,9 +78,14 @@ pub async fn product_changes(
         if let Some(category_id) = text(change, "category_id") {
             given.push((FIELD_CATEGORIES.to_owned(), category_id.to_owned()));
         }
+        if let Some(name) = text(change, "attribute").map(str::trim) {
+            let value = text(change, "attribute_value").unwrap_or_default();
+            given.push((timada_proposals::attribute_field(name), value.to_owned()));
+        }
         if given.is_empty() && product.left_out.is_none() {
-            product.left_out =
-                Some("give a price, a meta_title, a meta_description or a category_id");
+            product.left_out = Some(
+                "give a price, a meta_title, a meta_description, a category_id or an attribute",
+            );
         }
         for (field, value) in given {
             if product.values.iter().any(|(held, _)| held == &field) {
