@@ -12,13 +12,14 @@ pub const MIGRATION_APP: &str = "tenancy";
 /// the AliExpress account of each company.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
-    &[Migration::up(
-        "0001_read_models",
-        // `slug_search` and `name_search` are what the administrator's
-        // search finds a tenant by: the slug and the name lowercased and
-        // stripped of accents, under an index cut in runs of three
-        // characters so a search matches anywhere in a word.
-        "CREATE TABLE tenancy_tenants (
+    &[
+        Migration::up(
+            "0001_read_models",
+            // `slug_search` and `name_search` are what the administrator's
+            // search finds a tenant by: the slug and the name lowercased and
+            // stripped of accents, under an index cut in runs of three
+            // characters so a search matches anywhere in a word.
+            "CREATE TABLE tenancy_tenants (
             id TEXT PRIMARY KEY,
             slug TEXT NOT NULL UNIQUE,
             name TEXT NOT NULL,
@@ -109,7 +110,15 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         );
         CREATE INDEX tenancy_aliexpress_accounts_expires
             ON tenancy_aliexpress_accounts (expires_at);",
-    )],
+        ),
+        // When a tenant asked to be deleted is (#925); none while it is not
+        // asked. What the lists show, and what the job that deletes looks for.
+        Migration::up(
+            "0002_deletion",
+            "ALTER TABLE tenancy_tenants ADD COLUMN delete_at INTEGER;
+        CREATE INDEX tenancy_tenants_delete_at ON tenancy_tenants (delete_at);",
+        ),
+    ],
 );
 
 /// The tables the migrations create: what a node drops and creates again

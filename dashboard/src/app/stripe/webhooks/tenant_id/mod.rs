@@ -30,7 +30,7 @@ pub async fn receive(cx: &Cx, body: Bytes) -> Result<StatusCode> {
         .load_tenant(tenant_id(cx))
         .await
         .map_err(topcoat::Error::from_anyhow)?;
-    let Some(tenant) = tenant.filter(|tenant| !tenant.is_suspended()) else {
+    let Some(tenant) = tenant.filter(|tenant| !tenant.is_offline()) else {
         return Ok(StatusCode::NOT_FOUND);
     };
     let Some(account) = payments

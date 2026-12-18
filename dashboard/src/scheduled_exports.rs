@@ -304,7 +304,7 @@ impl<D: Deliver + 'static> ScheduledExports<D> {
         else {
             return Ok(false);
         };
-        if shop.is_suspended() {
+        if shop.is_offline() {
             return Ok(false);
         }
         let zone = TimeZone::get(shop.shop_time_zone()).unwrap_or(TimeZone::UTC);

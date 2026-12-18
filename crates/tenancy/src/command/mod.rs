@@ -14,6 +14,7 @@ mod aliexpress;
 mod api_key;
 mod company;
 mod create;
+mod delete;
 mod invite;
 mod legal;
 mod mail;
@@ -32,6 +33,7 @@ pub use aliexpress::*;
 pub use api_key::*;
 pub use company::*;
 pub use create::*;
+pub use delete::*;
 pub use invite::*;
 pub use legal::*;
 pub use mail::*;
@@ -45,13 +47,14 @@ use crate::aggregator::api_key::{
     Created as ApiKeyCreated, Revoked as ApiKeyRevoked, Scoped as ApiKeyScoped,
 };
 use crate::aggregator::{
-    Accepted, Claimed, CompanyLinked, CompanyUnlinked, Created, MailBrandingCleared,
-    MailBrandingSet, MailClaimed, MailDeferred, MailFailed, MailLanguagesSet, MailSent,
-    MailServerAdded, MailServerChanged, MailServerDeleted, MailServersPicked, MailTemplateReset,
-    MailTemplateSaved, MailTemplateTextSaved, MailUndeliverable, MediaQuotaSet, MemberGranted,
-    MemberRevoked, MemberRoleChanged, ParcelMailsSet, PaymentsConfigured, PaymentsForgotten,
-    PaymentsStopped, Released, Renamed, Resumed, Revoked, RoleDefined, RoleRemoved, RoleUpdated,
-    SeatGranted, SeatRefused, Sent, Suspended,
+    Accepted, Claimed, CompanyLinked, CompanyUnlinked, Created, Deleted, DeletionCancelled,
+    DeletionRequested, MailBrandingCleared, MailBrandingSet, MailClaimed, MailDeferred, MailFailed,
+    MailLanguagesSet, MailSent, MailServerAdded, MailServerChanged, MailServerDeleted,
+    MailServersPicked, MailTemplateReset, MailTemplateSaved, MailTemplateTextSaved,
+    MailUndeliverable, MediaQuotaSet, MemberGranted, MemberRevoked, MemberRoleChanged,
+    ParcelMailsSet, PaymentsConfigured, PaymentsForgotten, PaymentsStopped, Released, Renamed,
+    Resumed, Revoked, RoleDefined, RoleRemoved, RoleUpdated, SeatGranted, SeatRefused, Sent,
+    Suspended,
 };
 use crate::value_object::{
     ROLE_OWNER, api_key_id, api_key_scope_implies, implies, invitation_id, tenant_slug_id,
@@ -149,6 +152,24 @@ pub struct TenantState {
     /// seconds); at most [`MAX_FORMER_SLUGS`](crate::MAX_FORMER_SLUGS). Read
     /// them through [`TenantState::answers_at`].
     pub former_slugs: BTreeMap<String, u64>,
+    /// The deletion asked for the shop, until it is taken back; it stays
+    /// once the shop is deleted.
+    pub deletion: Option<Deletion>,
+    /// When the shop was deleted (unix seconds). A deleted tenant is found
+    /// by [`Command::load_tenant_any`] alone.
+    pub deleted_at: Option<u64>,
+}
+
+/// A deletion asked for a shop.
+#[derive(Debug, Clone, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub struct Deletion {
+    pub requested_by: String,
+    /// Unix seconds.
+    pub requested_at: u64,
+    /// Unix seconds: from then on the shop is deleted by the first look.
+    pub delete_at: u64,
+    /// An administrator asked, not one of the shop's owners.
+    pub by_platform: bool,
 }
 
 /// What the shop buys on AliExpress, through the platform's app and the
@@ -335,6 +356,38 @@ impl TenantState {
         self.suspended.is_some()
     }
 
+    /// The deletion asked for the shop and not carried out yet.
+    pub fn closing(&self) -> Option<&Deletion> {
+        self.deletion.as_ref().filter(|_| self.deleted_at.is_none())
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.closing().is_some()
+    }
+
+    pub fn is_deleted(&self) -> bool {
+        self.deleted_at.is_some()
+    }
+
+    /// Whether the shop's data is offline: suspended by the platform, or
+    /// waiting to be deleted. Nothing is sold, sent or changed for it, and
+    /// its pages are read-only.
+    pub fn is_offline(&self) -> bool {
+        self.is_suspended() || self.deletion.is_some()
+    }
+
+    /// Whether `user_id` may make a shop at the address of this deleted
+    /// one at `now`: those who owned it during
+    /// [`DELETED_SLUG_KEEP_SECS`](crate::DELETED_SLUG_KEEP_SECS), then
+    /// anyone.
+    pub fn leaves_slug_to(&self, user_id: &str, now: u64) -> bool {
+        let Some(deleted_at) = self.deleted_at else {
+            return false;
+        };
+        self.role_of(user_id) == Some(ROLE_OWNER)
+            || now.saturating_sub(deleted_at) >= crate::value_object::DELETED_SLUG_KEEP_SECS
+    }
+
     /// Whether `slug` leads to the tenant at `now` (unix seconds): its
     /// address, or one it left less than
     /// [`FORMER_SLUG_KEEP_SECS`](crate::FORMER_SLUG_KEEP_SECS) ago.
@@ -441,9 +494,13 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
         .handler(on_mail_branding_set())
         .handler(on_mail_branding_cleared())
         .handler(on_parcel_mails_set())
+        .handler(on_deletion_requested())
+        .handler(on_deletion_cancelled())
+        .handler(on_deleted())
         // The state gained `parcel_mails`, then kept the ones off instead,
-        // then `aliexpress_duty_paid`, then `former_slugs`.
-        .revision(4)
+        // then `aliexpress_duty_paid`, then `former_slugs`, then `deletion`
+        // and `deleted_at`.
+        .revision(5)
         .strict()
 }
 
@@ -504,6 +561,42 @@ async fn on_suspended(event: Event<Suspended>, tenant: &mut TenantState) -> anyh
 #[evento::handler]
 async fn on_resumed(_event: Event<Resumed>, tenant: &mut TenantState) -> anyhow::Result<()> {
     tenant.suspended = None;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_deletion_requested(
+    event: Event<DeletionRequested>,
+    tenant: &mut TenantState,
+) -> anyhow::Result<()> {
+    tenant.deletion = Some(Deletion {
+        requested_by: event.data.requested_by.to_owned(),
+        requested_at: event.timestamp,
+        delete_at: event.data.delete_at,
+        by_platform: event.data.by_platform,
+    });
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_deletion_cancelled(
+    _event: Event<DeletionCancelled>,
+    tenant: &mut TenantState,
+) -> anyhow::Result<()> {
+    tenant.deletion = None;
+    Ok(())
+}
+
+/// The state keeps who the shop was and who held it, for the platform's
+/// record and for its address ([`TenantState::leaves_slug_to`]), and lets go
+/// of the credentials it was trusted with.
+#[evento::handler]
+async fn on_deleted(event: Event<Deleted>, tenant: &mut TenantState) -> anyhow::Result<()> {
+    tenant.deleted_at = Some(event.timestamp);
+    tenant.payments = None;
+    tenant.mail_servers.clear();
+    tenant.shop_mails_server_id = None;
+    tenant.marketing_server_id = None;
     Ok(())
 }
 
@@ -1334,7 +1427,18 @@ async fn on_api_key_scoped(
 // =============================================================================
 
 impl<E: Executor> Command<E> {
+    /// The tenant, unless it was deleted: a deleted shop is no shop to
+    /// whoever asks, as one that never was.
     pub async fn load_tenant(&self, tenant_id: &str) -> anyhow::Result<Option<TenantState>> {
+        Ok(self
+            .load_tenant_any(tenant_id)
+            .await?
+            .filter(|tenant| !tenant.is_deleted()))
+    }
+
+    /// The tenant, deleted or not: for the platform's own record of a
+    /// deleted shop and for whoever erases what it held.
+    pub async fn load_tenant_any(&self, tenant_id: &str) -> anyhow::Result<Option<TenantState>> {
         tenant_projection().load(tenant_id).execute(&self.0).await
     }
 

@@ -50,7 +50,7 @@ pub async fn products(
         .load_tenant(&tenant_id)
         .await
         .map_err(topcoat::Error::from_anyhow)?
-        .filter(|tenant| !tenant.is_suspended())
+        .filter(|tenant| !tenant.is_offline())
         .ok_or_else(not_found)?;
     let shop = shop_of(store, db, &tenant)
         .await

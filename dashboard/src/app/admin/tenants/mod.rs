@@ -44,18 +44,34 @@ struct TenantsLink<'a> {
     message: Option<&'a str>,
 }
 
-/// The word for a tenant's state on the admin pages.
-pub fn status_label(suspended: bool) -> &'static str {
-    if suspended { "Suspended" } else { "Active" }
+/// The word for a tenant's state on the admin pages: one waiting to be
+/// deleted is said so, suspended or not.
+pub fn status_label(suspended: bool, closing: bool) -> &'static str {
+    match (closing, suspended) {
+        (true, _) => "Being deleted",
+        (false, true) => "Suspended",
+        (false, false) => "Active",
+    }
 }
 
 /// The colour of that word.
-pub fn status_tone(suspended: bool) -> Tone {
-    if suspended {
+pub fn status_tone(suspended: bool, closing: bool) -> Tone {
+    if suspended || closing {
         Tone::Warning
     } else {
         Tone::Success
     }
+}
+
+/// The list, with what an action that left a tenant's page has to say.
+pub fn tenants_url(cx: &Cx, message: &str) -> String {
+    href!(tenants)
+        .query(TenantsLink {
+            q: None,
+            page: None,
+            message: Some(message),
+        })
+        .resolve(cx)
 }
 
 #[page]
@@ -116,7 +132,7 @@ pub async fn tenants(cx: &Cx) -> Result<impl View> {
                         }
                         for row in &rows {
                             table_row(
-                                attrs: attributes! { class=(if row.suspended { "text-muted-foreground" } else { "" }) },
+                                attrs: attributes! { class=(if row.suspended || row.delete_at.is_some() { "text-muted-foreground" } else { "" }) },
                                 table_cell(
                                     <a class=(LINK) href=(href!(tenant_id::index, tenant_id::tenant_id: row.id.clone()))>(&row.name)</a>
                                 )
@@ -125,9 +141,9 @@ pub async fn tenants(cx: &Cx) -> Result<impl View> {
                                 table_cell(<time datetime=(row.created_at)>(format_time(row.created_at as u64))</time>)
                                 table_cell(
                                     status_badge(
-                                        tone: status_tone(row.suspended),
+                                        tone: status_tone(row.suspended, row.delete_at.is_some()),
                                         attrs: attributes! { data-tenant-status="" },
-                                        (status_label(row.suspended))
+                                        (status_label(row.suspended, row.delete_at.is_some()))
                                     )
                                 )
                             )

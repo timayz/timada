@@ -48,7 +48,9 @@ pub async fn storefront(cx: &Cx) -> Result<std::result::Result<ApiKeyAccess, Sta
     {
         Ok(access) => access,
         Err(TenancyError::ApiKeyInvalid) => return Ok(Err(StatusCode::UNAUTHORIZED)),
-        Err(TenancyError::Suspended) => return Ok(Err(StatusCode::SERVICE_UNAVAILABLE)),
+        Err(TenancyError::Suspended | TenancyError::Closing) => {
+            return Ok(Err(StatusCode::SERVICE_UNAVAILABLE));
+        }
         Err(err) => return Err(topcoat::Error::from_anyhow(err.into())),
     };
     if !access.key.allows(SCOPE_STORE_CHECKOUT) {

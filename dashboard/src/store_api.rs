@@ -31,8 +31,8 @@ use evento::remote::{
     Hello, Rejection, Resolver, ServerHandle, Session, serve_tls_with, serve_with,
 };
 use evento::subscription::{Context, SubscriptionBuilder};
-use timada_tenancy::aggregator::Suspended;
 use timada_tenancy::aggregator::api_key::{Revoked, Scoped};
+use timada_tenancy::aggregator::{Deleted, DeletionRequested, Suspended};
 use timada_tenancy::{ApiKeyAccess, Command, SCOPE_STORE_CHECKOUT, SCOPE_STORE_READ, TenancyError};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -205,6 +205,10 @@ impl Resolver for StoreResolver {
                 tracing::info!(peer = %hello.peer, "store connection refused: tenant suspended");
                 return Err(Rejection::Unavailable("this tenant is suspended".into()));
             }
+            Err(TenancyError::Closing) => {
+                tracing::info!(peer = %hello.peer, "store connection refused: tenant being deleted");
+                return Err(Rejection::Unavailable("this shop is being deleted".into()));
+            }
             Err(err) => {
                 tracing::error!(peer = %hello.peer, %err, "store connection failed to authenticate");
                 return Err(Rejection::Unavailable(
@@ -289,6 +293,8 @@ fn closing_handlers<E: evento::Executor>(
         .handler(on_key_revoked())
         .handler(on_key_scoped())
         .handler(on_tenant_suspended())
+        .handler(on_tenant_deletion_requested())
+        .handler(on_tenant_deleted())
         .any_routing_key()
         // Keys and tenants live in the platform's own streams, the default
         // tenant: a shop's store key can write the same event in the shop's
@@ -369,6 +375,44 @@ async fn on_tenant_suspended<E: evento::Executor>(
         );
     }
     Ok(())
+}
+
+/// A shop asked to be deleted is offline at once, as a suspended one.
+#[evento::subscription]
+async fn on_tenant_deletion_requested<E: evento::Executor>(
+    context: &Context<'_, E>,
+    event: Event<DeletionRequested>,
+) -> anyhow::Result<()> {
+    let closing: Closing = context.extract();
+    if let Some(connections) = closing.connections_for(&event) {
+        end_for_deletion(connections, &event.aggregate_id);
+    }
+    Ok(())
+}
+
+/// A request taken back and asked again between two looks would leave a
+/// connection opened in between: the deletion ends it.
+#[evento::subscription]
+async fn on_tenant_deleted<E: evento::Executor>(
+    context: &Context<'_, E>,
+    event: Event<Deleted>,
+) -> anyhow::Result<()> {
+    let closing: Closing = context.extract();
+    if let Some(connections) = closing.connections_for(&event) {
+        end_for_deletion(connections, &event.aggregate_id);
+    }
+    Ok(())
+}
+
+fn end_for_deletion(connections: &StoreConnections, tenant_id: &str) {
+    let ended = connections.close_tenant(tenant_id);
+    if ended > 0 {
+        tracing::info!(
+            tenant = %tenant_id,
+            connections = ended,
+            "store connections ended by a deletion"
+        );
+    }
 }
 
 /// Binds the store API and serves it; `None` when the section is absent.

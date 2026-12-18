@@ -1061,7 +1061,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .await
             .map_err(topcoat::Error::from_anyhow)?
         {
-            if row.suspended {
+            if row.is_offline() {
                 continue;
             }
             let shop = crate::app::tenants::tenancy(cx)

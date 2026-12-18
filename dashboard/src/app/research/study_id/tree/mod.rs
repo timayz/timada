@@ -238,7 +238,7 @@ pub(crate) async fn manageable_shop(
         .load_tenant_by_slug(slug)
         .await
         .map_err(topcoat::Error::from_anyhow)?
-        .filter(|tenant| !tenant.is_suspended() && tenant.can(user_id, PERMISSION_PRODUCTS_MANAGE)))
+        .filter(|tenant| !tenant.is_offline() && tenant.can(user_id, PERMISSION_PRODUCTS_MANAGE)))
 }
 
 /// Whether a category left to create can be.
@@ -867,7 +867,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .await
             .map_err(topcoat::Error::from_anyhow)?
         {
-            if !row.suspended && manageable_shop(cx, &user_id, &row.slug).await?.is_some() {
+            if !row.is_offline() && manageable_shop(cx, &user_id, &row.slug).await?.is_some() {
                 shops.push((row.slug, row.name));
             }
         }

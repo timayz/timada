@@ -392,7 +392,7 @@ impl NewsletterSends {
         Ok(timada_tenancy::Command(self.store.clone())
             .load_tenant(tenant_id)
             .await?
-            .filter(|tenant| !tenant.is_suspended()))
+            .filter(|tenant| !tenant.is_offline()))
     }
 }
 

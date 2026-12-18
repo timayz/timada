@@ -151,6 +151,12 @@ pub const FORMER_SLUG_KEEP_SECS: u64 = 90 * 24 * 3600;
 /// How many addresses a tenant left it keeps at once; one more and the
 /// oldest is let go early. Bounds what a tenant that keeps moving holds.
 pub const MAX_FORMER_SLUGS: usize = 5;
+/// How long a shop asked to be deleted stays, offline, before it is: thirty
+/// days in which the request can be taken back.
+pub const DELETION_DELAY_SECS: u64 = 30 * 24 * 3600;
+/// How long the address of a deleted shop is kept for those who owned it,
+/// to make a shop there again before anyone else may: thirty days.
+pub const DELETED_SLUG_KEEP_SECS: u64 = 30 * 24 * 3600;
 
 /// The index stream of a slug.
 pub fn tenant_slug_id(slug: &str) -> String {

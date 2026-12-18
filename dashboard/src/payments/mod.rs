@@ -223,7 +223,7 @@ impl Payments {
         let tenant = timada_tenancy::Command(store.clone())
             .load_tenant(tenant_id)
             .await?;
-        Ok(tenant.filter(|tenant| !tenant.is_suspended()))
+        Ok(tenant.filter(|tenant| !tenant.is_offline()))
     }
 }
 

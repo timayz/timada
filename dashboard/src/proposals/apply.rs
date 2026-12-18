@@ -226,7 +226,7 @@ pub(crate) async fn settle(
     let shop = timada_tenancy::Command(store.clone())
         .load_tenant(tenant_id)
         .await?;
-    if shop.is_none_or(|shop| shop.is_suspended()) {
+    if shop.is_none_or(|shop| shop.is_offline()) {
         return fail(SUSPENDED).await;
     }
     let catalog = Catalog::new(store.clone(), tenant_id);

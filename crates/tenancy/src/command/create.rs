@@ -53,7 +53,10 @@ impl<E: Executor> super::Command<E> {
         let base = slugify(&name);
         let mut slug = base.clone();
         for attempt in 0..SLUG_ATTEMPTS {
-            match self.claim_slug(&slug, tenant_id, routing_key.clone()).await {
+            match self
+                .claim_slug(&slug, tenant_id, &cmd.owner_user_id, routing_key.clone())
+                .await
+            {
                 Ok(()) => break,
                 Err(TenancyError::SlugTaken) if attempt + 1 < SLUG_ATTEMPTS => {
                     slug = suffixed_slug(&base);
@@ -104,8 +107,9 @@ impl<E: Executor> Command<E> {
             .ok_or(TenancyError::NotFound)
     }
 
-    /// The tenant, or `NotFound`; `Suspended` while it is offline. Every
-    /// change a member makes starts here: a suspended tenant is read-only.
+    /// The tenant, or `NotFound`; `Suspended` or `Closing` while it is
+    /// offline. Every change a member makes starts here: a tenant that is
+    /// suspended, or waiting to be deleted, is read-only.
     pub(crate) async fn require_active(
         &self,
         tenant_id: &str,
@@ -113,6 +117,9 @@ impl<E: Executor> Command<E> {
         let tenant = self.require_tenant(tenant_id).await?;
         if tenant.is_suspended() {
             return Err(TenancyError::Suspended);
+        }
+        if tenant.is_closing() {
+            return Err(TenancyError::Closing);
         }
         Ok(tenant)
     }

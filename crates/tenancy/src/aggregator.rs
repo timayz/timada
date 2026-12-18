@@ -261,11 +261,32 @@ pub enum Tenant {
         slug: String,
         changed_by: String,
     },
+    /// The shop is to be deleted (#925): offline from now on, as a suspended
+    /// one is, and deleted at `delete_at` (unix seconds) unless the request
+    /// is taken back before. `by_platform`: an administrator asked, not one
+    /// of the shop's owners, and only an administrator takes it back.
+    DeletionRequested {
+        requested_by: String,
+        delete_at: u64,
+        by_platform: bool,
+    },
+    /// The request was taken back: the shop is online again.
+    DeletionCancelled {
+        cancelled_by: String,
+    },
+    /// The shop is gone, for good: no page, key or job finds it any more,
+    /// and what it held is erased by whoever follows this event.
+    /// `deleted_by` is the account that asked for a shop deleted at once,
+    /// else the name of the job that found the request due.
+    Deleted {
+        deleted_by: String,
+    },
 }
 
 /// Index: `slug → tenant`. One stream per slug, id = [`tenant_slug_id`](crate::tenant_slug_id).
 /// An entry is never released: a tenant that moved to another address keeps
-/// the one it left for a while, and then loses it to the next claim.
+/// the one it left for a while, and then loses it to the next claim, as a
+/// deleted tenant loses its own.
 #[evento::aggregate(name = "timada-tenancy/TenantSlug")]
 pub enum TenantSlug {
     Claimed { tenant_id: String },

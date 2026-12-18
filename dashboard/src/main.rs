@@ -63,6 +63,7 @@ mod sales_tax;
 mod scheduled_exports;
 mod seal;
 mod search_passes;
+mod shop_deletion;
 mod shop_mail;
 mod shopper_erasure;
 mod shopper_keys;

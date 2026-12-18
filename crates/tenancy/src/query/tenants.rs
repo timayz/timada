@@ -16,6 +16,8 @@ pub struct TenantRow {
     pub suspended: bool,
     pub suspended_reason: Option<String>,
     pub member_count: i64,
+    /// When the tenant is deleted (unix seconds), once that was asked.
+    pub delete_at: Option<i64>,
 }
 
 /// A tenant a user belongs to, with the role they hold there.
@@ -25,7 +27,16 @@ pub struct MembershipRow {
     pub slug: String,
     pub name: String,
     pub suspended: bool,
+    /// When the tenant is deleted (unix seconds), once that was asked.
+    pub delete_at: Option<i64>,
     pub role: String,
+}
+
+impl MembershipRow {
+    /// Suspended, or waiting to be deleted.
+    pub fn is_offline(&self) -> bool {
+        self.suspended || self.delete_at.is_some()
+    }
 }
 
 use timada_core::db::fts_query as phrase;
@@ -34,7 +45,7 @@ use timada_core::like_contains as contains;
 /// The tenants `user_id` is a member of, by name.
 pub async fn tenants_of_user(db: &Db, user_id: &str) -> Result<Vec<MembershipRow>> {
     db.fetch_all(
-        "SELECT t.id AS tenant_id, t.slug, t.name, t.suspended, m.role
+        "SELECT t.id AS tenant_id, t.slug, t.name, t.suspended, t.delete_at, m.role
          FROM tenancy_members m JOIN tenancy_tenants t ON t.id = m.tenant_id
          WHERE m.user_id = ?1
          ORDER BY t.name COLLATE NOCASE, t.id",
@@ -62,7 +73,7 @@ macro_rules! tenants_page {
     ($from:ident) => {
         concat!(
             "SELECT t.id, t.slug, t.name, t.created_by, t.created_at, t.suspended,
-                t.suspended_reason, t.member_count ",
+                t.suspended_reason, t.member_count, t.delete_at ",
             tenants_from!($from),
             "ORDER BY t.name COLLATE NOCASE, t.id LIMIT ?2 OFFSET ?3"
         )
@@ -110,13 +121,28 @@ pub async fn count_tenants(db: &Db, q: Option<&str>) -> Result<i64> {
     db.fetch_scalar(statement, (search,)).await
 }
 
-/// The ids of every tenant not suspended, oldest first: the tenants a node
-/// keeps a copy of.
+/// The ids of every tenant neither suspended nor waiting to be deleted,
+/// oldest first: the tenants a node keeps a copy of.
 pub async fn active_tenant_ids(db: &Db) -> Result<Vec<String>> {
     let rows: Vec<(String,)> = db
         .fetch_all(
-            "SELECT id FROM tenancy_tenants WHERE suspended = 0 ORDER BY created_at, id",
+            "SELECT id FROM tenancy_tenants WHERE suspended = 0 AND delete_at IS NULL
+             ORDER BY created_at, id",
             (),
+        )
+        .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+/// The ids of the tenants whose deletion is due at `now` (unix seconds),
+/// the longest due first, `limit` at most: what the job that deletes them
+/// asks at each look.
+pub async fn tenants_due_for_deletion(db: &Db, now: u64, limit: i64) -> Result<Vec<String>> {
+    let rows: Vec<(String,)> = db
+        .fetch_all(
+            "SELECT id FROM tenancy_tenants INDEXED BY tenancy_tenants_delete_at
+             WHERE delete_at <= ?1 ORDER BY delete_at LIMIT ?2",
+            (now as i64, limit),
         )
         .await?;
     Ok(rows.into_iter().map(|(id,)| id).collect())

@@ -573,6 +573,19 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         config.carts.check_secs.max(1),
     ));
 
+    // A shop asked to be deleted is, once its thirty days are over, each
+    // node deleting its own part of them.
+    let live = cluster.clone();
+    let due_deletions = crate::shop_deletion::DueDeletions::new(
+        db.clone(),
+        local.0.clone(),
+        Arc::new(move || {
+            let (index, of) = cluster::live_place(&live, cluster::LIVE_WITHIN, cluster::Among::All);
+            timada_core::Share { index, of }
+        }),
+    )
+    .start(crate::shop_deletion::SWEEP_EVERY);
+
     // Each shop's best sellers are ranked from its sales, for its
     // storefront to sort by, each node ranking its own part of the shops.
     let live = cluster.clone();
@@ -718,6 +731,7 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
     merchant_passes.abort();
     sales_tax_passes.abort();
     idle_carts.abort();
+    due_deletions.abort();
     best_sellers.abort();
     newsletter_sends.abort();
     automation_runs.abort();
