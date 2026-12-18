@@ -105,6 +105,15 @@ pub fn describe_error(code: &str) -> &'static str {
         "tenant_not_found" => "This tenant does not exist.",
         "tenant_suspended" => "This tenant is suspended.",
         "not_suspended" => "This tenant is not suspended.",
+        "tenant_closing" => "This shop is being deleted: nothing in it can be changed.",
+        "tenant_not_closing" => "No deletion is asked for this shop.",
+        "deletion_by_platform" => {
+            "An administrator asked for this deletion: only an administrator can take it back."
+        }
+        "name_not_confirmed" => "Type the shop's name as it is written to delete it.",
+        "shop_held" => {
+            "Something is still open in this shop: it cannot be deleted until that is done."
+        }
         "invalid_role" => "A role name is 2 to 32 lowercase letters, digits and dashes.",
         "reserved_role" => "This role name is reserved.",
         "invalid_role_label" => "A role label is 1 to 40 characters.",

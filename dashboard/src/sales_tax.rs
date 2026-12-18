@@ -319,7 +319,7 @@ impl SalesTaxPasses {
         let Some(shop) = timada_tenancy::Command(self.store.clone())
             .load_tenant(tenant_id)
             .await?
-            .filter(|shop| !shop.is_suspended())
+            .filter(|shop| !shop.is_offline())
         else {
             return Ok(0);
         };

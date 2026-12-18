@@ -84,6 +84,18 @@ fn watch_params(tenant_id: &str, now: i64, limit: i64) -> (&str, i64, i64, i64, 
     )
 }
 
+/// How many of the tenant's parcels are on their way at `now`: not
+/// delivered, and heard of within [`FORGOTTEN_AFTER_DAYS`]. What keeps a
+/// shop from being deleted.
+pub async fn parcels_on_the_way(db: &Db, tenant_id: &str, now: i64) -> anyhow::Result<i64> {
+    db.fetch_scalar(
+        "SELECT count(*) FROM orders_parcels INDEXED BY orders_parcels_open
+         WHERE tenant_id = ?1 AND delivered = 0 AND last_news_at >= ?2",
+        (tenant_id, now - FORGOTTEN_AFTER_DAYS * DAY_SECS),
+    )
+    .await
+}
+
 /// See [`parcels_to_watch`]. The partial index is read only when named,
 /// its condition repeated.
 pub const PARCELS_TO_WATCH: &str =

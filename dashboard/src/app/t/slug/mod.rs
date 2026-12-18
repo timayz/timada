@@ -14,6 +14,7 @@ pub mod categories;
 pub mod checkpoints;
 pub mod costs;
 pub mod customers;
+pub mod delete;
 pub mod discounts;
 pub mod export_schedule;
 pub mod feed;
@@ -21,6 +22,7 @@ pub mod google;
 pub mod google_tag;
 pub mod invoices;
 pub mod invoicing;
+pub mod keep;
 pub mod languages;
 pub mod launch;
 pub mod live;
@@ -83,7 +85,7 @@ use crate::authz::Authorizer;
 use crate::cluster::Executor;
 use crate::components::alert::{AlertVariant, alert, alert_description};
 use crate::components::badge::{BadgeVariant, badge};
-use crate::components::button::button;
+use crate::components::button::{ButtonVariant, button};
 use crate::components::field::{field, field_label};
 use crate::components::input::input;
 use crate::components::select::select;
@@ -104,7 +106,8 @@ pub struct TenantAccess {
     /// The role the signed-in user holds in it; root is an owner of every
     /// tenant, member or not.
     pub role: String,
-    /// The store, while the tenant is not suspended.
+    /// The store, while the tenant is not offline (suspended, or waiting to
+    /// be deleted).
     store: Option<Executor>,
 }
 
@@ -130,7 +133,7 @@ impl TenantAccess {
         }
     }
 
-    /// The store, or 403 while the tenant is suspended: every write to the
+    /// The store, or 403 while the tenant is offline: every write to the
     /// tenant's own data (its catalog) goes through it, in the tenant's
     /// streams (`tenant_id`).
     pub fn executor(&self) -> Result<&Executor> {
@@ -160,7 +163,7 @@ pub async fn require_tenant(cx: &Cx) -> Result<TenantAccess> {
         |store| async move { Command(store).load_tenant_by_slug(slug).await },
         |tenant| {
             matches!(tenant, Ok(Some(tenant))
-                if role_in(tenant, user).is_some() && !tenant.is_suspended())
+                if role_in(tenant, user).is_some() && !tenant.is_offline())
         },
     )
     .await
@@ -179,7 +182,7 @@ pub async fn require_tenant(cx: &Cx) -> Result<TenantAccess> {
         return Err(redirect(moved_uri(asked.path(), asked.query(), slug, &tenant.slug)).into());
     }
     let role = role.to_owned();
-    let store = (!tenant.is_suspended()).then(|| context::<Executor>(cx).clone());
+    let store = (!tenant.is_offline()).then(|| context::<Executor>(cx).clone());
     Ok(TenantAccess {
         tenant,
         user_id: user.id.clone(),
@@ -521,7 +524,19 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let query = query_params::<TenantQuery>(cx)?;
     let nav = TenantNav::of(cx, &access).await?;
     let can_manage = access.can(cx, PERMISSION_TENANT_MANAGE).await?;
+    let is_owner = access.is_owner();
     let TenantAccess { tenant, role, .. } = access;
+    let closing = tenant.closing().cloned();
+    // What keeps the shop from being deleted, for the owner who may ask.
+    let may_delete = is_owner && closing.is_none() && !tenant.is_suspended();
+    let standing = if may_delete {
+        crate::shop_deletion::standing(context::<Db>(cx), &tenant.id, now())
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+    } else {
+        crate::shop_deletion::Standing::default()
+    };
+    let holds = standing.holds();
     let role = role_label(&tenant, &role);
     let connections = context::<Arc<StoreConnections>>(cx).count_tenant(&tenant.id);
     let tiles = tiles(cx, &tenant, &nav).await?;
@@ -560,6 +575,28 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 )
             }
 
+            if let Some(asked) = &closing {
+                alert(
+                    variant: AlertVariant::Warning,
+                    attrs: attributes! { role="alert" class="mb-6" data-shop-closing="" },
+                    icon(data: icons::WARNING)
+                    alert_description(
+                        "This shop will be deleted on "
+                        <time datetime=(asked.delete_at)>(format_time(asked.delete_at))</time>
+                        ". It is offline until then: nothing is sold, sent or changed."
+                        if asked.by_platform {
+                            " An administrator of the platform asked for it."
+                        } else if is_owner {
+                            <form method="post" action=(href!(keep::keep, slug: tenant.slug.clone())) class="mt-3">
+                                button(attrs: attributes! { type="submit" }, "Keep the shop")
+                            </form>
+                        } else {
+                            " An owner can take the request back until then."
+                        }
+                    )
+                )
+            }
+
             section_card(
                 <div class="flex flex-wrap items-start justify-between gap-x-10 gap-y-6">
                     <div class="min-w-0">
@@ -567,6 +604,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             <h1 class="text-2xl font-bold tracking-tight md:text-3xl">(&tenant.name)</h1>
                             if tenant.is_suspended() {
                                 status_badge(tone: Tone::Warning, "suspended")
+                            }
+                            if closing.is_some() {
+                                status_badge(tone: Tone::Warning, "being deleted")
                             }
                         </div>
                         <p class="mt-2 text-sm text-muted-foreground">
@@ -581,9 +621,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             fact(
                                 term: "Store",
                                 attrs: attributes! {
-                                    data-tenant-status=(if tenant.is_suspended() { "suspended" } else { "active" })
+                                    data-tenant-status=(if closing.is_some() { "closing" } else if tenant.is_suspended() { "suspended" } else { "active" })
                                 },
-                                (match (tenant.is_suspended(), connections) {
+                                (match (tenant.is_offline(), connections) {
+                                    (true, _) if closing.is_some() => "Offline until it is deleted".to_owned(),
                                     (true, _) => "Offline while suspended".to_owned(),
                                     (false, 0) => "No storefront connected".to_owned(),
                                     (false, 1) => "1 storefront connected".to_owned(),
@@ -675,6 +716,36 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             button(attrs: attributes! { type="submit" }, "Save the time zone")
                         </div>
                     </form>
+                )
+            }
+
+            if may_delete {
+                section_card(
+                    title: Some("Delete this shop"),
+                    description: Some("The shop goes offline at once and is deleted thirty days later, for good: until then an owner can take the request back. A shop with no order, no customer and nothing published is deleted now. Its address is then kept thirty days for its owners to make a shop at again."),
+                    attrs: attributes! { class="border-destructive/30" data-shop-deletion="" },
+                    if !holds.is_empty() {
+                        <p class="text-sm" data-deletion-holds="">
+                            "The shop cannot be deleted while something is open in it: "
+                            (holds.join(", ")) "."
+                        </p>
+                    } else {
+                        <form method="post" action=(href!(delete::delete, slug: tenant.slug.clone())) class="flex max-w-xl flex-col gap-4">
+                            field(
+                                field_label(attrs: attributes! { for="delete-name" }, "The shop's name, to confirm")
+                                input(attrs: attributes! {
+                                    id="delete-name" name="name" type="text" required="" autocomplete="off"
+                                    aria-describedby="delete-name-hint"
+                                })
+                                <p id="delete-name-hint" class="text-sm text-muted-foreground">
+                                    "Type " <strong>(&tenant.name)</strong> " as it is written."
+                                </p>
+                            )
+                            <div>
+                                button(variant: ButtonVariant::Destructive, attrs: attributes! { type="submit" }, "Delete the shop")
+                            </div>
+                        </form>
+                    }
                 )
             }
         )

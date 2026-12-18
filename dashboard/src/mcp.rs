@@ -154,7 +154,7 @@ impl Caller<'_> {
         let mut shops = Vec::with_capacity(self.key.shops.len());
         for shop in &self.key.shops {
             if let Some(tenant) = tenancy.load_tenant(&shop.tenant_id).await?
-                && !tenant.is_suspended()
+                && !tenant.is_offline()
                 && tenant.members.contains_key(self.user_id)
             {
                 shops.push(tenant);

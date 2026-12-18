@@ -339,7 +339,9 @@ pub async fn home(cx: &Cx) -> Result<impl View> {
                                 </span>
                                 <span class="flex flex-wrap items-center gap-2">
                                     badge(variant: BadgeVariant::Secondary, (&row.role))
-                                    if row.suspended {
+                                    if row.delete_at.is_some() {
+                                        status_badge(tone: Tone::Warning, "being deleted")
+                                    } else if row.suspended {
                                         status_badge(tone: Tone::Warning, "suspended")
                                     }
                                 </span>

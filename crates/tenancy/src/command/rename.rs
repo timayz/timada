@@ -59,7 +59,7 @@ impl<E: Executor> super::Command<E> {
         if tenant.slug == slug {
             return Ok(slug);
         }
-        self.claim_slug(&slug, tenant_id, routing_key.clone())
+        self.claim_slug(&slug, tenant_id, actor_user_id, routing_key.clone())
             .await?;
         tenant
             .write()?

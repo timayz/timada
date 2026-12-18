@@ -198,7 +198,7 @@ pub async fn seed(config: Config, args: SeedArgs) -> Result<()> {
         .unwrap_or_else(|| timada_tenancy::slugify(&args.tenant));
     let tenant = match tenancy.load_tenant_by_slug(&slug).await? {
         Some(tenant) => {
-            ensure!(!tenant.is_suspended(), "tenant {slug} is suspended");
+            ensure!(!tenant.is_offline(), "tenant {slug} is suspended");
             ensure!(
                 tenant.members.contains_key(&owner.id),
                 "{email} is not a member of tenant {slug}"

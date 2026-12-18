@@ -305,7 +305,7 @@ pub async fn draft_one(
     let shop = timada_tenancy::Command(store.clone())
         .load_tenant(tenant_id)
         .await?;
-    if shop.is_none_or(|shop| shop.is_suspended()) {
+    if shop.is_none_or(|shop| shop.is_offline()) {
         return fail(NO_SHOP).await;
     }
     let Some(ask) = gather(store, db, tenant_id, request).await? else {

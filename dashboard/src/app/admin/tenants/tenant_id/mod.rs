@@ -1,5 +1,7 @@
 //! `/admin/tenants/{tenant_id}`: one tenant and the actions on it.
 
+pub mod delete;
+pub mod keep;
 pub mod quota;
 pub mod resume;
 pub mod suspend;
@@ -81,6 +83,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .unwrap_or_else(|| user_id.to_owned())
     };
     let suspended = tenant.is_suspended();
+    let closing = tenant.closing().cloned();
+    let asked_by = closing.as_ref().map(|asked| label_of(&asked.requested_by));
+    // What keeps it from being deleted, for the form that asks.
+    let holds = if closing.is_none() {
+        crate::shop_deletion::standing(context::<Db>(cx), &tenant.id, now())
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+            .holds()
+    } else {
+        Vec::new()
+    };
     // What its pictures take, against what they may.
     let usage = context::<Arc<crate::media::Quota>>(cx)
         .usage_of(&tenant)
@@ -116,7 +129,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             page_header(
                 title: &tenant.name,
                 subtitle: Some("A tenant of the platform, as its administrators see it."),
-                status_badge(tone: status_tone(suspended), (status_label(suspended)))
+                status_badge(tone: status_tone(suspended, closing.is_some()), (status_label(suspended, closing.is_some())))
             )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
@@ -129,8 +142,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     fact(
                         term: "Status",
                         attrs: attributes! { data-tenant-status="" },
-                        (status_label(suspended))
+                        (status_label(suspended, closing.is_some()))
                         if let Some(reason) = &tenant.suspended { ": " (reason) }
+                        if let (Some(asked), Some(by)) = (&closing, &asked_by) {
+                            ", on " <time datetime=(asked.delete_at)>(format_time(asked.delete_at))</time>
+                            ", asked by " (by)
+                            if asked.by_platform { " (an administrator)" }
+                        }
                     )
                     fact(
                         term: "Pictures",
@@ -208,6 +226,35 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             input(attrs: attributes! { id="suspend-reason" name="reason" type="text" maxlength="200" required="" })
                         )
                         button(variant: ButtonVariant::Destructive, attrs: attributes! { type="submit" }, icon(data: icons::WARNING) "Suspend tenant")
+                    </form>
+                }
+            )
+
+            section_card(
+                title: Some("Deletion"),
+                description: Some(if closing.is_some() {
+                    "Keeping the tenant takes the request back: it is as it was before, suspended still if it was."
+                } else {
+                    "Deleting takes the tenant offline at once and deletes it thirty days later, for good; one with no order, no customer and nothing published is deleted now. Its owners cannot take back a deletion asked here."
+                }),
+                attrs: attributes! { class="border-destructive/30" data-tenant-deletion="" },
+                if closing.is_some() {
+                    <form method="post" action=(href!(keep::keep, tenant_id: tenant.id.clone()))>
+                        button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, icon(data: icons::CHECK) "Keep the tenant")
+                    </form>
+                } else if !holds.is_empty() {
+                    <p class="text-sm" data-deletion-holds="">
+                        "It cannot be deleted while something is open in it: "
+                        (holds.join(", ")) "."
+                    </p>
+                } else {
+                    <form method="post" action=(href!(delete::delete, tenant_id: tenant.id.clone())) class="flex flex-wrap items-end gap-3">
+                        field(
+                            attrs: attributes! { class="grow sm:max-w-md" },
+                            field_label(attrs: attributes! { for="delete-name" }, "The tenant's name, to confirm")
+                            input(attrs: attributes! { id="delete-name" name="name" type="text" required="" autocomplete="off" })
+                        )
+                        button(variant: ButtonVariant::Destructive, attrs: attributes! { type="submit" }, icon(data: icons::WARNING) "Delete tenant")
                     </form>
                 }
             )

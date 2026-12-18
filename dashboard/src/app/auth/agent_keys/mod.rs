@@ -152,7 +152,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map_err(failed)?
     {
         names.insert(membership.tenant_id.clone(), membership.name.clone());
-        if membership.suspended {
+        if membership.is_offline() {
             continue;
         }
         // What the user holds is read from the shop itself, not the list.

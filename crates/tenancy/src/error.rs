@@ -74,6 +74,14 @@ pub enum TenancyError {
     Suspended,
     #[error("this tenant is not suspended")]
     NotSuspended,
+    #[error("this shop is being deleted")]
+    Closing,
+    #[error("no deletion was asked for this shop")]
+    NotClosing,
+    #[error("an administrator asked for this deletion: only an administrator takes it back")]
+    DeletionByPlatform,
+    #[error("type the shop's name as it is written to delete it")]
+    NameNotConfirmed,
     #[error("a picture quota is a number of bytes above zero, or none")]
     InvalidMediaQuota,
     #[error("a role name is 2 to 32 lowercase letters, digits and dashes")]
@@ -144,6 +152,10 @@ impl TenancyError {
             Self::Forbidden => "not_allowed",
             Self::Suspended => "tenant_suspended",
             Self::NotSuspended => "not_suspended",
+            Self::Closing => "tenant_closing",
+            Self::NotClosing => "tenant_not_closing",
+            Self::DeletionByPlatform => "deletion_by_platform",
+            Self::NameNotConfirmed => "name_not_confirmed",
             Self::InvalidMediaQuota => "invalid_media_quota",
             Self::InvalidRole => "invalid_role",
             Self::ReservedRole => "reserved_role",

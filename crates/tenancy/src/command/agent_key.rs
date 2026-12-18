@@ -290,7 +290,7 @@ impl<E: Executor> super::Command<E> {
 
     /// What a key may cover of `asked`, for `actor_user_id`: one to
     /// [`MAX_AGENT_KEY_SHOPS`] shops they are a member of that are not
-    /// suspended, each once, with permissions they hold there.
+    /// offline, each once, with permissions they hold there.
     async fn agent_key_scope(
         &self,
         actor_user_id: &str,
@@ -304,7 +304,7 @@ impl<E: Executor> super::Command<E> {
             let tenant = self
                 .load_tenant(tenant_id)
                 .await?
-                .filter(|tenant| !tenant.is_suspended())
+                .filter(|tenant| !tenant.is_offline())
                 .ok_or(TenancyError::InvalidAgentKeyScope)?;
             // In the order the vocabulary lists them, each once.
             let kept: Vec<String> = PERMISSIONS

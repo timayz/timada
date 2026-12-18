@@ -72,7 +72,7 @@ pub async fn read_shop<E: evento::Executor + Clone>(
     let shop = timada_tenancy::Command(store.clone())
         .load_tenant(tenant_id)
         .await?;
-    if !shop.is_some_and(|shop| !shop.is_suspended()) {
+    if !shop.is_some_and(|shop| !shop.is_offline()) {
         return Ok(Read::Nothing);
     }
     let account_id = account.account_id.as_str();

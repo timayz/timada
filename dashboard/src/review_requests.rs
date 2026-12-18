@@ -116,7 +116,7 @@ impl ReviewRequests {
         else {
             return Ok(0);
         };
-        if tenant.is_suspended() {
+        if tenant.is_offline() {
             return Ok(0);
         }
         let cx = Cx::new().with_shared(self.mail.clone());

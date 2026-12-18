@@ -628,6 +628,28 @@ macro_rules! columns {
     };
 }
 
+/// How many of a shop's imports are asked for and not done yet, and how
+/// many of its orders are with AliExpress or on their way there (asked,
+/// taken on or placed, not yet shipped or given up). What keeps a shop from
+/// being deleted: a deletion is rare, so the shop's rows are counted.
+pub async fn open_work_of_tenant(db: &Db, tenant_id: &str) -> anyhow::Result<(i64, i64)> {
+    let imports = db
+        .fetch_scalar(
+            "SELECT count(*) FROM aliexpress_products
+             WHERE tenant_id = ?1 AND status = 'importing'",
+            (tenant_id,),
+        )
+        .await?;
+    let forwards = db
+        .fetch_scalar(
+            "SELECT count(*) FROM aliexpress_forwards
+             WHERE tenant_id = ?1 AND status IN ('requested', 'started', 'placed')",
+            (tenant_id,),
+        )
+        .await?;
+    Ok((imports, forwards))
+}
+
 /// A shop's imports, most recently asked for first.
 pub async fn links_of_tenant(db: &Db, tenant_id: &str, limit: i64) -> anyhow::Result<Vec<LinkRow>> {
     db.fetch_all(

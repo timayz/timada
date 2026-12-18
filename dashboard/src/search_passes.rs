@@ -184,7 +184,7 @@ impl SearchPasses {
         let shop = timada_tenancy::Command(self.store.clone())
             .load_tenant(tenant_id)
             .await?;
-        if !shop.is_some_and(|shop| !shop.is_suspended()) {
+        if !shop.is_some_and(|shop| !shop.is_offline()) {
             return Ok(0);
         }
         let mut recorded = 0;

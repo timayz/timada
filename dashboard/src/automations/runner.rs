@@ -313,7 +313,7 @@ impl<E: Store> Runner<E> {
         }
         match tenants.get(&due.tenant_id).and_then(Option::as_ref) {
             // A suspended shop's runs wait for it.
-            Some(tenant) if !tenant.is_suspended() => {
+            Some(tenant) if !tenant.is_offline() => {
                 self.advance(tenant, &due.id, now)
                     .await
                     .unwrap_or_else(|err| {

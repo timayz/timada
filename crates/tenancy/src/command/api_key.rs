@@ -162,15 +162,19 @@ impl<E: Executor> super::Command<E> {
     }
 
     /// The key and tenant a presented token opens: `ApiKeyInvalid` for a
-    /// token nobody issued or one that was revoked, `Suspended` while the
-    /// tenant is offline (its store is not served).
+    /// token nobody issued, one that was revoked or one of a deleted
+    /// tenant, `Suspended` or `Closing` while the tenant is offline (its
+    /// store is not served).
     pub async fn authenticate_api_key(&self, token: &str) -> Result<ApiKeyAccess, TenancyError> {
         let key = self
             .load_api_key_by_token(token)
             .await?
             .filter(ApiKeyState::is_active)
             .ok_or(TenancyError::ApiKeyInvalid)?;
-        let tenant = self.require_active(&key.tenant_id).await?;
+        let tenant = match self.require_active(&key.tenant_id).await {
+            Err(TenancyError::NotFound) => return Err(TenancyError::ApiKeyInvalid),
+            tenant => tenant?,
+        };
         Ok(ApiKeyAccess { key, tenant })
     }
 }

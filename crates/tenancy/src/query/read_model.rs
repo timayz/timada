@@ -51,7 +51,56 @@ async fn on_tenant_event<E: Executor>(
     else {
         return Ok(());
     };
+    if tenant.is_deleted() {
+        return delete_tenant(&db, &tenant.id).await;
+    }
     upsert_tenant(&db, &tenant).await
+}
+
+/// Whether `tenant_id` names a deleted tenant: a row about it is not
+/// written, whatever its own stream says, since an invitation or a key may
+/// be heard of after the tenant that held it went.
+async fn tenant_is_deleted<E: Executor>(executor: &E, tenant_id: &str) -> anyhow::Result<bool> {
+    Ok(tenant_projection()
+        .load(tenant_id)
+        .execute(executor)
+        .await?
+        .is_some_and(|tenant| tenant.is_deleted()))
+}
+
+/// Removes every row about a deleted tenant: itself, its members and their
+/// history, its invitations and its keys. A repeated delivery finds nothing
+/// left and counts nothing.
+async fn delete_tenant(db: &Db, tenant_id: &str) -> anyhow::Result<()> {
+    db.write(tenant_id, |tx, tenant_id| {
+        Box::pin(async move {
+            let was: Option<(String,)> = fetch_optional(
+                tx,
+                "SELECT id FROM tenancy_tenants WHERE id = ?1",
+                (tenant_id,),
+            )
+            .await?;
+            if was.is_some() {
+                execute(
+                    tx,
+                    "UPDATE tenancy_totals SET tenants = tenants - 1 WHERE id = 1",
+                    (),
+                )
+                .await?;
+            }
+            for statement in [
+                "DELETE FROM tenancy_tenants WHERE id = ?1",
+                "DELETE FROM tenancy_members WHERE tenant_id = ?1",
+                "DELETE FROM tenancy_invitations WHERE tenant_id = ?1",
+                "DELETE FROM tenancy_api_keys WHERE tenant_id = ?1",
+                "DELETE FROM tenancy_member_audit WHERE tenant_id = ?1",
+            ] {
+                execute(tx, statement, (tenant_id,)).await?;
+            }
+            Ok(())
+        })
+    })
+    .await
 }
 
 #[evento::subscription_all]
@@ -119,14 +168,14 @@ async fn upsert_tenant(db: &Db, tenant: &TenantState) -> anyhow::Result<()> {
                 tx,
                 "INSERT INTO tenancy_tenants (id, slug, name, created_by, created_at, suspended,
                     suspended_reason, member_count, company_id, series_code, slug_search,
-                    name_search)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    name_search, delete_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT (id) DO UPDATE SET
                     slug = excluded.slug, name = excluded.name,
                     suspended = excluded.suspended, suspended_reason = excluded.suspended_reason,
                     member_count = excluded.member_count, company_id = excluded.company_id,
                     series_code = excluded.series_code, slug_search = excluded.slug_search,
-                    name_search = excluded.name_search",
+                    name_search = excluded.name_search, delete_at = excluded.delete_at",
                 (
                     tenant.id.as_str(),
                     tenant.slug.as_str(),
@@ -143,6 +192,7 @@ async fn upsert_tenant(db: &Db, tenant: &TenantState) -> anyhow::Result<()> {
                         .map(|link| link.series_code.as_str()),
                     search_key(&tenant.slug),
                     search_key(&tenant.name),
+                    tenant.closing().map(|asked| asked.delete_at as i64),
                 ),
             )
             .await?;
@@ -191,6 +241,9 @@ async fn on_invitation_event<E: Executor>(
     else {
         return Ok(());
     };
+    if tenant_is_deleted(context.executor, &invitation.tenant_id).await? {
+        return Ok(());
+    }
     upsert_invitation(&db, &invitation).await
 }
 
@@ -233,6 +286,9 @@ async fn on_api_key_event<E: Executor>(
     else {
         return Ok(());
     };
+    if tenant_is_deleted(context.executor, &key.tenant_id).await? {
+        return Ok(());
+    }
     upsert_api_key(&db, &key).await
 }
 

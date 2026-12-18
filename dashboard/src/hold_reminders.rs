@@ -147,7 +147,7 @@ impl<R: Remind + 'static> HoldReminders<R> {
         else {
             return Ok(0);
         };
-        if shop.is_suspended() {
+        if shop.is_offline() {
             return Ok(0);
         }
         // Nobody to tell: nothing is claimed, so a member given an address

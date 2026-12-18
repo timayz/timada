@@ -82,7 +82,7 @@ async fn shop_of(
             None => return Ok(Err(NOT_THEIRS.to_owned())),
         },
     };
-    if tenant.is_suspended() || !tenant.can(&request.requested_by, PERMISSION_PRODUCTS_MANAGE) {
+    if tenant.is_offline() || !tenant.can(&request.requested_by, PERMISSION_PRODUCTS_MANAGE) {
         return Ok(Err(NOT_THEIRS.to_owned()));
     }
     Ok(Ok(tenant))
