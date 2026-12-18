@@ -54,6 +54,20 @@ fn price(arguments: &Value, name: &str) -> Result<Option<u64>, Refused> {
     }
 }
 
+/// The country a call reads for in place of the one the shop buys for,
+/// by its two letters; `None` when left out.
+fn ships_to(arguments: &Value) -> Result<Option<String>, Refused> {
+    match given(arguments, "ships_to") {
+        None => Ok(None),
+        Some(country) if country.len() == 2 && country.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            Ok(Some(country.to_ascii_uppercase()))
+        }
+        Some(country) => Err(Refused::Arguments(format!(
+            "« ships_to » is a country's two letters, as BE: not « {country} »."
+        ))),
+    }
+}
+
 /// What the call asks of the page read.
 fn filters(arguments: &Value) -> Result<Filters, Refused> {
     let (min_price_cents, max_price_cents) = (
@@ -199,8 +213,9 @@ pub async fn search(
             ));
         }
     } || filters.asks_delivery();
+    let elsewhere = ships_to(arguments)?;
     let searcher = aliexpress
-        .searcher(caller.store, shop)
+        .searcher_for(caller.store, shop, elsewhere.as_deref())
         .await?
         .map_err(|why| Refused::Tool(why.message()))?;
     let listed = searcher
@@ -264,9 +279,114 @@ pub async fn search(
         "read": listed.read,
         "currency": market.currency.to_ascii_uppercase(),
         "ships_to": market.ship_to_country.to_ascii_uppercase(),
+        // Read for another country than the shop buys for: what an import
+        // would bring is still read for the shop's own.
+        "ships_to_is_the_shops": elsewhere.is_none(),
         "results": results,
         "delivery_unread": read_delivery.then_some(unread),
         "wait_seconds": listed.wait,
         "note": note,
     }))
+}
+
+/// One item of AliExpress's, read by its number or address: what it is,
+/// what each combination costs and would sell at, and what delivering it
+/// costs and takes. It writes nothing and prepares nothing.
+pub async fn item(
+    caller: &Caller<'_>,
+    shop: &TenantState,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let Some(aliexpress) = caller.deps.aliexpress.filter(|app| app.enabled()) else {
+        return Err(Refused::Tool(
+            "AliExpress is not set up on this platform.".to_owned(),
+        ));
+    };
+    let typed = super::tools::needed(arguments, "product")?;
+    let Some(ae_product_id) = timada_aliexpress::parse_product_id(typed) else {
+        return Err(Refused::Arguments(format!(
+            "« product » is an AliExpress product number or address: not « {typed} »."
+        )));
+    };
+    let elsewhere = ships_to(arguments)?;
+    // Two calls of the products' lane of the day, as an import's read is.
+    if let Err(until) = aliexpress.budget().take(
+        crate::aliexpress::budget::Lane::Products,
+        aliexpress.share(),
+    ) {
+        return Err(Refused::Tool(format!(
+            "The day's calls to AliExpress leave no room now: read it again in {} s.",
+            until.as_secs().max(1)
+        )));
+    }
+    let quote = crate::aliexpress::proposed::quote_for(
+        aliexpress,
+        caller.store,
+        shop,
+        &ae_product_id,
+        elsewhere.as_deref(),
+    )
+    .await?
+    .map_err(|why| Refused::Tool(format!("Not read: {why}.")))?;
+    let links = timada_aliexpress::Command::new(caller.store.clone(), shop.id.as_str());
+    let held = Held::of(&links, &ae_product_id).await?;
+    let item = &quote.item;
+    let combinations: Vec<Value> = item
+        .skus
+        .iter()
+        .map(|sku| {
+            json!({
+                "sku_id": sku.id,
+                "values": sku.values.iter().map(|(option, value, picture)| json!({
+                    "option": option,
+                    "value": value,
+                    "picture": picture,
+                })).collect::<Vec<_>>(),
+                // What the supplier charges for one, delivery aside.
+                "supplier_price": sku.charged_cents.map(format_amount),
+                "available": sku.available,
+                // Delivered, with what the border adds where it is
+                // counted in the cost.
+                "cost_delivered": sku.imported.map(|(cost, _)| format_amount(cost)),
+                "shop_price_by_its_rule": sku.imported.map(|(_, price)| format_amount(price)),
+                // Unpriced, or in another currency than the shop buys in.
+                "would_be_imported": sku.imported.is_some(),
+            })
+        })
+        .collect();
+    let mut answer = json!({
+        "ae_product_id": ae_product_id,
+        "address": format!("https://www.aliexpress.com/item/{ae_product_id}.html"),
+        "title": quote.name,
+        "currency": item.currency,
+        "ships_to": item.ships_to,
+        "ships_to_is_the_shops": elsewhere.is_none(),
+        "ships_from": item.ships_from,
+        "delivery": item.delivery.map(|(fee_cents, days)| json!({
+            "fee": format_amount(fee_cents),
+            "days_min": days.map(|days| days.min),
+            "days_max": days.map(|days| days.max),
+        })),
+        "pictures": item.pictures,
+        // As the supplier wrote them: an import brings them as the
+        // product's facts.
+        "attributes": item.properties.iter().map(|(name, value)| json!({
+            "name": name,
+            "value": value,
+        })).collect::<Vec<_>>(),
+        "combinations": combinations,
+        "left_out_by_an_import": item.warnings,
+        "says": quote.facts.iter()
+            .filter(|(label, _)| label != crate::aliexpress::proposed::FACT_PICTURE)
+            .map(|(label, value)| json!({ "label": label, "value": value }))
+            .collect::<Vec<_>>(),
+        "in_shop": held.as_str(),
+        "note": "Read, nothing prepared: propose_import takes the number, with the category the draft goes in.",
+    });
+    match &held {
+        Held::Linked(Some(product_id)) => answer["product_id"] = json!(product_id),
+        Held::Failed(reason) => answer["import_failed"] = json!(reason),
+        _ => {}
+    }
+    Ok(answer)
 }

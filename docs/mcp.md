@@ -106,6 +106,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for, the first results site by site and main keyword by main keyword, and the main keywords no specialist holds | none |
 | `list_proposals` | What waits for a person on a shop, 100 a page, by kind or about one product or category, with whether this key prepared each | `proposals:prepare` |
 | `search_supplier` | What AliExpress finds for a keyword, twenty results a page, each with whether the shop sells it already | `aliexpress:manage` |
+| `get_supplier_item` | One AliExpress item by its number or address: what it is, each combination with its values, costs and the price the shop's rule gives, its delivery, and whether the shop sells it | `aliexpress:manage` |
 | `list_imports` | The items a shop asked to import, where each stands, and why a failed one made no product | `aliexpress:manage` |
 
 Amounts are text with two decimals (`19.90`), beside their currency.
@@ -293,8 +294,25 @@ page asks, `aliexpress:manage`, of the key and of its user:
 - an argument that does not read (a price that is no amount, a country
   that is not two letters) is refused, where the page would ignore it.
 
+- `ships_to` searches for another country than the one the shop buys for
+  (two letters), in the shop's currency and language: comparing two
+  destinations needs no change of the shop's setting. The answer says so
+  (`ships_to_is_the_shops: false`); an import is still read for the
+  shop's own country.
+
 It writes nothing. What it found goes to `propose_import` by number or
 address.
+
+The search matches titles: a number typed as a keyword finds unrelated
+things. `get_supplier_item` reads **one item by its number or its
+address**, the way a pasted link is read, and prepares nothing: its
+title, pictures and the facts the supplier gives; each combination with
+the values it takes, what the supplier charges, what it costs delivered
+and the price the shop's rule gives it; what delivery costs and takes and
+from where; what a sale would leave; and `in_shop`. It takes `ships_to`
+too. It is the read `propose_import` makes, so it costs what that costs:
+two calls of the imports' part of the day's calls, and it is refused with
+how long to wait when they are spent.
 
 `propose_import` reads each product from AliExpress when it prepares
 its proposal, as the shop's own import would: the proposal says its

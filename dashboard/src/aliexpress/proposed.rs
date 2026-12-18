@@ -215,6 +215,42 @@ pub struct Quote {
     pub name: String,
     /// What the proposal says of it: a label, its value.
     pub facts: Vec<(String, String)>,
+    /// The item itself, as it was read.
+    pub item: Item,
+}
+
+/// An item of the supplier's as a read finds it, with what the shop's
+/// import would make of each combination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// The currency every amount is in: the one the shop buys in.
+    pub currency: String,
+    /// The country it was read for.
+    pub ships_to: String,
+    pub ships_from: Option<String>,
+    pub pictures: Vec<String>,
+    /// Its facts, in the supplier's order and words.
+    pub properties: Vec<(String, String)>,
+    /// What delivering one costs and takes, when the supplier delivers
+    /// there.
+    pub delivery: Option<(u64, Option<timada_catalog::DeliveryDays>)>,
+    pub skus: Vec<ItemSku>,
+    /// What the import would leave out, for the merchant to read.
+    pub warnings: Vec<String>,
+}
+
+/// One combination of an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemSku {
+    pub id: String,
+    /// The values it takes: an option's name, its value, its picture.
+    pub values: Vec<(String, String, Option<String>)>,
+    /// What the supplier charges for one, delivery aside.
+    pub charged_cents: Option<u64>,
+    pub available: u32,
+    /// What one costs the shop delivered, and the price its rule gives:
+    /// `None` for a combination the import would leave out.
+    pub imported: Option<(u64, u64)>,
 }
 
 /// A range of amounts in `currency`, as one when both ends are the same.
@@ -244,8 +280,33 @@ pub async fn quote(
     tenant: &TenantState,
     ae_product_id: &str,
 ) -> anyhow::Result<Result<Quote, String>> {
+    quote_for(aliexpress, store, tenant, ae_product_id, None).await
+}
+
+/// [`quote`], read for the country `ships_to` in place of the one the
+/// shop buys for: what the item would cost and take delivered there. The
+/// price is still the shop's rule's, and what a sale would leave is still
+/// read with the VAT of where the shop sells.
+pub async fn quote_for(
+    aliexpress: &Aliexpress,
+    store: &Executor,
+    tenant: &TenantState,
+    ae_product_id: &str,
+    ships_to: Option<&str>,
+) -> anyhow::Result<Result<Quote, String>> {
     let Some(settings) = tenant.aliexpress.as_ref() else {
         return Ok(Err("set what the shop buys on AliExpress first".to_owned()));
+    };
+    let there;
+    let settings = match ships_to {
+        Some(country) => {
+            there = timada_tenancy::AliexpressSettings {
+                ship_to_country: country.to_ascii_uppercase(),
+                ..settings.clone()
+            };
+            &there
+        }
+        None => settings,
     };
     let Some(company) = aliexpress.company_of(store, tenant).await? else {
         return Ok(Err("link the shop to its company first".to_owned()));
@@ -270,6 +331,12 @@ pub async fn quote(
         Err(err) => return Ok(Err(said(err))),
     };
     let currency = settings.currency.to_ascii_uppercase();
+    // What the supplier charges for each, before anything is added.
+    let charged: Vec<(String, Option<u64>)> = product
+        .skus
+        .iter()
+        .map(|sku| (sku.id.clone(), sku.cost_cents))
+        .collect();
     let mut facts = Vec::new();
     if let Some(picture) = product.images.first() {
         facts.push((FACT_PICTURE.to_owned(), picture.clone()));
@@ -288,6 +355,9 @@ pub async fn quote(
         Ok(delivery) => delivery,
         Err(err) => return Ok(Err(said(err))),
     };
+    let delivered = delivery
+        .as_ref()
+        .map(|delivery| (delivery.fee_cents, delivery.days));
     if let Some(delivery) = &delivery {
         let fee = match delivery.fee_cents {
             0 => "free".to_owned(),
@@ -371,9 +441,47 @@ pub async fn quote(
         };
         facts.push(("What a sale would leave".to_owned(), value));
     }
+    let skus = product
+        .skus
+        .iter()
+        .zip(&charged)
+        .map(|(sku, (_, charged_cents))| ItemSku {
+            id: sku.id.clone(),
+            values: sku
+                .properties
+                .iter()
+                .map(|property| {
+                    (
+                        property.name.clone(),
+                        property.value.clone(),
+                        property.image.clone(),
+                    )
+                })
+                .collect(),
+            charged_cents: *charged_cents,
+            available: sku.available,
+            imported: mapped
+                .skus
+                .iter()
+                .zip(&prices)
+                .find(|(mapped, _)| mapped.sku_id == sku.id)
+                .map(|(mapped, price)| (mapped.cost_cents, *price)),
+        })
+        .collect();
+    let item = Item {
+        currency: currency.clone(),
+        ships_to: market.ship_to_country.to_ascii_uppercase(),
+        ships_from: product.ships_from.clone(),
+        pictures: product.images.clone(),
+        properties: product.properties.clone(),
+        delivery: delivered,
+        skus,
+        warnings: mapped.warnings.clone(),
+    };
     Ok(Ok(Quote {
         name: mapped.seed.name,
         facts,
+        item,
     }))
 }
 

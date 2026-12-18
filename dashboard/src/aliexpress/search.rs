@@ -316,6 +316,18 @@ impl Aliexpress {
         store: &E,
         tenant: &TenantState,
     ) -> anyhow::Result<Result<Searcher<'_>, NoSearch>> {
+        self.searcher_for(store, tenant, None).await
+    }
+
+    /// [`searcher`](Self::searcher), for the country `ships_to` in place
+    /// of the one the shop buys for: what AliExpress sells and delivers
+    /// there, in the shop's currency and language.
+    pub async fn searcher_for<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        tenant: &TenantState,
+        ships_to: Option<&str>,
+    ) -> anyhow::Result<Result<Searcher<'_>, NoSearch>> {
         if !self.enabled() {
             return Ok(Err(NoSearch::NotSetUp));
         }
@@ -328,10 +340,14 @@ impl Aliexpress {
         let Some(client) = self.client_of(store, &company)? else {
             return Ok(Err(NoSearch::NotConnected));
         };
+        let mut market = Self::market_of(settings);
+        if let Some(country) = ships_to {
+            market.ship_to_country = country.to_ascii_uppercase();
+        }
         Ok(Ok(Searcher {
             aliexpress: self,
             client,
-            market: Self::market_of(settings),
+            market,
             company_id: company.id,
         }))
     }
