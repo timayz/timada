@@ -1205,6 +1205,39 @@ async fn a_product_is_read_whole_and_the_list_says_what_each_lacks() {
         settings["pricing_rule"]["bands"].as_array().unwrap().len(),
         rule.bands.len()
     );
+
+    // Still the supplier's title: what an import filled and nobody
+    // renamed since. The rig's own product was made by hand.
+    let links = timada_aliexpress::Command::new(rig.store.clone(), &rig.shop);
+    let link_id = links.request_import(ALICE, "1005001").await.unwrap();
+    links
+        .record_import(ALICE, &link_id, &boots, Vec::new())
+        .await
+        .unwrap();
+    timada_aliexpress::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let own_name = async || {
+        let (refused, listed) = rig
+            .call(
+                "list_products",
+                json!({ "shop": "acme-moto", "missing": "own_name" }),
+            )
+            .await;
+        assert!(!refused, "{listed}");
+        assert_eq!(listed["read"], 2);
+        listed["products"].as_array().unwrap().clone()
+    };
+    let rows = own_name().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["id"], json!(boots));
+    assert_eq!(rows[0]["renamed"], false);
+    catalog
+        .rename_product(ALICE, &boots, "Bottes de moto en cuir noir")
+        .await
+        .unwrap();
+    assert_eq!(own_name().await, Vec::<Value>::new());
 }
 
 #[tokio::test]
@@ -1570,6 +1603,95 @@ async fn an_agent_proposes_what_the_shop_says_of_itself() {
     assert_eq!(read["meta_description"], "Qui édite la boutique.");
     assert_eq!(read["title"], "Mentions légales");
     assert!(!pages.load_page(&page_id).await.unwrap().unwrap().published);
+
+    // The price rule: read, proposed whole, approved, read again.
+    let (refused, why) = call(
+        "propose_pricing_rule",
+        json!({ "above": { "multiplier": 2 }, "reason": "x" }),
+    )
+    .await;
+    assert!(refused, "a key without the AliExpress settings: {why}");
+    let pricing = [
+        PERMISSION_PROPOSALS_PREPARE,
+        timada_tenancy::PERMISSION_ALIEXPRESS_MANAGE,
+    ];
+    tenancy
+        .define_role(
+            ALICE,
+            &rig.shop,
+            DefineRole {
+                role: "pricing".to_owned(),
+                label: "Pricing".to_owned(),
+                // What the first key holds too: it goes on calling below.
+                permissions: held
+                    .iter()
+                    .chain(&pricing)
+                    .map(|held| (*held).to_owned())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+            },
+        )
+        .await
+        .unwrap();
+    tenancy
+        .change_member_role(ALICE, &rig.shop, BOB, "pricing")
+        .await
+        .unwrap();
+    let pricer = rig.key(&pricing).await;
+    let priced = async |arguments: Value| {
+        let mut arguments = arguments;
+        arguments["shop"] = json!("acme-moto");
+        rig.call_with(&pricer, "propose_pricing_rule", arguments)
+            .await
+    };
+    // A multiplier below the cost is no rule: nothing is prepared.
+    let (refused, why) = priced(json!({ "above": { "multiplier": "0.9" }, "reason": "x" })).await;
+    assert!(refused, "{why}");
+    let (refused, prepared) = priced(json!({
+        "bands": [
+            { "up_to_cost": "25", "multiplier": 2.5, "rounding": "99" },
+            { "up_to_cost": "10,00", "multiplier": "3", "plus": "1" },
+        ],
+        "above": { "multiplier": "1.8", "rounding": "whole" },
+        "reason": "Cheap items carry the fixed costs; nothing sold yet, so no price moves.",
+    }))
+    .await;
+    assert!(!refused, "{prepared}");
+    let waiting = approved(&prepared).await;
+    assert_eq!(waiting.kind, "pricing_rule");
+    let change = waiting.change("pricing_rule").unwrap();
+    assert!(
+        change.before.ends_with("above: x1.30 +0.00 round 90"),
+        "{}",
+        change.before
+    );
+    assert_eq!(
+        change.after,
+        "up to 10.00: x3.00 +1.00 round cent\nup to 25.00: x2.50 +0.00 round 99\nabove: x1.80 +0.00 round whole"
+    );
+    let shop = tenancy.load_tenant(&rig.shop).await.unwrap().unwrap();
+    let rule = shop.aliexpress_pricing.as_ref().unwrap();
+    assert_eq!(rule.bands.len(), 2);
+    assert_eq!(rule.price(1_000), 3_100);
+    assert_eq!(rule.price(2_000), 5_099);
+    assert_eq!(rule.price(10_000), 18_000);
+    let (refused, settings) = rig
+        .call_with(&pricer, "supplier_settings", json!({ "shop": "acme-moto" }))
+        .await;
+    assert!(!refused, "{settings}");
+    assert_eq!(settings["pricing_rule"]["above"]["rounding"], "whole");
+    // The same rule again changes nothing: there is nothing to approve.
+    let (refused, why) = priced(json!({
+        "bands": [
+            { "up_to_cost": "10", "multiplier": "3", "plus": "1.00" },
+            { "up_to_cost": "25", "multiplier": "2.5", "rounding": "99" },
+        ],
+        "above": { "multiplier": "1.8", "rounding": "whole" },
+        "reason": "x",
+    }))
+    .await;
+    assert!(refused, "{why}");
 
     // What does not read is the client's mistake, and nothing is prepared.
     for (name, arguments) in [

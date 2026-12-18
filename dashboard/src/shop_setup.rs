@@ -9,6 +9,10 @@
 //! `pages:manage`. A page or a shipping method to create goes by an id
 //! made of the proposal's, so an approval seen twice makes one. Nothing
 //! written this way is published: a new page is a draft.
+//!
+//! How the shop prices what it imports is one more, by `aliexpress:manage`:
+//! the rule by cost band, written a line a band ([`pricing_text`]) so a
+//! person reads and corrects it in the form that answers it.
 
 use std::collections::BTreeMap;
 
@@ -19,12 +23,13 @@ use timada_pages::CreatePage;
 use timada_proposals::aggregator::Change;
 use timada_proposals::{
     FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_NAME, KIND_NEW_PAGE, KIND_NEW_SHIPPING_METHOD,
-    KIND_PAGE, KIND_RETURNS, KIND_SHOP_NAME, ProposalState, SUBJECT_SHOP, proposed_page_id,
-    proposed_shipping_method_id,
+    KIND_PAGE, KIND_PRICING_RULE, KIND_RETURNS, KIND_SHOP_NAME, ProposalState, SUBJECT_SHOP,
+    proposed_page_id, proposed_shipping_method_id,
 };
 use timada_tenancy::{
-    PERMISSION_PAGES_MANAGE, PERMISSION_PAGES_READ, PERMISSION_PROPOSALS_PREPARE,
-    PERMISSION_SHIPPING_MANAGE, PERMISSION_TENANT_MANAGE,
+    PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_PAGES_MANAGE, PERMISSION_PAGES_READ,
+    PERMISSION_PROPOSALS_PREPARE, PERMISSION_SHIPPING_MANAGE, PERMISSION_TENANT_MANAGE, PriceBand,
+    Pricing, PricingRule, Rounding,
 };
 
 use crate::campaigns::{Made, refused};
@@ -53,11 +58,158 @@ pub const PAGE_BODY: &str = "page_body";
 /// The page's address; empty derives it from the title.
 pub const PAGE_SLUG: &str = "page_slug";
 
+/// How the shop prices what it imports, a line a cost band, lowest first,
+/// then the line for every cost past them:
+///
+/// ```text
+/// up to 10.00: x3.00 +0.00 round 90
+/// above: x1.30 +0.00 round 90
+/// ```
+///
+/// Empty for a shop that prices by hand.
+pub const PRICING_RULE: &str = "pricing_rule";
+
+/// What a line of [`PRICING_RULE`] starts with for the costs past every
+/// band.
+const ABOVE: &str = "above";
+/// What it starts with for a band, before the cost the band ends at.
+const UP_TO: &str = "up to";
+
+/// One rule as a line of [`PRICING_RULE`] says it, after its colon.
+fn rule_text(rule: &PricingRule) -> String {
+    format!(
+        "x{}.{:02} +{} round {}",
+        rule.multiplier_bps / 10_000,
+        rule.multiplier_bps % 10_000 / 100,
+        format_amount(rule.plus_cents),
+        rule.rounding.as_str()
+    )
+}
+
+/// `pricing` as [`PRICING_RULE`] keeps it; empty for none.
+pub fn pricing_text(pricing: Option<&Pricing>) -> String {
+    let Some(pricing) = pricing else {
+        return String::new();
+    };
+    let mut lines: Vec<String> = pricing
+        .bands
+        .iter()
+        .map(|band| {
+            format!(
+                "{UP_TO} {}: {}",
+                format_amount(band.up_to_cents),
+                rule_text(&band.rule)
+            )
+        })
+        .collect();
+    lines.push(format!("{ABOVE}: {}", rule_text(&pricing.above)));
+    lines.join("\n")
+}
+
+/// The rule a line says after its colon: `x2.50`, then `+1.00` and
+/// `round 99` where it has them, in any order.
+fn rule_of_text(said: &str) -> Result<PricingRule, NotTaken> {
+    let unread = || {
+        NotTaken(format!(
+            "« {} » is no rule: it reads as x2.50 +1.00 round 99 (cent, 90, 99 or whole)",
+            said.trim()
+        ))
+    };
+    let amount =
+        |typed: &str| timada_aliexpress::parse_amount(&typed.replace(',', ".")).ok_or_else(unread);
+    let (mut multiplier, mut plus, mut rounding) = (None, None, None);
+    let mut words = said.split_whitespace();
+    while let Some(word) = words.next() {
+        let slot = if let Some(typed) = word.strip_prefix(['x', 'X', '×']) {
+            multiplier.replace(amount(typed)?).is_some()
+        } else if let Some(typed) = word.strip_prefix('+') {
+            plus.replace(amount(typed)?).is_some()
+        } else if word.eq_ignore_ascii_case("round") {
+            let named = words.next().and_then(|named| {
+                Rounding::parse(named.trim_start_matches('.').to_ascii_lowercase().as_str())
+            });
+            rounding.replace(named.ok_or_else(unread)?).is_some()
+        } else {
+            return Err(unread());
+        };
+        // Said twice: which one is meant is not ours to pick.
+        if slot {
+            return Err(unread());
+        }
+    }
+    let rule = PricingRule {
+        multiplier_bps: multiplier
+            .and_then(|hundredths: u64| u32::try_from(hundredths.checked_mul(100)?).ok())
+            .ok_or_else(unread)?,
+        plus_cents: plus.unwrap_or_default(),
+        rounding: rounding.unwrap_or_default(),
+    };
+    if !rule.is_valid() {
+        return Err(NotTaken(format!(
+            "« {} » is no rule a shop keeps: a multiplier is 1 to 100, never below the cost",
+            said.trim()
+        )));
+    }
+    Ok(rule)
+}
+
+/// The pricing a [`PRICING_RULE`] says, `None` for an empty one. Its lines
+/// may come in any order.
+pub fn pricing_of_text(value: &str) -> Result<Option<Pricing>, NotTaken> {
+    let mut bands = Vec::new();
+    let mut above = None;
+    for line in value.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let unread = || {
+            NotTaken(format!(
+                "« {line} » is no line of a price rule: one reads « {UP_TO} 10.00: x3.00 +0.00 round 90 », the last « {ABOVE}: x1.30 »"
+            ))
+        };
+        let (costs, rule) = line.split_once(':').ok_or_else(unread)?;
+        let costs = costs.trim().to_ascii_lowercase();
+        let rule = rule_of_text(rule)?;
+        if costs == ABOVE {
+            if above.replace(rule).is_some() {
+                return Err(NotTaken(format!("only one line says « {ABOVE} »")));
+            }
+            continue;
+        }
+        let up_to_cents = costs
+            .strip_prefix(UP_TO)
+            .and_then(|typed| timada_aliexpress::parse_amount(&typed.trim().replace(',', ".")))
+            .filter(|cents| *cents > 0)
+            .ok_or_else(unread)?;
+        bands.push(PriceBand { up_to_cents, rule });
+    }
+    let Some(above) = above else {
+        return if bands.is_empty() {
+            Ok(None)
+        } else {
+            Err(NotTaken(format!(
+                "a line « {ABOVE}: … » prices the costs past the last band"
+            )))
+        };
+    };
+    bands.sort_by_key(|band| band.up_to_cents);
+    let pricing = Pricing { bands, above };
+    if !pricing.is_valid() {
+        return Err(NotTaken(format!(
+            "a price rule has at most {} bands, each ending at a cost of its own",
+            timada_tenancy::MAX_PRICE_BANDS
+        )));
+    }
+    Ok(Some(pricing))
+}
+
 /// Whether `kind` is one this module reads and applies.
 pub fn is_kind(kind: &str) -> bool {
     matches!(
         kind,
-        KIND_SHOP_NAME | KIND_RETURNS | KIND_NEW_SHIPPING_METHOD | KIND_NEW_PAGE | KIND_PAGE
+        KIND_SHOP_NAME
+            | KIND_RETURNS
+            | KIND_NEW_SHIPPING_METHOD
+            | KIND_NEW_PAGE
+            | KIND_PAGE
+            | KIND_PRICING_RULE
     )
 }
 
@@ -70,6 +222,8 @@ pub fn permissions(kind: &str) -> Option<(&'static str, &'static str)> {
             (PERMISSION_SHIPPING_MANAGE, PERMISSION_SHIPPING_MANAGE)
         }
         KIND_NEW_PAGE | KIND_PAGE => (PERMISSION_PAGES_READ, PERMISSION_PAGES_MANAGE),
+        // What the page that shows and sets the rule asks.
+        KIND_PRICING_RULE => (PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_ALIEXPRESS_MANAGE),
         _ => return None,
     })
 }
@@ -81,6 +235,7 @@ pub fn kind_label(kind: &str) -> Option<&'static str> {
         KIND_NEW_SHIPPING_METHOD => "New shipping method",
         KIND_NEW_PAGE => "New page",
         KIND_PAGE => "Page",
+        KIND_PRICING_RULE => "Price rule",
         _ => return None,
     })
 }
@@ -97,13 +252,16 @@ pub fn field_label(field: &str) -> Option<&'static str> {
         PAGE_TITLE => "Title",
         PAGE_BODY => "Text (Markdown)",
         PAGE_SLUG => "Address (empty: from the title)",
+        PRICING_RULE => {
+            "Price of a cost, a line a cost band: « up to 10.00: x3.00 +0.00 round 90 », then « above: x1.30 » (round: cent, 90, 99 or whole; empty: priced by hand)"
+        }
         _ => return None,
     })
 }
 
 /// Whether a field holds a long text, for the form that answers it.
 pub fn is_long(field: &str) -> bool {
-    field == PAGE_BODY
+    matches!(field, PAGE_BODY | PRICING_RULE)
 }
 
 /// Why the shop would not take a value, in a sentence.
@@ -162,6 +320,7 @@ pub fn normalized(kind: &str, field: &str, value: &str) -> Result<String, NotTak
             countries.dedup();
             Ok(countries.join(", "))
         }
+        (_, PRICING_RULE) => Ok(pricing_text(pricing_of_text(value)?.as_ref())),
         (_, PAGE_TITLE) => timada_pages::normalize_title(value).map_err(not_taken),
         (_, PAGE_BODY) => timada_pages::normalize_body(value).map_err(not_taken),
         (_, PAGE_SLUG) => match value {
@@ -204,6 +363,17 @@ pub async fn subject(
             .map(|tenant| Subject {
                 name: "The shop's name".to_owned(),
                 values: values([(FIELD_NAME, tenant.name)]),
+                currency: None,
+            }),
+        KIND_PRICING_RULE if subject_id == SUBJECT_SHOP => timada_tenancy::Command(store.clone())
+            .load_tenant(tenant_id)
+            .await?
+            .map(|tenant| Subject {
+                name: "How the shop prices what it imports".to_owned(),
+                values: values([(
+                    PRICING_RULE,
+                    pricing_text(tenant.aliexpress_pricing.as_ref()),
+                )]),
                 currency: None,
             }),
         KIND_RETURNS if subject_id == SUBJECT_SHOP => {
@@ -359,6 +529,22 @@ pub async fn apply(
                 Err(err) => said(&err),
             }
         }
+        KIND_PRICING_RULE => {
+            // Kept as the shop would keep it: a text that no longer reads
+            // is one the approval changed past what a rule is.
+            let pricing = match pricing_of_text(ends(PRICING_RULE)) {
+                Ok(pricing) => pricing,
+                Err(NotTaken(why)) => return said(&why),
+            };
+            let set = timada_tenancy::Command(store.clone())
+                .set_aliexpress_pricing(actor, tenant_id, pricing)
+                .await;
+            match set {
+                Ok(()) => Ok(Made::Done),
+                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) => said(&err),
+            }
+        }
         KIND_RETURNS => {
             let terms = ends(RETURN_DAYS)
                 .parse::<u32>()
@@ -439,5 +625,67 @@ pub async fn apply(
             }
         }
         _ => refused("Nothing applies this change."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_price_rule_reads_back_as_it_is_written() {
+        // The rule a shop starts with, and no rule at all.
+        let held = Pricing::default();
+        let text = pricing_text(Some(&held));
+        assert!(
+            text.starts_with("up to 10.00: x3.00 +0.00 round 90\n"),
+            "{text}"
+        );
+        assert_eq!(pricing_of_text(&text).unwrap(), Some(held));
+        assert_eq!(pricing_text(None), "");
+        assert_eq!(pricing_of_text(" \n").unwrap(), None);
+
+        // As a person types it: any order, a comma, the sign of a
+        // multiplication, a rounding said with its dot.
+        let typed = "Above: ×1,5 round .99\n\n up to 20: +0.50 X2 ";
+        let read = pricing_of_text(typed).unwrap().unwrap();
+        assert_eq!(read.bands.len(), 1);
+        assert_eq!(read.bands[0].up_to_cents, 2_000);
+        assert_eq!(read.bands[0].rule.multiplier_bps, 20_000);
+        assert_eq!(read.bands[0].rule.plus_cents, 50);
+        assert_eq!(read.bands[0].rule.rounding, Rounding::Cent);
+        assert_eq!(read.above.multiplier_bps, 15_000);
+        assert_eq!(read.above.rounding, Rounding::Ninety9);
+        assert_eq!(
+            normalized(KIND_PRICING_RULE, PRICING_RULE, typed).unwrap(),
+            "up to 20.00: x2.00 +0.50 round cent\nabove: x1.50 +0.00 round 99"
+        );
+    }
+
+    #[test]
+    fn what_is_no_price_rule_is_refused() {
+        for typed in [
+            // Bands with nothing above them.
+            "up to 10: x3",
+            // Below the cost, and past what a rule multiplies by.
+            "above: x0.99",
+            "above: x101",
+            // No multiplier, one said twice, a rounding nobody knows.
+            "above: +1.00",
+            "above: x2 x3",
+            "above: x2 round 95",
+            "above: x2 round",
+            // Two lines for the same costs.
+            "above: x2\nabove: x3",
+            "up to 10: x3\nup to 10.00: x2\nabove: x2",
+            // No line of a rule.
+            "x2",
+            "up to: x2\nabove: x2",
+            "up to 0: x2\nabove: x2",
+            "under 10: x2\nabove: x2",
+            "above: twice the cost",
+        ] {
+            assert!(pricing_of_text(typed).is_err(), "{typed}");
+        }
     }
 }

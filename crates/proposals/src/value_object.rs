@@ -54,11 +54,14 @@ pub const KIND_NEW_SHIPPING_METHOD: &str = "new_shipping_method";
 pub const KIND_NEW_PAGE: &str = "new_page";
 /// A change to a page: its subject is the page's id.
 pub const KIND_PAGE: &str = "page";
+/// How the shop prices what it imports: its subject is [`SUBJECT_SHOP`],
+/// its one field the rule by cost band, a line a band.
+pub const KIND_PRICING_RULE: &str = "pricing_rule";
 /// What a proposal about the shop itself is about.
 pub const SUBJECT_SHOP: &str = "shop";
 
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 18] = [
+pub const KINDS: [&str; 19] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -77,6 +80,7 @@ pub const KINDS: [&str; 18] = [
     KIND_NEW_SHIPPING_METHOD,
     KIND_NEW_PAGE,
     KIND_PAGE,
+    KIND_PRICING_RULE,
 ];
 
 pub const FIELD_NAME: &str = "name";
@@ -234,6 +238,7 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
         | KIND_NEW_SHIPPING_METHOD
         | KIND_NEW_PAGE
         | KIND_PAGE
+        | KIND_PRICING_RULE
         | KIND_IMPORT => {
             !field.is_empty()
                 && field.len() <= MAX_FIELD_LEN

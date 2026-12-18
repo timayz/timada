@@ -104,6 +104,38 @@ impl<E: Executor> super::Command<E> {
         Ok(())
     }
 
+    /// Sets how the shop prices what it imports (`None`: by hand), and only
+    /// that: what it buys for stays as it is. Needs `aliexpress:manage`; the
+    /// same pricing is a no-op.
+    pub async fn set_aliexpress_pricing(
+        &self,
+        actor_user_id: &str,
+        tenant_id: &str,
+        pricing: Option<Pricing>,
+        routing_key: Option<String>,
+    ) -> Result<(), TenancyError> {
+        if pricing.as_ref().is_some_and(|pricing| !pricing.is_valid()) {
+            return Err(TenancyError::InvalidPricingRule);
+        }
+        let tenant = self.require_active(tenant_id).await?;
+        if !tenant.can(actor_user_id, PERMISSION_ALIEXPRESS_MANAGE) {
+            return Err(TenancyError::Forbidden);
+        }
+        if tenant.aliexpress_pricing == pricing {
+            return Ok(());
+        }
+        tenant
+            .write()?
+            .routing_key_opt(routing_key)
+            .event(&AliexpressPricingSet {
+                pricing,
+                set_by: actor_user_id.to_owned(),
+            })
+            .commit(&self.0)
+            .await?;
+        Ok(())
+    }
+
     /// Records the tokens the company's account gave the app after an
     /// owner connected it. Owners only.
     pub async fn authorize_aliexpress(

@@ -13,7 +13,7 @@ proposal means, and how it is applied, in `dashboard/src/proposals/`.
 
 | Field | What it says |
 |---|---|
-| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page` and `page` |
+| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule` |
 | subject | The product's or the category's id; for a category to create, the category above it (empty for the top level) |
 | changes | The fields it changes (a product's texts and each variant's price at most), each with the value it held when the proposal was prepared (`before`) and the value it would take (`after`) |
 | reason | Why: the rule and the numbers it read, or the note of whoever prepared it |
@@ -41,6 +41,7 @@ The fields a kind may change:
 | `new_shipping_method` | `name`, `shipping_price`, `currency`, `countries` (two letters each, a comma apart; empty for every country), `free_above`. No subject |
 | `new_page` | `page_title`, `page_body` (Markdown), `page_slug` (empty: from the title). No subject; the page is written as a draft |
 | `page` | `page_title`, `page_body`, `meta_title`, `meta_description`. The subject is the page's id |
+| `pricing_rule` | `pricing_rule`: how the shop prices what it imports, a line a cost band (`up to 10.00: x3.00 +0.00 round 90`), then `above: x1.30 +0.00 round 90` for the costs past them; `round` is `cent`, `90`, `99` or `whole`; empty for a shop that prices by hand. The subject is `shop`; approving asks `aliexpress:manage` |
 | `study_link` | `link`: `not linked` to `linked`. The subject is a niche study of whoever prepared it; applied, the shop's launch path reads that study |
 
 A value is kept as a person reads and types it: a text as it is, a price

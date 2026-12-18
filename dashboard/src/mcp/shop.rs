@@ -7,15 +7,15 @@ use serde_json::{Value, json};
 use timada_core::format_amount;
 use timada_proposals::{
     FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_NAME, KIND_NEW_PAGE, KIND_NEW_SHIPPING_METHOD,
-    KIND_PAGE, KIND_RETURNS, KIND_SHOP_NAME, SUBJECT_SHOP,
+    KIND_PAGE, KIND_PRICING_RULE, KIND_RETURNS, KIND_SHOP_NAME, SUBJECT_SHOP,
 };
 
 use super::tools::{is_given, needed, text};
 use super::{Caller, Refused};
 use crate::proposals::Draft;
 use crate::shop_setup::{
-    PAGE_BODY, PAGE_SLUG, PAGE_TITLE, PAID_BY_BUYER, PAID_BY_SHOP, RETURN_DAYS, RETURN_PAID_BY,
-    SHIPPING_COUNTRIES, SHIPPING_CURRENCY, SHIPPING_FREE_ABOVE, SHIPPING_PRICE,
+    PAGE_BODY, PAGE_SLUG, PAGE_TITLE, PAID_BY_BUYER, PAID_BY_SHOP, PRICING_RULE, RETURN_DAYS,
+    RETURN_PAID_BY, SHIPPING_COUNTRIES, SHIPPING_CURRENCY, SHIPPING_FREE_ABOVE, SHIPPING_PRICE,
 };
 
 /// The shop's pages, by title.
@@ -212,6 +212,73 @@ pub fn return_terms_draft(arguments: &Value) -> Result<Draft, Refused> {
             ),
         ],
         reason: needed(arguments, "reason")?.to_owned(),
+        ..Draft::default()
+    })
+}
+
+/// A number or a text an argument gives, as typed.
+fn typed(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(number) => Some(number.to_string()),
+        Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
+        _ => None,
+    }
+}
+
+/// One rule of the arguments, as a line of the proposal's field says it
+/// after its colon ([`crate::shop_setup::pricing_of_text`] reads it back
+/// and refuses what is no rule).
+fn rule_line(rule: &Value, of: &str) -> Result<String, Refused> {
+    let Some(multiplier) = typed(&rule["multiplier"]) else {
+        return Err(Refused::Arguments(format!(
+            "{of} needs a « multiplier »: what the cost is multiplied by, as 2.5."
+        )));
+    };
+    let mut line = format!("x{multiplier}");
+    if let Some(plus) = typed(&rule["plus"]) {
+        line.push_str(&format!(" +{plus}"));
+    }
+    if let Some(rounding) = typed(&rule["rounding"]) {
+        line.push_str(&format!(" round {rounding}"));
+    }
+    Ok(line)
+}
+
+/// The proposal that changes how the shop prices what it imports: the
+/// whole rule, as `supplier_settings` answers it.
+pub fn pricing_rule_draft(arguments: &Value) -> Result<Draft, Refused> {
+    let reason = needed(arguments, "reason")?.to_owned();
+    if !arguments["above"].is_object() {
+        return Err(Refused::Arguments(
+            "Give « above »: the rule for every cost past the bands, or for every cost when there is no band."
+                .to_owned(),
+        ));
+    }
+    let mut lines = Vec::new();
+    if is_given(arguments, "bands") {
+        let Some(bands) = arguments["bands"].as_array() else {
+            return Err(Refused::Arguments(
+                "« bands » is a list, each entry with « up_to_cost » and its rule.".to_owned(),
+            ));
+        };
+        for band in bands {
+            let Some(up_to) = typed(&band["up_to_cost"]) else {
+                return Err(Refused::Arguments(
+                    "A band needs « up_to_cost »: the highest cost it prices, as 10.00.".to_owned(),
+                ));
+            };
+            lines.push(format!("up to {up_to}: {}", rule_line(band, "A band")?));
+        }
+    }
+    lines.push(format!(
+        "above: {}",
+        rule_line(&arguments["above"], "« above »")?
+    ));
+    Ok(Draft {
+        kind: KIND_PRICING_RULE.to_owned(),
+        subject_id: SUBJECT_SHOP.to_owned(),
+        values: vec![(PRICING_RULE.to_owned(), lines.join("\n"))],
+        reason,
         ..Draft::default()
     })
 }

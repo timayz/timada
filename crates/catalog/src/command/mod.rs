@@ -346,6 +346,9 @@ pub struct ProductState {
     /// What a merchant groups it by in ad campaigns; empty where there is
     /// no label.
     pub feed_labels: [String; FEED_LABELS],
+    /// Its name changed since it was created: an imported product that
+    /// was never renamed still goes by the title its supplier gave it.
+    pub renamed: bool,
     /// A machine wrote its name.
     pub ai_title: bool,
     /// A machine wrote its description.
@@ -685,6 +688,8 @@ async fn on_created(event: Event<Created>, product: &mut ProductState) -> anyhow
 
 #[evento::handler]
 async fn on_renamed(event: Event<Renamed>, product: &mut ProductState) -> anyhow::Result<()> {
+    // A change of address alone leaves the name what it was.
+    product.renamed |= product.name != event.data.name;
     product.name = event.data.name.to_owned();
     leave_slug(
         &mut product.former_slugs,
