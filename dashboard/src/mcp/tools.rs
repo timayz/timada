@@ -461,6 +461,33 @@ pub const TOOLS: &[Tool] = &[
                 false,
                 "true to read what delivering each result costs and takes: one more call a result.",
             ),
+            (
+                "ships_to",
+                "string",
+                false,
+                "Search for this country in place of the one the shop buys for, by its two letters (BE): what AliExpress sells and delivers there, in the shop's currency. The shop's own when left out.",
+            ),
+        ],
+    },
+    Tool {
+        name: "get_supplier_item",
+        description: "Reads one AliExpress item by its number or its address, with the company's account, and prepares nothing: its title, its pictures, the facts the supplier gives, each combination with the values it takes (which size, which colour), what the supplier charges, what it costs delivered and the price the shop's rule gives it, what delivery costs and takes and from where, what a sale would leave, and whether the shop sells it already. Two calls of the part of the day's calls to AliExpress the imports have. search_supplier finds items by words, not by number: this is how a link is read.",
+        permissions: &[PERMISSION_ALIEXPRESS_MANAGE],
+        writes: false,
+        arguments: &[
+            SHOP,
+            (
+                "product",
+                "string",
+                true,
+                "The AliExpress product number, or its address.",
+            ),
+            (
+                "ships_to",
+                "string",
+                false,
+                "Read it for this country in place of the one the shop buys for, by its two letters (BE). The shop's own when left out.",
+            ),
         ],
     },
     Tool {
@@ -1511,6 +1538,10 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "search_supplier" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
             super::supplier::search(caller, shop, arguments).await?
+        }
+        "get_supplier_item" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            super::supplier::item(caller, shop, arguments).await?
         }
         "propose_import" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");

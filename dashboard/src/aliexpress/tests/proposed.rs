@@ -570,3 +570,136 @@ async fn an_import_aliexpress_did_not_answer_is_tried_again_on_its_own() {
     shop.follow_read_models().await;
     assert_eq!(sweep.retry_imports(retry_at + 86_400).await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn an_agent_reads_one_item_by_its_number_and_prepares_nothing() {
+    let shop = Shop::new().await;
+    let slug = shop.tenant.slug.clone();
+    let key = async |permissions: &[&str]| {
+        timada_tenancy::Command(shop.store.clone())
+            .mint_agent_key(
+                ALICE,
+                MintAgentKey {
+                    label: "Claude".to_owned(),
+                    shops: vec![(
+                        shop.tenant.id.clone(),
+                        permissions.iter().map(|held| (*held).to_owned()).collect(),
+                    )],
+                    ..MintAgentKey::default()
+                },
+            )
+            .await
+            .unwrap()
+            .token
+    };
+    // Reading the supplier is the AliExpress page's: a key that only
+    // prepares proposals does not.
+    let preparing = key(&[PERMISSION_PRODUCTS_READ, PERMISSION_PROPOSALS_PREPARE]).await;
+    let (refused, why) = call(
+        &shop,
+        &preparing,
+        "get_supplier_item",
+        json!({ "shop": slug, "product": NEW_ITEM }),
+    )
+    .await;
+    assert!(refused, "{why}");
+    let token = key(&[PERMISSION_ALIEXPRESS_MANAGE]).await;
+    let (reads, freights) = (
+        shop.stand_in.reads(),
+        shop.stand_in.freights.load(Ordering::SeqCst),
+    );
+
+    // By its address, as a person pastes it.
+    let (refused, item) = call(
+        &shop,
+        &token,
+        "get_supplier_item",
+        json!({ "shop": slug, "product": format!("https://www.aliexpress.com/item/{NEW_ITEM}.html?spm=a2g0o") }),
+    )
+    .await;
+    assert!(!refused, "{item}");
+    assert_eq!(item["ae_product_id"], NEW_ITEM);
+    assert_eq!(item["title"], "Cat Tunnel");
+    assert_eq!(item["currency"], "EUR");
+    assert_eq!(item["ships_to"], "FR");
+    assert_eq!(item["ships_to_is_the_shops"], true);
+    assert_eq!(item["in_shop"], "no");
+    // Which combination is which, what the supplier charges, and what the
+    // shop's rule would sell it at.
+    let combinations = item["combinations"].as_array().unwrap();
+    assert_eq!(combinations.len(), 2, "{item}");
+    assert_eq!(combinations[0]["sku_id"], "12000037001");
+    assert_eq!(
+        combinations[0]["values"],
+        json!([{ "option": "Colour", "value": "Rose", "picture": null }])
+    );
+    assert_eq!(combinations[0]["supplier_price"], "4.31");
+    assert_eq!(combinations[1]["supplier_price"], "5.50");
+    assert_eq!(combinations[1]["available"], 9);
+    assert_eq!(combinations[0]["would_be_imported"], true);
+    assert!(combinations[0]["shop_price_by_its_rule"].is_string());
+    assert!(
+        item["says"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|said| said["label"] == "The price the shop's rule gives"),
+        "{item}"
+    );
+    // One read of the item and one of its delivery, and nothing prepared.
+    assert_eq!(shop.stand_in.reads(), reads + 1);
+    assert_eq!(shop.stand_in.freights.load(Ordering::SeqCst), freights + 1);
+    let waiting = timada_proposals::waiting_proposals(
+        &shop.db,
+        &shop.tenant.id,
+        timada_core::page::PageFrom::First,
+        10,
+    )
+    .await
+    .unwrap();
+    assert!(waiting.rows.is_empty());
+
+    // For another country than the shop buys for: asked of AliExpress so.
+    let (refused, there) = call(
+        &shop,
+        &token,
+        "get_supplier_item",
+        json!({ "shop": slug, "product": NEW_ITEM, "ships_to": "be" }),
+    )
+    .await;
+    assert!(!refused, "{there}");
+    assert_eq!(there["ships_to"], "BE");
+    assert_eq!(there["ships_to_is_the_shops"], false);
+    assert_eq!(shop.stand_in.read_for.lock().unwrap().last().unwrap(), "BE");
+    // The one the shop sells says so.
+    let (refused, held) = call(
+        &shop,
+        &token,
+        "get_supplier_item",
+        json!({ "shop": slug, "product": AE_PRODUCT }),
+    )
+    .await;
+    assert!(!refused, "{held}");
+    assert_eq!(held["in_shop"], "linked");
+    assert_eq!(held["product_id"], json!(shop.product_id));
+
+    // What is no item, and what is no country.
+    for arguments in [
+        json!({ "shop": slug, "product": "a tunnel for cats" }),
+        json!({ "shop": slug, "product": NEW_ITEM, "ships_to": "Belgium" }),
+    ] {
+        let (refused, why) = call(&shop, &token, "get_supplier_item", arguments).await;
+        assert!(refused, "{why}");
+    }
+    // The search takes the country too.
+    let (refused, found) = call(
+        &shop,
+        &token,
+        "search_supplier",
+        json!({ "shop": slug, "keyword": "cat tunnel", "ships_to": "BE" }),
+    )
+    .await;
+    assert!(!refused, "{found}");
+    assert_eq!(found["ships_to"], "BE");
+    assert_eq!(found["ships_to_is_the_shops"], false);
+}

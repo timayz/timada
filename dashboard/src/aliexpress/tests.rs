@@ -77,6 +77,8 @@ struct StandIn {
     place_answers: Mutex<std::collections::VecDeque<PlaceAnswer>>,
     /// Where delivery ships from, when the stand-in says.
     ships_from: Mutex<Option<String>>,
+    /// The country each item was read for, in turn.
+    read_for: Mutex<Vec<String>>,
     /// How long the access a renewal gives lasts, in seconds.
     token_lifetime: AtomicU64,
     /// The refresh token each renewal was asked with, in turn.
@@ -129,6 +131,7 @@ impl StandIn {
             placed: AtomicUsize::new(0),
             place_answers: Mutex::default(),
             ships_from: Mutex::default(),
+            read_for: Mutex::new(Vec::new()),
             token_lifetime: AtomicU64::new(30 * 86_400),
             renewals: Mutex::default(),
             expire_time: AtomicU64::new(0),
@@ -297,6 +300,11 @@ impl StandIn {
                         return;
                     }
                     stand_in.reads.fetch_add(1, Ordering::SeqCst);
+                    stand_in
+                        .read_for
+                        .lock()
+                        .unwrap()
+                        .push(query_value(line, "ship_to_country"));
                     if stand_in.hung.load(Ordering::SeqCst) {
                         return std::future::pending::<()>().await;
                     }
