@@ -130,8 +130,11 @@ itself when `details` is asked: the start of its description and its
 length, what search engines show, its categories, how many pictures and
 facts it has, and `lacks` (among `description`, `meta_title`,
 `meta_description`, `category`, `picture`, `attributes`). With `missing`
-set to one of those, only the products that lack it are answered. Such a
-call reads 300 products at most: its answer says how many it read
+set to one of those, only the products that lack it are answered.
+`missing` also takes `own_name`: the products an import filled whose name
+never changed since, which still go by the title their supplier gave them
+(`renamed`, with `details`, says whether a product's name ever changed).
+Such a call reads 300 products at most: its answer says how many it read
 (`read`), and the `cursor` goes on from there.
 
 ### Preparing
@@ -160,6 +163,7 @@ with the right to approve does.
 | `propose_shipping_method` | A way to ship: name, price, countries, the worth from which it is free | `proposals:prepare`, `shipping:manage` |
 | `propose_return_terms` | The shop's return terms: days, and who pays for the way back | `proposals:prepare`, `shipping:manage` |
 | `propose_shop_name` | The shop's name (its address stays) | `proposals:prepare` |
+| `propose_pricing_rule` | The rule that prices what the shop imports, whole: its cost bands and the rule above them | `proposals:prepare`, `aliexpress:manage` |
 | `propose_import` | AliExpress products, by number or address, imported as drafts into a category; ten a call at most | `proposals:prepare`, `products:read` |
 | `propose_offer` | A checkout offer to create (a product, a price, a last day), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_discount` | A discount code to create (a percentage or an amount, dates, limits), or one to stop | `proposals:prepare`, `discounts:read` |
@@ -324,6 +328,15 @@ company, a way to ship, return terms. Each is now read and proposed.
   `propose_return_terms` states the days and who pays for the way back
   (`shop` or `buyer`).
 - `propose_shop_name` renames the shop. Its address does not move.
+- `propose_pricing_rule` replaces the rule `supplier_settings` answers,
+  whole: `above` (`multiplier`, and where wanted `plus` and `rounding`) and
+  up to ten `bands`, each with its `up_to_cost` and its own rule. The
+  proposal shows it a line a band (`up to 10.00: x3.00 +0.00 round 90`,
+  then `above: x1.30 +0.00 round 90`), which the person approving may
+  correct. Once approved, what is imported next is priced by it, and each
+  read of the supplier brings a linked product's price to the rule's when
+  it sits further from it than the shop's price tolerance. Approving asks
+  `aliexpress:manage`.
 
 Approving each asks what its own page asks: `pages:manage`,
 `shipping:manage`, `tenant:manage`. A page or a method to create goes by
@@ -439,8 +452,8 @@ page prepare, of the same kind about the same subject. So:
 
 - A call's arguments in the log: it keeps the tool, the shop, what it cost
   and whether it was answered.
-- Changing or removing a shipping method that exists, publishing a page,
-  and the shop's pricing rule (read by `supplier_settings`): each stays a
-  person's click.
-- The filter "still the supplier's title": the supplier's title is not
-  kept once a product is imported.
+- Changing or removing a shipping method that exists, and publishing a
+  page: each stays a person's click.
+- The supplier's own title of a product once it was renamed: it is not
+  kept, so `own_name` tells a product never renamed, not what it was
+  called.

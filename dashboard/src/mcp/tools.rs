@@ -156,6 +156,30 @@ impl Tool {
                     ("answer", "string", true, "Its answer, in plain text."),
                 ],
             )],
+            "propose_pricing_rule" => &[(
+                "bands",
+                &[
+                    (
+                        "up_to_cost",
+                        "string",
+                        true,
+                        "The highest cost the band prices, as 10.00.",
+                    ),
+                    (
+                        "multiplier",
+                        "string",
+                        true,
+                        "What the cost is multiplied by, 1 to 100, as 3 or 2.5.",
+                    ),
+                    ("plus", "string", false, "An amount added, as 1.00."),
+                    (
+                        "rounding",
+                        "string",
+                        false,
+                        "cent, 90, 99 or whole; cent when left out.",
+                    ),
+                ],
+            )],
             "fetch_keywords" => &[("seeds", &[])],
             "fetch_first_results" => &[("keywords", &[])],
             "propose_study_checks" => {
@@ -226,7 +250,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_products",
-        description: "A shop's products, the most recently changed first, 100 a page: id, name, slug, status, price. Narrow with a search, a category or a status. « cursor » reads the next page. With details, each also says the start of its description and how long it is, what search engines show, its categories, how many pictures and facts it has, and what it lacks; with missing, only the products that lack that one thing are answered, among up to 300 read a call.",
+        description: "A shop's products, the most recently changed first, 100 a page: id, name, slug, status, price. Narrow with a search, a category or a status. « cursor » reads the next page. With details, each also says the start of its description and how long it is, what search engines show, its categories, how many pictures and facts it has, and what it lacks; with missing, only the products that lack that one thing are answered, among up to 300 read a call; missing « own_name » answers those imported from the supplier and never renamed since, which still go by the supplier's title.",
         permissions: &[PERMISSION_PRODUCTS_READ],
         writes: false,
         arguments: &[
@@ -260,7 +284,7 @@ pub const TOOLS: &[Tool] = &[
                 "missing",
                 "string",
                 false,
-                "Only the products without this: description, meta_title, meta_description, category, picture or attributes.",
+                "Only the products without this: description, meta_title, meta_description, category, picture, attributes, or own_name (still the supplier's title).",
             ),
         ],
     },
@@ -1039,6 +1063,28 @@ pub const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        name: "propose_pricing_rule",
+        description: "Prepares how the shop prices what it imports, for a person who may manage its AliExpress settings to approve: the whole rule, replacing the one supplier_settings answers. price = cost × multiplier + plus, then rounded; a band prices the costs up to its « up_to_cost » that no lower band takes, « above » the costs past the last band (or every cost when there is no band). Once approved, what the shop imports next is priced by it, and each read of the supplier brings a linked product's price to the rule's when it sits further from it than the shop's price tolerance: say in the reason what it does to the prices already there.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ALIEXPRESS_MANAGE],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "above",
+                "object",
+                true,
+                "The rule past the last band: « multiplier » (1 to 100, as 1.3), and where wanted « plus » (an amount added, as 1.00) and « rounding » (cent, 90, 99 or whole; cent when left out).",
+            ),
+            (
+                "bands",
+                "array",
+                false,
+                "Up to 10 cost bands, each with « up_to_cost » (as 10.00) and its rule: « multiplier », « plus », « rounding ». None for one rule whatever the cost.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
         name: "propose_shop_name",
         description: "Prepares a new name for the shop, for a person who may manage it to approve. Its address (the slug) stays as it is: moving it is a separate setting of the shop.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE],
@@ -1770,6 +1816,10 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         }
         "propose_shop_name" => {
             proposed(caller, tenant_id, super::shop::name_draft(arguments)?).await?
+        }
+        "propose_pricing_rule" => {
+            let draft = super::shop::pricing_rule_draft(arguments)?;
+            proposed(caller, tenant_id, draft).await?
         }
         "propose_study_checks" => super::studies::suggest_checks(caller, arguments).await?,
         "propose_study_sale" => super::studies::suggest_sale(caller, arguments).await?,

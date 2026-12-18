@@ -39,6 +39,11 @@ const LACKS: [&str; 6] = [
     "attributes",
 ];
 
+/// What `missing` names for a product still going by the title its
+/// supplier gave it: imported, and never renamed since. Not among
+/// [`LACKS`]: whether a product was imported is read beside its stream.
+const OWN_NAME: &str = "own_name";
+
 /// Whether `product` lacks `what`.
 fn lacks(product: &ProductState, what: &str) -> bool {
     match what {
@@ -70,6 +75,9 @@ fn details(product: &ProductState) -> Value {
         "pictures": product.images.len(),
         "attributes": product.attributes.len(),
         "written_by_a_machine": { "name": product.ai_title, "description": product.ai_description },
+        // Whether its name changed since it was created: an imported
+        // product that was never renamed goes by its supplier's title.
+        "renamed": product.renamed,
         "lacks": LACKS.iter().filter(|what| lacks(product, what)).collect::<Vec<_>>(),
     })
 }
@@ -88,10 +96,10 @@ pub async fn list(
     };
     let missing = match text(arguments, "missing") {
         None => None,
-        Some(what) if LACKS.contains(&what) => Some(what),
+        Some(what) if LACKS.contains(&what) || what == OWN_NAME => Some(what),
         Some(_) => {
             return Err(Refused::Arguments(format!(
-                "« missing » is one of: {}.",
+                "« missing » is one of: {}, {OWN_NAME}.",
                 LACKS.join(", ")
             )));
         }
@@ -137,7 +145,18 @@ pub async fn list(
                 let Some(product) = catalog.load_product(&row.id).await? else {
                     continue;
                 };
-                if missing.is_some_and(|what| !lacks(&product, what)) {
+                let kept = match missing {
+                    // Only what an import filled has a supplier's title.
+                    Some(OWN_NAME) => {
+                        !product.renamed
+                            && timada_aliexpress::link_of_product(caller.db, tenant_id, &row.id)
+                                .await?
+                                .is_some()
+                    }
+                    Some(what) => lacks(&product, what),
+                    None => true,
+                };
+                if !kept {
                     continue;
                 }
                 listed
@@ -170,8 +189,12 @@ pub async fn list(
     });
     if let Some(what) = missing {
         answer["read"] = json!(read);
+        let lacking = match what {
+            OWN_NAME => "still going by their supplier's title".to_owned(),
+            what => format!("without {what}"),
+        };
         answer["note"] = json!(format!(
-            "The products without {what} among the {read} read. {}",
+            "The products {lacking} among the {read} read. {}",
             if next.is_some() {
                 "There are more to read: call again with the cursor."
             } else {
