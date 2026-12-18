@@ -170,7 +170,9 @@ impl Caller<'_> {
             .shops()
             .await?
             .into_iter()
-            .find(|shop| shop.slug == slug)
+            // The slug it left is still its name for a while (#922), so an
+            // agent set up before the shop moved keeps working.
+            .find(|shop| shop.answers_at(slug, self.now))
             .ok_or_else(|| {
                 Refused::Tool(format!(
                     "The key covers no shop « {slug} ». list_shops names the ones it does."
@@ -334,7 +336,7 @@ pub async fn handle(
                     .shops()
                     .await?
                     .into_iter()
-                    .find(|shop| shop.slug == slug)
+                    .find(|shop| shop.answers_at(slug, now))
                     .map(|shop| shop.id)
                     .unwrap_or_default(),
                 None => String::new(),
