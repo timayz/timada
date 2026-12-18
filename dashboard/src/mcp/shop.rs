@@ -1,0 +1,228 @@
+//! What a shop says of itself, read and proposed: its pages, how it
+//! ships and takes things back, and its name. The steps of the launch
+//! path an agent could only describe, field by field, for a person to
+//! type ([`crate::shop_setup`]).
+
+use serde_json::{Value, json};
+use timada_core::format_amount;
+use timada_proposals::{
+    FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_NAME, KIND_NEW_PAGE, KIND_NEW_SHIPPING_METHOD,
+    KIND_PAGE, KIND_RETURNS, KIND_SHOP_NAME, SUBJECT_SHOP,
+};
+
+use super::tools::{is_given, needed, text};
+use super::{Caller, Refused};
+use crate::proposals::Draft;
+use crate::shop_setup::{
+    PAGE_BODY, PAGE_SLUG, PAGE_TITLE, PAID_BY_BUYER, PAID_BY_SHOP, RETURN_DAYS, RETURN_PAID_BY,
+    SHIPPING_COUNTRIES, SHIPPING_CURRENCY, SHIPPING_FREE_ABOVE, SHIPPING_PRICE,
+};
+
+/// The shop's pages, by title.
+pub async fn pages(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refused> {
+    let pages: Vec<Value> = timada_pages::pages_of_tenant(caller.db, tenant_id)
+        .await?
+        .iter()
+        .map(|page| {
+            json!({
+                "id": page.id,
+                "title": page.title,
+                "slug": page.slug,
+                "published": page.published,
+            })
+        })
+        .collect();
+    Ok(json!({ "pages": pages }))
+}
+
+/// One page, whole.
+pub async fn page(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let page_id = needed(arguments, "page_id")?;
+    let Some(page) = timada_pages::Command::new(caller.store.clone(), tenant_id)
+        .load_page(page_id)
+        .await?
+    else {
+        return Err(Refused::Tool("No such page.".to_owned()));
+    };
+    Ok(json!({
+        "id": page.id,
+        "title": page.title,
+        "slug": page.slug,
+        "published": page.published,
+        // Markdown.
+        "body": page.body,
+        "meta_title": page.meta_title,
+        "meta_description": page.meta_description,
+        "pictures": page.images.len(),
+    }))
+}
+
+/// The fields of `named` the arguments give, each under the field a
+/// proposal keeps it in.
+fn given(arguments: &Value, named: &[(&str, &str)]) -> Vec<(String, String)> {
+    named
+        .iter()
+        .filter_map(|(argument, field)| {
+            Some(((*field).to_owned(), text(arguments, argument)?.to_owned()))
+        })
+        .collect()
+}
+
+/// The proposal that writes a new page as a draft, or changes the one
+/// `page_id` names.
+pub fn page_draft(arguments: &Value) -> Result<Draft, Refused> {
+    let reason = needed(arguments, "reason")?.to_owned();
+    let draft = match text(arguments, "page_id").map(str::trim) {
+        Some(page_id) if !page_id.is_empty() => {
+            if is_given(arguments, "slug") {
+                return Err(Refused::Arguments(
+                    "« slug » is for a new page: a page that exists keeps its address.".to_owned(),
+                ));
+            }
+            Draft {
+                kind: KIND_PAGE.to_owned(),
+                subject_id: page_id.to_owned(),
+                values: given(
+                    arguments,
+                    &[
+                        ("title", PAGE_TITLE),
+                        ("body", PAGE_BODY),
+                        ("meta_title", FIELD_META_TITLE),
+                        ("meta_description", FIELD_META_DESCRIPTION),
+                    ],
+                ),
+                reason,
+                ..Draft::default()
+            }
+        }
+        _ => {
+            needed(arguments, "title")?;
+            if is_given(arguments, "meta_title") || is_given(arguments, "meta_description") {
+                return Err(Refused::Arguments(
+                    "What search engines show is proposed once the page exists: give « page_id »."
+                        .to_owned(),
+                ));
+            }
+            Draft {
+                kind: KIND_NEW_PAGE.to_owned(),
+                values: given(
+                    arguments,
+                    &[
+                        ("title", PAGE_TITLE),
+                        ("body", PAGE_BODY),
+                        ("slug", PAGE_SLUG),
+                    ],
+                ),
+                reason,
+                name: text(arguments, "title").map(|title| title.trim().to_owned()),
+                ..Draft::default()
+            }
+        }
+    };
+    if draft.values.is_empty() {
+        return Err(Refused::Arguments(
+            "Give at least one field to change.".to_owned(),
+        ));
+    }
+    Ok(draft)
+}
+
+/// How the shop ships and takes things back.
+pub async fn shipping(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refused> {
+    let orders = timada_orders::Command::new(caller.store.clone(), tenant_id);
+    let methods: Vec<Value> = orders
+        .shipping_methods()
+        .await?
+        .iter()
+        .map(|method| {
+            json!({
+                "id": method.id,
+                "name": method.name,
+                "price": format_amount(method.price_cents),
+                "currency": method.currency,
+                // None named: every country.
+                "countries": method.countries,
+                "free_above": method.free_above_cents.map(format_amount),
+            })
+        })
+        .collect();
+    let returns = orders.return_policy().await?.map(|terms| {
+        json!({
+            "days": terms.days,
+            "paid_by": if terms.free { PAID_BY_SHOP } else { PAID_BY_BUYER },
+        })
+    });
+    Ok(json!({
+        "shipping_methods": methods,
+        "return_terms": returns,
+        "note": "No shipping method: shipping is included in the prices, and the launch path asks for one. No return terms: the shop states none as data, and the launch path asks for them.",
+    }))
+}
+
+/// The proposal that adds a way to ship.
+pub fn shipping_method_draft(arguments: &Value) -> Result<Draft, Refused> {
+    let name = needed(arguments, "name")?.to_owned();
+    needed(arguments, "currency")?;
+    let mut values = given(
+        arguments,
+        &[
+            ("name", FIELD_NAME),
+            ("price", SHIPPING_PRICE),
+            ("currency", SHIPPING_CURRENCY),
+            ("countries", SHIPPING_COUNTRIES),
+            ("free_above", SHIPPING_FREE_ABOVE),
+        ],
+    );
+    // Free when no price is given: said, so the proposal reads 0.00.
+    if !is_given(arguments, "price") {
+        values.push((SHIPPING_PRICE.to_owned(), "0".to_owned()));
+    }
+    Ok(Draft {
+        kind: KIND_NEW_SHIPPING_METHOD.to_owned(),
+        values,
+        reason: needed(arguments, "reason")?.to_owned(),
+        name: Some(name),
+        ..Draft::default()
+    })
+}
+
+/// The proposal that states the shop's return terms.
+pub fn return_terms_draft(arguments: &Value) -> Result<Draft, Refused> {
+    let days = match &arguments["days"] {
+        Value::Number(days) => days.to_string(),
+        Value::String(days) => days.trim().to_owned(),
+        _ => {
+            return Err(Refused::Arguments(
+                "Give « days »: how long a buyer has to send something back.".to_owned(),
+            ));
+        }
+    };
+    Ok(Draft {
+        kind: KIND_RETURNS.to_owned(),
+        subject_id: SUBJECT_SHOP.to_owned(),
+        values: vec![
+            (RETURN_DAYS.to_owned(), days),
+            (
+                RETURN_PAID_BY.to_owned(),
+                needed(arguments, "paid_by")?.to_owned(),
+            ),
+        ],
+        reason: needed(arguments, "reason")?.to_owned(),
+        ..Draft::default()
+    })
+}
+
+/// The proposal that renames the shop.
+pub fn name_draft(arguments: &Value) -> Result<Draft, Refused> {
+    Ok(Draft {
+        kind: KIND_SHOP_NAME.to_owned(),
+        subject_id: SUBJECT_SHOP.to_owned(),
+        values: vec![(FIELD_NAME.to_owned(), needed(arguments, "name")?.to_owned())],
+        reason: needed(arguments, "reason")?.to_owned(),
+        ..Draft::default()
+    })
+}

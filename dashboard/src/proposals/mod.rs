@@ -80,6 +80,8 @@ pub fn permissions_of(kind: &str) -> Option<(&'static str, &'static str)> {
         timada_proposals::KIND_STUDY_LINK => {
             Some((PERMISSION_PRODUCTS_READ, PERMISSION_PRODUCTS_MANAGE))
         }
+        // What the page that changes each asks.
+        kind if crate::shop_setup::is_kind(kind) => crate::shop_setup::permissions(kind),
         // What importing an item by hand asks.
         kind if crate::aliexpress::proposed::is_kind(kind) => {
             Some((PERMISSION_PRODUCTS_READ, PERMISSION_ALIEXPRESS_MANAGE))
@@ -130,6 +132,11 @@ pub fn field_label(field: &str) -> String {
                 .unwrap_or_default()
                 .to_owned()
         }
+        _ if crate::shop_setup::field_label(field).is_some() => {
+            crate::shop_setup::field_label(field)
+                .unwrap_or_default()
+                .to_owned()
+        }
         _ if crate::promotions::field_label(field).is_some() => {
             crate::promotions::field_label(field)
                 .unwrap_or_default()
@@ -160,6 +167,9 @@ pub fn kind_label(kind: &str) -> &'static str {
         KIND_ADS_CAMPAIGN => "Campaign",
         timada_proposals::KIND_IMPORT => "Import from the supplier",
         timada_proposals::KIND_STUDY_LINK => "Niche study",
+        kind if crate::shop_setup::is_kind(kind) => {
+            crate::shop_setup::kind_label(kind).unwrap_or("Change")
+        }
         timada_proposals::KIND_NEW_OFFER => "New checkout offer",
         timada_proposals::KIND_NEW_DISCOUNT => "New discount code",
         timada_proposals::KIND_OFFER => "Checkout offer",
@@ -206,6 +216,10 @@ pub fn normalized(
     }
     if crate::aliexpress::proposed::is_kind(kind) {
         return Ok(value.trim().to_owned());
+    }
+    if crate::shop_setup::is_kind(kind) {
+        return crate::shop_setup::normalized(kind, field, value)
+            .map_err(|why| Refusal::Setup(why.0));
     }
     if kind == timada_proposals::KIND_STUDY_LINK {
         return one_of(
@@ -429,6 +443,9 @@ pub async fn subject(
         kind if crate::aliexpress::proposed::is_kind(kind) => {
             crate::aliexpress::proposed::subject(store, tenant_id, subject_id).await
         }
+        kind if crate::shop_setup::is_kind(kind) => {
+            crate::shop_setup::subject(store, tenant_id, kind, subject_id, proposal_id).await
+        }
         KIND_ADS_CAMPAIGN => {
             let fields = campaign_fields(subject_id);
             if fields.is_empty() {
@@ -556,6 +573,9 @@ pub enum Refusal {
     OfferWithoutEnd,
     /// The shop would not take the import.
     Import(crate::aliexpress::proposed::NoImport),
+    /// The shop would not take what a proposal says of its name, its
+    /// return terms, a shipping method or a page: why, in a sentence.
+    Setup(String),
     Catalog(CatalogError),
     Google(GoogleError),
     Discount(DiscountError),
@@ -573,6 +593,7 @@ impl std::fmt::Display for Refusal {
             }
             Self::OfferWithoutEnd => f.write_str("an offer says its last day"),
             Self::Import(no) => no.fmt(f),
+            Self::Setup(why) => f.write_str(why),
             Self::Catalog(err) => err.fmt(f),
             Self::Google(err) => err.fmt(f),
             Self::Discount(err) => err.fmt(f),
@@ -627,6 +648,7 @@ impl Refusal {
             Self::OutOfDate => Some("proposal_out_of_date"),
             Self::OfferWithoutEnd => Some("proposal_offer_without_end"),
             Self::Import(no) => Some(no.code()),
+            Self::Setup(_) => ProposalError::InvalidChanges.code(),
             Self::Catalog(err) => err.code(),
             Self::Google(err) => err.code(),
             Self::Discount(err) => Some(crate::app::t::slug::discounts::error_code(err)),
@@ -933,6 +955,10 @@ pub async fn prepare_marked(
         });
     }
     whole(&draft.kind, &draft.subject_id, &changes)?;
+    if crate::shop_setup::is_kind(&draft.kind) {
+        crate::shop_setup::whole(&draft.kind, &held, &changes)
+            .map_err(|why| Refusal::Setup(why.0))?;
+    }
     placed(store, tenant_id, &draft.kind, &draft.subject_id, &changes).await?;
     if crate::promotions::is_kind(&draft.kind) {
         crate::promotions::check(
@@ -1037,6 +1063,13 @@ pub async fn approve(
             .record_out_of_date(actor, &proposal.id, &field, &found)
             .await?;
         return Err(Refusal::OutOfDate);
+    }
+    if let Some(held) = held
+        .as_ref()
+        .filter(|_| crate::shop_setup::is_kind(&proposal.kind))
+    {
+        crate::shop_setup::whole(&proposal.kind, held, &changes)
+            .map_err(|why| Refusal::Setup(why.0))?;
     }
     if crate::aliexpress::proposed::is_kind(&proposal.kind) {
         crate::aliexpress::proposed::check(store, tenant_id, &proposal.subject_id, &changes)

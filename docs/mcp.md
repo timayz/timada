@@ -102,6 +102,9 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `checkpoints` | The target, the checkpoints read, the next one | `orders:read` |
 | `list_offers` | A shop's checkout offers, active or not, and how many orders took each | `discounts:read` |
 | `list_discounts` | A shop's discount codes, active or not, and how many orders used each | `discounts:read` |
+| `list_pages` | A shop's pages, with whether each is published | `pages:read` |
+| `get_page` | One page whole: title, text (Markdown), what search engines show | `pages:read` |
+| `list_shipping` | A shop's shipping methods and its return terms | `shipping:manage` |
 | `list_studies` | The niche studies of the key's user | none |
 | `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for, the first results site by site and main keyword by main keyword, and the main keywords no specialist holds | none |
 | `list_proposals` | What waits for a person on a shop, 100 a page, by kind or about one product or category, with whether this key prepared each | `proposals:prepare` |
@@ -153,6 +156,10 @@ with the right to approve does.
 | `propose_study_sale` | The typical sale a study is scored from: price, supplier cost, delivery, the border, VAT, fixed costs, payment fees | none |
 | `fetch_first_results` | Asks for the paid searches of a study's main keywords that still want theirs (a key that may spend) | none |
 | `propose_study_link` | A study of the key's user linked to a shop, which its launch path then reads | `proposals:prepare`, `products:read` |
+| `propose_page` | A new page, written as a draft, or a change to one that exists | `proposals:prepare`, `pages:read` |
+| `propose_shipping_method` | A way to ship: name, price, countries, the worth from which it is free | `proposals:prepare`, `shipping:manage` |
+| `propose_return_terms` | The shop's return terms: days, and who pays for the way back | `proposals:prepare`, `shipping:manage` |
+| `propose_shop_name` | The shop's name (its address stays) | `proposals:prepare` |
 | `propose_import` | AliExpress products, by number or address, imported as drafts into a category; ten a call at most | `proposals:prepare`, `products:read` |
 | `propose_offer` | A checkout offer to create (a product, a price, a last day), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_discount` | A discount code to create (a percentage or an amount, dates, limits), or one to stop | `proposals:prepare`, `discounts:read` |
@@ -299,6 +306,29 @@ which one a shop goes by is the shop's to say. Approved, the study of
 whoever prepared it is linked; someone else's never is. A shop goes by
 the study linked last.
 
+### What the shop says of itself
+
+The launch path asks for more than a catalog: pages written for the
+company, a way to ship, return terms. Each is now read and proposed.
+
+- `list_pages` and `get_page` read the shop's pages. `propose_page`
+  writes a **new page as a draft** (title, text in Markdown, an address
+  when it should not come from the title), or with `page_id` changes one
+  that exists (title, text, what search engines show). Nothing an agent
+  writes is published: a person publishes the draft. Legal pages have to
+  say what is true of the company, so the reason should say what was
+  assumed.
+- `list_shipping` reads the shipping methods and the return terms.
+  `propose_shipping_method` adds a method (a name and a currency at
+  least; no price is free, no country is every country);
+  `propose_return_terms` states the days and who pays for the way back
+  (`shop` or `buyer`).
+- `propose_shop_name` renames the shop. Its address does not move.
+
+Approving each asks what its own page asks: `pages:manage`,
+`shipping:manage`, `tenant:manage`. A page or a method to create goes by
+an id made of the proposal's, so an approval seen by two nodes makes one.
+
 ### The supplier: a search, then an import
 
 `search_supplier` is the search of the shop's *Find products* page
@@ -409,3 +439,8 @@ page prepare, of the same kind about the same subject. So:
 
 - A call's arguments in the log: it keeps the tool, the shop, what it cost
   and whether it was answered.
+- Changing or removing a shipping method that exists, publishing a page,
+  and the shop's pricing rule (read by `supplier_settings`): each stays a
+  person's click.
+- The filter "still the supplier's title": the supplier's title is not
+  kept once a product is imported.

@@ -176,7 +176,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             long: matches!(
                 change.field.as_str(),
                 FIELD_DESCRIPTION | FIELD_BODY | FIELD_QUESTIONS
-            ) || crate::campaigns::is_long(&change.field),
+            ) || crate::campaigns::is_long(&change.field)
+                || crate::shop_setup::is_long(&change.field),
             field: change.field.clone(),
             before: change.before.clone(),
             after: change.after.clone(),

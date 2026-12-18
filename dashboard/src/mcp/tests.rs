@@ -1412,6 +1412,197 @@ async fn a_corrected_proposal_replaces_the_first_and_a_key_takes_its_own_back() 
 }
 
 #[tokio::test]
+async fn an_agent_proposes_what_the_shop_says_of_itself() {
+    use timada_tenancy::{PERMISSION_PAGES_READ, PERMISSION_SHIPPING_MANAGE};
+
+    let rig = Rig::new().await;
+    let tenancy = timada_tenancy::Command(rig.store.clone());
+    let held = [
+        PERMISSION_PROPOSALS_PREPARE,
+        PERMISSION_PAGES_READ,
+        PERMISSION_SHIPPING_MANAGE,
+    ];
+    tenancy
+        .define_role(
+            ALICE,
+            &rig.shop,
+            DefineRole {
+                role: "setup".to_owned(),
+                label: "Setup".to_owned(),
+                permissions: held.iter().map(|held| (*held).to_owned()).collect(),
+            },
+        )
+        .await
+        .unwrap();
+    tenancy
+        .change_member_role(ALICE, &rig.shop, BOB, "setup")
+        .await
+        .unwrap();
+    let token = rig.key(&held).await;
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    let pages = timada_pages::Command::new(rig.store.clone(), &rig.shop);
+    let google = crate::google::Google::new(None, &Default::default());
+    // Alice approves what `prepared` names, and the saga makes it: twice,
+    // as two nodes would.
+    let approved = async |prepared: &Value| {
+        let id = prepared["proposal_id"].as_str().unwrap().to_owned();
+        let waiting = proposals.load_proposal(&id).await.unwrap().unwrap();
+        crate::proposals::approve(&rig.store, &rig.shop, ALICE, &waiting, Vec::new(), rig.now)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            crate::proposals::apply::settle(&rig.store, &google, &rig.shop, &id)
+                .await
+                .unwrap();
+        }
+        let settled = proposals.load_proposal(&id).await.unwrap().unwrap();
+        assert_eq!(settled.status, ProposalStatus::Applied, "{}", settled.note);
+        waiting
+    };
+    let call = async |name: &str, mut arguments: Value| {
+        arguments["shop"] = json!("acme-moto");
+        rig.call_with(&token, name, arguments).await
+    };
+
+    // The shop's name; its address stays.
+    let (refused, prepared) = call(
+        "propose_shop_name",
+        json!({ "name": "  Acme Moto Paris ", "reason": "What the owner calls it." }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    let waiting = approved(&prepared).await;
+    assert_eq!(waiting.kind, "shop_name");
+    assert_eq!(waiting.change("name").unwrap().before, "Acme Moto");
+    let shop = tenancy.load_tenant(&rig.shop).await.unwrap().unwrap();
+    assert_eq!(shop.name, "Acme Moto Paris");
+    assert_eq!(shop.slug, "acme-moto");
+
+    // Return terms and a way to ship: what the launch path asks for.
+    let (refused, before) = call("list_shipping", json!({})).await;
+    assert!(!refused, "{before}");
+    assert_eq!(before["shipping_methods"], json!([]));
+    assert_eq!(before["return_terms"], Value::Null);
+    let (refused, why) = call(
+        "propose_return_terms",
+        json!({ "days": 0, "paid_by": "shop", "reason": "x" }),
+    )
+    .await;
+    assert!(refused, "{why}");
+    let (refused, prepared) = call(
+        "propose_return_terms",
+        json!({ "days": 30, "paid_by": "Shop", "reason": "What the supplier's own terms allow." }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    approved(&prepared).await;
+    let terms = orders.return_policy().await.unwrap().unwrap();
+    assert_eq!((terms.days, terms.free), (30, true));
+    let (refused, prepared) = call(
+        "propose_shipping_method",
+        json!({
+            "name": "Colissimo", "price": "4,9", "currency": "eur",
+            "countries": "fr, BE fr", "free_above": "50",
+            "reason": "What delivery costs the shop, rounded.",
+        }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    let waiting = approved(&prepared).await;
+    assert_eq!(waiting.subject_name, "Colissimo");
+    assert_eq!(waiting.change("shipping_price").unwrap().after, "4.90");
+    assert_eq!(waiting.change("countries").unwrap().after, "BE, FR");
+    // Approved once, seen twice: one method.
+    let (_, after) = call("list_shipping", json!({})).await;
+    assert_eq!(after["shipping_methods"].as_array().unwrap().len(), 1);
+    let method = &after["shipping_methods"][0];
+    assert_eq!(method["name"], "Colissimo");
+    assert_eq!(method["price"], "4.90");
+    assert_eq!(method["currency"], "EUR");
+    assert_eq!(method["countries"], json!(["BE", "FR"]));
+    assert_eq!(method["free_above"], "50.00");
+    assert_eq!(
+        after["return_terms"],
+        json!({ "days": 30, "paid_by": "shop" })
+    );
+
+    // A page: written as a draft, then changed.
+    let (refused, prepared) = call(
+        "propose_page",
+        json!({
+            "title": "Mentions légales", "body": "# Éditeur\n\nAcme Moto SAS.",
+            "reason": "Assumes the company named on the invoices.",
+        }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    let waiting = approved(&prepared).await;
+    assert_eq!(waiting.kind, "new_page");
+    assert_eq!(waiting.subject_name, "Mentions légales");
+    timada_pages::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let (refused, listed) = call("list_pages", json!({})).await;
+    assert!(!refused, "{listed}");
+    let rows = listed["pages"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["title"], "Mentions légales");
+    assert_eq!(rows[0]["slug"], "mentions-legales");
+    // Nothing an agent writes is published.
+    assert_eq!(rows[0]["published"], false);
+    let page_id = rows[0]["id"].as_str().unwrap().to_owned();
+    let (refused, prepared) = call(
+        "propose_page",
+        json!({
+            "page_id": page_id, "body": "# Éditeur\n\nAcme Moto SAS, Paris.",
+            "meta_description": "Qui édite la boutique.",
+            "reason": "The city was missing.",
+        }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    approved(&prepared).await;
+    let (refused, read) = call("get_page", json!({ "page_id": page_id })).await;
+    assert!(!refused, "{read}");
+    assert_eq!(read["body"], "# Éditeur\n\nAcme Moto SAS, Paris.");
+    assert_eq!(read["meta_description"], "Qui édite la boutique.");
+    assert_eq!(read["title"], "Mentions légales");
+    assert!(!pages.load_page(&page_id).await.unwrap().unwrap().published);
+
+    // What does not read is the client's mistake, and nothing is prepared.
+    for (name, arguments) in [
+        (
+            "propose_page",
+            json!({ "shop": "acme-moto", "body": "No title.", "reason": "x" }),
+        ),
+        (
+            "propose_shipping_method",
+            json!({ "shop": "acme-moto", "name": "Free", "reason": "x" }),
+        ),
+        (
+            "propose_page",
+            json!({ "shop": "acme-moto", "page_id": page_id, "slug": "legal", "reason": "x" }),
+        ),
+    ] {
+        let answer = rig
+            .ask(
+                Some(&token),
+                json!({
+                    "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments },
+                }),
+            )
+            .await;
+        assert_eq!(answer.body.unwrap()["error"]["code"], -32602, "{name}");
+    }
+    // A key without the pages does not read them.
+    let (refused, why) = rig.call("list_pages", json!({ "shop": "acme-moto" })).await;
+    assert!(refused, "{why}");
+}
+
+#[tokio::test]
 async fn a_key_is_held_to_its_calls_a_minute() {
     let rig = Rig::new().await;
     for _ in 0..CALLS_A_MINUTE {
