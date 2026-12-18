@@ -23,21 +23,23 @@
 //! AliExpress answering renewals holds none of that up. Every minute, it asks
 //! again for the orders of its share whose attempt bought nothing, a while
 //! after each failure, and places those that waited their account's pace
-//! (#470). Nothing there waits for the budget, so a lane short of calls never
-//! holds a renewal or an order up.
+//! (#470); and it imports the items of its share whose import was put off
+//! (#923). Nothing there waits for the budget, so a lane short of calls never
+//! holds a renewal, an order or an import up.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::db::Db;
+use crate::media::Media;
 use crate::payments::Payments;
 use timada_aliexpress::{
     ALIEXPRESS_SUPPLIER, AliexpressError, FORWARD_STALL_SECS, FORWARD_WATCH_SECS, ForwardRow,
     ForwardStatus, forget_parcels_followed_before, forget_unrecorded, forwards_due,
-    forwards_stalled, forwards_to_retry, forwards_waiting, links_due, note_forward_read,
-    note_parcels_delivered, note_parcels_followed, note_tried, note_unrecorded_try, parcels_due,
-    unrecorded,
+    forwards_stalled, forwards_to_retry, forwards_waiting, imports_to_retry, links_due,
+    note_forward_read, note_parcels_delivered, note_parcels_followed, note_tried,
+    note_unrecorded_try, parcels_due, unrecorded,
 };
 use timada_tenancy::{CompanyState, TenantState};
 use tokio::task::JoinHandle;
@@ -90,6 +92,8 @@ pub struct AliexpressSync {
     /// Whether the provider holds an order's money, for the orders the
     /// sweep places.
     payments: Arc<Payments>,
+    /// Where the pictures of an import tried again are kept.
+    media: Arc<Media>,
     /// How often the timer runs, and how soon an order with every parcel
     /// known is read again.
     every: Duration,
@@ -101,6 +105,7 @@ impl AliexpressSync {
         store: Executor,
         aliexpress: Arc<Aliexpress>,
         payments: Arc<Payments>,
+        media: Arc<Media>,
         every: Duration,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -108,6 +113,7 @@ impl AliexpressSync {
             store,
             aliexpress,
             payments,
+            media,
             every,
         })
     }
@@ -127,6 +133,9 @@ impl AliexpressSync {
                 }),
                 self.every_tick(idle, "AliExpress orders not placed again", |now| {
                     self.retry(now)
+                }),
+                self.every_tick(idle, "AliExpress imports not tried again", |now| {
+                    self.import_again(now)
                 }),
                 self.drip(Lane::Products, idle),
                 self.drip(Lane::Orders, idle),
@@ -265,6 +274,56 @@ impl AliexpressSync {
         self.retry_failed(now).await?;
         self.place_waiting(now).await?;
         Ok(())
+    }
+
+    /// [`Self::retry_imports`], for the timer.
+    async fn import_again(&self, now: u64) -> anyhow::Result<()> {
+        self.retry_imports(now).await.map(|_| ())
+    }
+
+    /// Imports the items of this node's share whose last attempt was put
+    /// off and whose wait is over ([`imports_to_retry`]); how many it took
+    /// on. The link's own state decides
+    /// ([`timada_aliexpress::LinkState::retry_at`]); the read model only
+    /// says which to look at. On a tick of its own: an import takes a
+    /// while (its pictures), and holds no order up.
+    pub async fn retry_imports(&self, now: u64) -> anyhow::Result<usize> {
+        if !self.aliexpress.enabled() {
+            return Ok(0);
+        }
+        let due =
+            imports_to_retry(&self.db, now as i64, self.aliexpress.share(), SWEEP_LIMIT).await?;
+        let mut taken = 0;
+        for row in &due {
+            let links = timada_aliexpress::Command::new(self.store.clone(), &row.tenant_id);
+            let still = match links.load_link_by_id(&row.id).await {
+                Ok(link) => link.is_some_and(|link| link.retry_at.is_some_and(|at| at <= now)),
+                Err(err) => {
+                    tracing::error!(tenant = %row.tenant_id, link = %row.id, error = %err, "an AliExpress import not tried again");
+                    continue;
+                }
+            };
+            if !still {
+                continue;
+            }
+            match super::subscription::import_link(
+                &self.aliexpress,
+                self.media.clone(),
+                &self.store,
+                &row.tenant_id,
+                &row.id,
+            )
+            .await
+            {
+                Ok(true) => taken += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::error!(tenant = %row.tenant_id, link = %row.id, error = %err, "an AliExpress import not tried again");
+                }
+            }
+            tokio::time::sleep(PACE).await;
+        }
+        Ok(taken)
     }
 
     /// Asks again for the orders of this node's share whose attempt bought

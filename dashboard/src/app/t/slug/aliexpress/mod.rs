@@ -314,6 +314,8 @@ fn status_of(row: &LinkRow) -> (&'static str, Tone) {
     match (row.status.as_str(), row.offline) {
         ("linked", true) => ("No longer sold", Tone::Warning),
         ("linked", false) => ("Linked", Tone::Success),
+        // Put off: the node it belongs to tries again on its own.
+        ("importing", _) if row.retry_at.is_some() => ("Trying again", Tone::Warning),
         ("importing", _) => ("Importing…", Tone::Info),
         ("failed", _) => ("Failed", Tone::Danger),
         _ => ("Unlinked", Tone::Neutral),

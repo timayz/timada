@@ -4,13 +4,20 @@
 //! what it costs and what it would leave; once approved it is imported as
 //! a draft through the import a member's own goes through. Nothing an
 //! agent imports is published.
+//!
+//! An approved import may still make nothing (AliExpress sells the item
+//! nowhere the shop buys for, or does not answer for a day): [`listed`]
+//! says which did, and why, and such an item may be proposed again (#923).
 
 use serde_json::{Value, json};
-use timada_aliexpress::{LinkStatus, parse_product_id};
+use timada_aliexpress::{
+    LinkRow, LinkStatus, links_of_tenant, links_of_tenant_standing, parse_product_id,
+};
+use timada_core::civil::format_time;
 use timada_proposals::{KIND_IMPORT, new_batch_id};
 use timada_tenancy::TenantState;
 
-use super::tools::needed;
+use super::tools::{needed, text};
 use super::{Caller, Refused};
 use crate::aliexpress::budget::Lane;
 use crate::aliexpress::proposed::{IMPORT_CATEGORY, quote};
@@ -19,6 +26,80 @@ use crate::proposals::{Draft, Refusal, prepare_marked};
 /// How many items one call proposes at most: each is read from AliExpress,
 /// two calls of the app's day.
 pub const MAX_IMPORTS: usize = 10;
+
+/// How many imports a listing answers with at most.
+const LISTED: i64 = 100;
+
+/// The words `list_imports` takes for where an import stands.
+const STANDINGS: [LinkStatus; 4] = [
+    LinkStatus::Failed,
+    LinkStatus::Importing,
+    LinkStatus::Linked,
+    LinkStatus::Unlinked,
+];
+
+/// One import as an agent reads it.
+fn row(link: &LinkRow) -> Value {
+    let mut row = json!({
+        "ae_product_id": link.ae_product_id,
+        "status": link.status,
+        "asked_at": format_time(link.requested_at.max(0) as u64),
+    });
+    if let Some(product_id) = link
+        .product_id
+        .as_deref()
+        .filter(|_| link.status != "failed")
+    {
+        row["product_id"] = json!(product_id);
+    }
+    match (link.status.as_str(), link.last_error.as_deref()) {
+        ("failed", why) => row["why"] = json!(why.unwrap_or_default()),
+        // Put off: the last try made nothing, the next is made on its own.
+        ("importing", Some(why)) => {
+            row["last_try"] = json!(why);
+            row["next_try_at"] = json!(link.retry_at.map(|at| format_time(at.max(0) as u64)));
+        }
+        // A read of a linked item that failed: the product stays as it is.
+        ("linked", Some(why)) => row["last_read_failed"] = json!(why),
+        _ => {}
+    }
+    if link.status == "linked" && link.offline {
+        row["no_longer_sold"] = json!(true);
+    }
+    row
+}
+
+/// The shop's imports, the latest asked for first: all of them, or those
+/// that stand as `status`.
+pub async fn listed(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let standing = match text(arguments, "status").map(str::trim) {
+        None | Some("") => None,
+        Some(asked) => Some(
+            STANDINGS
+                .iter()
+                .find(|standing| standing.as_str() == asked)
+                .ok_or_else(|| {
+                    Refused::Arguments(
+                        "« status » is failed, importing, linked or unlinked.".to_owned(),
+                    )
+                })?,
+        ),
+    };
+    let links = match standing {
+        Some(standing) => {
+            links_of_tenant_standing(caller.db, tenant_id, standing.as_str(), LISTED).await?
+        }
+        None => links_of_tenant(caller.db, tenant_id, LISTED).await?,
+    };
+    Ok(json!({
+        "imports": links.iter().map(row).collect::<Vec<_>>(),
+        "note": "A failed import made no product: « why » says what AliExpress or the shop answered, and propose_import takes the item again. One still importing with « last_try » is tried again on its own, a few times over a day, before it fails.",
+    }))
+}
 
 /// Prepares a proposal an item, all in one batch.
 pub async fn import(
@@ -84,11 +165,23 @@ pub async fn import(
                 continue;
             }
             Some(LinkStatus::Importing) => {
-                leave("it is being imported".to_owned());
+                leave(
+                    match link.as_ref().and_then(|link| link.last_error.as_deref()) {
+                        Some(why) => format!(
+                            "it is being imported: the last try made nothing ({why}) and it is tried again on its own"
+                        ),
+                        None => "it is being imported".to_owned(),
+                    },
+                );
                 continue;
             }
             _ => {}
         }
+        // Why its last import made nothing, for one proposed again.
+        let failed_before = link
+            .as_ref()
+            .and_then(|link| link.import_failure())
+            .map(str::to_owned);
         if wait.is_none()
             && let Err(until) = aliexpress.budget().take(Lane::Products, aliexpress.share())
         {
@@ -119,15 +212,21 @@ pub async fn import(
             ..Draft::default()
         };
         match prepare_marked(store, tenant_id, caller.user_id, draft, caller.now).await {
-            Ok((id, _)) => prepared.push(json!({
-                "ae_product_id": ae_product_id,
-                "proposal_id": id,
-                "name": quote.name,
-                "says": quote.facts.iter().map(|(label, value)| json!({
-                    "label": label,
-                    "value": value,
-                })).collect::<Vec<_>>(),
-            })),
+            Ok((id, _)) => {
+                let mut row = json!({
+                    "ae_product_id": ae_product_id,
+                    "proposal_id": id,
+                    "name": quote.name,
+                    "says": quote.facts.iter().map(|(label, value)| json!({
+                        "label": label,
+                        "value": value,
+                    })).collect::<Vec<_>>(),
+                });
+                if let Some(why) = failed_before {
+                    row["failed_before"] = json!(why);
+                }
+                prepared.push(row);
+            }
             Err(Refusal::Other(err)) => return Err(Refused::Fault(err)),
             Err(refusal) => leave(refusal.to_string()),
         }

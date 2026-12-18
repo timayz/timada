@@ -39,6 +39,11 @@ const ALICE: &str = "alice";
 /// known is read again.
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 
+/// Where a sweep keeps the pictures of an import it tries again.
+fn media() -> Arc<crate::media::Media> {
+    Arc::new(crate::media::Media::in_memory("http://media.test"))
+}
+
 /// AliExpress, as far as reading one product goes: two combinations, of which
 /// a test changes the first.
 struct StandIn {
@@ -48,6 +53,8 @@ struct StandIn {
     offline: AtomicBool,
     /// Answers 503 to everything.
     down: AtomicBool,
+    /// Delivers nowhere: a delivery asked about has no service.
+    nowhere: AtomicBool,
     /// Keeps every caller waiting.
     hung: AtomicBool,
     /// Holds each answer until told to go.
@@ -110,6 +117,7 @@ impl StandIn {
             stock: AtomicU32::new(120),
             offline: AtomicBool::new(false),
             down: AtomicBool::new(false),
+            nowhere: AtomicBool::new(false),
             hung: AtomicBool::new(false),
             held: AtomicBool::new(false),
             holding: Notify::new(),
@@ -375,9 +383,13 @@ impl StandIn {
         if let Some(country) = self.ships_from.lock().unwrap().clone() {
             option["ship_from_country"] = serde_json::Value::from(country);
         }
+        let options = match self.nowhere.load(Ordering::SeqCst) {
+            true => vec![],
+            false => vec![option],
+        };
         serde_json::json!({ "aliexpress_ds_freight_query_response": { "result": {
             "success": true,
-            "delivery_options": { "delivery_option_d_t_o": [option] },
+            "delivery_options": { "delivery_option_d_t_o": options },
         } } })
     }
 
@@ -1317,6 +1329,7 @@ async fn the_sweep_reads_once_a_period_what_is_due() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let now = crate::auth::now();
@@ -1346,6 +1359,7 @@ async fn a_shop_that_cannot_read_is_passed_over_without_a_read() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let tenancy = timada_tenancy::Command(shop.store.clone());
@@ -1432,6 +1446,7 @@ async fn the_sweep_spends_the_day_on_what_shoppers_want_first() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     // Another shop's product on sale, tried long before this one.
@@ -1534,6 +1549,7 @@ async fn an_open_order_is_read_by_the_node_it_belongs_to() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.placed_on_aliexpress().await;
@@ -1558,6 +1574,7 @@ async fn an_open_order_is_read_once_a_period_when_no_push_comes() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     shop.placed_on_aliexpress().await;
@@ -1589,6 +1606,7 @@ async fn a_push_saves_the_sweep_its_read() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.placed_on_aliexpress().await;
@@ -1628,6 +1646,7 @@ async fn a_node_that_stopped_with_the_parcels_known_leaves_the_order_to_the_next
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.placed_on_aliexpress().await;
@@ -1686,6 +1705,7 @@ async fn a_shop_that_cannot_read_takes_no_turn_with_its_open_orders() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.placed_on_aliexpress().await;
@@ -1813,6 +1833,7 @@ async fn a_confirmed_push_ends_the_following_of_the_parcels() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.placed_on_aliexpress().await;
@@ -2908,6 +2929,7 @@ async fn an_order_aliexpress_did_not_answer_for_is_placed_again_on_its_own() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.order_to_place().await;
@@ -2954,6 +2976,7 @@ async fn an_order_refused_for_good_waits_for_the_merchant() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.order_to_place().await;
@@ -2981,6 +3004,7 @@ async fn an_order_no_node_took_on_is_placed_by_the_sweep() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.order_to_place().await;
@@ -3012,6 +3036,7 @@ async fn an_account_places_no_more_orders_than_its_pace() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let first = shop.order_to_place().await;
@@ -3097,6 +3122,7 @@ async fn an_order_aliexpress_took_is_recorded_by_the_sweep_when_the_store_refuse
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.order_to_place().await;
@@ -3205,6 +3231,7 @@ async fn a_stalled_attempt_keeps_the_fence_against_a_later_refusal() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.order_to_place_with(false).await;
@@ -3331,6 +3358,7 @@ async fn a_refusal_the_order_never_hears_of_is_left_to_the_stall_sweep() {
         shop.store.clone(),
         shop.aliexpress.clone(),
         shop.payments.clone(),
+        media(),
         SWEEP_EVERY,
     );
     let forward_id = shop.order_to_place_with(false).await;

@@ -62,6 +62,12 @@ pub enum AliexpressProduct {
     },
     /// Nothing was imported; `reason` says why, for the merchant.
     ImportFailed { reason: String, failed_by: String },
+    /// The attempt imported nothing, for a reason that may pass (AliExpress
+    /// did not answer, the store failed): the item stays to import, and the
+    /// node it belongs to tries again on its own, a few times over a day
+    /// ([`IMPORT_RETRY_DELAYS_SECS`](crate::IMPORT_RETRY_DELAYS_SECS)).
+    /// Past the last try, `ImportFailed` (#923).
+    ImportDeferred { reason: String, deferred_by: String },
     /// A read found something the link did not hold, or a member waits for
     /// its outcome; `offline` once AliExpress no longer sells it. A read that
     /// changes nothing else writes nothing: the read model keeps when it was.

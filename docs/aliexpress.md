@@ -95,6 +95,16 @@ order is placed for the combination the shopper's choices resolve to, so it name
 value. The other combinations stay linked and keep being read, so the merchant can
 change the value later.
 
+An import that makes nothing says why on the shop's *AliExpress* page. What would go
+the same way again fails it at once: AliExpress saying no (it no longer sells the item,
+or delivers it nowhere in the shop's country), a shop not set up. What may pass does
+not: when AliExpress did not answer, or the store failed before anything was made, the
+import is put off (`ImportDeferred`) and the node the item belongs to tries again on
+its own, 2 minutes later, then 15 minutes, 1 hour, 6 hours and 12 hours after the try
+before (`IMPORT_RETRY_DELAYS_SECS`). The page shows *Trying again* with what the last
+try met. A sixth try that makes nothing fails the import, with that reason. Asking for
+the import again by hand starts the tries over.
+
 The merchant checks the draft and publishes it. The same item can be imported once per
 shop; one whose import failed, or that was unlinked, can be imported again. So can one
 whose product was archived: archiving unlinks it (a read that finds the product
@@ -105,7 +115,9 @@ products and a category (`propose_import`, see [the MCP server](mcp.md)), and a 
 who holds `aliexpress:manage` approves each. The category is kept for the item on a
 stream of its own (`timada-aliexpress/ImportFiling`: `Wanted`, then `Filed` once the
 draft is in it), so the import itself is the one above and the draft it makes is filed
-there. A category wanted for an import that failed stands for the item's next import.
+there. A category wanted for an import that failed stands for the item's next import
+by hand; a proposal is not compared against it, so an item whose import failed can be
+proposed again, into that category or another.
 
 ## Finding products
 
@@ -690,7 +702,7 @@ was fulfilled with, whether AliExpress answers or not.
   are sealed under `secrets.key` with the purpose `aliexpress`; the app's key and
   secret are host configuration.
 - **Tenant store (`timada-aliexpress/Product`).** One stream per item: the import's
-  steps, the catalog product, each sku's variant and cost, the reads asked for, those
+  steps (a try put off among them), the catalog product, each sku's variant and cost, the reads asked for, those
   that found something, and the product's own rule. The `aliexpress_products` read
   model lists them.
 - **Tenant store (`timada-aliexpress/Forward`).** One stream per order placed on

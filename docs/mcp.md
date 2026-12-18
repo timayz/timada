@@ -105,6 +105,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for, the first results site by site and main keyword by main keyword, and the main keywords no specialist holds | none |
 | `list_proposals` | What waits for a person on a shop | `proposals:prepare` |
 | `search_supplier` | What AliExpress finds for a keyword, twenty results a page, each with whether the shop sells it already | `aliexpress:manage` |
+| `list_imports` | The items a shop asked to import, where each stands, and why a failed one made no product | `aliexpress:manage` |
 
 Amounts are text with two decimals (`19.90`), beside their currency.
 
@@ -195,7 +196,8 @@ page asks, `aliexpress:manage`, of the key and of its user:
 - a result says its number (`ae_product_id`), title, address, picture,
   price, orders, rating, and `in_shop`: `linked` with the shop's
   `product_id` for one it sells already, `importing` for one on its way
-  in, `no` otherwise;
+  in, `failed` for one asked for that made no product, with why under
+  `import_failed`, and `no` otherwise;
 - `delivery: true`, or a filter on the delivery, reads what delivering
   each result costs and takes, one call each and one after the other. One
   not read says `"read": false` and stays listed; the same call again
@@ -223,6 +225,16 @@ rule gives it, and what a sale would then leave. So:
   in the category. Nothing an agent imports is published;
 - a product the shop sells already, one being imported, and one AliExpress
   does not sell are named under `left_out`;
+- an approved import may still make no product: AliExpress is read again
+  when the item is imported, and may then refuse it. `list_imports` (the
+  shop's *AliExpress* page, so `aliexpress:manage`) names the shop's
+  imports, the latest asked for first, all of them or those of one
+  `status`: a `failed` one says `why`; one still `importing` whose last
+  try met an AliExpress that did not answer says so under `last_try`, and
+  is tried again on its own for about a day before it fails;
+- an item whose import failed can be proposed again, into the same
+  category or another: its entry under `prepared` then says why the import
+  before failed (`failed_before`);
 - each read takes a call from the part of the day's calls the products'
   sweep spends (see *Keeping in step* in [AliExpress](aliexpress.md)); when none is left the
   product is left out with how long to wait, never queued.

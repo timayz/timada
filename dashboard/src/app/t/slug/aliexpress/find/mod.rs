@@ -552,7 +552,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         });
     let importable = outcome
         .as_ref()
-        .is_some_and(|outcome| outcome.rows.iter().any(|row| row.held == Held::No));
+        .is_some_and(|outcome| outcome.rows.iter().any(|row| row.held.importable()));
     let columns = if read_delivery { 8 } else { 7 };
     let page_param = page_index.to_string();
     let state: Vec<(&str, Option<String>)> = vec![
@@ -729,7 +729,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     table_cell(
                                         checkbox(attrs: attributes! {
                                             form=(IMPORT_FORM) name=(format!("{}{}", import::PRODUCT_FIELD, row.product_id)) value="on"
-                                            data-select-found="" disabled=(row.held != Held::No) aria-label=(format!("Select {}", row.title))
+                                            data-select-found="" disabled=(!row.held.importable()) aria-label=(format!("Select {}", row.title))
                                         })
                                     )
                                     table_cell(
@@ -753,6 +753,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     table_cell(
                                         if row.held == Held::Importing {
                                             status_badge(tone: Tone::Info, "Importing…")
+                                        } else if let Held::Failed(reason) = &row.held {
+                                            status_badge(tone: Tone::Danger, "Import failed")
+                                            <p class="mt-1 max-w-xs whitespace-normal text-xs text-muted-foreground" data-found-failed="">(reason)</p>
                                         } else if row.held != Held::No {
                                             if let Some(product) = &row.product_url {
                                                 <a class=(LINK) href=(product)>"Sold already"</a>

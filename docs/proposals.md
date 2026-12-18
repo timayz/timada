@@ -113,6 +113,13 @@ there. An item the shop sells already, or a category gone, refuses the
 proposal when it is prepared and when it is approved. Preparing asks
 `products:read`, approving `aliexpress:manage`.
 
+*Applied* says the import was asked for, not that it made a draft: the
+import reads AliExpress again and may fail (see *Importing* in
+[AliExpress](aliexpress.md)). What a proposal is compared against is the
+category of the item's import on its way or done; an import that failed
+leaves nothing, so the same item can be proposed again into the same
+category.
+
 ## Batches and marks
 
 A call that prepares many proposals at once (an agent's
