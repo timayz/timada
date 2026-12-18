@@ -150,6 +150,9 @@ with the right to approve does.
 | `fetch_keywords` | **Spends.** The keywords of one to five seeds, for a study of the key's user or one started here, on its own or narrowed from another (`narrowed_from`) | a key that may spend |
 | `draft_text` | **Spends.** The writer's texts for a product or a category, as the proposal the writer prepares | a key that may spend, `proposals:prepare`, `products:read` |
 | `propose_study_checks` | A study's hand checks: brands to drop, products at the supplier, specialists and generalists of the first results | none |
+| `propose_study_sale` | The typical sale a study is scored from: price, supplier cost, delivery, the border, VAT, fixed costs, payment fees | none |
+| `fetch_first_results` | Asks for the paid searches of a study's main keywords that still want theirs (a key that may spend) | none |
+| `propose_study_link` | A study of the key's user linked to a shop, which its launch path then reads | `proposals:prepare`, `products:read` |
 | `propose_import` | AliExpress products, by number or address, imported as drafts into a category; ten a call at most | `proposals:prepare`, `products:read` |
 | `propose_offer` | A checkout offer to create (a product, a price, a last day), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_discount` | A discount code to create (a percentage or an amount, dates, limits), or one to stop | `proposals:prepare`, `discounts:read` |
@@ -265,6 +268,37 @@ owner listed and its count of products replaces theirs, in one write
 moment later. Nothing of it counts before, and a new suggestion replaces
 one that still waits.
 
+### A study's sale, its first results, its shop
+
+The margin and cost-per-click tests of a study's score read **one typical
+sale**, which only the study's form could say. `propose_study_sale`
+suggests it: the price, what the supplier charges, and what a sale costs
+beyond the goods. It waits on the study as the hand checks do
+(`Study::SaleSuggested`), and the answer says what one such sale would
+leave. Taken by its owner, it replaces the sale the study is scored from
+(`SaleTaken` with `InputsSet`, with the day's rate of its currency); the
+brands, the excluded words and the count of products stay. Amounts are
+text (`59.90`), percentages too (`20`, `1.5`).
+
+The competition test reads who holds the **first results** of the main
+keywords. `get_study` says how many still want their search
+(`still_to_search`); `fetch_first_results` asks for them, all or the ones
+named. It is the request the study's page makes: one paid search a
+keyword, made by the node's own saga one after the other, held against
+the user's cap of the day and the platform's exactly as `fetch_keywords`
+is, a keyword past the cap failing with the cap named. So it needs a key
+that may spend. The call waits a few seconds: its answer says how many
+were asked for, how many came back, which failed and why, and what they
+cost so far, which is what the call's log says it cost. The rest come
+while the agent reads on.
+
+A shop's launch path starts from "A niche study says go", read from the
+study **linked to the shop**. `propose_study_link` prepares that link as a
+proposal on the shop (kind `study_link`): a study is its user's, but
+which one a shop goes by is the shop's to say. Approved, the study of
+whoever prepared it is linked; someone else's never is. A shop goes by
+the study linked last.
+
 ### The supplier: a search, then an import
 
 `search_supplier` is the search of the shop's *Find products* page
@@ -373,7 +407,5 @@ page prepare, of the same kind about the same subject. So:
 
 ## What is not there yet
 
-- The first results of a study's keywords (the paid searches behind the
-  competition test) are asked for on the study's page only.
 - A call's arguments in the log: it keeps the tool, the shop, what it cost
   and whether it was answered.

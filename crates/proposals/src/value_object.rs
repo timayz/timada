@@ -35,8 +35,16 @@ pub const KIND_DISCOUNT: &str = "discount";
 /// number at the supplier, its one field the category the draft goes in.
 pub const KIND_IMPORT: &str = "import";
 
+/// A niche study to link to the shop, so the shop's launch path reads its
+/// verdict: its subject is the study's id, its one field [`FIELD_LINK`].
+pub const KIND_STUDY_LINK: &str = "study_link";
+/// Whether a study is linked to the shop: [`NOT_LINKED`] or [`LINKED`].
+pub const FIELD_LINK: &str = "link";
+pub const LINKED: &str = "linked";
+pub const NOT_LINKED: &str = "not linked";
+
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 12] = [
+pub const KINDS: [&str; 13] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -49,6 +57,7 @@ pub const KINDS: [&str; 12] = [
     KIND_OFFER,
     KIND_DISCOUNT,
     KIND_IMPORT,
+    KIND_STUDY_LINK,
 ];
 
 pub const FIELD_NAME: &str = "name";
@@ -192,6 +201,7 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
             CATEGORY_FIELDS.contains(&field) || CATEGORY_STRUCTURE_FIELDS.contains(&field)
         }
         KIND_NEW_CATEGORY => NEW_CATEGORY_FIELDS.contains(&field),
+        KIND_STUDY_LINK => field == FIELD_LINK,
         KIND_ADS_BID
         | KIND_ADS_EXCLUSION
         | KIND_ADS_NEGATIVE_TERM
@@ -395,6 +405,8 @@ mod tests {
         assert!(!is_field_of(KIND_ADS_BID, "Max CPC"));
         assert!(is_field_of(KIND_NEW_OFFER, "min_subtotal"));
         assert!(is_field_of(KIND_DISCOUNT, "state"));
+        assert!(is_field_of(KIND_STUDY_LINK, FIELD_LINK));
+        assert!(!is_field_of(KIND_STUDY_LINK, FIELD_NAME));
         assert!(!is_field_of("order", FIELD_NAME));
         assert_eq!(priced_variant("price:v1"), Some("v1"));
         assert_eq!(priced_variant("price"), None);

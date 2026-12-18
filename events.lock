@@ -503,6 +503,9 @@ event timada-research/Study::ResultsFailed { keyword: String, reason: String, fa
 event timada-research/Study::ResultsFetched { keyword: String, results: Vec<ResultRow>, cost_usd_micros: u64, fetched_by: String }
 event timada-research/Study::ResultsRequested { keyword: String, requested_by: String }
 event timada-research/Study::ResultsStarted { keyword: String, started_by: String }
+event timada-research/Study::SaleDismissed { dismissed_by: String }
+event timada-research/Study::SaleSuggested { currency: String, price_cents: Option<u64>, cost_cents: Option<u64>, shipping_cents: u64, import_cents: u64, import_bps: u32, vat_bps: u32, fixed_cents: u64, payment_fee_bps: u32, payment_fee_cents: u64, reason: String, source: String, suggested_by: String }
+event timada-research/Study::SaleTaken { taken_by: String }
 event timada-research/Study::SeedAdded { seed: String, added_by: String }
 event timada-research/Study::ShopLinked { tenant_id: String, linked_by: String }
 event timada-reviews/Review::PhotoRemoved { image_id: String, removed_by: String }

@@ -294,6 +294,14 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
                 .collect::<Vec<_>>(),
             "to_narrow": "fetch_keywords with « narrowed_from » set to this study's id and keywords of « without_specialist » as its seeds starts a narrower study: same country and language, this study's sale to start from, and a link back here. The first results of its main keywords are searched again there: a search is not shared between studies.",
         },
+        // The sale an agent suggested that the owner has not answered.
+        "suggested_sale": study.suggested_sale.as_ref().map(|suggested| json!({
+            "by": suggested.source,
+            "currency": suggested.sale.currency,
+            "price": amount(suggested.sale.price_cents),
+            "supplier_cost": amount(suggested.sale.cost_cents),
+            "reason": suggested.reason,
+        })),
         // What an agent suggested that the owner has not answered.
         "suggested": study.suggested.as_ref().map(|suggested| json!({
             "by": suggested.source,
@@ -503,4 +511,215 @@ pub async fn suggest_checks(caller: &Caller<'_>, arguments: &Value) -> Result<Va
         "waits_at": format!("/research/{}", study.id),
         "note": "Suggested. A study belongs to its user and to no shop, so this waits on the study's own page, under Research: nothing of it counts until its owner takes it there. A new suggestion replaces one that still waits.",
     }))
+}
+
+/// The amount `name` (`19.90`), in minor units; `None` when left out.
+fn sum(arguments: &Value, name: &str) -> Result<Option<u64>, Refused> {
+    match text(arguments, name).map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(typed) => timada_catalog::parse_amount(typed).map(Some).map_err(|_| {
+            Refused::Arguments(format!(
+                "« {name} » is an amount as text, as 19.90: not « {typed} »."
+            ))
+        }),
+    }
+}
+
+/// The percentage `name` (`20`, `2.9`), in basis points; nothing when left
+/// out.
+fn percent(arguments: &Value, name: &str) -> Result<u32, Refused> {
+    sum(arguments, name)?
+        .map(u32::try_from)
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(|_| Refused::Arguments(format!("« {name} » is a percentage, as 20 or 2.9.")))
+}
+
+/// Suggests the typical sale a study is scored from to its owner: the
+/// price, what the supplier charges, and what a sale costs beyond the
+/// goods. It waits on the study's page, as the hand checks do.
+pub async fn suggest_sale(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refused> {
+    let study = owned(caller, needed(arguments, "study_id")?).await?;
+    // The currency the study is in already, when the call names none.
+    let currency = match text(arguments, "currency").map(str::trim) {
+        None | Some("") if !study.inputs.sale.currency.is_empty() => {
+            study.inputs.sale.currency.clone()
+        }
+        None | Some("") => return Err(Refused::Arguments("Give « currency ».".to_owned())),
+        Some(currency) => currency.to_owned(),
+    };
+    let sale = timada_research::Sale {
+        currency,
+        price_cents: Some(sum(arguments, "price")?.ok_or_else(|| {
+            Refused::Arguments("Give « price »: what a shopper would pay.".to_owned())
+        })?),
+        cost_cents: Some(sum(arguments, "supplier_cost")?.ok_or_else(|| {
+            Refused::Arguments("Give « supplier_cost »: what the supplier charges.".to_owned())
+        })?),
+        shipping_cents: sum(arguments, "delivery")?.unwrap_or_default(),
+        import_cents: sum(arguments, "border_charge")?.unwrap_or_default(),
+        import_bps: percent(arguments, "border_share_percent")?,
+        vat_bps: percent(arguments, "vat_percent")?,
+        fixed_cents: sum(arguments, "fixed_costs")?.unwrap_or_default(),
+        payment_fee_bps: percent(arguments, "payment_fee_percent")?,
+        payment_fee_cents: sum(arguments, "payment_fee_fixed")?.unwrap_or_default(),
+    };
+    let leaves = sale.margin().map(|margin| {
+        let cents = margin.margin_cents();
+        let sign = if cents < 0 { "-" } else { "" };
+        format!("{sign}{}", timada_core::format_amount(cents.unsigned_abs()))
+    });
+    let loses = sale
+        .margin()
+        .is_some_and(|margin| margin.margin_cents() < 0);
+    studies(caller)
+        .suggest_sale(
+            caller.user_id,
+            &study.id,
+            timada_research::SuggestSale {
+                sale,
+                reason: needed(arguments, "reason")?.to_owned(),
+                source: caller.source(),
+            },
+        )
+        .await
+        .map_err(refused)?;
+    Ok(json!({
+        "study_id": study.id,
+        "status": "waiting",
+        "waits_at": format!("/research/{}", study.id),
+        // What one such sale would leave, before any ad.
+        "a_sale_would_leave": leaves,
+        "at_a_loss": loses,
+        "note": "Suggested. It waits on the study's own page, under Research: the margin and cost-per-click tests are read from it only once its owner takes it there. A new suggestion replaces one that still waits.",
+    }))
+}
+
+/// Asks for the first results of a study's main keywords: those that
+/// still want theirs, or the ones the call names. Each is a paid search,
+/// made off the call by the node's own saga, within the user's cap of the
+/// day and the platform's, as the study's page asks for them.
+pub async fn first_results(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refused> {
+    caller.may_spend()?;
+    if !caller
+        .deps
+        .keywords
+        .is_some_and(|keywords| keywords.enabled())
+    {
+        return Err(Refused::Tool(
+            "Keyword research is not set up on this platform.".to_owned(),
+        ));
+    }
+    let study = owned(caller, needed(arguments, "study_id")?).await?;
+    let again = match &arguments["again"] {
+        Value::Null => false,
+        Value::Bool(again) => *again,
+        _ => return Err(Refused::Arguments("« again » is true or false.".to_owned())),
+    };
+    // The main keywords as the score names them now.
+    caller.read_models_shown().await;
+    let mains = main_keywords(caller.db, &study.id).await?;
+    let named = texts(arguments, "keywords")?;
+    let asked: Vec<String> = if named.is_empty() {
+        mains.clone()
+    } else {
+        let mut asked = Vec::with_capacity(named.len());
+        for keyword in named {
+            let keyword = timada_research::normalize_keyword(&keyword).map_err(refused)?;
+            if !mains.contains(&keyword) {
+                return Err(Refused::Tool(format!(
+                    "Not asked: « {keyword} » is not one of the study's main keywords. get_study names them."
+                )));
+            }
+            asked.push(keyword);
+        }
+        asked
+    };
+    if asked.is_empty() {
+        return Err(Refused::Tool(
+            "Not asked: the study has no main keyword yet. Its keywords are fetched and scored first."
+                .to_owned(),
+        ));
+    }
+    let before = study.cost_usd_micros;
+    let requested = studies(caller)
+        .request_results(caller.user_id, &study.id, &asked, again)
+        .await
+        .map_err(refused)?;
+    // The searches are made by the node that takes each on: a few are
+    // waited for, the rest come while the agent reads on.
+    let now = caller.now;
+    let mut study = owned(caller, &study.id).await?;
+    let on_their_way = |study: &StudyState| {
+        asked
+            .iter()
+            .filter_map(|keyword| study.check(keyword))
+            .filter(|check| check.is_fetching(now))
+            .count()
+    };
+    for _ in 0..WAITS {
+        if on_their_way(&study) == 0 {
+            break;
+        }
+        tokio::time::sleep(WAIT).await;
+        study = owned(caller, &study.id).await?;
+    }
+    let cost = study.cost_usd_micros.saturating_sub(before);
+    caller.spend(cost);
+    let (mut searched, mut failed) = (0, Vec::new());
+    for check in asked.iter().filter_map(|keyword| study.check(keyword)) {
+        match check.status {
+            FetchStatus::Fetched => searched += 1,
+            FetchStatus::Failed => failed.push(json!({
+                "keyword": check.keyword,
+                "why": check.last_error,
+            })),
+            _ => {}
+        }
+    }
+    let waiting = on_their_way(&study);
+    Ok(json!({
+        "study_id": study.id,
+        "asked_for": requested,
+        // Of the keywords asked about, with those searched before.
+        "searched": searched,
+        "on_their_way": waiting,
+        "failed": failed,
+        "cost_so_far": format_usd(cost),
+        "cost_so_far_usd": cost as f64 / 1_000_000.0,
+        "note": if waiting > 0 {
+            "Asked for. Some searches are still being made, one after the other: get_study says who holds the first results as they come, and what they cost is counted on the study and against the day's cap."
+        } else {
+            "Searched: get_study says who holds the first results, site by site and keyword by keyword."
+        },
+    }))
+}
+
+/// The proposal that links a study of the key's user to a shop, so the
+/// shop's launch path reads its verdict. A study is its user's; which one
+/// a shop goes by is the shop's to say, so a member approves it.
+pub async fn link(
+    caller: &Caller<'_>,
+    arguments: &Value,
+) -> Result<crate::proposals::Draft, Refused> {
+    let study = owned(caller, needed(arguments, "study_id")?).await?;
+    let row = study_row(caller.db, &study.id).await?;
+    let mut facts = vec![(
+        "Searched in".to_owned(),
+        format!("{} · {}", study.country, study.language),
+    )];
+    if let Some(row) = &row {
+        facts.push(("Its verdict".to_owned(), row.verdict.clone()));
+    }
+    Ok(crate::proposals::Draft {
+        kind: timada_proposals::KIND_STUDY_LINK.to_owned(),
+        subject_id: study.id,
+        values: vec![(
+            timada_proposals::FIELD_LINK.to_owned(),
+            timada_proposals::LINKED.to_owned(),
+        )],
+        reason: needed(arguments, "reason")?.to_owned(),
+        facts,
+        ..Default::default()
+    })
 }
