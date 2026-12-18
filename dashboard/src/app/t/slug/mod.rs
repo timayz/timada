@@ -732,7 +732,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     } else {
                         <form method="post" action=(href!(delete::delete, slug: tenant.slug.clone())) class="flex max-w-xl flex-col gap-4">
                             field(
-                                field_label(attrs: attributes! { for="delete-name" }, "The shop's name, to confirm")
+                                field_label(attrs: attributes! { for="delete-name" }, "To confirm, type what the shop is called")
                                 input(attrs: attributes! {
                                     id="delete-name" name="name" type="text" required="" autocomplete="off"
                                     aria-describedby="delete-name-hint"

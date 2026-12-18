@@ -251,7 +251,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     <form method="post" action=(href!(delete::delete, tenant_id: tenant.id.clone())) class="flex flex-wrap items-end gap-3">
                         field(
                             attrs: attributes! { class="grow sm:max-w-md" },
-                            field_label(attrs: attributes! { for="delete-name" }, "The tenant's name, to confirm")
+                            field_label(attrs: attributes! { for="delete-name" }, "To confirm, type what the tenant is called")
                             input(attrs: attributes! { id="delete-name" name="name" type="text" required="" autocomplete="off" })
                         )
                         button(variant: ButtonVariant::Destructive, attrs: attributes! { type="submit" }, icon(data: icons::WARNING) "Delete tenant")

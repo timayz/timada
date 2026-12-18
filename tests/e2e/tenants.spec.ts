@@ -242,3 +242,99 @@ test("the administrator sees a tenant active, suspends and resumes it", async ({
   await ownerContext.close();
   await adminContext.close();
 });
+
+test("an owner deletes a shop that holds nothing, at once, and makes another at its address", async ({ page }) => {
+  await registerWithEmail(page, uniqueEmail("owner"));
+  const { name, slug } = uniqueTenant("Mistake Shop");
+  await createTenant(page, name);
+  await expect(page).toHaveURL(new RegExp(`/t/${slug}\\?`));
+
+  // The name must be typed as it is written.
+  const deletion = page.locator("[data-shop-deletion]");
+  await deletion.getByLabel("To confirm, type what the shop is called").fill("something else");
+  await deletion.getByRole("button", { name: "Delete the shop" }).click();
+  await expect(page).toHaveURL(/error=name_not_confirmed/);
+  await expect(page.getByRole("alert").first()).toContainText("as it is written");
+
+  await deletion.getByLabel("To confirm, type what the shop is called").fill(name);
+  await deletion.getByRole("button", { name: "Delete the shop" }).click();
+  await expect(page).toHaveURL(/\/\?message=/);
+  await expect(page.getByRole("status")).toContainText(`${name} is deleted.`);
+  await expect(async () => {
+    await page.goto("/");
+    await expect(page.getByRole("link", { name })).toHaveCount(0);
+  }).toPass({ timeout: 15_000 });
+  const gone = await page.goto(`/t/${slug}`);
+  expect(gone?.status()).toBe(404);
+
+  // Its address is its owner's to make a shop at again.
+  await createTenant(page, name);
+  await expect(page).toHaveURL(new RegExp(`/t/${slug}\\?`));
+});
+
+test("a shop with something published goes offline when its deletion is asked, until its owner keeps it", async ({ browser }) => {
+  const ownerContext = await browser.newContext();
+  const owner = await ownerContext.newPage();
+  await registerWithEmail(owner, uniqueEmail("owner"));
+  const { name, slug } = uniqueTenant("Leaving Shop");
+  await createTenant(owner, name);
+  await owner.goto(`/t/${slug}/pages`);
+  await owner.getByRole("link", { name: "New page" }).click();
+  await owner.locator("#page-title").fill("About");
+  await owner.locator("#page-body").fill("We sell things.");
+  await owner.getByRole("button", { name: "Save draft" }).click();
+  await expect(owner.getByRole("status")).toContainText("Draft saved.");
+  await owner.getByRole("button", { name: "Publish" }).click();
+  await expect(owner.getByRole("status")).toContainText("Published");
+
+  // The page is published in the read model a moment later: until then the
+  // shop would go at once.
+  await owner.goto(`/t/${slug}/pages`);
+  await expect(owner.locator("[data-page=about]")).toHaveAttribute("data-page-status", "Published", { timeout: 15_000 });
+
+  await owner.goto(`/t/${slug}`);
+  const deletion = owner.locator("[data-shop-deletion]");
+  await deletion.getByLabel("To confirm, type what the shop is called").fill(name);
+  await deletion.getByRole("button", { name: "Delete the shop" }).click();
+  await expect(owner.getByRole("status")).toContainText("The shop is offline and will be deleted on");
+  await expect(owner.locator("[data-shop-closing]")).toContainText("This shop will be deleted on");
+  await expect(owner.locator("[data-tenant-status]")).toHaveAttribute("data-tenant-status", "closing");
+  await expect(owner.locator("[data-shop-deletion]")).toHaveCount(0);
+
+  // Offline: nothing in it changes.
+  await owner.getByLabel("Name").fill("Another name");
+  await owner.getByRole("button", { name: "Rename" }).click();
+  await expect(owner).toHaveURL(/error=tenant_closing/);
+
+  // The administrator sees it waiting.
+  const adminContext = await browser.newContext({ storageState: ADMIN_STATE });
+  const admin = await adminContext.newPage();
+  await admin.goto(`/admin/tenants?q=${slug}`);
+  const row = admin.getByRole("row", { name });
+  await expect(row.locator("[data-tenant-status]")).toHaveText("Being deleted", { timeout: 15_000 });
+
+  // The owner keeps it: online again, as it was.
+  await owner.goto(`/t/${slug}`);
+  await owner.locator("[data-shop-closing]").getByRole("button", { name: "Keep the shop" }).click();
+  await expect(owner.getByRole("status")).toContainText("The shop is kept, and online again.");
+  await expect(owner.locator("[data-shop-closing]")).toHaveCount(0);
+  await expect(owner.locator("[data-tenant-status]")).toHaveAttribute("data-tenant-status", "active");
+
+  // What an administrator asks, the owner cannot take back.
+  await admin.goto(`/admin/tenants?q=${slug}`);
+  await admin.getByRole("row", { name }).getByRole("link", { name }).click();
+  const adminDeletion = admin.locator("[data-tenant-deletion]");
+  await adminDeletion.getByLabel("To confirm, type what the tenant is called").fill(name);
+  await adminDeletion.getByRole("button", { name: "Delete tenant" }).click();
+  await expect(admin.getByRole("status")).toContainText("The tenant is offline and will be deleted on");
+  await expect(admin.locator("[data-tenant-status]")).toContainText("Being deleted");
+  await owner.goto(`/t/${slug}`);
+  await expect(owner.locator("[data-shop-closing]")).toContainText("An administrator of the platform asked for it.");
+  await expect(owner.locator("[data-shop-closing]").getByRole("button")).toHaveCount(0);
+  await adminDeletion.getByRole("button", { name: "Keep the tenant" }).click();
+  await expect(admin.getByRole("status")).toContainText("The tenant is kept.");
+  await expect(admin.locator("[data-tenant-status]")).toContainText("Active");
+
+  await ownerContext.close();
+  await adminContext.close();
+});

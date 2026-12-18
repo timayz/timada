@@ -363,7 +363,8 @@ by construction.
    a storefront's connection never appends: a read naming any other stream of the
    tenant, a shopper's sign-in challenge say, fails, and so does every write. Scopes are strings recorded with
    `ApiKey::Created` and replaced whole by `ApiKey::Scoped`. Revoking the key or
-   changing its scopes ends its connections; suspending the tenant ends every
+   changing its scopes ends its connections; suspending the tenant, or asking for
+   its deletion, ends every
    connection of the tenant, and reconnects are refused. Each node holds its own
    connections and checks a key only when one opens, so this happens on every
    node: the page that took the request ends its node's at once, and every node
@@ -530,6 +531,34 @@ by construction.
 
 Shutdown ends the responses the open pages listen on, stops the HTTP server, then the store API, the nodes' port, the sweeps, the
 subscriptions, the node and finally the pools.
+
+### Deleting a shop
+
+An owner asks from the shop's home, an administrator from the tenant's admin
+page, each typing the shop's name. The request (`Tenant::DeletionRequested`)
+takes the shop offline at once, exactly as a suspension does: every gate that
+asked `is_suspended` asks `TenantState::is_offline`, so its pages are read-only,
+its storefronts are disconnected and no job sells, sends or reads for it. Thirty
+days later (`DELETION_DELAY_SECS`) `shop_deletion::DueDeletions`, a timer each
+node runs for its part of the shops, finds the request due in
+`tenancy_tenants.delete_at` and writes `Tenant::Deleted`. Until then an owner
+takes the request back (`DeletionCancelled`); one an administrator made, only an
+administrator does.
+
+What the tenancy context cannot see, the host tells it, as it tells it who is an
+administrator. `shop_deletion::standing` reads the other contexts' read models:
+the request is refused while an order is not shipped, money is held or owed, a
+parcel is on its way, an import runs or an order is with AliExpress (the page
+lists what), and a shop with no order, no customer and nothing published is
+deleted in the same commit as its request.
+
+A deleted tenant keeps its stream, and `Command::load_tenant` answers `None` for
+it: to every page, key and job it is a tenant that never was, with no gate to
+add. `load_tenant_any` is for whoever acts on the deletion. The read model drops
+its rows (tenant, members and their history, invitations, keys) and writes none
+back for an invitation or a key heard of later. Its address is not released:
+`claim_slug` hands a deleted tenant's slug to those who owned it for thirty days
+(`DELETED_SLUG_KEEP_SECS`), then to anyone.
 
 ## One write, end to end
 
