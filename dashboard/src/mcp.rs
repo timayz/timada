@@ -31,6 +31,7 @@ mod imports;
 mod products;
 mod promotions;
 mod proposals;
+mod shop;
 mod studies;
 mod supplier;
 mod tools;

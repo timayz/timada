@@ -20,6 +20,7 @@ use timada_proposals::{
 use timada_tenancy::{
     PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_DISCOUNTS_READ, PERMISSION_ORDERS_READ,
     PERMISSION_PAGES_READ, PERMISSION_PRODUCTS_READ, PERMISSION_PROPOSALS_PREPARE,
+    PERMISSION_SHIPPING_MANAGE,
 };
 
 use super::{Caller, Refused};
@@ -316,6 +317,27 @@ pub const TOOLS: &[Tool] = &[
         name: "checkpoints",
         description: "A shop's target and its checkpoints (days 21, 45, 90 and 120 of its first campaign): what each read, what its numbers say, what was decided, and which comes next.",
         permissions: &[PERMISSION_ORDERS_READ],
+        writes: false,
+        arguments: &[SHOP],
+    },
+    Tool {
+        name: "list_pages",
+        description: "A shop's pages (legal notice, terms of sale, privacy, delivery and returns, about): id, title, address and whether each is published.",
+        permissions: &[PERMISSION_PAGES_READ],
+        writes: false,
+        arguments: &[SHOP],
+    },
+    Tool {
+        name: "get_page",
+        description: "One page of a shop, whole: its title, its text in Markdown, what search engines show, and whether it is published.",
+        permissions: &[PERMISSION_PAGES_READ],
+        writes: false,
+        arguments: &[SHOP, ("page_id", "string", true, "The page's id.")],
+    },
+    Tool {
+        name: "list_shipping",
+        description: "How a shop ships and takes things back: its shipping methods (name, price, countries, the goods' worth from which it is free) and its return terms (days, who pays for the way back). The launch path asks for one method at least and for return terms.",
+        permissions: &[PERMISSION_SHIPPING_MANAGE],
         writes: false,
         arguments: &[SHOP],
     },
@@ -930,6 +952,100 @@ pub const TOOLS: &[Tool] = &[
                 false,
                 "And for each payment whatever its amount, as 0.25.",
             ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_page",
+        description: "Prepares a page for a person to approve: a new one (title, text, and an address if it should not come from the title), written as a draft that someone publishes; or, with page_id, a change to one that exists (any of its title, its text, search engines' title and description). The text is Markdown. Legal pages have to say what is true of the shop's company: the reason should say what was assumed, for the person who reads it.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PAGES_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "page_id",
+                "string",
+                false,
+                "The page to change, as list_pages gives it. Left out, a new page is written.",
+            ),
+            (
+                "title",
+                "string",
+                false,
+                "Its title. Needed for a new page.",
+            ),
+            ("body", "string", false, "Its text, in Markdown."),
+            (
+                "slug",
+                "string",
+                false,
+                "A new page's address. From the title when left out.",
+            ),
+            (
+                "meta_title",
+                "string",
+                false,
+                "The title search engines show. For a page that exists.",
+            ),
+            (
+                "meta_description",
+                "string",
+                false,
+                "The description search engines show. For a page that exists.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_shipping_method",
+        description: "Prepares a way to ship for a person to approve: its name, what sending a parcel costs, where it ships, and the goods' worth from which it is free. Once approved shoppers are offered it at the checkout. list_shipping names the ones the shop has.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_SHIPPING_MANAGE],
+        writes: true,
+        arguments: &[
+            SHOP,
+            ("name", "string", true, "What shoppers read, as Colissimo."),
+            (
+                "price",
+                "string",
+                false,
+                "What sending a parcel costs, as 4.90. Free when left out.",
+            ),
+            ("currency", "string", true, "The currency, as EUR."),
+            (
+                "countries",
+                "string",
+                false,
+                "Where it ships: two-letter countries, as FR, BE. Every country when left out.",
+            ),
+            (
+                "free_above",
+                "string",
+                false,
+                "The goods' worth from which it is free, as 50.00. Never when left out.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_return_terms",
+        description: "Prepares the shop's return terms for a person to approve: how many days a buyer has to send something back, and who pays for the way back. Once approved the storefront's pages and what it tells search engines are written from them.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_SHIPPING_MANAGE],
+        writes: true,
+        arguments: &[
+            SHOP,
+            ("days", "integer", true, "Days from the delivery, 1 to 365."),
+            ("paid_by", "string", true, "shop or buyer."),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_shop_name",
+        description: "Prepares a new name for the shop, for a person who may manage it to approve. Its address (the slug) stays as it is: moving it is a separate setting of the shop.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE],
+        writes: true,
+        arguments: &[
+            SHOP,
+            ("name", "string", true, "The shop's new name."),
             REASON,
         ],
     },
@@ -1640,6 +1756,21 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         }
         "get_study" => super::studies::get(caller, arguments).await?,
         "fetch_keywords" => super::studies::fetch(caller, arguments).await?,
+        "list_pages" => super::shop::pages(caller, tenant_id).await?,
+        "get_page" => super::shop::page(caller, tenant_id, arguments).await?,
+        "list_shipping" => super::shop::shipping(caller, tenant_id).await?,
+        "propose_page" => proposed(caller, tenant_id, super::shop::page_draft(arguments)?).await?,
+        "propose_shipping_method" => {
+            let draft = super::shop::shipping_method_draft(arguments)?;
+            proposed(caller, tenant_id, draft).await?
+        }
+        "propose_return_terms" => {
+            let draft = super::shop::return_terms_draft(arguments)?;
+            proposed(caller, tenant_id, draft).await?
+        }
+        "propose_shop_name" => {
+            proposed(caller, tenant_id, super::shop::name_draft(arguments)?).await?
+        }
         "propose_study_checks" => super::studies::suggest_checks(caller, arguments).await?,
         "propose_study_sale" => super::studies::suggest_sale(caller, arguments).await?,
         "propose_study_link" => {

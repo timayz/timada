@@ -41,6 +41,21 @@ impl<E: Executor> super::Command<E> {
         cmd: CreatePage,
         routing_key: Option<String>,
     ) -> Result<String, PageError> {
+        self.create_page_with_id_opt(actor, &new_page_id(), cmd, routing_key)
+            .await
+    }
+
+    /// [`create_page`](Self::create_page) under an id its maker chose:
+    /// asked for again with the same id, the page is made once. What makes
+    /// a page from something approved (a proposal) names it so, and may
+    /// then be told twice.
+    pub async fn create_page_with_id(
+        &self,
+        actor: &str,
+        page_id: &str,
+        cmd: CreatePage,
+        routing_key: Option<String>,
+    ) -> Result<String, PageError> {
         let title = normalize_title(&cmd.title)?;
         let body = normalize_body(&cmd.body)?;
         let slug = if cmd.slug.trim().is_empty() {
@@ -48,7 +63,10 @@ impl<E: Executor> super::Command<E> {
         } else {
             normalize_slug(&cmd.slug)?
         };
-        let id = new_page_id();
+        let id = page_id.to_owned();
+        if self.load_page_any(&id).await?.is_some() {
+            return Ok(id);
+        }
         self.claim_page_slug(&slug, &id, 0, routing_key.clone())
             .await?;
         evento::append(&id)

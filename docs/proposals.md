@@ -13,7 +13,7 @@ proposal means, and how it is applied, in `dashboard/src/proposals/`.
 
 | Field | What it says |
 |---|---|
-| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), and `study_link` for a niche study the shop goes by |
+| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page` and `page` |
 | subject | The product's or the category's id; for a category to create, the category above it (empty for the top level) |
 | changes | The fields it changes (a product's texts and each variant's price at most), each with the value it held when the proposal was prepared (`before`) and the value it would take (`after`) |
 | reason | Why: the rule and the numbers it read, or the note of whoever prepared it |
@@ -36,6 +36,11 @@ The fields a kind may change:
 | `new_discount` | `percent` or `amount` with `currency`, `starts`, `ends`, `max_uses`, `once_per_email` |
 | `offer`, `discount` | `state`: `active` to `inactive` |
 | `import` | `category`: the id of the category the draft goes in. The subject is the item's number at the supplier |
+| `shop_name` | `name`. The subject is `shop` |
+| `returns` | `return_days` (empty for none stated) and `return_paid_by` (`shop` or `buyer`), given together. The subject is `shop` |
+| `new_shipping_method` | `name`, `shipping_price`, `currency`, `countries` (two letters each, a comma apart; empty for every country), `free_above`. No subject |
+| `new_page` | `page_title`, `page_body` (Markdown), `page_slug` (empty: from the title). No subject; the page is written as a draft |
+| `page` | `page_title`, `page_body`, `meta_title`, `meta_description`. The subject is the page's id |
 | `study_link` | `link`: `not linked` to `linked`. The subject is a niche study of whoever prepared it; applied, the shop's launch path reads that study |
 
 A value is kept as a person reads and types it: a text as it is, a price

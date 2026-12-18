@@ -43,8 +43,22 @@ pub const FIELD_LINK: &str = "link";
 pub const LINKED: &str = "linked";
 pub const NOT_LINKED: &str = "not linked";
 
+/// The shop's name: its subject is [`SUBJECT_SHOP`], its one field
+/// [`FIELD_NAME`].
+pub const KIND_SHOP_NAME: &str = "shop_name";
+/// The shop's return terms: its subject is [`SUBJECT_SHOP`].
+pub const KIND_RETURNS: &str = "returns";
+/// A way to ship to add: no subject, its fields what the method says.
+pub const KIND_NEW_SHIPPING_METHOD: &str = "new_shipping_method";
+/// A page to write as a draft: no subject, its fields the page's.
+pub const KIND_NEW_PAGE: &str = "new_page";
+/// A change to a page: its subject is the page's id.
+pub const KIND_PAGE: &str = "page";
+/// What a proposal about the shop itself is about.
+pub const SUBJECT_SHOP: &str = "shop";
+
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 13] = [
+pub const KINDS: [&str; 18] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -58,6 +72,11 @@ pub const KINDS: [&str; 13] = [
     KIND_DISCOUNT,
     KIND_IMPORT,
     KIND_STUDY_LINK,
+    KIND_SHOP_NAME,
+    KIND_RETURNS,
+    KIND_NEW_SHIPPING_METHOD,
+    KIND_NEW_PAGE,
+    KIND_PAGE,
 ];
 
 pub const FIELD_NAME: &str = "name";
@@ -210,6 +229,11 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
         | KIND_NEW_DISCOUNT
         | KIND_OFFER
         | KIND_DISCOUNT
+        | KIND_SHOP_NAME
+        | KIND_RETURNS
+        | KIND_NEW_SHIPPING_METHOD
+        | KIND_NEW_PAGE
+        | KIND_PAGE
         | KIND_IMPORT => {
             !field.is_empty()
                 && field.len() <= MAX_FIELD_LEN
@@ -332,6 +356,16 @@ pub fn proposed_category_id(proposal_id: &str) -> String {
 /// so applying it twice makes one offer.
 pub fn proposed_offer_id(proposal_id: &str) -> String {
     evento::hash_ids(vec!["proposed-offer", proposal_id])
+}
+
+/// The id of the page a proposal to write one makes.
+pub fn proposed_page_id(proposal_id: &str) -> String {
+    evento::hash_ids(vec!["proposed-page", proposal_id])
+}
+
+/// The id of the shipping method a proposal to add one makes.
+pub fn proposed_shipping_method_id(proposal_id: &str) -> String {
+    evento::hash_ids(vec!["proposed-shipping-method", proposal_id])
 }
 
 /// The id of the discount a proposal to create one makes.

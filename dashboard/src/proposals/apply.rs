@@ -411,6 +411,24 @@ pub(crate) async fn settle(
             crate::campaigns::Made::Refused(reason) => fail(&reason).await,
         };
     }
+    if crate::shop_setup::is_kind(&proposal.kind) {
+        // Made already, by this approval seen twice: nothing is left.
+        if left(&held, &proposal.changes).is_empty() {
+            proposals
+                .record_applied(PROPOSALS_ACTOR, proposal_id)
+                .await?;
+            return Ok(());
+        }
+        return match crate::shop_setup::apply(store, tenant_id, &proposal, &held).await? {
+            crate::campaigns::Made::Done => {
+                proposals
+                    .record_applied(PROPOSALS_ACTOR, proposal_id)
+                    .await?;
+                Ok(())
+            }
+            crate::campaigns::Made::Refused(reason) => fail(&reason).await,
+        };
+    }
     if crate::promotions::is_kind(&proposal.kind) {
         return match crate::promotions::apply(store, tenant_id, &proposal, &held).await? {
             crate::campaigns::Made::Done => {

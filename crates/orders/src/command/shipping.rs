@@ -26,8 +26,29 @@ impl<E: Executor> super::Command<E> {
         method: NewShippingMethod,
         routing_key: Option<String>,
     ) -> Result<String, OrderError> {
+        let method_id = Ulid::generate().to_string();
+        self.add_shipping_method_with_id_opt(actor, &method_id, method, routing_key)
+            .await
+    }
+
+    /// [`add_shipping_method`](Self::add_shipping_method) under an id its
+    /// maker chose: asked for again with the same id, the method is added
+    /// once.
+    pub async fn add_shipping_method_with_id(
+        &self,
+        actor: &str,
+        method_id: &str,
+        method: NewShippingMethod,
+        routing_key: Option<String>,
+    ) -> Result<String, OrderError> {
         let method = normalize_shipping_method(method)?;
         let state = self.load_shipping_methods().await?;
+        if state
+            .as_ref()
+            .is_some_and(|state| state.method(method_id).is_some())
+        {
+            return Ok(method_id.to_owned());
+        }
         if state
             .as_ref()
             .is_some_and(|state| state.methods.len() >= MAX_SHIPPING_METHODS)
@@ -42,7 +63,7 @@ impl<E: Executor> super::Command<E> {
                 write
             }
         };
-        let method_id = Ulid::generate().to_string();
+        let method_id = method_id.to_owned();
         write.routing_key_opt(routing_key).event(&MethodAdded {
             method_id: method_id.clone(),
             name: method.name,
