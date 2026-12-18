@@ -19,13 +19,13 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 
 use crate::aggregator::{
     AdsAccountChosen, Connected, Connection, Disconnected, Lapsed, MerchantAccountChosen,
-    SiteChosen,
+    SiteChosen, WithdrawalLeft, WithdrawalRequested, Withdrawn,
 };
 use crate::error::GoogleError;
 use crate::value_object::{
     ACCESS_ADS, ACCESS_MERCHANT_CENTER, ACCESS_SEARCH_CONSOLE, ACCESSES, MAX_ACCOUNT_LEN,
-    MAX_ADS_NAME_LEN, connection_id, normalize_customer_id, normalize_merchant_account,
-    normalize_site,
+    MAX_ADS_NAME_LEN, MAX_REASON_LEN, connection_id, normalize_customer_id,
+    normalize_merchant_account, normalize_site,
 };
 
 pub use ads::*;
@@ -73,10 +73,11 @@ pub struct ConnectionState {
     pub id: String,
     /// The shop.
     pub tenant_id: String,
-    /// Whether a grant is held: `false` once the merchant took it off.
+    /// Whether a grant is held to read Google through: `false` once the
+    /// merchant took it off, or once the shop was deleted.
     pub connected: bool,
     /// What renews the access, sealed by the host; empty when not
-    /// connected.
+    /// connected, unless the grant is being withdrawn.
     pub refresh_token_sealed: Vec<u8>,
     /// The Google account that granted it.
     pub account: String,
@@ -93,6 +94,13 @@ pub struct ConnectionState {
     pub lapsed: bool,
     /// Unix seconds of the grant held.
     pub connected_at: u64,
+    /// The shop is deleted and the host has not yet said how withdrawing
+    /// the grant at Google went: the grant is still held, for that alone.
+    pub withdrawing: bool,
+    /// Google withdrew the grant at the host's asking.
+    pub withdrawn: bool,
+    /// Why the grant was not withdrawn at Google, when it was not.
+    pub withdrawal_left: Option<String>,
 }
 
 impl ConnectionState {
@@ -116,6 +124,9 @@ pub fn connection_projection<E: Executor>() -> Projection<E, ConnectionState> {
         .handler(on_ads_account_chosen())
         .handler(on_merchant_account_chosen())
         .handler(on_disconnected())
+        .handler(on_withdrawal_requested())
+        .handler(on_withdrawn())
+        .handler(on_withdrawal_left())
         .strict()
 }
 
@@ -222,6 +233,55 @@ async fn on_disconnected(
         tenant_id: connection.tenant_id.clone(),
         aggregate_version: connection.aggregate_version,
         ..ConnectionState::default()
+    };
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_withdrawal_requested(
+    event: Event<WithdrawalRequested>,
+    connection: &mut ConnectionState,
+) -> anyhow::Result<()> {
+    let _ = event;
+    // Nothing reads through it any more; the grant and its account stay
+    // for the host to withdraw it with.
+    connection.connected = false;
+    connection.withdrawing = true;
+    Ok(())
+}
+
+/// What is left of a connection whose grant is forgotten after its shop
+/// was deleted.
+fn ended(connection: &ConnectionState) -> ConnectionState {
+    ConnectionState {
+        id: connection.id.clone(),
+        tenant_id: connection.tenant_id.clone(),
+        aggregate_version: connection.aggregate_version,
+        ..ConnectionState::default()
+    }
+}
+
+#[evento::handler]
+async fn on_withdrawn(
+    event: Event<Withdrawn>,
+    connection: &mut ConnectionState,
+) -> anyhow::Result<()> {
+    let _ = event;
+    *connection = ConnectionState {
+        withdrawn: true,
+        ..ended(connection)
+    };
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_withdrawal_left(
+    event: Event<WithdrawalLeft>,
+    connection: &mut ConnectionState,
+) -> anyhow::Result<()> {
+    *connection = ConnectionState {
+        withdrawal_left: Some(event.data.reason.to_owned()),
+        ..ended(connection)
     };
     Ok(())
 }
@@ -502,5 +562,72 @@ impl<E: Executor> Command<E> {
         })
         .await?;
         Ok(())
+    }
+
+    /// Asks for the grant of a deleted shop to be withdrawn at Google: the
+    /// host then tells Google. Nothing reads through the grant from here
+    /// on. Whether it was written: a shop with no grant, or one whose
+    /// withdrawal is asked already, is left alone.
+    pub async fn request_withdrawal(
+        &self,
+        actor: &str,
+        tenant_id: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, GoogleError> {
+        self.settle(tenant_id, routing_key, |connection, write| {
+            if !connection.is_some_and(|connection| connection.connected) {
+                return Ok(false);
+            }
+            write.event(&WithdrawalRequested {
+                requested_by: actor.to_owned(),
+            });
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Records that Google withdrew the grant, or no longer knew it, and
+    /// forgets it. Whether it was written: a withdrawal nobody asked for,
+    /// or answered already, is left alone.
+    pub async fn record_withdrawn(
+        &self,
+        actor: &str,
+        tenant_id: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, GoogleError> {
+        self.settle(tenant_id, routing_key, |connection, write| {
+            if !connection.is_some_and(|connection| connection.withdrawing) {
+                return Ok(false);
+            }
+            write.event(&Withdrawn {
+                withdrawn_by: actor.to_owned(),
+            });
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Records that the grant was not withdrawn at Google, and why, and
+    /// forgets it. Whether it was written, as for
+    /// [`record_withdrawn`](Self::record_withdrawn).
+    pub async fn record_withdrawal_left(
+        &self,
+        actor: &str,
+        tenant_id: &str,
+        reason: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, GoogleError> {
+        let reason: String = reason.trim().chars().take(MAX_REASON_LEN).collect();
+        self.settle(tenant_id, routing_key, |connection, write| {
+            if !connection.is_some_and(|connection| connection.withdrawing) {
+                return Ok(false);
+            }
+            write.event(&WithdrawalLeft {
+                reason: reason.clone(),
+                left_by: actor.to_owned(),
+            });
+            Ok(true)
+        })
+        .await
     }
 }

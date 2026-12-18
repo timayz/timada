@@ -81,6 +81,10 @@ struct Created {
     /// A member asked for it to run and Google Ads was not told yet.
     asked: bool,
     live_error: Option<String>,
+    /// Why the host holds it paused, when it does.
+    held_paused: Option<String>,
+    /// Why Google Ads did not take the host's pause: it may still run.
+    pause_error: Option<String>,
 }
 
 /// One kind of campaign as the page shows it.
@@ -169,6 +173,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             continue;
         }
         let created = campaign.map(|campaign| Created {
+            held_paused: campaign
+                .is_held_paused()
+                .then(|| campaign.paused.as_ref().map(|(_, why)| why.clone()))
+                .flatten(),
             settling_until: campaign
                 .settles_at()
                 .filter(|until| now < *until)
@@ -181,6 +189,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             live_at: campaign.live_at,
             asked: campaign.live_requested,
             live_error: campaign.live_error,
+            pause_error: campaign.pause_error,
         });
         let mut card = Card {
             kind,
@@ -282,9 +291,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     status_badge(tone: Tone::Info, attrs: attributes! { data-campaign-status="asked" }, "Being set running")
                                 } else {
                                     status_badge(tone: Tone::Neutral, attrs: attributes! { data-campaign-status="paused" }, "Paused")
+                                    if let Some(why) = &created.held_paused {
+                                        " " <span data-campaign-held-paused="">(why)</span>
+                                    }
                                 }
                             )
                         )
+                        if let Some(error) = &created.pause_error {
+                            alert(
+                                variant: AlertVariant::Destructive,
+                                attrs: attributes! { role="alert" class="mt-4" data-campaign-pause-error="" },
+                                icon(data: icons::WARNING)
+                                alert_description("It was not paused at Google Ads when the shop was asked to be deleted, and may still be spending. " (error) " Pause it in Google Ads.")
+                            )
+                        }
                         if let Some(error) = &created.live_error {
                             alert(
                                 variant: AlertVariant::Destructive,

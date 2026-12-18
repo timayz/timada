@@ -18,7 +18,9 @@
 //! Taking a connection off forgets the grant here and does not withdraw it
 //! at Google: Google withdraws per account and application, not per grant,
 //! so withdrawing one shop's would end every other shop's connected to the
-//! same account. The page says where the account withdraws it.
+//! same account. The page says where the account withdraws it. A deleted
+//! shop's grant is withdrawn at Google ([`Google::revoke`]) when no other
+//! shop holds one of the same account (`crate::shop_withdrawal`).
 
 mod ads;
 mod merchant;
@@ -202,6 +204,36 @@ fn open_token(status: u16, body: &[u8]) -> Result<TokenAnswer, GoogleFault> {
     let refusal: TokenRefusal = serde_json::from_slice(body).unwrap_or_default();
     if refusal.error == "invalid_grant" {
         return Err(GoogleFault::ConnectAgain);
+    }
+    let said = if refusal.error_description.is_empty() {
+        format!("{} (HTTP {status})", refusal.error)
+    } else {
+        refusal.error_description
+    };
+    if status == 429 || status >= 500 {
+        Err(GoogleFault::Unavailable(reason(&said)))
+    } else {
+        Err(GoogleFault::Refused(reason(&said)))
+    }
+}
+
+/// Where a grant is withdrawn, from where one is renewed: Google's two
+/// addresses differ by their last word (`…/token`, `…/revoke`), and so do a
+/// stand-in's, so no test withdraws at Google itself for a missing setting.
+fn revoke_url_of(token_url: &str) -> Option<String> {
+    Some(format!("{}/revoke", token_url.strip_suffix("/token")?))
+}
+
+/// Opens what the address that withdraws a grant answered: whether Google
+/// withdrew it now (`true`), or no longer knew it (`false`: withdrawn
+/// before, by the account or by another call).
+fn open_revocation(status: u16, body: &[u8]) -> Result<bool, GoogleFault> {
+    if status == 200 {
+        return Ok(true);
+    }
+    let refusal: TokenRefusal = serde_json::from_slice(body).unwrap_or_default();
+    if refusal.error == "invalid_token" {
+        return Ok(false);
     }
     let said = if refusal.error_description.is_empty() {
         format!("{} (HTTP {status})", refusal.error)
@@ -474,6 +506,40 @@ impl Google {
             }
             Err(fault) => Err(fault),
         }
+    }
+
+    /// Withdraws at Google the grant sealed for the shop, and with it
+    /// every access it renewed. Google withdraws the account's yes to the
+    /// application whole: every other grant of the same account goes too.
+    /// Whether Google withdrew it now; `false` when it no longer knew it.
+    pub async fn revoke(
+        &self,
+        tenant_id: &str,
+        refresh_token_sealed: &[u8],
+    ) -> Result<bool, GoogleFault> {
+        let inner = self.inner()?;
+        self.forget(tenant_id);
+        let url = revoke_url_of(&inner.token_url).ok_or_else(|| {
+            GoogleFault::Refused("no address to withdraw a grant at is known".into())
+        })?;
+        let refresh_token = inner
+            .sealer
+            .open_for(tenant_id, refresh_token_sealed)
+            .map_err(|err| {
+                // Sealed under another key (the operator's secret changed).
+                tracing::warn!(tenant = %tenant_id, %err, "a shop's Google grant does not open");
+                GoogleFault::Refused("the grant kept for the shop does not open".into())
+            })?;
+        let response = inner
+            .client
+            .post(url)
+            .form(&[("token", refresh_token.as_str())])
+            .send()
+            .await
+            .map_err(unavailable)?;
+        let status = response.status().as_u16();
+        let body = response.bytes().await.map_err(unavailable)?;
+        open_revocation(status, &body)
     }
 
     /// Drops the access this node holds for a shop.

@@ -949,6 +949,31 @@ impl Google {
         account: &AdsAccount,
         campaign_id: &str,
     ) -> Result<(), GoogleFault> {
+        self.ads_set_campaign_status(access_token, account, campaign_id, "ENABLED")
+            .await
+    }
+
+    /// Pauses the campaign `campaign_id` of `account`: it shows no ad and
+    /// spends nothing until it is set running again, and keeps its
+    /// settings and its history. Asked of one that is paused already,
+    /// Google Ads changes nothing.
+    pub async fn ads_pause_campaign(
+        &self,
+        access_token: &str,
+        account: &AdsAccount,
+        campaign_id: &str,
+    ) -> Result<(), GoogleFault> {
+        self.ads_set_campaign_status(access_token, account, campaign_id, "PAUSED")
+            .await
+    }
+
+    async fn ads_set_campaign_status(
+        &self,
+        access_token: &str,
+        account: &AdsAccount,
+        campaign_id: &str,
+        status: &str,
+    ) -> Result<(), GoogleFault> {
         let operation = json!({ "campaignOperation": {
             "updateMask": "status",
             "update": {
@@ -956,7 +981,7 @@ impl Google {
                     "customers/{}/campaigns/{campaign_id}",
                     account.customer_id
                 ),
-                "status": "ENABLED",
+                "status": status,
             },
         } });
         self.ads_mutate(access_token, account, vec![operation])

@@ -21,6 +21,29 @@ pub use migrations::*;
 pub use read_model::*;
 pub use search::*;
 
+pub(crate) const GRANTED_BY: &str =
+    "SELECT tenant_id FROM google_grants INDEXED BY google_grants_account
+     WHERE account = ?1 AND tenant_id <> ?2 ORDER BY tenant_id LIMIT ?3";
+
+/// The shops other than `except_tenant_id` that hold a grant of the Google
+/// account `account` (its address), `limit` at most, as the read model has
+/// it: a moment behind the store, so who decides on it reads each one's
+/// connection again.
+pub async fn shops_granted_by(
+    db: &timada_core::db::Db,
+    account: &str,
+    except_tenant_id: &str,
+    limit: i64,
+) -> anyhow::Result<Vec<String>> {
+    let shops: Vec<(String,)> = db
+        .fetch_all(
+            GRANTED_BY,
+            (account.to_lowercase(), except_tenant_id, limit),
+        )
+        .await?;
+    Ok(shops.into_iter().map(|(shop,)| shop).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use timada_core::db::Db;
@@ -100,6 +123,11 @@ mod tests {
                 .filter(|step| !step.starts_with("USE SORTER"))
                 .all(|step| step.starts_with("SEARCH")),
             "{pairs:#?}"
+        );
+        let granted = plan(&db, super::GRANTED_BY, ("a@shop.example", "shop", 10)).await;
+        assert!(
+            granted.iter().all(|step| step.starts_with("SEARCH")),
+            "{granted:#?}"
         );
         let held = plan(
             &db,

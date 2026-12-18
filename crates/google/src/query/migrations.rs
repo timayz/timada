@@ -34,6 +34,10 @@ pub const MIGRATION_APP: &str = "google";
 /// sorting the ones to look at first (0 refused, 1 pending, 2 shown with an
 /// issue, 3 fine); `google_merchant_issues`: what Google holds against
 /// each; `google_merchant_account_issues`: against the account.
+/// `google_grants`: one row per shop that holds a grant, with the Google
+/// account that gave it (its address, lower-cased): Google withdraws a
+/// grant per account, so a deleted shop's is withdrawn only when no other
+/// shop holds one of the same account.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[
@@ -235,6 +239,14 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
                 PRIMARY KEY (tenant_id, account_id, n)
             );",
         ),
+        Migration::up(
+            "0005_grants",
+            "CREATE TABLE google_grants (
+            tenant_id TEXT NOT NULL PRIMARY KEY,
+            account TEXT NOT NULL
+        );
+        CREATE INDEX google_grants_account ON google_grants (account, tenant_id);",
+        ),
     ],
 );
 
@@ -261,4 +273,5 @@ pub const TABLES: &[&str] = &[
     "google_merchant_products",
     "google_merchant_issues",
     "google_merchant_account_issues",
+    "google_grants",
 ];

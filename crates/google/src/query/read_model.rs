@@ -62,6 +62,23 @@ async fn on_connection_event<E: Executor>(
     else {
         return Ok(());
     };
+    if connection.connected {
+        db.execute(
+            "INSERT INTO google_grants (tenant_id, account) VALUES (?1, ?2)
+             ON CONFLICT (tenant_id) DO UPDATE SET account = excluded.account",
+            (
+                connection.tenant_id.as_str(),
+                connection.account.to_lowercase(),
+            ),
+        )
+        .await?;
+    } else {
+        db.execute(
+            "DELETE FROM google_grants WHERE tenant_id = ?1",
+            (connection.tenant_id.as_str(),),
+        )
+        .await?;
+    }
     let site = connection
         .site
         .as_deref()

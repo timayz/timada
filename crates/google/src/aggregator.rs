@@ -60,6 +60,17 @@ pub enum Connection {
     },
     /// The merchant took the connection off: the grant is forgotten.
     Disconnected { disconnected_by: String },
+    /// The shop is deleted: the host is to withdraw the grant at Google.
+    /// Nothing is read through it from here on; it is kept until the host
+    /// says how that went.
+    WithdrawalRequested { requested_by: String },
+    /// Google withdrew the grant at the host's asking, or no longer knew
+    /// it: the grant is forgotten.
+    Withdrawn { withdrawn_by: String },
+    /// The grant was not withdrawn at Google, and is forgotten here all the
+    /// same; `reason` says why, for whoever reads the stream (another shop
+    /// is connected to the same account, Google refused or did not answer).
+    WithdrawalLeft { reason: String, left_by: String },
 }
 
 /// One query or one page of a site on a day, as Search Console gave it.
@@ -470,6 +481,13 @@ pub enum Campaign {
         proposal_id: String,
         excluded_by: String,
     },
+    /// The host paused the campaign at Google Ads; `reason` says why, for
+    /// the member (the shop was asked to be deleted). It runs again when a
+    /// member asks.
+    Paused { reason: String, paused_by: String },
+    /// Google Ads did not take the pause, so the campaign may still run
+    /// there; `reason` says why, for the member.
+    PauseFailed { reason: String, failed_by: String },
 }
 
 /// How a shop's campaign is tuned: the thresholds its rounds decide on,

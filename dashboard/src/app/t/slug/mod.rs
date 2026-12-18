@@ -537,6 +537,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         crate::shop_deletion::Standing::default()
     };
     let holds = standing.holds();
+    // What was paused at Google Ads when the deletion was asked.
+    let paused = if closing.is_some() {
+        crate::shop_withdrawal::paused_campaigns(context::<Executor>(cx), &tenant.id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+    } else {
+        Vec::new()
+    };
     let role = role_label(&tenant, &role);
     let connections = context::<Arc<StoreConnections>>(cx).count_tenant(&tenant.id);
     let tiles = tiles(cx, &tenant, &nav).await?;
@@ -584,6 +592,21 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         "This shop will be deleted on "
                         <time datetime=(asked.delete_at)>(format_time(asked.delete_at))</time>
                         ". It is offline until then: nothing is sold, sent or changed."
+                        if !paused.is_empty() {
+                            <ul class="mt-2 list-disc space-y-1 pl-5" data-closing-campaigns="">
+                                for campaign in &paused {
+                                    if let Some(error) = &campaign.error {
+                                        <li data-closing-campaign="failed">
+                                            (campaign.label) " « " (&campaign.name) " » was not paused at Google Ads and may still be spending: pause it there. " (error)
+                                        </li>
+                                    } else {
+                                        <li data-closing-campaign="paused">
+                                            (campaign.label) " « " (&campaign.name) " » is paused at Google Ads. Kept, the shop does not set it running again: you do, from its page."
+                                        </li>
+                                    }
+                                }
+                            </ul>
+                        }
                         if asked.by_platform {
                             " An administrator of the platform asked for it."
                         } else if is_owner {
@@ -727,7 +750,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     <ul class="mb-4 list-disc space-y-1 pl-5 text-sm text-muted-foreground" data-deletion-terms="">
                         <li>"Erased: the personal data of its customers, of who wrote to it and of its newsletter's subscribers, its pictures, and everything these pages list (products, orders, pages, members, keys)."</li>
                         <li>"Kept: its invoices, which the law has the company that issued them keep."</li>
-                        <li>"Not withdrawn for you: what you allowed at Google, at your payment provider or at AliExpress. Withdraw it there."</li>
+                        <li>"Withdrawn for you at Google: the campaigns made from here are paused in your Google Ads account as soon as you ask, so no ad leads to a shop that is offline; they are paused, not removed. When the shop is deleted, the access your Google account gave is withdrawn at Google, unless another shop is connected to the same Google account: Google would disconnect that one too."</li>
+                        <li>"Left to you: the keys you pasted from your payment provider and from Meta are forgotten here and stay valid there, so delete them where you made them. The AliExpress account is connected to the company, not to this shop, and stays connected for it: take it off on the company's page."</li>
                     </ul>
                     if !holds.is_empty() {
                         <p class="text-sm" data-deletion-holds="">

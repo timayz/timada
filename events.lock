@@ -193,6 +193,8 @@ event timada-google/Campaign::BidSet { ad_group_id: String, bid: String, proposa
 event timada-google/Campaign::CampaignCreated { tenant_id: String, customer_id: String, kind: String, campaign_id: String, name: String, settings: Vec<CampaignSetting>, ad_groups: Vec<CampaignAdGroup>, live: bool, proposal_id: String, created_by: String }
 event timada-google/Campaign::LiveFailed { reason: String, failed_by: String }
 event timada-google/Campaign::LiveRequested { requested_by: String }
+event timada-google/Campaign::PauseFailed { reason: String, failed_by: String }
+event timada-google/Campaign::Paused { reason: String, paused_by: String }
 event timada-google/Campaign::TermExcluded { term: String, proposal_id: String, excluded_by: String }
 event timada-google/Campaign::WentLive { at: u64, noticed_by: String }
 event timada-google/Connection::AdsAccountChosen { customer_id: String, login_customer_id: Option<String>, name: String, currency: String, time_zone: String, chosen_by: String }
@@ -201,6 +203,9 @@ event timada-google/Connection::Disconnected { disconnected_by: String }
 event timada-google/Connection::Lapsed { noticed_by: String }
 event timada-google/Connection::MerchantAccountChosen { account_id: String, name: String, chosen_by: String }
 event timada-google/Connection::SiteChosen { site: String, chosen_by: String }
+event timada-google/Connection::WithdrawalLeft { reason: String, left_by: String }
+event timada-google/Connection::WithdrawalRequested { requested_by: String }
+event timada-google/Connection::Withdrawn { withdrawn_by: String }
 event timada-google/MerchantFeed::MerchantRead { tenant_id: String, account_id: String, products: Vec<MerchantProductRow>, more: u32, account_issues: Vec<MerchantAccountIssue>, newly_refused: Vec<String>, new_account_issues: Vec<String>, read_by: String }
 event timada-google/MerchantNotice::MailClaimed { by: String, until: u64 }
 event timada-google/MerchantNotice::MailDeferred { retry_at: u64, attempts: u32, reason: String }
