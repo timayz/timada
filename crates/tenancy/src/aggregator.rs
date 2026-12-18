@@ -255,9 +255,17 @@ pub enum Tenant {
         duty_paid: bool,
         set_by: String,
     },
+    /// The tenant moved to another address (#922). The one it left keeps
+    /// leading to it for [`FORMER_SLUG_KEEP_SECS`](crate::FORMER_SLUG_KEEP_SECS).
+    SlugChanged {
+        slug: String,
+        changed_by: String,
+    },
 }
 
 /// Index: `slug → tenant`. One stream per slug, id = [`tenant_slug_id`](crate::tenant_slug_id).
+/// An entry is never released: a tenant that moved to another address keeps
+/// the one it left for a while, and then loses it to the next claim.
 #[evento::aggregate(name = "timada-tenancy/TenantSlug")]
 pub enum TenantSlug {
     Claimed { tenant_id: String },

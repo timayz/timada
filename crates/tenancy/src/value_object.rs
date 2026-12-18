@@ -144,6 +144,13 @@ pub const MAX_SLUG_LEN: usize = 32;
 pub use timada_core::SLUG_SUFFIX_LEN;
 /// The slug of a name with no usable characters.
 pub const FALLBACK_SLUG: &str = "tenant";
+/// How long the address a tenant left keeps leading to it: ninety days, for
+/// the open tabs, the bookmarks and the agents' settings that still name
+/// it. Past that it is anyone's to take.
+pub const FORMER_SLUG_KEEP_SECS: u64 = 90 * 24 * 3600;
+/// How many addresses a tenant left it keeps at once; one more and the
+/// oldest is let go early. Bounds what a tenant that keeps moving holds.
+pub const MAX_FORMER_SLUGS: usize = 5;
 
 /// The index stream of a slug.
 pub fn tenant_slug_id(slug: &str) -> String {

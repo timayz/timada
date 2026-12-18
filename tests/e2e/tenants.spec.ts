@@ -52,6 +52,75 @@ test("a user creates a tenant, owns it and renames it", async ({ page }) => {
   await expect(page.getByRole("alert").first()).toContainText("between 1 and 80");
 });
 
+test("an owner moves the tenant to another address and the one it left leads there", async ({ browser }) => {
+  const ownerContext = await browser.newContext();
+  const page = await ownerContext.newPage();
+  await registerWithEmail(page, uniqueEmail("owner"));
+  const { name, slug } = uniqueTenant("Working Name");
+  await createTenant(page, name);
+  const taken = uniqueTenant("Taken");
+  await createTenant(page, taken.name);
+
+  // Renaming leaves the address where it is.
+  await page.goto(`/t/${slug}`);
+  await page.getByLabel("Name").fill("Final Name");
+  await page.getByRole("button", { name: "Rename" }).click();
+  await expect(page.getByRole("status")).toContainText("Tenant renamed.");
+  await expect(page).toHaveURL(new RegExp(`/t/${slug}\\?`));
+  await expect(page.getByLabel("Address")).toHaveValue(slug);
+
+  // An address another tenant holds, or one that is no slug, is refused.
+  await page.getByLabel("Address").fill(taken.slug);
+  await page.getByRole("button", { name: "Change the address" }).click();
+  await expect(page).toHaveURL(new RegExp(`/t/${slug}\\?error=slug_taken`));
+  await expect(page.getByRole("alert").first()).toContainText("already taken");
+  await page.getByLabel("Address").fill("no good");
+  await page.getByRole("button", { name: "Change the address" }).click();
+  await expect(page).toHaveURL(new RegExp(`/t/${slug}\\?error=invalid_slug`));
+
+  // A tab opened before the move.
+  const oldTab = await ownerContext.newPage();
+  await oldTab.goto(`/t/${slug}`);
+
+  // The move: typed with capitals, kept lowercased.
+  const moved = uniqueTenant("Final Name").slug;
+  await page.getByLabel("Address").fill(moved.toUpperCase());
+  await page.getByRole("button", { name: "Change the address" }).click();
+  await expect(page).toHaveURL(new RegExp(`/t/${moved}\\?`));
+  await expect(page.getByRole("status")).toContainText("Address changed.");
+  await expect(page.getByLabel("Address")).toHaveValue(moved);
+  await expect(page.locator("[data-former-addresses]")).toContainText(`/t/${slug} until`);
+
+  // The address it left: the same page, where the tenant is now.
+  await page.goto(`/t/${slug}/members?from=bookmark`);
+  await expect(page).toHaveURL(new RegExp(`/t/${moved}/members\\?from=bookmark$`));
+
+  // A form sent from the tab opened before the move still arrives.
+  await oldTab.getByLabel("Name").fill("Sent From An Old Tab");
+  await oldTab.getByRole("button", { name: "Rename" }).click();
+  await expect(oldTab).toHaveURL(new RegExp(`/t/${moved}\\?`));
+  await expect(oldTab.getByRole("status")).toContainText("Tenant renamed.");
+  await expect(oldTab.getByRole("heading", { name: "Sent From An Old Tab" })).toBeVisible();
+
+  // The home page links to where it is now (read model, so it may lag a moment).
+  await page.goto("/");
+  await expect(page.locator(`a[href="/t/${moved}"]`).first()).toBeVisible({ timeout: 15_000 });
+
+  // Who is no member learns nothing of the move.
+  const strangerContext = await browser.newContext();
+  const stranger = await strangerContext.newPage();
+  await registerWithEmail(stranger, uniqueEmail("stranger"));
+  const refused = await stranger.request.get(`/t/${slug}`, { maxRedirects: 0 });
+  expect(refused.status()).toBe(403);
+
+  // The address it left is held for it: a tenant of that name gets a suffix.
+  await createTenant(page, name);
+  await expect(page).toHaveURL(new RegExp(`/t/${slug}-[a-z0-9]{5}\\?`));
+
+  await ownerContext.close();
+  await strangerContext.close();
+});
+
 test("only members see a tenant", async ({ browser }) => {
   const ownerContext = await browser.newContext();
   const owner = await ownerContext.newPage();

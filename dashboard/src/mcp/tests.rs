@@ -514,6 +514,44 @@ async fn a_key_reads_what_it_covers_and_no_more() {
     );
 }
 
+/// A key covers a shop by its id (#922): the shop that moved to another
+/// address is listed under it, and the slug it left still names it.
+#[tokio::test]
+async fn a_key_follows_its_shop_to_another_address() {
+    let rig = Rig::new().await;
+    let tenancy = timada_tenancy::Command(rig.store.clone());
+    tenancy
+        .change_tenant_slug(ALICE, &rig.shop, "globex-moto")
+        .await
+        .unwrap();
+    let (_, shops) = rig.call("list_shops", json!({})).await;
+    assert_eq!(shops["shops"][0]["slug"], "globex-moto");
+    for slug in ["globex-moto", "acme-moto"] {
+        let (refused, product) = rig
+            .call(
+                "get_product",
+                json!({ "shop": slug, "product_id": rig.product }),
+            )
+            .await;
+        assert!(!refused, "{slug}: {product}");
+        assert_eq!(product["name"], "Gants");
+    }
+    // Both are on the key's log as calls about the shop.
+    let day = timada_core::civil::format_date(rig.now);
+    let log = tenancy
+        .load_agent_calls(&rig.key_id, &day)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(log.last.len(), 3);
+    assert!(
+        log.last
+            .iter()
+            .filter(|call| call.tool == "get_product")
+            .all(|call| call.tenant_id == rig.shop)
+    );
+}
+
 #[tokio::test]
 async fn what_an_agent_prepares_waits_for_a_person() {
     let rig = Rig::new().await;

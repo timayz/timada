@@ -145,6 +145,10 @@ pub struct TenantState {
     /// Where the shop lives, once set. Read it through
     /// [`TenantState::shop_time_zone`].
     pub time_zone: Option<String>,
+    /// The addresses the tenant left, with when it left each (unix
+    /// seconds); at most [`MAX_FORMER_SLUGS`](crate::MAX_FORMER_SLUGS). Read
+    /// them through [`TenantState::answers_at`].
+    pub former_slugs: BTreeMap<String, u64>,
 }
 
 /// What the shop buys on AliExpress, through the platform's app and the
@@ -331,6 +335,16 @@ impl TenantState {
         self.suspended.is_some()
     }
 
+    /// Whether `slug` leads to the tenant at `now` (unix seconds): its
+    /// address, or one it left less than
+    /// [`FORMER_SLUG_KEEP_SECS`](crate::FORMER_SLUG_KEEP_SECS) ago.
+    pub fn answers_at(&self, slug: &str, now: u64) -> bool {
+        self.slug == slug
+            || self.former_slugs.get(slug).is_some_and(|left_at| {
+                now.saturating_sub(*left_at) < crate::value_object::FORMER_SLUG_KEEP_SECS
+            })
+    }
+
     /// The role of the seat `user_id` holds here, if they are a member.
     pub fn role_of(&self, user_id: &str) -> Option<&str> {
         self.members.get(user_id).map(String::as_str)
@@ -393,6 +407,7 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
     Projection::new::<crate::aggregator::Tenant>()
         .handler(on_created())
         .handler(on_renamed())
+        .handler(on_slug_changed())
         .handler(on_time_zone_set())
         .handler(on_suspended())
         .handler(on_resumed())
@@ -427,8 +442,8 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
         .handler(on_mail_branding_cleared())
         .handler(on_parcel_mails_set())
         // The state gained `parcel_mails`, then kept the ones off instead,
-        // then `aliexpress_duty_paid`.
-        .revision(3)
+        // then `aliexpress_duty_paid`, then `former_slugs`.
+        .revision(4)
         .strict()
 }
 
@@ -445,6 +460,29 @@ async fn on_created(event: Event<Created>, tenant: &mut TenantState) -> anyhow::
 #[evento::handler]
 async fn on_renamed(event: Event<Renamed>, tenant: &mut TenantState) -> anyhow::Result<()> {
     tenant.name = event.data.name.to_owned();
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_slug_changed(
+    event: Event<crate::aggregator::SlugChanged>,
+    tenant: &mut TenantState,
+) -> anyhow::Result<()> {
+    let left = std::mem::replace(&mut tenant.slug, event.data.slug.to_owned());
+    // Back at an address it had left: that one is its own again.
+    tenant.former_slugs.remove(&tenant.slug);
+    tenant.former_slugs.insert(left, event.timestamp);
+    while tenant.former_slugs.len() > crate::value_object::MAX_FORMER_SLUGS {
+        let oldest = tenant
+            .former_slugs
+            .iter()
+            .min_by_key(|(slug, left_at)| (**left_at, slug.as_str()))
+            .map(|(slug, _)| slug.to_owned());
+        match oldest {
+            Some(slug) => tenant.former_slugs.remove(&slug),
+            None => break,
+        };
+    }
     Ok(())
 }
 
@@ -1300,12 +1338,18 @@ impl<E: Executor> Command<E> {
         tenant_projection().load(tenant_id).execute(&self.0).await
     }
 
-    /// The tenant a (normalized) slug points at, if any.
+    /// The tenant a (normalized) slug leads to, if any: the one whose
+    /// address it is, or that left it a while ago
+    /// ([`TenantState::answers_at`]). The caller tells the two apart by the
+    /// tenant's `slug`.
     pub async fn load_tenant_by_slug(&self, slug: &str) -> anyhow::Result<Option<TenantState>> {
         let Some(index) = self.load_slug_index(slug).await? else {
             return Ok(None);
         };
-        self.load_tenant(&index.tenant_id).await
+        Ok(self
+            .load_tenant(&index.tenant_id)
+            .await?
+            .filter(|tenant| tenant.answers_at(slug, timada_core::unix_now())))
     }
 
     /// The live index entry of a slug (released ones are `None`).

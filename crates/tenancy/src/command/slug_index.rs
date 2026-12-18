@@ -14,10 +14,11 @@ const CLAIM_ATTEMPTS: usize = 3;
 
 impl<E: Executor> Command<E> {
     /// Points a normalized slug at `tenant_id`. The entry is created, or
-    /// taken over when it is free, already the tenant's, or dangling: its
-    /// tenant never got written and the claim is no longer fresh (a node
-    /// died between the claim and the tenant). Fails when another tenant
-    /// holds it, or wins the race for it.
+    /// taken over when it is free, already the tenant's, or let go: the
+    /// claim is no longer fresh and its tenant never got written or does not
+    /// answer at the slug (a node died between the claim and the tenant's
+    /// write, or the tenant left the address long enough ago). Fails when
+    /// another tenant holds it, or wins the race for it.
     pub(crate) async fn claim_slug(
         &self,
         slug: &str,
@@ -44,7 +45,7 @@ impl<E: Executor> Command<E> {
             };
             let free = existing.released
                 || existing.tenant_id == tenant_id
-                || self.slug_dangling(&existing).await?;
+                || self.slug_let_go(slug, &existing).await?;
             if !free {
                 return Err(TenancyError::SlugTaken);
             }
@@ -63,10 +64,18 @@ impl<E: Executor> Command<E> {
         Err(TenancyError::SlugTaken)
     }
 
-    /// Whether an entry's tenant never got written and the claim is no
-    /// longer fresh. A tenant keeps its slug for life.
-    async fn slug_dangling(&self, index: &TenantSlugState) -> anyhow::Result<bool> {
-        Ok(!claim_is_fresh(index.claimed_at, timada_core::unix_now())
-            && self.load_tenant(&index.tenant_id).await?.is_none())
+    /// Whether the claim on `slug` is no longer fresh and its tenant never
+    /// got written, or does not answer at the slug: it never moved there
+    /// (the write after the claim failed), or left it more than
+    /// [`FORMER_SLUG_KEEP_SECS`](crate::FORMER_SLUG_KEEP_SECS) ago.
+    async fn slug_let_go(&self, slug: &str, index: &TenantSlugState) -> anyhow::Result<bool> {
+        let now = timada_core::unix_now();
+        if claim_is_fresh(index.claimed_at, now) {
+            return Ok(false);
+        }
+        Ok(self
+            .load_tenant(&index.tenant_id)
+            .await?
+            .is_none_or(|tenant| !tenant.answers_at(slug, now)))
     }
 }

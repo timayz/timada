@@ -2,6 +2,7 @@
 //! members and roles pages; every one of them starts with [`require_tenant`]
 //! and then asks the [`TenantAccess`] for the permission it needs.
 
+pub mod address;
 pub mod ads;
 pub mod aliexpress;
 pub mod announcements;
@@ -69,8 +70,9 @@ use topcoat::{
     context::{Cx, context},
     icon::{IconData, icon},
     router::{
-        error::{forbidden, not_found},
+        error::{forbidden, not_found, redirect},
         href, module_param, page, query_params,
+        request::uri,
     },
     view::{View, attributes, view},
 };
@@ -142,7 +144,8 @@ impl TenantAccess {
 }
 
 /// The tenant named in the URL, for a signed-in member or the root account:
-/// 404 for an unknown slug, 403 for everyone else.
+/// 404 for an unknown slug, 403 for everyone else. At an address the tenant
+/// left, they are sent to the same page at the one it moved to (#922).
 ///
 /// Every tenant page asks, so the tenant is read as the session is
 /// ([`crate::reads::first`]): from this node's file, and from the cluster
@@ -168,6 +171,13 @@ pub async fn require_tenant(cx: &Cx) -> Result<TenantAccess> {
     let Some(role) = role_in(&tenant, user) else {
         return Err(forbidden().into());
     };
+    // Only once they are known to belong: the address a tenant moved to is
+    // not for everyone who knew the one it left. 307 keeps the method, so a
+    // form sent from a tab opened before the move still arrives.
+    if tenant.slug != slug {
+        let asked = uri(cx);
+        return Err(redirect(moved_uri(asked.path(), asked.query(), slug, &tenant.slug)).into());
+    }
     let role = role.to_owned();
     let store = (!tenant.is_suspended()).then(|| context::<Executor>(cx).clone());
     Ok(TenantAccess {
@@ -176,6 +186,24 @@ pub async fn require_tenant(cx: &Cx) -> Result<TenantAccess> {
         role,
         store,
     })
+}
+
+/// `path` and `query` with the tenant's address `from` replaced by `to`; the
+/// tenant's home at `to` when the path does not hold `/t/{from}`.
+fn moved_uri(path: &str, query: Option<&str>, from: &str, to: &str) -> String {
+    let left = format!("/t/{from}");
+    let moved = path
+        .find(&left)
+        .map(|start| (&path[..start], &path[start + left.len()..]))
+        .filter(|(_, rest)| rest.is_empty() || rest.starts_with('/'))
+        .map_or_else(
+            || format!("/t/{to}"),
+            |(before, rest)| format!("{before}/t/{to}{rest}"),
+        );
+    match query {
+        Some(query) => format!("{moved}?{query}"),
+        None => moved,
+    }
 }
 
 /// The role `user` acts with in `tenant`: their seat's, or an owner's for the
@@ -498,6 +526,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let connections = context::<Arc<StoreConnections>>(cx).count_tenant(&tenant.id);
     let tiles = tiles(cx, &tenant, &nav).await?;
     let zones = timada_core::time_zones();
+    // The addresses the tenant left that still lead to it, with until when.
+    let former: Vec<(String, u64)> = tenant
+        .former_slugs
+        .iter()
+        .filter(|(slug, _)| tenant.answers_at(slug, now()))
+        .map(|(slug, left_at)| {
+            (
+                slug.to_owned(),
+                left_at + timada_tenancy::FORMER_SLUG_KEEP_SECS,
+            )
+        })
+        .collect();
     let members = match tenant.members.len() {
         1 => "1 member".to_owned(),
         n => format!("{n} members"),
@@ -573,17 +613,49 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if can_manage {
                 section_card(
                     title: Some("Settings"),
-                    description: Some("The name members and the platform see this tenant under, and where the shop lives."),
+                    description: Some("The name members and the platform see this tenant under, its address, and where the shop lives."),
                     <form method="post" action=(href!(rename::rename, slug: tenant.slug.clone())) class="flex max-w-xl flex-col gap-4">
                         field(
                             field_label(attrs: attributes! { for="tenant-name" }, "Name")
                             input(attrs: attributes! {
                                 id="tenant-name" name="name" type="text"
                                 maxlength=(timada_tenancy::MAX_NAME_LEN) required="" value=(&tenant.name)
+                                aria-describedby="tenant-name-hint"
                             })
+                            <p id="tenant-name-hint" class="text-sm text-muted-foreground">
+                                "Renaming changes the name only: the address below stays as it is."
+                            </p>
                         )
                         <div>
                             button(attrs: attributes! { type="submit" }, "Rename")
+                        </div>
+                    </form>
+                    <form method="post" action=(href!(address::address, slug: tenant.slug.clone())) class="mt-8 flex max-w-xl flex-col gap-4" data-tenant-address="">
+                        field(
+                            field_label(attrs: attributes! { for="tenant-slug" }, "Address")
+                            input(attrs: attributes! {
+                                id="tenant-slug" name="slug" type="text"
+                                maxlength=(timada_tenancy::MAX_SLUG_LEN) required="" value=(&tenant.slug)
+                                autocapitalize="none" spellcheck="false" aria-describedby="tenant-slug-hint"
+                            })
+                            <p id="tenant-slug-hint" class="text-sm text-muted-foreground">
+                                "What comes after /t/ in this dashboard's address, and what agents name the shop by: 2 to 32 lowercase letters, digits and dashes. After a change the former address keeps leading here for 90 days, then anyone may take it."
+                            </p>
+                            if !former.is_empty() {
+                                <p class="text-sm text-muted-foreground" data-former-addresses="">
+                                    "Still leading here: "
+                                    for (index, (slug, until)) in former.iter().enumerate() {
+                                        if index > 0 { ", " }
+                                        <code class="font-mono text-xs">"/t/" (slug)</code>
+                                        " until "
+                                        <time datetime=(*until)>(format_time(*until))</time>
+                                    }
+                                    "."
+                                </p>
+                            }
+                        )
+                        <div>
+                            button(attrs: attributes! { type="submit" }, "Change the address")
                         </div>
                     </form>
                     <form method="post" action=(href!(time_zone::time_zone, slug: tenant.slug.clone())) class="mt-8 flex max-w-xl flex-col gap-4" data-shop-time-zone="">
@@ -607,4 +679,37 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             }
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_uri;
+
+    #[test]
+    fn a_page_at_the_address_a_tenant_left_is_the_same_page_where_it_moved() {
+        assert_eq!(moved_uri("/t/acme", None, "acme", "globex"), "/t/globex");
+        assert_eq!(
+            moved_uri(
+                "/t/acme/products/01J",
+                Some("page=2&q=mug"),
+                "acme",
+                "globex"
+            ),
+            "/t/globex/products/01J?page=2&q=mug"
+        );
+        // Another tenant's address that starts the same is not it, and a
+        // later segment that reads the same stays.
+        assert_eq!(
+            moved_uri("/t/acme/pages/t/acme", None, "acme", "globex"),
+            "/t/globex/pages/t/acme"
+        );
+        assert_eq!(
+            moved_uri("/t/acme-shop/products", None, "acme", "globex"),
+            "/t/globex"
+        );
+        assert_eq!(
+            moved_uri("/elsewhere", Some("a=1"), "acme", "globex"),
+            "/t/globex?a=1"
+        );
+    }
 }
