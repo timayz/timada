@@ -79,12 +79,13 @@ pub async fn current_user(cx: &Cx) -> Option<UserState> {
 /// started a moment ago on another node, whose redirect landed here).
 async fn resolve_session(cx: &Cx, hash: &TokenHash) -> anyhow::Result<Option<ResolvedSession>> {
     let codes = &context::<crate::seal::EmailCodes>(cx).0;
+    let root = &context::<Config>(cx).auth.root_seal();
     let now = now();
     crate::reads::first(
         cx,
         |store| async move {
             Command::new(store, codes.clone())
-                .resolve_session(hash, now)
+                .resolve_session(hash, now, root)
                 .await
         },
         |resolved| matches!(resolved, Ok(Some(_))),
@@ -165,6 +166,7 @@ pub async fn sign_in_as(cx: &Cx, user_id: &str) -> Result<()> {
             user_id,
             unix_seconds(session.expires_at),
             login_context(cx),
+            &context::<Config>(cx).auth.root_seal(),
         )
         .await?;
     Ok(())

@@ -103,6 +103,14 @@ impl HmacCodeVerifier {
     }
 }
 
+/// A 32-byte mark of `parts` under a key derived from the operator's `secret`
+/// for `purpose`: the same on every node, and one that tells nothing of the
+/// parts to whoever reads it without the secret. For what a stream keeps to
+/// tell whether a configured value is still the one it was written under.
+pub fn keyed_mark(purpose: &str, secret: &str, parts: &[&[u8]]) -> [u8; 32] {
+    HmacCodeVerifier::derive(purpose, secret).mac(b"mark", parts)
+}
+
 impl CodeVerifier for HmacCodeVerifier {
     fn derive_code(&self, tenant: &str, challenge_id: &str, nonce: &[u8]) -> String {
         let mac = self.mac(

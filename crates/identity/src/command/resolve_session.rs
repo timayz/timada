@@ -1,5 +1,7 @@
 use evento::Executor;
 
+use crate::root::RootSeal;
+
 use super::{Command, SessionState, UserState};
 
 /// A presented session token that checks out, with the user behind it.
@@ -12,12 +14,17 @@ pub struct ResolvedSession {
 impl<E: Executor> Command<E> {
     /// The session and user behind a presented token, or `None` when the
     /// session is unknown, ended, expired at `now` (unix seconds), revoked by
-    /// a "sign out everywhere", or its user is gone. This runs on every
-    /// authenticated request.
+    /// a "sign out everywhere", or its user is gone. A session of root also
+    /// has to have been opened under `root`, the seal of the address and
+    /// password configured now: one opened under other values is over, and
+    /// nothing is written for it, so nodes restarting one after the other
+    /// with the old and the new values each go by their own. This runs on
+    /// every authenticated request.
     pub async fn resolve_session(
         &self,
         token_hash: &[u8; 32],
         now: u64,
+        root: &RootSeal,
     ) -> anyhow::Result<Option<ResolvedSession>> {
         let Some(session) = self.load_session(token_hash).await? else {
             return Ok(None);
@@ -33,6 +40,9 @@ impl<E: Executor> Command<E> {
             .as_ref()
             .is_some_and(|revocation| revocation.covers(&session))
         {
+            return Ok(None);
+        }
+        if user.is_root() && !session.opened_under(root) {
             return Ok(None);
         }
         Ok(Some(ResolvedSession { session, user }))

@@ -46,7 +46,8 @@ path = "data/timada.db"
 # Protects sign-in attempts that are still in progress (the state carried in
 # the browser between the first and last step). At least 32 characters; set it
 # through TIMADA__AUTH__SECRET_KEY in production rather than in this file.
-# Rotating it only interrupts sign-ins in progress.
+# Rotating it interrupts sign-ins in progress and signs root out; everyone
+# else stays signed in.
 # secret_key = ""
 # How long a signed-in session stays valid, in seconds (14 days). A session in
 # use is renewed for the full duration once half of it has elapsed, so only
@@ -80,9 +81,9 @@ rp_name = "Timada"
 #   timada-dashboard hash-password
 # prints for the password it reads on its standard input; set it through
 # TIMADA__AUTH__ROOT__PASSWORD_HASH in production rather than in this file,
-# the same on every node. A change takes effect at the next start; the
-# browsers root is signed in on stay so until root signs them out (its
-# account page).
+# the same on every node. A change of the address or the password takes
+# effect at the next start, and signs root out of every browser it was signed
+# in on: root signs in again, with the new values.
 # [auth.root]
 # email = "root@example.com"
 # password_hash = "$argon2id$v=19$m=19456,t=2,p=1$..."

@@ -129,6 +129,13 @@ pub enum Session {
         expires_at: u64,
     },
     Ended,
+    /// Written with `Started` on a session of root: the seal of the
+    /// configured address and password it was opened under
+    /// ([`crate::RootSeal`]). The session holds while the configuration
+    /// still makes that seal.
+    OpenedAsRoot {
+        seal: Vec<u8>,
+    },
 }
 
 /// Index entry: one e-mail address → one user, for the password sign-in.

@@ -358,10 +358,10 @@ async fn a_reset_ends_every_session_in_the_same_write() {
     let alice = register_via_email(&cmd, "alice@example.com").await;
     let laptop = [1u8; 32];
     let phone = [2u8; 32];
-    cmd.start_session(&laptop, &alice, NOW + 600, context())
+    cmd.start_session(&laptop, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
-    cmd.start_session(&phone, &alice, NOW + 600, context())
+    cmd.start_session(&phone, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
     // The millisecond cutoff must be strictly after both starts.
@@ -389,13 +389,13 @@ async fn a_reset_ends_every_session_in_the_same_write() {
     .unwrap();
     // Nothing else asked for: whoever held the old password is out.
     assert!(
-        cmd.resolve_session(&laptop, NOW + 2)
+        cmd.resolve_session(&laptop, NOW + 2, &root_seal())
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        cmd.resolve_session(&phone, NOW + 2)
+        cmd.resolve_session(&phone, NOW + 2, &root_seal())
             .await
             .unwrap()
             .is_none()
@@ -404,11 +404,11 @@ async fn a_reset_ends_every_session_in_the_same_write() {
     // The session the reset signs in with starts afterwards and stays.
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let fresh = [3u8; 32];
-    cmd.start_session(&fresh, &alice, NOW + 600, context())
+    cmd.start_session(&fresh, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
     assert!(
-        cmd.resolve_session(&fresh, NOW + 2)
+        cmd.resolve_session(&fresh, NOW + 2, &root_seal())
             .await
             .unwrap()
             .is_some()
@@ -420,7 +420,7 @@ async fn a_session_a_reset_ended_cannot_spare_itself() {
     let cmd = command().await;
     let alice = register_via_email(&cmd, "alice@example.com").await;
     let stolen = [1u8; 32];
-    cmd.start_session(&stolen, &alice, NOW + 600, context())
+    cmd.start_session(&stolen, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -446,7 +446,7 @@ async fn a_session_a_reset_ended_cannot_spare_itself() {
     .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let fresh = [2u8; 32];
-    cmd.start_session(&fresh, &alice, NOW + 600, context())
+    cmd.start_session(&fresh, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
 
@@ -458,13 +458,13 @@ async fn a_session_a_reset_ended_cannot_spare_itself() {
         .unwrap_err();
     assert!(matches!(err, IdentityError::Unauthorized), "{err}");
     assert!(
-        cmd.resolve_session(&fresh, NOW + 2)
+        cmd.resolve_session(&fresh, NOW + 2, &root_seal())
             .await
             .unwrap()
             .is_some()
     );
     assert!(
-        cmd.resolve_session(&stolen, NOW + 2)
+        cmd.resolve_session(&stolen, NOW + 2, &root_seal())
             .await
             .unwrap()
             .is_none()
@@ -475,7 +475,7 @@ async fn a_session_a_reset_ended_cannot_spare_itself() {
         .await
         .unwrap();
     assert!(
-        cmd.resolve_session(&fresh, NOW + 2)
+        cmd.resolve_session(&fresh, NOW + 2, &root_seal())
             .await
             .unwrap()
             .is_some()
@@ -488,10 +488,10 @@ async fn a_change_ends_the_other_sessions_in_the_same_write() {
     let alice = register_via_email(&cmd, "alice@example.com").await;
     let laptop = [1u8; 32];
     let phone = [2u8; 32];
-    cmd.start_session(&laptop, &alice, NOW + 600, context())
+    cmd.start_session(&laptop, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
-    cmd.start_session(&phone, &alice, NOW + 600, context())
+    cmd.start_session(&phone, &alice, NOW + 600, context(), &root_seal())
         .await
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -505,10 +505,18 @@ async fn a_change_ends_the_other_sessions_in_the_same_write() {
     .await
     .unwrap();
     assert!(
-        cmd.resolve_session(&laptop, NOW).await.unwrap().is_some(),
+        cmd.resolve_session(&laptop, NOW, &root_seal())
+            .await
+            .unwrap()
+            .is_some(),
         "the asking browser stays"
     );
-    assert!(cmd.resolve_session(&phone, NOW).await.unwrap().is_none());
+    assert!(
+        cmd.resolve_session(&phone, NOW, &root_seal())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

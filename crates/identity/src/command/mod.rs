@@ -63,11 +63,12 @@ use crate::aggregator::{
     AdminGranted, AdminRevoked, AttemptFailed, Claimed, CodeIssued, Consumed, Created, Deleted,
     EmailAdded, EmailRegistered, Ended, LanguageAsked, Linked, MailClaimed, MailDeferred,
     MailFailed, MailSent, MailUndeliverable, OAuth2AccountLinked, OAuth2AccountUnlinked,
-    PasskeyAdded, PasskeyRemoved, PasskeyRenamed, PasswordChanged, ProfileUpdated, Refreshed,
-    Registered, Released, Removed, RootEstablished, SessionsRevoked, SignedIn,
+    OpenedAsRoot, PasskeyAdded, PasskeyRemoved, PasskeyRenamed, PasswordChanged, ProfileUpdated,
+    Refreshed, Registered, Released, Removed, RootEstablished, SessionsRevoked, SignedIn,
     SignedInWithPassword, SignedOut, Started, Unlinked, Updated,
 };
 use crate::error::IdentityError;
+use crate::root::RootSeal;
 use crate::value_object::{
     ChallengePurpose, ROOT_USER_ID, SignInKind, email_account_id, email_challenge_id,
     oauth2_account_id, passkey_credential_id, session_id,
@@ -845,11 +846,20 @@ pub struct SessionState {
     pub ended: bool,
     pub user_agent: Option<String>,
     pub ip: Option<String>,
+    /// The seal a session of root was opened under; `None` for everyone
+    /// else's, and for one of root started before sessions kept it.
+    pub root_seal: Option<Vec<u8>>,
 }
 
 impl SessionState {
     pub fn is_valid_at(&self, now: u64) -> bool {
         !self.ended && self.expires_at > now
+    }
+
+    /// Whether this session of root was opened under the address and
+    /// password the configuration holds now.
+    pub fn opened_under(&self, root: &RootSeal) -> bool {
+        self.root_seal.as_deref() == Some(root.as_bytes())
     }
 }
 
@@ -858,6 +868,7 @@ pub fn session_projection<E: Executor>() -> Projection<E, SessionState> {
         .handler(on_session_started())
         .handler(on_session_refreshed())
         .handler(on_session_ended())
+        .handler(on_session_opened_as_root())
         .strict()
 }
 
@@ -887,6 +898,15 @@ async fn on_session_refreshed(
 #[evento::handler]
 async fn on_session_ended(_event: Event<Ended>, state: &mut SessionState) -> anyhow::Result<()> {
     state.ended = true;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_session_opened_as_root(
+    event: Event<OpenedAsRoot>,
+    state: &mut SessionState,
+) -> anyhow::Result<()> {
+    state.root_seal = Some(event.data.seal.to_owned());
     Ok(())
 }
 

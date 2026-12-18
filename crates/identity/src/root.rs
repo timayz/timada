@@ -23,7 +23,38 @@ impl std::fmt::Debug for RootAccount {
     }
 }
 
+/// What root's sessions are opened under: a mark of the configured address
+/// and password hash, under a key derived from the operator's secret. A
+/// session of root holds while the configuration still makes the seal it
+/// was opened under, so changing either value ends the sessions opened
+/// before, on each node as soon as it runs with the new values. The store
+/// keeps the seal and learns nothing of the password from it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RootSeal([u8; 32]);
+
+impl std::fmt::Debug for RootSeal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RootSeal(..)")
+    }
+}
+
+impl RootSeal {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 impl RootAccount {
+    /// The seal of this address and password hash under the operator's
+    /// `secret`: every node with the same three values makes the same one.
+    pub fn seal(&self, secret: &str) -> RootSeal {
+        RootSeal(timada_core::keyed_mark(
+            "root-session",
+            secret,
+            &[self.email.as_bytes(), self.password_hash.as_bytes()],
+        ))
+    }
+
     /// Checks both values as they are read from the configuration, so a
     /// mistyped one stops the start instead of locking root out:
     /// `InvalidEmail` for the address, `MalformedPasswordHash` for a hash
@@ -92,6 +123,16 @@ mod tests {
                 .await
                 .unwrap()
         );
+
+        let seal = root.seal("secret");
+        assert_eq!(seal, root.seal("secret"), "the same on every node");
+        assert_ne!(seal, root.seal("another secret"));
+        let moved = RootAccount::new("moved@example.com", &hash).unwrap();
+        assert_ne!(seal, moved.seal("secret"), "another address");
+        let other_hash = hash_password("correct horse battery").await.unwrap();
+        let rehashed = RootAccount::new("root@example.com", &other_hash).unwrap();
+        assert_ne!(seal, rehashed.seal("secret"), "another hash");
+        assert!(!format!("{seal:?}").contains(char::is_numeric));
 
         let err = RootAccount::new("not an address", &hash).unwrap_err();
         assert!(matches!(err, IdentityError::InvalidEmail), "{err}");

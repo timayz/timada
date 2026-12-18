@@ -35,6 +35,11 @@ pub fn root_account() -> RootAccount {
     .unwrap()
 }
 
+/// The seal root's sessions are opened under with that configuration.
+pub fn root_seal() -> timada_identity::RootSeal {
+    root_account().seal("a secret every node of the tests shares")
+}
+
 pub fn root_sign_in(email: &str, password: &str, session_user_id: Option<&str>) -> SignInRoot {
     SignInRoot {
         email: email.to_owned(),
