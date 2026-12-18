@@ -83,6 +83,14 @@ pub const FIELD_QUESTIONS: &str = "questions";
 /// while the product sells the variant.
 pub const VARIANT_PREFIX: &str = "variant:";
 
+/// What the field of one fact of a product's table starts with; the
+/// fact's name follows ([`attribute_field`]). It holds the fact's value,
+/// empty while the product has no fact by that name.
+pub const ATTRIBUTE_PREFIX: &str = "attribute:";
+/// What the field of what one picture of a product is said to show starts
+/// with; the picture's id follows ([`alt_field`]).
+pub const ALT_PREFIX: &str = "alt:";
+
 pub const YES: &str = "yes";
 pub const NO: &str = "no";
 pub const ADS_SHOWN: &str = "shown";
@@ -145,6 +153,28 @@ pub fn placed_variant(field: &str) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+/// The field of the fact `name` of a product's table.
+pub fn attribute_field(name: &str) -> String {
+    format!("{ATTRIBUTE_PREFIX}{name}")
+}
+
+/// The fact a field holds the value of, when it is one's.
+pub fn attributed(field: &str) -> Option<&str> {
+    field
+        .strip_prefix(ATTRIBUTE_PREFIX)
+        .filter(|name| !name.is_empty() && name.trim() == *name)
+}
+
+/// The field of what the picture `image_id` is said to show.
+pub fn alt_field(image_id: &str) -> String {
+    format!("{ALT_PREFIX}{image_id}")
+}
+
+/// The picture a field describes, when it is one's text.
+pub fn described_picture(field: &str) -> Option<&str> {
+    field.strip_prefix(ALT_PREFIX).filter(|id| !id.is_empty())
+}
+
 /// Whether a proposal of `kind` may change `field`. The fields of the ads
 /// kinds, and of an offer's and a discount's, are the host's to name: any
 /// short name of lowercase letters, digits, `_` and `:` is one.
@@ -155,6 +185,8 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
                 || PRODUCT_STRUCTURE_FIELDS.contains(&field)
                 || priced_variant(field).is_some()
                 || placed_variant(field).is_some()
+                || described_picture(field).is_some()
+                || attributed(field).is_some_and(|name| name.chars().count() <= MAX_FIELD_LEN)
         }
         KIND_CATEGORY => {
             CATEGORY_FIELDS.contains(&field) || CATEGORY_STRUCTURE_FIELDS.contains(&field)
@@ -343,6 +375,15 @@ mod tests {
         assert!(is_field_of(KIND_CATEGORY, FIELD_REMOVED));
         assert!(!is_field_of(KIND_CATEGORY, FIELD_CATEGORIES));
         assert_eq!(placed_variant("variant:v1"), Some("v1"));
+        assert!(is_field_of(KIND_PRODUCT, &attribute_field("Matière")));
+        assert!(!is_field_of(KIND_PRODUCT, &attribute_field(" Matière")));
+        assert!(!is_field_of(KIND_CATEGORY, &attribute_field("Matière")));
+        assert_eq!(
+            attributed("attribute:Hauteur du talon"),
+            Some("Hauteur du talon")
+        );
+        assert!(is_field_of(KIND_PRODUCT, &alt_field("i1")));
+        assert_eq!(described_picture("alt:i1"), Some("i1"));
         assert_eq!(placed_variant("price:v1"), None);
         assert!(is_field_of(KIND_NEW_CATEGORY, FIELD_NAME));
         assert!(!is_field_of(KIND_NEW_CATEGORY, FIELD_DESCRIPTION));

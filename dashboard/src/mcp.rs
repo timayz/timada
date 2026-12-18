@@ -28,6 +28,7 @@ mod bulk;
 mod catalog;
 mod drafts;
 mod imports;
+mod products;
 mod promotions;
 mod studies;
 mod supplier;
@@ -98,6 +99,8 @@ pub struct Deps<'a> {
     /// The writer, and what its drafts may spend in a day.
     pub writers: Option<&'a crate::writer::Writers>,
     pub writing: Option<crate::writer::Spending>,
+    /// Where the shops' pictures are loaded from.
+    pub media: Option<&'a crate::media::Media>,
     /// What knows how far this node's read models are behind its store.
     pub live: Option<&'a crate::live::Hub>,
 }

@@ -25,7 +25,7 @@ The fields a kind may change:
 
 | Kind | Fields |
 |---|---|
-| `product` | `name`, `description`, `meta_title`, `meta_description`, `price`, and `price:{variant id}` for one variant. Where it sits and whether it stays: `categories` (the ids of the categories it is filed under, a comma apart), `variant:{variant id}` (`kept` to `(removed)`), `removed` (`no` to `yes`: archived for good) |
+| `product` | `name`, `description`, `meta_title`, `meta_description`, `price`, and `price:{variant id}` for one variant. Where it sits and whether it stays: `categories` (the ids of the categories it is filed under, a comma apart), `variant:{variant id}` (`kept` to `(removed)`), `removed` (`no` to `yes`: archived for good). What it says of itself: `attribute:{name}` (a fact of its table, empty for none) and `alt:{picture id}` |
 | `category` | `name`, `description`, `body`, `meta_title`, `meta_description`. Where it sits and whether it stays: `parent` (the id of the category above it, empty for the top level), `ads` (`shown` or `kept out`), `questions` (blocks an empty line apart, a question then its answer, as its own form takes them), `removed` (`no` to `yes`: archived for good) |
 | `new_category` | `name`, `meta_title` |
 | `ads_campaign` | the campaign's settings (`name`, `daily_budget`, `bid`, `countries`, …); the subject is the kind of campaign, `shopping` or `brand`. See [the first campaign](google.md#the-first-campaign-691) |

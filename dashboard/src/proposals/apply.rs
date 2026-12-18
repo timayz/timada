@@ -38,8 +38,8 @@ use timada_proposals::{
     ADS_SHOWN, FIELD_ADS, FIELD_BODY, FIELD_CATEGORIES, FIELD_DESCRIPTION, FIELD_META_DESCRIPTION,
     FIELD_META_TITLE, FIELD_NAME, FIELD_PARENT, FIELD_PRICE, FIELD_QUESTIONS, FIELD_REMOVED,
     KIND_ADS_BID, KIND_ADS_CAMPAIGN, KIND_ADS_EXCLUSION, KIND_ADS_NEGATIVE_TERM, KIND_NEW_CATEGORY,
-    KIND_PRODUCT, PROPOSALS_ACTOR, ProposalState, ProposalStatus, YES, placed_variant,
-    priced_variant, proposed_category_id,
+    KIND_PRODUCT, PROPOSALS_ACTOR, ProposalState, ProposalStatus, YES, attributed,
+    described_picture, placed_variant, priced_variant, proposed_category_id,
 };
 
 use super::{
@@ -183,6 +183,18 @@ pub async fn apply(
                     catalog.remove_variant(actor, id, variant_id).await?;
                 }
             }
+            // Facts taken off first, so a table that is full takes the
+            // ones that replace them: those are set below.
+            (field, true) if attributed(field).is_some() => {
+                if after.is_empty() {
+                    let name = attributed(field).unwrap_or_default();
+                    catalog.remove_attribute(actor, id, name).await?;
+                }
+            }
+            (field, true) if described_picture(field).is_some() => {
+                let image_id = described_picture(field).unwrap_or_default();
+                catalog.change_image_alt(actor, id, image_id, after).await?
+            }
             (FIELD_PARENT, false) => {
                 let parent = (!after.is_empty()).then_some(after);
                 catalog.move_category(actor, id, parent).await?
@@ -201,6 +213,17 @@ pub async fn apply(
             (FIELD_META_TITLE | FIELD_META_DESCRIPTION | FIELD_REMOVED, _) => {}
             // No such field on this kind: the proposal would not hold it.
             _ => {}
+        }
+    }
+    if product {
+        for change in &left {
+            if let Some(name) = attributed(&change.field)
+                && !change.after.is_empty()
+            {
+                catalog
+                    .set_attribute(actor, id, name, &change.after)
+                    .await?;
+            }
         }
     }
     if changes_field(FIELD_META_TITLE) || changes_field(FIELD_META_DESCRIPTION) {

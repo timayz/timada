@@ -91,8 +91,9 @@ slugs. It needs its permissions both of the key and of the key's user.
 |---|---|---|
 | `list_shops` | The shops the key covers, with what it may do in each | none |
 | `list_categories` | A shop's categories, their tree and product counts | `products:read` |
-| `list_products` | A shop's products, 100 at most, by search, category or status | `products:read` |
-| `get_product` | One product: texts, prices, kept out of ads, margin and break-even | `products:read` |
+| `list_products` | A shop's products, 100 a page, by search, category or status; with `details` what each holds and lacks, with `missing` only those that lack one thing | `products:read` |
+| `get_product` | One product whole: texts, categories, facts (attributes), options and each variant's values, code, cost and stock, pictures, the supplier's item, kept out of ads, margin and break-even | `products:read` |
+| `supplier_settings` | The market the shop buys for on AliExpress and the rule that prices what it imports | `aliexpress:manage` |
 | `sales_report` | Orders, revenue, refunds, profit and Google Ads cost over the last days | `orders:read` |
 | `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches; then the first campaign's ad groups (ids, what a click is paid), devices and excluded searches | `orders:read` |
 | `search_console` | Clicks, impressions, position, top queries and pages | `pages:read` |
@@ -109,6 +110,26 @@ slugs. It needs its permissions both of the key and of the key's user.
 
 Amounts are text with two decimals (`19.90`), beside their currency.
 
+`get_product` says what a product **is**, not only what it is called: the
+facts of its table (`attributes`), the ways it varies (`options`) and, for
+each variant, the value it takes of each option (`selections`), what a
+shopper reads for it (`label`), its code, its picture, whether it is on
+sale and in stock, and what it costs the shop where the shop said. Its
+pictures come with an address anyone can load and with what each is said
+to show. A draft is in no feed, and its `margins` are read from its
+prices all the same.
+
+`list_products` reads a page of a hundred; `cursor`, as an answer gives
+it, reads the next. The read model behind the list keeps no text beyond
+the name, so what a product holds and lacks is read from the product
+itself when `details` is asked: the start of its description and its
+length, what search engines show, its categories, how many pictures and
+facts it has, and `lacks` (among `description`, `meta_title`,
+`meta_description`, `category`, `picture`, `attributes`). With `missing`
+set to one of those, only the products that lack it are answered. Such a
+call reads 300 products at most: its answer says how many it read
+(`read`), and the `cursor` goes on from there.
+
 ### Preparing
 
 Each answers with the id of the proposal it prepared, which waits under
@@ -117,8 +138,8 @@ with the right to approve does.
 
 | Tool | Proposes | Needs |
 |---|---|---|
-| `propose_product_change` | A product's name, description, search engines' title and description, price, and the category it moves to | `proposals:prepare`, `products:read` |
-| `propose_product_changes` | The same for many products in one call, a hundred at most: prices (a variant's too), search engines' title and description, and the category each moves to | `proposals:prepare`, `products:read` |
+| `propose_product_change` | A product's name, description, search engines' title and description, price, the category it moves to, the facts of its table and what its pictures show | `proposals:prepare`, `products:read` |
+| `propose_product_changes` | The same for many products in one call, a hundred at most: prices (a variant's too), search engines' title and description, the category each moves to, and facts | `proposals:prepare`, `products:read` |
 | `propose_product_removal` | A product archived for good, or only the variants named removed from it | `proposals:prepare`, `products:read` |
 | `propose_category_change` | A category's name, description, text below the products, search engines' title and description, the category above it, the questions its page answers, and whether campaigns show its products | `proposals:prepare`, `products:read` |
 | `propose_category_removal` | A category retired for good, once nothing live sits under it | `proposals:prepare`, `products:read` |
@@ -171,6 +192,16 @@ batch. A single `propose_product_change` is marked the same way.
 
 A name or a description an agent writes is declared as written by a
 machine once approved: the shopping feed says so, as Merchant Center asks.
+
+### Facts and pictures
+
+An import brings a product's facts as the supplier wrote them.
+`propose_product_change` takes `attributes`, a list of names with their
+values: a name the product has takes the value, a new one is added, an
+empty value removes it, and the facts not named stay. In
+`propose_product_changes` a fact is one entry (`attribute`,
+`attribute_value`), several entries for several facts of one product.
+`image_alts` says what pictures show, by the picture's id.
 
 ### What spends
 
