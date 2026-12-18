@@ -210,6 +210,29 @@ impl KeyVault {
         on_disk(move || destroy_at(&bucket, &key_id, Durability::Synced)).await
     }
 
+    /// Destroys every key this node holds of a tenant, a page at a time:
+    /// what erases the personal data of a deleted shop. Returns how many it
+    /// destroyed; the tombstones stay, so a peer that still held one cannot
+    /// hand it back.
+    pub async fn destroy_all(&self, tenant_id: &str) -> anyhow::Result<usize> {
+        if !is_id(tenant_id) {
+            return Ok(0);
+        }
+        let mut destroyed = 0;
+        let mut after: Option<String> = None;
+        loop {
+            let page = self.page(tenant_id, after.as_deref()).await?;
+            for key in page.keys.iter().filter(|key| key.sealed.is_some()) {
+                self.destroy(tenant_id, &key.id).await?;
+                destroyed += 1;
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return Ok(destroyed),
+            }
+        }
+    }
+
     /// Whether this node holds the key or destroyed it: either way there is
     /// nothing to fetch.
     pub async fn knows(&self, tenant_id: &str, key_id: &str) -> anyhow::Result<bool> {
@@ -676,7 +699,7 @@ impl KeyRing for VaultRing {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Instant;
 
     use super::*;
@@ -694,7 +717,7 @@ mod tests {
     }
 
     /// A vault in a fresh directory, with these peers.
-    fn vault(peers: Option<Peers>) -> Arc<KeyVault> {
+    pub(crate) fn vault(peers: Option<Peers>) -> Arc<KeyVault> {
         vault_in(fresh_dir(), peers)
     }
 
@@ -761,6 +784,30 @@ mod tests {
         assert_eq!(vault.sealed("t1", "k1").await.unwrap(), None);
         assert!(vault.knows("t1", "k1").await.unwrap());
         assert!(!vault.knows("t1", "k2").await.unwrap());
+    }
+
+    /// A deleted shop's keys all go, tombstones left in their place, and no
+    /// other shop's.
+    #[tokio::test]
+    async fn every_key_of_a_tenant_is_destroyed_and_no_other() {
+        let vault = vault(None);
+        let keys = vault.for_tenant("t1");
+        for key_id in ["ab", "a-", "_z", "9"] {
+            keys.put(key_id, &Key::generate()).await.unwrap();
+        }
+        keys.delete("9").await.unwrap();
+        let other = Key::generate();
+        vault.for_tenant("t2").put("ab", &other).await.unwrap();
+
+        assert_eq!(vault.destroy_all("t1").await.unwrap(), 3);
+        for key_id in ["ab", "a-", "_z", "9"] {
+            assert_eq!(keys.get(key_id).await.unwrap(), None);
+            assert!(vault.knows("t1", key_id).await.unwrap(), "its name is kept");
+            assert!(keys.put(key_id, &Key::generate()).await.is_err());
+        }
+        assert_eq!(vault.for_tenant("t2").get("ab").await.unwrap(), Some(other));
+        assert_eq!(vault.destroy_all("t1").await.unwrap(), 0);
+        assert_eq!(vault.destroy_all("never-seen").await.unwrap(), 0);
     }
 
     #[tokio::test]

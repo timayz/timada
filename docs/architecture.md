@@ -560,6 +560,28 @@ back for an invitation or a key heard of later. Its address is not released:
 `claim_slug` hands a deleted tenant's slug to those who owned it for thirty days
 (`DELETED_SLUG_KEEP_SECS`), then to anyone.
 
+`Tenant::Deleted` is what erases. The events of a deleted shop stay in the
+store, as every event does; what makes them readable or shows them goes, on
+every node, since every node holds a copy of it. `shop_erasure` is a per-node
+subscription that, for each tenant deleted:
+
+- destroys every data key of the tenant (`KeyVault::destroy_all`): the personal
+  data of its customers, of who wrote to it and of its subscribers was sealed
+  under them, and tombstones keep a peer from handing a key back;
+- deletes its rows from every table that has a `tenant_id` column, read models
+  and the node's own alike, as `sqlite_schema` lists them (`db::forget_tenant`),
+  all but `KEPT_OF_A_DELETED_TENANT`: its invoices, which the company keeps by
+  law, and the studies of a user;
+- removes its pictures (`Media::remove_all_of`).
+
+Rows are erased a second time a minute later, for what a read model a moment
+behind wrote in between. A read model rebuilt from the log writes a deleted
+shop's rows again: `rebuild_read_model` forgets the erasure's cursor with the
+read model's own, and a node that copied its store starts every cursor anew, so
+the erasure follows the rebuild. What was never sealed stays in the log, unread:
+the catalog, the pages, the settings and the sealed credentials. Nothing is
+withdrawn at Google, at the payment provider or at AliExpress.
+
 ## One write, end to end
 
 A member renames a product on `/t/{slug}/products/{id}`:

@@ -1036,6 +1036,14 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     ("pictures", Kind::ReadModel, |d| {
         crate::media::subscription(d.fetcher.clone())
     }),
+    // What a deleted shop held on this node: its keys, rows and pictures.
+    ("shop erasure", Kind::PerNode, |d| {
+        crate::shop_erasure::subscription(crate::shop_erasure::Erasure {
+            db: d.db.clone(),
+            keys: d.keys.clone(),
+            media: d.media.clone(),
+        })
+    }),
     ("shopper keys", Kind::PerNode, |d| {
         crate::shopper_keys::subscription(d.keys.clone())
     }),
@@ -1240,7 +1248,13 @@ mod tests {
                 "pictures",
             ]
             .contains(name);
-            let per_node = ["shopper keys", "message keys", "newsletter keys"].contains(name);
+            let per_node = [
+                "shop erasure",
+                "shopper keys",
+                "message keys",
+                "newsletter keys",
+            ]
+            .contains(name);
             assert_eq!(*kind == Kind::ReadModel, read_model, "{name} is {kind:?}");
             assert_eq!(*kind == Kind::PerNode, per_node, "{name} is {kind:?}");
         }

@@ -724,6 +724,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     title: Some("Delete this shop"),
                     description: Some("The shop goes offline at once and is deleted thirty days later, for good: until then an owner can take the request back. A shop with no order, no customer and nothing published is deleted now. Its address is then kept thirty days for its owners to make a shop at again."),
                     attrs: attributes! { class="border-destructive/30" data-shop-deletion="" },
+                    <ul class="mb-4 list-disc space-y-1 pl-5 text-sm text-muted-foreground" data-deletion-terms="">
+                        <li>"Erased: the personal data of its customers, of who wrote to it and of its newsletter's subscribers, its pictures, and everything these pages list (products, orders, pages, members, keys)."</li>
+                        <li>"Kept: its invoices, which the law has the company that issued them keep."</li>
+                        <li>"Not withdrawn for you: what you allowed at Google, at your payment provider or at AliExpress. Withdraw it there."</li>
+                    </ul>
                     if !holds.is_empty() {
                         <p class="text-sm" data-deletion-holds="">
                             "The shop cannot be deleted while something is open in it: "

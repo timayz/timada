@@ -488,10 +488,13 @@ pub async fn rebuild_read_model(store: &Store, read_model: &ReadModel) -> Result
     let db = Db::from(store.clone());
     let keys: Vec<(String,)> = db.fetch_all("SELECT key FROM subscriber", ()).await?;
     for (key,) in keys {
+        // The rebuild writes the rows of deleted shops again, from their
+        // events: what erases them goes through the store again too.
         let fills = read_model
             .subscriptions
             .iter()
             .chain(read_model.sagas)
+            .chain(&[SHOP_ERASURE_SUBSCRIPTION])
             .any(|own| key == *own || key.ends_with(&format!(".{own}")));
         if fills {
             db.execute("DELETE FROM subscriber WHERE key = ?1", [key.as_str()])
@@ -502,9 +505,134 @@ pub async fn rebuild_read_model(store: &Store, read_model: &ReadModel) -> Result
     Ok(())
 }
 
+/// The cursor identity of the subscription that erases what a deleted shop
+/// held on this node ([`crate::shop_erasure`]), in the store. A read model
+/// rebuilt from the log forgets it ([`rebuild_read_model`]): the rows of the
+/// shops deleted before are written again by the rebuild, and erased again.
+pub const SHOP_ERASURE_SUBSCRIPTION: &str = "timada-dashboard/shop-erasure";
+
+/// The tables that keep a deleted shop's rows: its invoices, which the law
+/// has the company that issued them keep, and the studies of a user, which
+/// name the shop one was made into and are the user's.
+pub const KEPT_OF_A_DELETED_TENANT: &[&str] = &[
+    "invoicing_documents",
+    "invoicing_vat_lines",
+    "invoicing_tallies",
+    "research_studies",
+];
+
+/// The tables with a row per tenant (a `tenant_id` column), read models'
+/// and this node's own alike, as the database lists them: a table a later
+/// migration adds is among them without being named here.
+async fn tenant_tables(db: &Db) -> Result<Vec<String>> {
+    let tables: Vec<(String, String)> = db
+        .fetch_all(
+            "SELECT name, sql FROM sqlite_schema WHERE type = 'table'",
+            (),
+        )
+        .await?;
+    Ok(tables
+        .into_iter()
+        .filter(|(_, sql)| sql.contains("tenant_id"))
+        .map(|(name, _)| name)
+        .filter(|name| !KEPT_OF_A_DELETED_TENANT.contains(&name.as_str()))
+        .collect())
+}
+
+/// Removes every row of a deleted tenant from the read models and from this
+/// node's own tables, all but [`KEPT_OF_A_DELETED_TENANT`]; returns how
+/// many. A statement a table: a shop's rows are not held in one
+/// transaction, and a table without an index on the tenant is read
+/// through, which a deletion is rare enough to afford.
+pub async fn forget_tenant(db: &Db, tenant_id: &str) -> Result<u64> {
+    let mut rows = 0;
+    for table in tenant_tables(db).await? {
+        rows += db
+            .execute(
+                &format!("DELETE FROM {table} WHERE tenant_id = ?1"),
+                (tenant_id,),
+            )
+            .await
+            .with_context(|| format!("cannot erase the tenant's rows of {table}"))?;
+    }
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A deleted shop's rows go from every table that holds a row per
+    /// tenant, another shop's stay, and so do its invoices.
+    #[tokio::test]
+    async fn a_deleted_tenants_rows_are_erased_but_its_invoices() {
+        let store = Turso::in_memory_concurrent().await.unwrap();
+        migrate_store_read_models(&store).await.unwrap();
+        let db = Db::from(store.clone());
+        let tables = tenant_tables(&db).await.unwrap();
+        // Read models and this node's own tables alike, none of the store's.
+        for table in [
+            "catalog_products",
+            "orders_orders",
+            "media_wanted",
+            "owed_mails",
+        ] {
+            assert!(tables.iter().any(|name| name == table), "{table}");
+        }
+        assert!(
+            !tables
+                .iter()
+                .any(|name| name == "event" || name == "snapshot")
+        );
+        let every: Vec<(String, String)> = db
+            .fetch_all(
+                "SELECT name, sql FROM sqlite_schema WHERE type = 'table'",
+                (),
+            )
+            .await
+            .unwrap();
+        for kept in KEPT_OF_A_DELETED_TENANT {
+            assert!(!tables.iter().any(|name| name == kept), "{kept} is kept");
+            assert!(
+                every
+                    .iter()
+                    .any(|(name, sql)| name == kept && sql.contains("tenant_id")),
+                "{kept} is a table with a row per tenant"
+            );
+        }
+
+        for tenant in ["t1", "t2"] {
+            db.execute(
+                "INSERT INTO shoppers_tallies (tenant_id, name, n) VALUES (?1, 'shoppers', 3)",
+                (tenant,),
+            )
+            .await
+            .unwrap();
+            db.execute(
+                "INSERT INTO invoicing_tallies (tenant_id, name, n) VALUES (?1, 'documents', 2)",
+                (tenant,),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(forget_tenant(&db, "t1").await.unwrap(), 1);
+        let left = |table: &'static str| {
+            let db = db.clone();
+            async move {
+                let rows: Vec<(String,)> = db
+                    .fetch_all(
+                        &format!("SELECT tenant_id FROM {table} ORDER BY tenant_id"),
+                        (),
+                    )
+                    .await
+                    .unwrap();
+                rows.into_iter().map(|(tenant,)| tenant).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(left("shoppers_tallies").await, ["t2"]);
+        assert_eq!(left("invoicing_tallies").await, ["t1", "t2"]);
+        assert_eq!(forget_tenant(&db, "t1").await.unwrap(), 0);
+    }
 
     /// After a reset the read-model tables are there again, empty, with
     /// their indexes and the rows their migrations put in (the totals), and
