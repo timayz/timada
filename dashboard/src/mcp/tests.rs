@@ -1422,7 +1422,7 @@ async fn a_key_that_may_spend_fetches_keywords_within_its_users_cap() {
     assert!(refused);
     let why = why.as_str().unwrap().to_owned();
     assert!(
-        why.contains("You have reached the most keyword research may cost in a day"),
+        why.contains("You have reached the $0.0122 keyword research may cost you in a day"),
         "{why}"
     );
     assert_eq!(source.asked().len(), 1);
