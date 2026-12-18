@@ -40,9 +40,13 @@ impl StoreTls {
                 .add(cert.with_context(|| format!("cannot parse {}", path.display()))?)
                 .context("the certificate is not usable as a trust anchor")?;
         }
-        let config = ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let config = ClientConfig::builder_with_provider(Arc::new(
+            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .context("the TLS provider does not carry the default protocol versions")?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         Ok(Self {
             connector: TlsConnector::from(Arc::new(config)),
             server_name: ServerName::try_from(server_name.to_owned())

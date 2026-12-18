@@ -459,10 +459,14 @@ fn tls_acceptor(cert: &Path, key: &Path) -> Result<TlsAcceptor> {
         .with_context(|| format!("cannot parse {}", cert.display()))?;
     let key = PrivateKeyDer::from_pem_file(key)
         .with_context(|| format!("cannot read {}", key.display()))?;
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .context("the store API certificate and key do not go together")?;
+    let config = ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .context("the TLS provider does not carry the default protocol versions")?
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .context("the store API certificate and key do not go together")?;
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
