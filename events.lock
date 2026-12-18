@@ -463,6 +463,7 @@ event timada-proposals/Proposal::Approved { changes: Vec<Change>, approved_by: S
 event timada-proposals/Proposal::FoundOutOfDate { field: String, found: String, noticed_by: String }
 event timada-proposals/Proposal::Prepared { kind: String, subject_id: String, subject_name: String, changes: Vec<Change>, reason: String, source: String, valid_until: u64, prepared_by: String, batch_id: String, warnings: Vec<String>, facts: Vec<Fact> }
 event timada-proposals/Proposal::Refused { reason: String, refused_by: String }
+event timada-proposals/Proposal::Withdrawn { reason: String, withdrawn_by: String }
 event timada-research/DomainMarks::DomainMarked { domain: String, specialist: bool, marked_by: String }
 event timada-research/SpendDay::Charged { hold: String, user_id: String, study_id: String, query: String, cost_usd_micros: u64, charged_by: String }
 event timada-research/SpendDay::Held { hold: String, user_id: String, study_id: String, query: String, most_usd_micros: u64, held_by: String }

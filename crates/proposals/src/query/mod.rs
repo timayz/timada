@@ -70,6 +70,28 @@ mod tests {
             about.iter().all(|step| step.starts_with("SEARCH")),
             "{about:#?}"
         );
+        let subject = plan(
+            &db,
+            super::proposals::WAITING_ABOUT_SUBJECT,
+            ("shop", "01PRODUCT", 20),
+        )
+        .await;
+        assert!(
+            subject.iter().all(|step| step.starts_with("SEARCH")),
+            "{subject:#?}"
+        );
+        for older in [true, false] {
+            let plan = plan(
+                &db,
+                &super::proposals::kind_page_statement(older),
+                ("shop", 0, "", 50, "product"),
+            )
+            .await;
+            assert!(
+                plan.iter().all(|step| step.starts_with("SEARCH")),
+                "{plan:#?}"
+            );
+        }
         let batch = plan(
             &db,
             super::proposals::WAITING_IN_BATCH,

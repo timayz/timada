@@ -161,6 +161,7 @@ pub fn status_of(status: ProposalStatus, expired: bool) -> (&'static str, Tone) 
         ProposalStatus::Approved => ("Approved", Tone::Info),
         ProposalStatus::Applied => ("Applied", Tone::Success),
         ProposalStatus::Refused => ("Refused", Tone::Neutral),
+        ProposalStatus::Withdrawn => ("Withdrawn", Tone::Neutral),
         ProposalStatus::OutOfDate => ("Out of date", Tone::Danger),
         ProposalStatus::Failed => ("Not applied", Tone::Danger),
     }

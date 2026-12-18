@@ -26,6 +26,8 @@ pub enum ProposalError {
     NotFound,
     #[error("the proposal was answered already")]
     NotWaiting,
+    #[error("only what prepared the proposal takes it back")]
+    NotPreparer,
     #[error("the proposal is no longer valid: it waited past its date")]
     Expired,
     #[error("the proposal has no such field")]
@@ -73,6 +75,7 @@ impl ProposalError {
             Self::InvalidBatch => "proposal_invalid_batch",
             Self::NotFound => "proposal_not_found",
             Self::NotWaiting => "proposal_not_waiting",
+            Self::NotPreparer => "proposal_not_preparer",
             Self::Expired => "proposal_expired",
             Self::UnknownField => "proposal_unknown_field",
             Self::Write(err) => return timada_core::write_refusal(err),

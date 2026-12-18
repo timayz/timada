@@ -58,6 +58,7 @@ Prepared ──► Approved ──► Applied
    │             ├──────► FoundOutOfDate
    │             └──────► ApplyFailed
    ├──► Refused
+   ├──► Withdrawn
    └──► FoundOutOfDate
 ```
 
@@ -68,6 +69,12 @@ Prepared ──► Approved ──► Applied
   they typed instead. The event carries the values approved and who
   approved them. A field set back to what the shop holds leaves the
   proposal.
+- **Withdrawn.** What prepared a proposal takes it back while it waits:
+  the member who prepared it, through the same source (a key takes back
+  what that key prepared, not what its user wrote by hand or another key
+  prepared). It ends with why, or with the proposal that stands in its
+  place. Nobody answered it, so it names nobody. Anyone else's proposal
+  is a member's to refuse.
 - **Applied.** The saga `timada-dashboard/proposal-changes` sees
   `Approved` on every node of the work group and makes each change through
   the command the product or category page uses, under the name of the

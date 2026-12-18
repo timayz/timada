@@ -20,7 +20,7 @@ use timada_core::Sending;
 
 use crate::aggregator::{
     Applied, ApplyFailed, Approved, Change, Fact, FoundOutOfDate, MailClaimed, MailDeferred,
-    MailFailed, MailSent, MailUndeliverable, Notice, Owed, Prepared, Proposal, Refused,
+    MailFailed, MailSent, MailUndeliverable, Notice, Owed, Prepared, Proposal, Refused, Withdrawn,
 };
 use crate::error::ProposalError;
 use crate::value_object::{
@@ -120,6 +120,7 @@ pub fn proposal_projection<E: Executor>() -> Projection<E, ProposalState> {
         .handler(on_prepared())
         .handler(on_approved())
         .handler(on_refused())
+        .handler(on_withdrawn())
         .handler(on_applied())
         .handler(on_found_out_of_date())
         .handler(on_apply_failed())
@@ -160,6 +161,14 @@ async fn on_approved(event: Event<Approved>, proposal: &mut ProposalState) -> an
 async fn on_refused(event: Event<Refused>, proposal: &mut ProposalState) -> anyhow::Result<()> {
     proposal.status = ProposalStatus::Refused;
     proposal.answered_by = event.data.refused_by.clone();
+    proposal.note = event.data.reason.clone();
+    proposal.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_withdrawn(event: Event<Withdrawn>, proposal: &mut ProposalState) -> anyhow::Result<()> {
+    proposal.status = ProposalStatus::Withdrawn;
     proposal.note = event.data.reason.clone();
     proposal.updated_at = event.timestamp;
     Ok(())
@@ -522,6 +531,36 @@ impl<E: Executor> Command<E> {
             write.event(&Refused {
                 reason: reason.clone(),
                 refused_by: actor.to_owned(),
+            });
+            Ok(true)
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Takes back a waiting proposal, one past its date included, for
+    /// what prepared it: `actor` prepared it, and through `source`.
+    /// Nobody else's is taken back this way: a member who may answer
+    /// refuses it. `reason` says why, or what stands in its place.
+    pub async fn withdraw(
+        &self,
+        actor: &str,
+        source: &str,
+        proposal_id: &str,
+        reason: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), ProposalError> {
+        let reason = note(reason);
+        self.settle(proposal_id, routing_key, |proposal, write| {
+            if proposal.prepared_by != actor || proposal.source != source {
+                return Err(ProposalError::NotPreparer);
+            }
+            if proposal.status != ProposalStatus::Waiting {
+                return Err(ProposalError::NotWaiting);
+            }
+            write.event(&Withdrawn {
+                reason: reason.clone(),
+                withdrawn_by: actor.to_owned(),
             });
             Ok(true)
         })

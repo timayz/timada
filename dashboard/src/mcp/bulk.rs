@@ -136,9 +136,21 @@ pub async fn product_changes(
             batch_id: Some(batch_id.clone()),
             ..Draft::default()
         };
+        // What this key prepared before about the same fields of it.
+        let earlier = match super::proposals::earlier(caller, tenant_id, &draft).await {
+            Ok(earlier) => earlier,
+            Err(why) => {
+                left_out.push(json!({ "product_id": product.product_id, "why": why }));
+                continue;
+            }
+        };
         match prepare_marked(caller.store, tenant_id, caller.user_id, draft, caller.now).await {
             Ok((id, warnings)) => {
                 let mut row = json!({ "product_id": product.product_id, "proposal_id": id });
+                let replaced = super::proposals::replace(caller, tenant_id, &earlier, &id).await?;
+                if !replaced.is_empty() {
+                    row["replaced"] = json!(replaced);
+                }
                 if !warnings.is_empty() {
                     marked += 1;
                     row["marked"] = json!(warnings);

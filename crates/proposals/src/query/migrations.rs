@@ -14,12 +14,14 @@ pub const MIGRATION_APP: &str = "proposals";
 /// `warnings` is JSON too, a list of sentences, and `facts` a list of
 /// labels and values. `batch_id` is empty for a
 /// proposal prepared alone; the second index gives the batches that wait
-/// and the rows of one.
+/// and the rows of one. The third gives what waits about one subject (a
+/// product, a category), which preparing a proposal asks for each time.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
-    &[Migration::up(
-        "0001_proposals",
-        "CREATE TABLE proposals (
+    &[
+        Migration::up(
+            "0001_proposals",
+            "CREATE TABLE proposals (
             tenant_id TEXT NOT NULL,
             id TEXT NOT NULL,
             kind TEXT NOT NULL,
@@ -46,7 +48,13 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             (tenant_id, waiting, listed_at DESC, id DESC);
         CREATE INDEX proposals_batch ON proposals
             (tenant_id, waiting, batch_id, id);",
-    )],
+        ),
+        Migration::up(
+            "0002_proposals_subject",
+            "CREATE INDEX proposals_subject ON proposals
+            (tenant_id, waiting, subject_id, listed_at DESC, id DESC);",
+        ),
+    ],
 );
 
 /// The tables the migration creates: what a node empties before copying its
