@@ -142,13 +142,13 @@ test("a user studies a niche from its keywords", async ({ page, browser }) => {
     await seedStands(page, litter, "fetched");
     await spentToday(page, 37440);
     const capped = page.locator('[data-spend-capped="user"]');
-    await expect(capped).toContainText("You have reached the most keyword research may cost in a day. It frees on");
+    await expect(capped).toContainText("You have reached the $0.16 keyword research may cost you in a day. It frees on");
     await expect(capped).toContainText("00:00:00 UTC");
     await expect(capped).toContainText("A seed fetched in the last 30 days is still answered.");
     await addSeed(bowl);
     await seedStands(page, bowl, "failed");
     await expect(page.locator(`[data-seed="${bowl}"] [data-seed-error]`)).toContainText(
-      "You have reached the most keyword research may cost in a day. It frees on",
+      "You have reached the $0.16 keyword research may cost you in a day. It frees on",
     );
     expect(callsFor(bowl)).toBe(0);
     expect(callsFor(cats)).toBe(1);
@@ -190,7 +190,7 @@ test("a user studies a niche from its keywords", async ({ page, browser }) => {
     await expect(admin).toHaveURL(/\/admin\/research$/);
     const spender = admin.locator("[data-spend-user]", { hasText: researcher });
     await expect(spender.locator("[data-spend-user-day]")).toHaveAttribute("data-spend-user-day", "37440", { timeout: 15_000 });
-    await expect(spender.locator("[data-spend-user-day]")).toHaveText("$0.0374");
+    await expect(spender.locator("[data-spend-user-day]")).toHaveText("$0.0374 of $0.16");
     await expect(spender.locator("[data-spend-user-month]")).toHaveAttribute("data-spend-user-month", "37440");
     expect((await stranger.goto("/admin/research"))?.status()).toBe(403);
 

@@ -70,18 +70,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 title: Some("The day and the month"),
                 facts(
                     fact(term: "Keyword source", if enabled { "Set" } else { "Not set: keyword research is off" })
-                    fact(term: "Spent today", attrs: attributes! { data-spend-day=(day_total) },
+                    fact(term: "Spent today, all users", attrs: attributes! { data-spend-day=(day_total) },
                         (usd(day_total)) " of " (format_usd(caps.platform_usd_micros)) " a day"
                     )
-                    fact(term: "Spent this month", attrs: attributes! { data-spend-month=(month_total) }, (usd(month_total)))
-                    fact(term: "A user's cap", (format_usd(caps.user_usd_micros)) " a day")
+                    fact(term: "Spent this month, all users", attrs: attributes! { data-spend-month=(month_total) }, (usd(month_total)))
+                    fact(term: "A user may spend", attrs: attributes! { data-spend-user-cap=(caps.user_usd_micros) },
+                        (format_usd(caps.user_usd_micros)) " a day: a fetch that would pass it is refused, whatever is left of the platform's day"
+                    )
                     fact(term: "A seed's keywords are reused", (&reuse))
                 )
             )
 
             section_card(
                 title: Some("By user"),
-                description: Some("The users whose fetches were paid for this month, the one who spent the most first. A fetch answered from keywords already fetched costs nothing and is not counted."),
+                description: Some("The users whose fetches were paid for this month, the one who spent the most first. Today is set against what a user may spend in a day. A fetch answered from keywords already fetched costs nothing and is not counted."),
                 table(
                     table_header(
                         table_row(
@@ -107,7 +109,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                         (&row.user_id)
                                     }
                                 )
-                                table_cell(attrs: attributes! { class="tabular-nums" data-spend-user-day=(row.day_usd_micros) }, (usd(row.day_usd_micros)))
+                                table_cell(attrs: attributes! { class="tabular-nums" data-spend-user-day=(row.day_usd_micros) }, (usd(row.day_usd_micros)) " of " (format_usd(caps.user_usd_micros)))
                                 table_cell(attrs: attributes! { class="tabular-nums" }, (row.day_calls))
                                 table_cell(attrs: attributes! { class="tabular-nums" data-spend-user-month=(row.month_usd_micros) }, (usd(row.month_usd_micros)))
                                 table_cell(attrs: attributes! { class="tabular-nums" }, (row.month_calls))

@@ -341,13 +341,18 @@ async fn fetch(
         Room::Held(hold) => hold,
         Room::Refused { cap, frees_at } => {
             tracing::info!(study = %study_id, %seed, user = %requested_by, ?cap, "keywords not fetched: the day's cap is reached");
-            what.fail(&studies, study_id, &cap_reached(cap, frees_at))
-                .await?;
+            what.fail(
+                &studies,
+                study_id,
+                &cap_reached(cap, spending.caps, frees_at),
+            )
+            .await?;
             return Ok(());
         }
         Room::Taken { cap } => {
             tracing::info!(study = %study_id, %seed, user = %requested_by, ?cap, "keywords not fetched: the calls on their way hold the room left");
-            what.fail(&studies, study_id, &room_taken(cap)).await?;
+            what.fail(&studies, study_id, &room_taken(cap, spending.caps))
+                .await?;
             return Ok(());
         }
     };
@@ -440,7 +445,7 @@ async fn on_results_requested<E: Executor>(
                     RESEARCH_ACTOR,
                     study_id,
                     keyword,
-                    &cap_reached(cap, frees_at),
+                    &cap_reached(cap, spending.caps, frees_at),
                 )
                 .await?;
             return Ok(());
@@ -448,7 +453,12 @@ async fn on_results_requested<E: Executor>(
         Room::Taken { cap } => {
             tracing::info!(study = %study_id, %keyword, user = %event.data.requested_by, ?cap, "first results not fetched: the calls on their way hold the room left");
             studies
-                .record_results_failure(RESEARCH_ACTOR, study_id, keyword, &room_taken(cap))
+                .record_results_failure(
+                    RESEARCH_ACTOR,
+                    study_id,
+                    keyword,
+                    &room_taken(cap, spending.caps),
+                )
                 .await?;
             return Ok(());
         }
@@ -582,27 +592,45 @@ async fn hold_room(
 
 /// What the owner reads when the calls on their way still held the room
 /// left under `cap` after the wait.
-pub fn room_taken(cap: SpendCap) -> String {
+pub fn room_taken(cap: SpendCap, caps: SpendCaps) -> String {
     let whose = match cap {
         SpendCap::User => "Your other fetches under way hold",
         SpendCap::Platform => "The fetches under way on the platform hold",
     };
     format!(
-        "{whose} what is left of the most keyword research may cost in a day. Try again in a moment."
+        "{whose} what is left of {}. Try again in a moment.",
+        cap_named(cap, caps)
     )
 }
 
 /// What the owner reads when a fetch would pass `cap`, which frees at
-/// `frees_at` (unix seconds).
-pub fn cap_reached(cap: SpendCap, frees_at: u64) -> String {
+/// `frees_at` (unix seconds). It names the cap's amount and whose it is:
+/// a user's day is closed long before the platform's, and the two are
+/// told apart by nothing else.
+pub fn cap_reached(cap: SpendCap, caps: SpendCaps, frees_at: u64) -> String {
     let who = match cap {
         SpendCap::User => "You have",
         SpendCap::Platform => "The platform has",
     };
     format!(
-        "{who} reached the most keyword research may cost in a day. It frees on {}.",
+        "{who} reached {}. It frees on {}.",
+        cap_named(cap, caps),
         format_time(frees_at)
     )
+}
+
+/// `cap` by its amount and by whose spend it is the most of.
+fn cap_named(cap: SpendCap, caps: SpendCaps) -> String {
+    match cap {
+        SpendCap::User => format!(
+            "the {} keyword research may cost you in a day",
+            format_usd(caps.user_usd_micros)
+        ),
+        SpendCap::Platform => format!(
+            "the {} keyword research may cost all users in a day",
+            format_usd(caps.platform_usd_micros)
+        ),
+    }
 }
 
 /// An amount in millionths of a US dollar as `$0.13`; to the hundredth of
@@ -1087,7 +1115,7 @@ mod tests {
         assert_eq!(
             reason,
             format!(
-                "You have reached the most keyword research may cost in a day. It frees on {frees}."
+                "You have reached the $0.15 keyword research may cost you in a day. It frees on {frees}."
             )
         );
         assert!(frees.ends_with("00:00:00 UTC"), "{frees}");
@@ -1127,11 +1155,9 @@ mod tests {
         assert_eq!(source.asked().len(), 1);
         let refused = reload(&store, &theirs).await;
         assert_eq!(refused.seeds[0].status, FetchStatus::Failed);
-        assert!(
-            refused.seeds[0].last_error.as_deref().unwrap().starts_with(
-                "The platform has reached the most keyword research may cost in a day."
-            )
-        );
+        assert!(refused.seeds[0].last_error.as_deref().unwrap().starts_with(
+            "The platform has reached the $0.14 keyword research may cost all users in a day."
+        ));
         assert_eq!(spent(&store, BOB).await, (0, 0));
     }
 
@@ -1222,7 +1248,7 @@ mod tests {
         assert_eq!(
             kept_out.seeds[0].last_error.as_deref(),
             Some(
-                "Your other fetches under way hold what is left of the most keyword research may cost in a day. Try again in a moment."
+                "Your other fetches under way hold what is left of the $0.15 keyword research may cost you in a day. Try again in a moment."
             )
         );
         assert!(source.asked().is_empty(), "the call was never made");
@@ -1464,11 +1490,9 @@ mod tests {
         assert_eq!(source.searched().len(), 2, "the third was never made");
         assert_eq!(after.checks[2].status, FetchStatus::Failed);
         assert!(
-            after.checks[2]
-                .last_error
-                .as_deref()
-                .unwrap()
-                .starts_with("You have reached the most keyword research may cost in a day.")
+            after.checks[2].last_error.as_deref().unwrap().starts_with(
+                "You have reached the $0.0040 keyword research may cost you in a day."
+            )
         );
 
         // The source failing gives the room back.

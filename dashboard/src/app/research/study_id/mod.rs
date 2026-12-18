@@ -887,7 +887,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             1 => " A seed fetched in the last day is still answered.".to_owned(),
             days => format!(" A seed fetched in the last {days} days is still answered."),
         };
-        format!("{}{reused}", cap_reached(cap, spend_day_ends(now)))
+        format!(
+            "{}{reused}",
+            cap_reached(cap, spending.caps, spend_day_ends(now))
+        )
     });
     let capped_by = capped.map(|cap| match cap {
         SpendCap::User => "user",
