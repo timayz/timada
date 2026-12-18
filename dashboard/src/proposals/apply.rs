@@ -16,6 +16,12 @@
 //! one found there under the approved name is recorded in place of making
 //! a second ([`crate::campaigns::create`]).
 //!
+//! Where a product is filed is changed a category at a time, the ones it
+//! leaves first: a pass that stopped half-way is finished by the next. A
+//! product or a category to retire is retired last, after every other
+//! field of the same proposal was written, as nothing retired takes an
+//! edit.
+//!
 //! A refusal of the shop's (a product archived meanwhile, a slug taken) is
 //! the proposal's outcome, recorded with its reason. Only the store
 //! failing fails the pass.
@@ -29,15 +35,19 @@ use timada_catalog::{
 };
 use timada_proposals::aggregator::{Approved, Change};
 use timada_proposals::{
-    FIELD_BODY, FIELD_DESCRIPTION, FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_NAME,
-    FIELD_PRICE, KIND_ADS_BID, KIND_ADS_CAMPAIGN, KIND_ADS_EXCLUSION, KIND_ADS_NEGATIVE_TERM,
-    KIND_NEW_CATEGORY, KIND_PRODUCT, PROPOSALS_ACTOR, ProposalState, ProposalStatus,
+    ADS_SHOWN, FIELD_ADS, FIELD_BODY, FIELD_CATEGORIES, FIELD_DESCRIPTION, FIELD_META_DESCRIPTION,
+    FIELD_META_TITLE, FIELD_NAME, FIELD_PARENT, FIELD_PRICE, FIELD_QUESTIONS, FIELD_REMOVED,
+    KIND_ADS_BID, KIND_ADS_CAMPAIGN, KIND_ADS_EXCLUSION, KIND_ADS_NEGATIVE_TERM, KIND_NEW_CATEGORY,
+    KIND_PRODUCT, PROPOSALS_ACTOR, ProposalState, ProposalStatus, YES, placed_variant,
     priced_variant, proposed_category_id,
 };
 
-use super::{Catalog, Proposals, REMOVED, Standing, Subject, permissions_of, standing, subject};
+use super::{
+    Catalog, Proposals, REMOVED, Standing, Subject, listed_ids, permissions_of, standing, subject,
+};
 use crate::cluster::Executor;
 use crate::google::Google;
+use crate::ui::translations::parse_questions;
 
 /// The cursor identity of the subscription, in the store.
 pub const SUBSCRIPTION: &str = "timada-dashboard/proposal-changes";
@@ -146,8 +156,49 @@ pub async fn apply(
                     .price_variant(actor, id, variant_id, parse_amount(after)?, currency)
                     .await?
             }
-            // Written together, below.
-            (FIELD_META_TITLE | FIELD_META_DESCRIPTION, _) => {}
+            (FIELD_CATEGORIES, true) => {
+                let held = listed_ids(held.value(FIELD_CATEGORIES).unwrap_or_default());
+                let wanted = listed_ids(after);
+                // Nothing is taken out of a category before every one it
+                // goes in is known to take it.
+                for category_id in wanted.iter().filter(|id| !held.contains(id)) {
+                    match catalog.load_category(category_id).await? {
+                        None => return Err(CatalogError::CategoryNotFound),
+                        Some(category) if category.archived => {
+                            return Err(CatalogError::CategoryArchived);
+                        }
+                        Some(_) => {}
+                    }
+                }
+                for category_id in held.iter().filter(|id| !wanted.contains(id)) {
+                    catalog.uncategorize_product(actor, id, category_id).await?;
+                }
+                for category_id in wanted.iter().filter(|id| !held.contains(id)) {
+                    catalog.categorize_product(actor, id, category_id).await?;
+                }
+            }
+            (field, true) if placed_variant(field).is_some() => {
+                if after == REMOVED {
+                    let variant_id = placed_variant(field).unwrap_or_default();
+                    catalog.remove_variant(actor, id, variant_id).await?;
+                }
+            }
+            (FIELD_PARENT, false) => {
+                let parent = (!after.is_empty()).then_some(after);
+                catalog.move_category(actor, id, parent).await?
+            }
+            (FIELD_ADS, false) => {
+                catalog
+                    .set_category_in_ads(actor, id, after == ADS_SHOWN)
+                    .await?
+            }
+            (FIELD_QUESTIONS, false) => {
+                catalog
+                    .set_category_questions(actor, id, &parse_questions(after))
+                    .await?
+            }
+            // Written together, or last, below.
+            (FIELD_META_TITLE | FIELD_META_DESCRIPTION | FIELD_REMOVED, _) => {}
             // No such field on this kind: the proposal would not hold it.
             _ => {}
         }
@@ -165,9 +216,12 @@ pub async fn apply(
                 .await?;
         }
     }
-    // A name or a description the writer drafted is declared as written by
-    // a machine, so the shopping feed says so, as Merchant Center asks.
-    if product && timada_writer::is_writer_source(&proposal.source) {
+    // A name or a description the writer drafted, or an agent wrote, is
+    // declared as written by a machine, so the shopping feed says so, as
+    // Merchant Center asks.
+    let by_a_machine = timada_writer::is_writer_source(&proposal.source)
+        || crate::mcp::is_agent_source(&proposal.source);
+    if product && by_a_machine {
         let names = changes.iter().any(|change| change.field == FIELD_NAME);
         let describes = changes
             .iter()
@@ -183,6 +237,17 @@ pub async fn apply(
                     now.ai_description || describes,
                 )
                 .await?;
+        }
+    }
+    // Last: nothing retired takes an edit.
+    if left
+        .iter()
+        .any(|change| change.field == FIELD_REMOVED && change.after == YES)
+    {
+        if product {
+            catalog.archive_product(actor, id).await?;
+        } else {
+            catalog.archive_category(actor, id).await?;
         }
     }
     Ok(())
@@ -486,6 +551,290 @@ mod tests {
             .unwrap();
         let again = catalog.load_product(&product_id).await.unwrap().unwrap();
         assert_eq!(again.aggregate_version, version);
+    }
+
+    /// A top-level category of the shop; its id.
+    async fn category(store: &Evento, shop: &str, name: &str) -> String {
+        Catalog::new(store.clone(), shop)
+            .create_category(
+                ALICE,
+                timada_catalog::CreateCategory {
+                    name: name.to_owned(),
+                    slug: None,
+                    parent_id: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test]
+    async fn a_product_moves_loses_variants_and_is_retired_once_approved() {
+        use timada_catalog::{DefineVariant, OptionSelection};
+        use timada_proposals::{VARIANT_REMOVED, variant_field};
+
+        let store = store().await;
+        let shop = shop(&store).await;
+        let catalog = Catalog::new(store.clone(), &shop);
+        let (gants, bottes) = (
+            category(&store, &shop, "Gants").await,
+            category(&store, &shop, "Bottes").await,
+        );
+        let product_id = catalog
+            .create_product(
+                ALICE,
+                CreateProduct {
+                    name: "Bottes cuir".to_owned(),
+                    slug: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        catalog
+            .categorize_product(ALICE, &product_id, &gants)
+            .await
+            .unwrap();
+        let size = catalog
+            .define_option(
+                ALICE,
+                &product_id,
+                "Taille",
+                vec!["42".to_owned(), "47".to_owned()],
+            )
+            .await
+            .unwrap();
+        let mut variants = Vec::new();
+        for (value, cents) in [("42", 6_290), ("47", 18_090)] {
+            let id = catalog
+                .define_variant(
+                    ALICE,
+                    &product_id,
+                    DefineVariant {
+                        selections: vec![OptionSelection {
+                            option_id: size.clone(),
+                            value: value.to_owned(),
+                        }],
+                        sku: None,
+                        amount_cents: cents,
+                        currency: "EUR".to_owned(),
+                        image_id: None,
+                    },
+                )
+                .await
+                .unwrap();
+            variants.push(id);
+        }
+
+        // Misfiled: it moves, and the dear variant goes, in one proposal.
+        let costly = variant_field(&variants[1]);
+        let id = approved(
+            &store,
+            &shop,
+            draft(
+                KIND_PRODUCT,
+                &product_id,
+                &[(FIELD_CATEGORIES, &bottes), (&costly, "removed")],
+            ),
+            &[],
+        )
+        .await;
+        let waiting = proposal(&store, &shop, &id).await;
+        assert_eq!(waiting.change(FIELD_CATEGORIES).unwrap().before, gants);
+        assert_eq!(waiting.change(&costly).unwrap().after, VARIANT_REMOVED);
+        pass(&store).await;
+        let moved = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert_eq!(moved.filed, vec![bottes.clone()]);
+        assert_eq!(moved.variants.len(), 1);
+        assert_eq!(moved.variants[0].id, variants[0]);
+        assert_eq!(
+            proposal(&store, &shop, &id).await.status,
+            ProposalStatus::Applied
+        );
+        // Seen again by another node: nothing moves, and it stays applied.
+        let version = moved.aggregate_version;
+        settle(&store, &Google::new(None, &Default::default()), &shop, &id)
+            .await
+            .unwrap();
+        let again = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert_eq!(again.aggregate_version, version);
+
+        // A category that is not the shop's, or a variant it does not
+        // have, is refused when prepared.
+        for values in [
+            vec![(FIELD_CATEGORIES, "01NOSUCHCATEGORY")],
+            vec![("variant:01NOSUCHVARIANT", "removed")],
+            vec![(FIELD_REMOVED, "maybe")],
+        ] {
+            let refused = prepare(
+                &store,
+                &shop,
+                BOB,
+                draft(KIND_PRODUCT, &product_id, &values),
+                now(),
+            )
+            .await;
+            assert!(refused.is_err(), "{values:?}");
+        }
+
+        // Retired with its name changed: the name is written first.
+        let id = approved(
+            &store,
+            &shop,
+            draft(
+                KIND_PRODUCT,
+                &product_id,
+                &[(FIELD_REMOVED, "Yes"), (FIELD_NAME, "Bottes (retirées)")],
+            ),
+            &[],
+        )
+        .await;
+        pass(&store).await;
+        let retired = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert!(retired.is_archived());
+        assert_eq!(retired.name, "Bottes (retirées)");
+        assert_eq!(
+            proposal(&store, &shop, &id).await.status,
+            ProposalStatus::Applied
+        );
+        // Nothing brings it back.
+        let back = prepare(
+            &store,
+            &shop,
+            BOB,
+            draft(KIND_PRODUCT, &product_id, &[(FIELD_REMOVED, "no")]),
+            now(),
+        )
+        .await;
+        assert!(matches!(
+            back,
+            Err(Refusal::Catalog(CatalogError::Archived))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_category_moves_takes_questions_leaves_ads_and_is_retired_once_approved() {
+        use timada_proposals::{ADS_KEPT_OUT, KIND_CATEGORY};
+
+        let store = store().await;
+        let shop = shop(&store).await;
+        let catalog = Catalog::new(store.clone(), &shop);
+        let (chaussures, bottes) = (
+            category(&store, &shop, "Chaussures").await,
+            category(&store, &shop, "Bottes").await,
+        );
+        let id = approved(
+            &store,
+            &shop,
+            draft(
+                KIND_CATEGORY,
+                &bottes,
+                &[
+                    (FIELD_PARENT, &chaussures),
+                    (FIELD_ADS, "Kept out"),
+                    (
+                        FIELD_QUESTIONS,
+                        "Quelle  pointure ?\nPrenez votre taille.\n\n\nCuir ou synthétique ?\nLes deux.\nSelon le modèle.",
+                    ),
+                ],
+            ),
+            &[],
+        )
+        .await;
+        let waiting = proposal(&store, &shop, &id).await;
+        assert_eq!(waiting.change(FIELD_ADS).unwrap().after, ADS_KEPT_OUT);
+        // Kept as the category's own form would write them.
+        assert_eq!(
+            waiting.change(FIELD_QUESTIONS).unwrap().after,
+            "Quelle pointure ?\nPrenez votre taille.\n\nCuir ou synthétique ?\nLes deux.\nSelon le modèle."
+        );
+        pass(&store).await;
+        let moved = catalog.load_category(&bottes).await.unwrap().unwrap();
+        assert_eq!(moved.parent_id.as_deref(), Some(chaussures.as_str()));
+        assert!(moved.out_of_ads);
+        assert_eq!(moved.questions.len(), 2);
+        assert_eq!(moved.questions[1].answer, "Les deux.\nSelon le modèle.");
+        assert_eq!(
+            proposal(&store, &shop, &id).await.status,
+            ProposalStatus::Applied
+        );
+
+        // Under itself, or under what sits below it: refused when prepared.
+        for parent in [&chaussures, &bottes] {
+            let refused = prepare(
+                &store,
+                &shop,
+                BOB,
+                draft(KIND_CATEGORY, &chaussures, &[(FIELD_PARENT, parent)]),
+                now(),
+            )
+            .await;
+            assert!(
+                matches!(refused, Err(Refusal::Catalog(CatalogError::CategoryCycle))),
+                "{refused:?}"
+            );
+        }
+
+        // Back to the top level, then retired.
+        let id = approved(
+            &store,
+            &shop,
+            draft(
+                KIND_CATEGORY,
+                &bottes,
+                &[(FIELD_PARENT, ""), (FIELD_REMOVED, "yes")],
+            ),
+            &[],
+        )
+        .await;
+        pass(&store).await;
+        let retired = catalog.load_category(&bottes).await.unwrap().unwrap();
+        assert!(retired.archived);
+        assert_eq!(retired.parent_id, None);
+        assert_eq!(
+            proposal(&store, &shop, &id).await.status,
+            ProposalStatus::Applied
+        );
+    }
+
+    #[tokio::test]
+    async fn what_an_agent_wrote_is_declared_as_written_by_a_machine() {
+        let store = store().await;
+        let shop = shop(&store).await;
+        let product_id = product(&store, &shop).await;
+        let catalog = Catalog::new(store.clone(), &shop);
+        // A member's own words are theirs.
+        approved(
+            &store,
+            &shop,
+            draft(KIND_PRODUCT, &product_id, &[(FIELD_NAME, "Gants moto")]),
+            &[],
+        )
+        .await;
+        pass(&store).await;
+        let own = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert!(!own.ai_title && !own.ai_description);
+
+        let mut written = draft(
+            KIND_PRODUCT,
+            &product_id,
+            &[(FIELD_DESCRIPTION, "Des gants légers pour l'été.")],
+        );
+        written.source = "agent Claude".to_owned();
+        approved(&store, &shop, written, &[]).await;
+        pass(&store).await;
+        let marked = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert!(marked.ai_description);
+        assert!(!marked.ai_title);
+
+        // A price says nothing of who wrote the texts.
+        let mut priced = draft(KIND_PRODUCT, &product_id, &[(FIELD_PRICE, "21.90")]);
+        priced.source = "agent Claude".to_owned();
+        approved(&store, &shop, priced, &[]).await;
+        pass(&store).await;
+        let after = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert!(!after.ai_title);
     }
 
     #[tokio::test]

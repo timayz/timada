@@ -100,9 +100,23 @@ impl Tool {
                         false,
                         "The description search engines show.",
                     ),
+                    (
+                        "category_id",
+                        "string",
+                        false,
+                        "The category the product moves to: it leaves every one it is filed under.",
+                    ),
                 ],
             )],
             "propose_import" => &[("products", &[])],
+            "propose_product_removal" => &[("variant_ids", &[])],
+            "propose_category_change" => &[(
+                "questions",
+                &[
+                    ("question", "string", true, "The question, on one line."),
+                    ("answer", "string", true, "Its answer, in plain text."),
+                ],
+            )],
             "fetch_keywords" => &[("seeds", &[])],
             "propose_study_checks" => {
                 &[("brands", &[]), ("specialists", &[]), ("generalists", &[])]
@@ -368,7 +382,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_product_change",
-        description: "Prepares a change to a product for a person to approve: any of its name, description, search engines' title and description, and price. Nothing changes until it is approved. Give only the fields to change.",
+        description: "Prepares a change to a product for a person to approve: any of its name, description, search engines' title and description, price, and the category it is filed under. Nothing changes until it is approved. Give only the fields to change. A name or a description written through this tool is declared as written by a machine once approved, as Merchant Center asks; the merchant can take the mark off on the product's page.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[
@@ -394,12 +408,18 @@ pub const TOOLS: &[Tool] = &[
                 false,
                 "Its new price, as 19.90, in the product's currency. Only for a product sold as is.",
             ),
+            (
+                "category_id",
+                "string",
+                false,
+                "The category it moves to, as list_categories gives it: it leaves every one it is filed under.",
+            ),
             REASON,
         ],
     },
     Tool {
         name: "propose_product_changes",
-        description: "Prepares the same kind of change for many products in one call, a hundred at most: prices (a product's, or each variant's) and what search engines show. One proposal a product, all in one batch a person reads and answers together, with the reason said once. A product the shop would refuse is named under left_out and the others are prepared. A price that would sell below break-even, where the product's cost is known, is prepared but marked.",
+        description: "Prepares the same kind of change for many products in one call, a hundred at most: prices (a product's, or each variant's), what search engines show, and the category a product moves to. One proposal a product, all in one batch a person reads and answers together, with the reason said once. A product the shop would refuse is named under left_out and the others are prepared. A price that would sell below break-even, where the product's cost is known, is prepared but marked.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[
@@ -415,7 +435,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_category_change",
-        description: "Prepares a change to a category for a person to approve: any of its name, description, the text below its products, and search engines' title and description.",
+        description: "Prepares a change to a category for a person to approve: any of its name, description, the text below its products, search engines' title and description, the category above it, the questions its page answers, and whether campaigns show its products. Give only what changes.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[
@@ -435,6 +455,52 @@ pub const TOOLS: &[Tool] = &[
                 "string",
                 false,
                 "The description search engines show.",
+            ),
+            (
+                "parent_id",
+                "string",
+                false,
+                "The category it moves under, as list_categories gives it. Empty for the top level.",
+            ),
+            (
+                "questions",
+                "array",
+                false,
+                "The questions its page answers below the products, in order: they replace the ones it has. An empty list takes them off.",
+            ),
+            (
+                "kept_out_of_ads",
+                "boolean",
+                false,
+                "true so campaigns leave out every product of the category; false to show them again.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_category_removal",
+        description: "Prepares retiring a category for good, for a person to approve: once approved it leaves the shop's menu and its pages, and its address is free. Refused while live categories sit under it: move or retire those first. The products filed under it stay in the shop; the answer says how many there are, and they are better moved first (propose_product_changes).",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            ("category_id", "string", true, "The category's id."),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_product_removal",
+        description: "Prepares taking a product out of the shop for a person to approve: once approved it is archived for good, off sale and out of every listing, and its address is free. Or, with variant_ids, prepares removing only those variants of it (the ones priced far from the others, say): the product stays with the rest. Removing every variant is refused: remove the product.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            ("product_id", "string", true, "The product's id."),
+            (
+                "variant_ids",
+                "array",
+                false,
+                "The variants to remove, as get_product gives them. Left out, the product itself is removed.",
             ),
             REASON,
         ],
@@ -464,7 +530,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_ads_exclusion",
-        description: "Prepares keeping a product out of ads for a person to approve. The product stays in the shop; once approved the shopping feed says campaigns leave it out.",
+        description: "Prepares keeping a product out of ads for a person to approve. The product stays in the shop; once approved the shopping feed says campaigns leave it out. For every product of a category at once, propose_category_change takes kept_out_of_ads.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
@@ -833,6 +899,11 @@ pub(super) fn text<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
 }
 
 /// The text argument `name`, which the tool cannot do without.
+/// Whether the argument `name` was given at all, whatever it holds.
+pub(super) fn is_given(arguments: &Value, name: &str) -> bool {
+    !arguments[name].is_null()
+}
+
 pub(super) fn needed<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, Refused> {
     text(arguments, name)
         .map(str::trim)
@@ -1359,7 +1430,14 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     ],
                 )
             };
-            let values = given(arguments, fields);
+            let mut values = given(arguments, fields);
+            let subject_id = needed(arguments, id)?;
+            let placed = if product {
+                super::catalog::product_place(caller, tenant_id, arguments).await?
+            } else {
+                super::catalog::category_place(caller, tenant_id, subject_id, arguments).await?
+            };
+            values.extend(placed.values);
             if values.is_empty() {
                 return Err(Refused::Arguments(
                     "Give at least one field to change.".to_owned(),
@@ -1367,11 +1445,23 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             }
             let draft = Draft {
                 kind: kind.to_owned(),
-                subject_id: needed(arguments, id)?.to_owned(),
+                subject_id: subject_id.to_owned(),
                 values,
                 reason: needed(arguments, "reason")?.to_owned(),
+                facts: placed.facts,
                 ..Draft::default()
             };
+            proposed(caller, tenant_id, draft).await?
+        }
+        "propose_category_removal" => {
+            let (draft, products) =
+                super::catalog::category_removal(caller, tenant_id, arguments).await?;
+            let mut prepared = proposed(caller, tenant_id, draft).await?;
+            prepared["products_filed_under_it"] = json!(products);
+            prepared
+        }
+        "propose_product_removal" => {
+            let draft = super::catalog::product_removal(caller, tenant_id, arguments).await?;
             proposed(caller, tenant_id, draft).await?
         }
         "list_offers" => super::promotions::offers(caller, tenant_id).await?,

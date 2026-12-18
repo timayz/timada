@@ -64,6 +64,43 @@ pub const FIELD_PRICE: &str = "price";
 /// follows ([`variant_price_field`]).
 pub const VARIANT_PRICE_PREFIX: &str = "price:";
 
+/// The categories a product is filed under, by id, in the ids' order, a
+/// comma and a space apart; empty for none.
+pub const FIELD_CATEGORIES: &str = "categories";
+/// Whether a product or a category was retired for good: [`YES`] or
+/// [`NO`]. A proposal only ever takes it to [`YES`].
+pub const FIELD_REMOVED: &str = "removed";
+/// The category above a category, by id; empty at the top level.
+pub const FIELD_PARENT: &str = "parent";
+/// Whether campaigns show a category's products: [`ADS_SHOWN`] or
+/// [`ADS_KEPT_OUT`].
+pub const FIELD_ADS: &str = "ads";
+/// The questions a category's page answers: blocks an empty line apart,
+/// each a question on its first line, then its answer.
+pub const FIELD_QUESTIONS: &str = "questions";
+/// What the field of one variant's place in a product starts with; the
+/// variant's id follows ([`variant_field`]). It holds [`VARIANT_KEPT`]
+/// while the product sells the variant.
+pub const VARIANT_PREFIX: &str = "variant:";
+
+pub const YES: &str = "yes";
+pub const NO: &str = "no";
+pub const ADS_SHOWN: &str = "shown";
+pub const ADS_KEPT_OUT: &str = "kept out";
+pub const VARIANT_KEPT: &str = "kept";
+/// What a field of a variant holds once the variant is no longer there:
+/// its price, and its place in the product.
+pub const VARIANT_REMOVED: &str = "(removed)";
+
+/// What a proposal about a product may change besides
+/// [`PRODUCT_FIELDS`] and its variants: where it is filed, and whether it
+/// is retired. A form a member fills by hand does not offer them.
+pub const PRODUCT_STRUCTURE_FIELDS: [&str; 2] = [FIELD_CATEGORIES, FIELD_REMOVED];
+/// The same for a category: where it sits, whether campaigns show its
+/// products, the questions its page answers, and whether it is retired.
+pub const CATEGORY_STRUCTURE_FIELDS: [&str; 4] =
+    [FIELD_PARENT, FIELD_ADS, FIELD_QUESTIONS, FIELD_REMOVED];
+
 /// The fields a proposal about a product may change, a variant's price
 /// aside.
 pub const PRODUCT_FIELDS: [&str; 5] = [
@@ -96,13 +133,32 @@ pub fn priced_variant(field: &str) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+/// The field of the place of the variant `variant_id` in its product.
+pub fn variant_field(variant_id: &str) -> String {
+    format!("{VARIANT_PREFIX}{variant_id}")
+}
+
+/// The variant a field keeps or removes, when it is one's place.
+pub fn placed_variant(field: &str) -> Option<&str> {
+    field
+        .strip_prefix(VARIANT_PREFIX)
+        .filter(|id| !id.is_empty())
+}
+
 /// Whether a proposal of `kind` may change `field`. The fields of the ads
 /// kinds, and of an offer's and a discount's, are the host's to name: any
 /// short name of lowercase letters, digits, `_` and `:` is one.
 pub fn is_field_of(kind: &str, field: &str) -> bool {
     match kind {
-        KIND_PRODUCT => PRODUCT_FIELDS.contains(&field) || priced_variant(field).is_some(),
-        KIND_CATEGORY => CATEGORY_FIELDS.contains(&field),
+        KIND_PRODUCT => {
+            PRODUCT_FIELDS.contains(&field)
+                || PRODUCT_STRUCTURE_FIELDS.contains(&field)
+                || priced_variant(field).is_some()
+                || placed_variant(field).is_some()
+        }
+        KIND_CATEGORY => {
+            CATEGORY_FIELDS.contains(&field) || CATEGORY_STRUCTURE_FIELDS.contains(&field)
+        }
         KIND_NEW_CATEGORY => NEW_CATEGORY_FIELDS.contains(&field),
         KIND_ADS_BID
         | KIND_ADS_EXCLUSION
@@ -279,6 +335,15 @@ mod tests {
         assert!(!is_field_of(KIND_PRODUCT, FIELD_BODY));
         assert!(is_field_of(KIND_CATEGORY, FIELD_BODY));
         assert!(!is_field_of(KIND_CATEGORY, FIELD_PRICE));
+        assert!(is_field_of(KIND_PRODUCT, FIELD_CATEGORIES));
+        assert!(is_field_of(KIND_PRODUCT, &variant_field("v1")));
+        assert!(!is_field_of(KIND_PRODUCT, VARIANT_PREFIX));
+        assert!(!is_field_of(KIND_PRODUCT, FIELD_PARENT));
+        assert!(is_field_of(KIND_CATEGORY, FIELD_PARENT));
+        assert!(is_field_of(KIND_CATEGORY, FIELD_REMOVED));
+        assert!(!is_field_of(KIND_CATEGORY, FIELD_CATEGORIES));
+        assert_eq!(placed_variant("variant:v1"), Some("v1"));
+        assert_eq!(placed_variant("price:v1"), None);
         assert!(is_field_of(KIND_NEW_CATEGORY, FIELD_NAME));
         assert!(!is_field_of(KIND_NEW_CATEGORY, FIELD_DESCRIPTION));
         assert!(is_field_of(KIND_ADS_BID, "max_cpc"));

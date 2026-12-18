@@ -25,8 +25,8 @@ The fields a kind may change:
 
 | Kind | Fields |
 |---|---|
-| `product` | `name`, `description`, `meta_title`, `meta_description`, `price`, and `price:{variant id}` for one variant |
-| `category` | `name`, `description`, `body`, `meta_title`, `meta_description` |
+| `product` | `name`, `description`, `meta_title`, `meta_description`, `price`, and `price:{variant id}` for one variant. Where it sits and whether it stays: `categories` (the ids of the categories it is filed under, a comma apart), `variant:{variant id}` (`kept` to `(removed)`), `removed` (`no` to `yes`: archived for good) |
+| `category` | `name`, `description`, `body`, `meta_title`, `meta_description`. Where it sits and whether it stays: `parent` (the id of the category above it, empty for the top level), `ads` (`shown` or `kept out`), `questions` (blocks an empty line apart, a question then its answer, as its own form takes them), `removed` (`no` to `yes`: archived for good) |
 | `new_category` | `name`, `meta_title` |
 | `ads_campaign` | the campaign's settings (`name`, `daily_budget`, `bid`, `countries`, …); the subject is the kind of campaign, `shopping` or `brand`. See [the first campaign](google.md#the-first-campaign-691) |
 | `ads_bid` | `max_cpc` of an ad group (`group:{id}`), or `adjustment` of a kind of device (`device:{device}`) |
@@ -41,6 +41,15 @@ A value is kept as a person reads and types it: a text as it is, a price
 as `19.90` in the product's currency. It is normalized the way the command
 that writes it would normalize it before it is recorded, so what a
 proposal says it would write is what the shop holds once it is applied.
+
+A category is named by its id, as the shop names it; what it is called is
+said beside the change, as a fact ("Moves to", "Moves under"). A category
+that is not the shop's, one put under itself or below itself, and
+anything that would bring back what was retired are refused when the
+proposal is prepared, and again when a member approves it with a value
+they typed. The form a member fills by hand ("Suggest a change") offers
+the texts and the price only: where a thing sits is changed on its own
+page, or prepared by an agent.
 
 ## Its life
 
@@ -78,7 +87,16 @@ until someone refuses it: it is not dropped silently.
 Applying is safe to repeat. A field that already holds the approved value
 is passed over, and a category to create goes by an id made of the
 proposal's, so two nodes that see the same approval, or one that stopped
-half-way, end on the same values.
+half-way, end on the same values. A product changes categories one at a
+time, leaving before it joins, and only once every category it joins is
+known to be there. A product or a category to retire is retired last,
+after the other fields of the same proposal: nothing retired takes an
+edit.
+
+A name or a description that the writer drafted, or that an agent wrote
+through its key, is declared as written by a machine once applied, so the
+shopping feed says so as Merchant Center asks. The merchant takes the
+mark off on the product's page.
 
 ## Offers and discounts
 

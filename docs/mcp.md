@@ -117,9 +117,11 @@ with the right to approve does.
 
 | Tool | Proposes | Needs |
 |---|---|---|
-| `propose_product_change` | A product's name, description, search engines' title and description, price | `proposals:prepare`, `products:read` |
-| `propose_product_changes` | The same for many products in one call, a hundred at most: prices (a variant's too) and search engines' title and description | `proposals:prepare`, `products:read` |
-| `propose_category_change` | A category's name, description, text below the products, search engines' title and description | `proposals:prepare`, `products:read` |
+| `propose_product_change` | A product's name, description, search engines' title and description, price, and the category it moves to | `proposals:prepare`, `products:read` |
+| `propose_product_changes` | The same for many products in one call, a hundred at most: prices (a variant's too), search engines' title and description, and the category each moves to | `proposals:prepare`, `products:read` |
+| `propose_product_removal` | A product archived for good, or only the variants named removed from it | `proposals:prepare`, `products:read` |
+| `propose_category_change` | A category's name, description, text below the products, search engines' title and description, the category above it, the questions its page answers, and whether campaigns show its products | `proposals:prepare`, `products:read` |
+| `propose_category_removal` | A category retired for good, once nothing live sits under it | `proposals:prepare`, `products:read` |
 | `propose_category` | A new category, created as a draft once approved | `proposals:prepare`, `products:read` |
 | `propose_ads_exclusion` | A product kept out of ads; it stays in the shop | `proposals:prepare`, `orders:read` |
 | `fetch_keywords` | **Spends.** The keywords of one to five seeds, for a study of the key's user or one started here, on its own or narrowed from another (`narrowed_from`) | a key that may spend |
@@ -146,6 +148,29 @@ others are prepared all the same. A price at which a sale would lose
 money, where the product's cost is known, is prepared but marked
 (`marked`): a person approves it by itself, not with the rest of the
 batch. A single `propose_product_change` is marked the same way.
+
+### Where things sit, and what leaves
+
+- A product **moves** with `category_id`: it leaves every category it is
+  filed under for that one. The proposal names the category by its id and
+  says what it is called beside it.
+- A category **moves** with `parent_id` (empty for the top level), takes
+  the **questions** its page answers (`questions`, which replace the ones
+  it has), and is **kept out of ads** with `kept_out_of_ads`: one
+  proposal for every product of the category, where
+  `propose_ads_exclusion` is one a product.
+- `propose_product_removal` archives a product for good. With
+  `variant_ids` it removes those variants only and says which, in a
+  shopper's words and with their prices; every variant of a product is
+  refused, as that is the product itself.
+- `propose_category_removal` retires a category. It is refused while live
+  categories sit under it, as the category's own page refuses. Products
+  still filed under it do not stop it: the answer counts them
+  (`products_filed_under_it`) and the proposal is marked, as they would
+  stay in the shop under a category that is gone.
+
+A name or a description an agent writes is declared as written by a
+machine once approved: the shopping feed says so, as Merchant Center asks.
 
 ### What spends
 
