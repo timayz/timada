@@ -25,6 +25,7 @@
 
 mod ads;
 mod bulk;
+mod catalog;
 mod drafts;
 mod imports;
 mod promotions;
@@ -52,6 +53,17 @@ const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// How many calls a key may make in a minute, every node together.
 pub const CALLS_A_MINUTE: u32 = 30;
+
+/// What the source of a proposal an agent prepared starts with; the key's
+/// label follows.
+const AGENT_SOURCE: &str = "agent ";
+
+/// Whether a proposal that says `source` prepared it came through an agent
+/// key: what it writes of a product's name or description, a machine
+/// wrote.
+pub fn is_agent_source(source: &str) -> bool {
+    source.starts_with(AGENT_SOURCE)
+}
 
 /// What the server tells a client of itself.
 const INSTRUCTIONS: &str = "Reads what a merchant's shops hold on timada (catalog, margins, sales, ads, offers and discounts, Search Console, Merchant Center, launch path, checkpoints, niche studies) and prepares changes as proposals. Nothing you prepare is applied until a person approves it on the dashboard. Start with list_shops: a tool about a shop takes its slug. search_supplier searches AliExpress for products the shop could import, within the day's calls the shop's searches have. Two tools cost money (fetch_keywords, draft_text): they work only with a key its user let spend, stay within the daily caps, and say what each call cost.";
@@ -141,7 +153,7 @@ impl Caller<'_> {
     /// What a proposal the key prepares says prepared it: the key, beside
     /// the user the proposal is prepared under.
     pub fn source(&self) -> String {
-        format!("agent {}", self.key.label)
+        format!("{AGENT_SOURCE}{}", self.key.label)
             .chars()
             .take(timada_proposals::MAX_SOURCE_LEN)
             .collect()

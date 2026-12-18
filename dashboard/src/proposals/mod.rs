@@ -35,11 +35,13 @@ use timada_discounts::DiscountError;
 use timada_google::{GoogleError, campaign_fields, normalize_campaign_field, plan_of};
 use timada_proposals::aggregator::{Change, Fact};
 use timada_proposals::{
-    CATEGORY_FIELDS, FIELD_BODY, FIELD_DESCRIPTION, FIELD_META_DESCRIPTION, FIELD_META_TITLE,
-    FIELD_NAME, FIELD_PRICE, KIND_ADS_BID, KIND_ADS_CAMPAIGN, KIND_ADS_EXCLUSION,
-    KIND_ADS_NEGATIVE_TERM, KIND_CATEGORY, KIND_NEW_CATEGORY, KIND_PRODUCT, NEW_CATEGORY_FIELDS,
-    PRODUCT_FIELDS, Prepare, ProposalError, ProposalState, ProposalStatus, priced_variant,
-    proposed_category_id, variant_price_field,
+    ADS_KEPT_OUT, ADS_SHOWN, CATEGORY_FIELDS, FIELD_ADS, FIELD_BODY, FIELD_CATEGORIES,
+    FIELD_DESCRIPTION, FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_NAME, FIELD_PARENT,
+    FIELD_PRICE, FIELD_QUESTIONS, FIELD_REMOVED, KIND_ADS_BID, KIND_ADS_CAMPAIGN,
+    KIND_ADS_EXCLUSION, KIND_ADS_NEGATIVE_TERM, KIND_CATEGORY, KIND_NEW_CATEGORY, KIND_PRODUCT,
+    NEW_CATEGORY_FIELDS, NO, PRODUCT_FIELDS, Prepare, ProposalError, ProposalState, ProposalStatus,
+    VARIANT_KEPT, VARIANT_REMOVED, YES, placed_variant, priced_variant, proposed_category_id,
+    variant_field, variant_price_field,
 };
 use timada_tenancy::{
     PERMISSION_ADS_MANAGE, PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_DISCOUNTS_MANAGE,
@@ -48,6 +50,7 @@ use timada_tenancy::{
 };
 
 use crate::cluster::Executor;
+use crate::ui::translations::{parse_questions, questions_text};
 
 /// The catalog of one shop.
 pub type Catalog = timada_catalog::Command<Executor>;
@@ -57,8 +60,9 @@ pub type Proposals = timada_proposals::Command<Executor>;
 /// What a category to create at the top level is listed under.
 pub const TOP_LEVEL: &str = "Top level";
 
-/// What a field holds when the variant it prices is no longer there.
-const REMOVED: &str = "(removed)";
+/// What a field holds when the variant it prices, or keeps, is no longer
+/// there.
+const REMOVED: &str = VARIANT_REMOVED;
 
 /// The permissions a change of `kind` needs over the proposal's own: to
 /// see its subject (to prepare one) and to change it (to approve one).
@@ -104,6 +108,11 @@ pub fn field_label(field: &str) -> String {
         FIELD_META_TITLE => "Search engines' title".to_owned(),
         FIELD_META_DESCRIPTION => "Search engines' description".to_owned(),
         FIELD_PRICE => "Price".to_owned(),
+        FIELD_CATEGORIES => "Categories it is filed under (their ids)".to_owned(),
+        FIELD_PARENT => "Category above it (its id)".to_owned(),
+        FIELD_QUESTIONS => "Questions its page answers".to_owned(),
+        FIELD_REMOVED => "Retired for good".to_owned(),
+        _ if placed_variant(field).is_some() => "Variant".to_owned(),
         _ if crate::tuning::field_label(field).is_some() => crate::tuning::field_label(field)
             .unwrap_or_default()
             .to_owned(),
@@ -188,7 +197,65 @@ pub fn normalized(
     if crate::aliexpress::proposed::is_kind(kind) {
         return Ok(value.trim().to_owned());
     }
+    if let Some(structure) = normalized_structure(kind, field, value) {
+        return structure;
+    }
     Ok(normalized_text(kind, field, value)?)
+}
+
+/// The ids a text names, a comma or a space apart: each once, in the ids'
+/// own order, so two lists of the same categories read the same.
+pub fn listed_ids(value: &str) -> Vec<&str> {
+    let mut ids: Vec<&str> = value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|id| !id.is_empty())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// One of two words, however it was typed.
+fn one_of(value: &str, words: [&'static str; 2]) -> Result<String, Refusal> {
+    let value = value.trim();
+    words
+        .into_iter()
+        .find(|word| word.eq_ignore_ascii_case(value))
+        .map(str::to_owned)
+        .ok_or_else(|| ProposalError::InvalidChanges.into())
+}
+
+/// `value` as kept in a field that says where a product or a category
+/// sits or whether it is still there; `None` for any other field.
+fn normalized_structure(kind: &str, field: &str, value: &str) -> Option<Result<String, Refusal>> {
+    let product = kind == KIND_PRODUCT;
+    Some(match field {
+        FIELD_CATEGORIES if product => {
+            let ids = listed_ids(value);
+            if ids.len() > timada_catalog::MAX_CATEGORIES_PER_PRODUCT {
+                Err(CatalogError::TooManyCategories.into())
+            } else {
+                Ok(ids.join(", "))
+            }
+        }
+        FIELD_REMOVED if product || kind == KIND_CATEGORY => one_of(value, [YES, NO]),
+        _ if product && placed_variant(field).is_some() => {
+            // Typed without its brackets is the same word.
+            if value.trim().eq_ignore_ascii_case("removed") {
+                Ok(VARIANT_REMOVED.to_owned())
+            } else {
+                one_of(value, [VARIANT_KEPT, VARIANT_REMOVED])
+            }
+        }
+        FIELD_PARENT if kind == KIND_CATEGORY => Ok(value.trim().to_owned()),
+        FIELD_ADS if kind == KIND_CATEGORY => one_of(value, [ADS_SHOWN, ADS_KEPT_OUT]),
+        FIELD_QUESTIONS if kind == KIND_CATEGORY => {
+            timada_catalog::normalize_category_questions(&parse_questions(value))
+                .map(|questions| questions_text(&questions))
+                .map_err(Refusal::from)
+        }
+        _ => return None,
+    })
 }
 
 fn normalized_text(kind: &str, field: &str, value: &str) -> Result<String, CatalogError> {
@@ -249,7 +316,11 @@ impl Subject {
                 variant_price_field(&variant.id),
                 format_amount(variant.price.amount_cents),
             );
+            values.insert(variant_field(&variant.id), VARIANT_KEPT.to_owned());
         }
+        let filed: Vec<&str> = product.categories.iter().map(String::as_str).collect();
+        values.insert(FIELD_CATEGORIES.to_owned(), filed.join(", "));
+        values.insert(FIELD_REMOVED.to_owned(), yes_or_no(product.is_archived()));
         Self {
             name: product.name.clone(),
             values,
@@ -267,8 +338,30 @@ impl Subject {
                 FIELD_META_DESCRIPTION.to_owned(),
                 category.meta_description.clone(),
             ),
+            (
+                FIELD_PARENT.to_owned(),
+                category.parent_id.clone().unwrap_or_default(),
+            ),
+            (
+                FIELD_ADS.to_owned(),
+                if category.out_of_ads {
+                    ADS_KEPT_OUT
+                } else {
+                    ADS_SHOWN
+                }
+                .to_owned(),
+            ),
+            (
+                FIELD_QUESTIONS.to_owned(),
+                questions_text(&category.questions),
+            ),
+            (FIELD_REMOVED.to_owned(), yes_or_no(category.archived)),
         ])
     }
+}
+
+fn yes_or_no(yes: bool) -> String {
+    if yes { YES } else { NO }.to_owned()
 }
 
 /// The subject of a proposal of `kind` about `subject_id`, as the shop
@@ -528,6 +621,64 @@ fn whole(kind: &str, subject_id: &str, changes: &[Change]) -> Result<(), Refusal
     Ok(())
 }
 
+/// Whether the shop would take where `changes` put a product or a
+/// category: each category named is one of the shop's and still there, a
+/// category does not go under itself or below itself, and nothing retired
+/// is brought back. What the commands would refuse once approved, said
+/// while the proposal is prepared, and again when it is approved with
+/// what the member typed.
+async fn placed(
+    store: &Executor,
+    tenant_id: &str,
+    kind: &str,
+    subject_id: &str,
+    changes: &[Change],
+) -> Result<(), Refusal> {
+    if kind != KIND_PRODUCT && kind != KIND_CATEGORY {
+        return Ok(());
+    }
+    let catalog = Catalog::new(store.clone(), tenant_id);
+    let live = async |id: &str| -> Result<(), Refusal> {
+        match catalog.load_category(id).await? {
+            None => Err(CatalogError::CategoryNotFound.into()),
+            Some(category) if category.archived => Err(CatalogError::CategoryArchived.into()),
+            Some(_) => Ok(()),
+        }
+    };
+    for change in changes {
+        match change.field.as_str() {
+            FIELD_REMOVED if change.after != YES => {
+                return Err(if kind == KIND_PRODUCT {
+                    CatalogError::Archived
+                } else {
+                    CatalogError::CategoryArchived
+                }
+                .into());
+            }
+            FIELD_CATEGORIES if kind == KIND_PRODUCT => {
+                let held = listed_ids(&change.before);
+                for id in listed_ids(&change.after) {
+                    // One it is filed under already may be archived by
+                    // now: staying there is nothing new.
+                    if !held.contains(&id) {
+                        live(id).await?;
+                    }
+                }
+            }
+            FIELD_PARENT if kind == KIND_CATEGORY && !change.after.is_empty() => {
+                let parent = change.after.as_str();
+                live(parent).await?;
+                let above = catalog.ancestors(parent).await?;
+                if parent == subject_id || above.iter().any(|category| category.id == subject_id) {
+                    return Err(CatalogError::CategoryCycle.into());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// What the shop said a product costs, with what a margin needs beside it:
 /// the VAT in a price, worked out for where the shop sells
 /// ([`crate::margins`]), and what a sale costs the shop beyond the goods.
@@ -702,6 +853,7 @@ pub async fn prepare_marked(
         });
     }
     whole(&draft.kind, &draft.subject_id, &changes)?;
+    placed(store, tenant_id, &draft.kind, &draft.subject_id, &changes).await?;
     if crate::promotions::is_kind(&draft.kind) {
         crate::promotions::check(
             store,
@@ -776,6 +928,14 @@ pub async fn approve(
         changes.push(change);
     }
     whole(&proposal.kind, &proposal.subject_id, &changes)?;
+    placed(
+        store,
+        tenant_id,
+        &proposal.kind,
+        &proposal.subject_id,
+        &changes,
+    )
+    .await?;
     let proposals = Proposals::new(store.clone(), tenant_id);
     let held = subject(
         store,

@@ -1,13 +1,13 @@
-//! The same kind of change for many products in one call: prices and what
-//! search engines show. One proposal a product, so each is approved,
+//! The same kind of change for many products in one call: prices, what
+//! search engines show, and the category a product moves to. One proposal a product, so each is approved,
 //! edited, refused and found out of date alone; the proposals of a call
 //! share a batch, which the waiting list shows and answers together with
 //! the agent's reason said once.
 
 use serde_json::{Value, json};
 use timada_proposals::{
-    FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_PRICE, KIND_PRODUCT, MAX_BATCH, new_batch_id,
-    variant_price_field,
+    FIELD_CATEGORIES, FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_PRICE, KIND_PRODUCT,
+    MAX_BATCH, new_batch_id, variant_price_field,
 };
 
 use super::tools::{needed, text};
@@ -75,8 +75,12 @@ pub async fn product_changes(
                 given.push((field.to_owned(), value.to_owned()));
             }
         }
+        if let Some(category_id) = text(change, "category_id") {
+            given.push((FIELD_CATEGORIES.to_owned(), category_id.to_owned()));
+        }
         if given.is_empty() && product.left_out.is_none() {
-            product.left_out = Some("give a price, a meta_title or a meta_description");
+            product.left_out =
+                Some("give a price, a meta_title, a meta_description or a category_id");
         }
         for (field, value) in given {
             if product.values.iter().any(|(held, _)| held == &field) {
@@ -96,15 +100,32 @@ pub async fn product_changes(
     let mut prepared = Vec::new();
     let mut left_out = Vec::new();
     let mut marked = 0;
+    // What each category a product moves to is called, read once.
+    let mut names: std::collections::BTreeMap<String, Option<String>> = Default::default();
     for product in asked {
         if let Some(why) = product.left_out {
             left_out.push(json!({ "product_id": product.product_id, "why": why }));
             continue;
         }
+        let mut facts = Vec::new();
+        if let Some((_, category_id)) = product
+            .values
+            .iter()
+            .find(|(field, _)| field == FIELD_CATEGORIES)
+        {
+            if !names.contains_key(category_id) {
+                let name = super::catalog::category_name(caller, tenant_id, category_id).await?;
+                names.insert(category_id.clone(), name);
+            }
+            if let Some(Some(name)) = names.get(category_id) {
+                facts.push(("Moves to".to_owned(), name.clone()));
+            }
+        }
         let draft = Draft {
             kind: KIND_PRODUCT.to_owned(),
             subject_id: product.product_id.clone(),
             values: product.values,
+            facts,
             reason: reason.clone(),
             source: source.clone(),
             batch_id: Some(batch_id.clone()),

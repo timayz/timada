@@ -643,6 +643,245 @@ async fn what_an_agent_prepares_waits_for_a_person() {
 }
 
 #[tokio::test]
+async fn an_agent_proposes_where_things_sit_and_what_leaves_the_shop() {
+    use timada_catalog::{CreateCategory, DefineVariant, OptionSelection};
+
+    let rig = Rig::new().await;
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let mut categories: Vec<String> = Vec::new();
+    for (name, parent) in [("Chaussures", None), ("Bottes", None), ("Vrac", Some(0))] {
+        let parent_id = parent.map(|at: usize| categories[at].clone());
+        let made = catalog
+            .create_category(
+                ALICE,
+                CreateCategory {
+                    name: name.to_owned(),
+                    slug: None,
+                    parent_id,
+                },
+            )
+            .await
+            .unwrap();
+        categories.push(made.id);
+    }
+    let (chaussures, bottes, vrac) = (&categories[0], &categories[1], &categories[2]);
+    catalog
+        .categorize_product(ALICE, &rig.product, vrac)
+        .await
+        .unwrap();
+    timada_catalog::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+
+    // A product moves, alone or with others.
+    let (refused, moved) = rig
+        .call(
+            "propose_product_change",
+            json!({ "shop": "acme-moto", "product_id": rig.product, "category_id": bottes, "reason": "Misfiled." }),
+        )
+        .await;
+    assert!(!refused, "{moved}");
+    let proposal = proposals
+        .load_proposal(moved["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(proposal.change("categories").unwrap().before, *vrac);
+    assert_eq!(proposal.change("categories").unwrap().after, *bottes);
+    // Named for the person who reads it.
+    assert_eq!(proposal.facts[0].label, "Moves to");
+    assert_eq!(proposal.facts[0].value, "Bottes");
+    let (refused, batch) = rig
+        .call(
+            "propose_product_changes",
+            json!({
+                "shop": "acme-moto", "reason": "Misfiled.",
+                "changes": [{ "product_id": rig.product, "category_id": chaussures }],
+            }),
+        )
+        .await;
+    assert!(!refused, "{batch}");
+    assert_eq!(batch["prepared"].as_array().unwrap().len(), 1, "{batch}");
+    let (refused, why) = rig
+        .call(
+            "propose_product_change",
+            json!({ "shop": "acme-moto", "product_id": rig.product, "category_id": "01NOSUCH", "reason": "x" }),
+        )
+        .await;
+    assert!(refused);
+    assert!(why.as_str().unwrap().starts_with("Not prepared:"), "{why}");
+
+    // A category moves under another, takes questions and leaves the ads.
+    let (refused, placed) = rig
+        .call(
+            "propose_category_change",
+            json!({
+                "shop": "acme-moto", "category_id": bottes, "parent_id": chaussures,
+                "kept_out_of_ads": true,
+                "questions": [{ "question": "Quelle pointure ?", "answer": "Prenez votre taille." }],
+                "reason": "One tree for footwear.",
+            }),
+        )
+        .await;
+    assert!(!refused, "{placed}");
+    let proposal = proposals
+        .load_proposal(placed["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(proposal.change("parent").unwrap().after, *chaussures);
+    assert_eq!(proposal.change("ads").unwrap().after, "kept out");
+    assert_eq!(
+        proposal.change("questions").unwrap().after,
+        "Quelle pointure ?\nPrenez votre taille."
+    );
+    assert_eq!(proposal.facts[0].value, "Chaussures");
+    // To the top level: an empty parent, which is not no parent given.
+    let (refused, top) = rig
+        .call(
+            "propose_category_change",
+            json!({ "shop": "acme-moto", "category_id": vrac, "parent_id": "", "reason": "x" }),
+        )
+        .await;
+    assert!(!refused, "{top}");
+    let (refused, why) = rig
+        .call(
+            "propose_category_change",
+            json!({ "shop": "acme-moto", "category_id": chaussures, "parent_id": chaussures, "reason": "x" }),
+        )
+        .await;
+    assert!(refused, "{why}");
+
+    // A category with others under it is not retired; an emptied one is,
+    // and one that still holds products says so.
+    let (refused, why) = rig
+        .call(
+            "propose_category_removal",
+            json!({ "shop": "acme-moto", "category_id": chaussures, "reason": "x" }),
+        )
+        .await;
+    assert!(refused);
+    assert!(why.as_str().unwrap().contains("1 live categories"), "{why}");
+    let (refused, retired) = rig
+        .call(
+            "propose_category_removal",
+            json!({ "shop": "acme-moto", "category_id": vrac, "reason": "A throwaway." }),
+        )
+        .await;
+    assert!(!refused, "{retired}");
+    assert_eq!(retired["products_filed_under_it"], 1);
+    assert!(
+        retired["marked"][0]
+            .as_str()
+            .unwrap()
+            .contains("1 products")
+    );
+
+    // A product leaves, or some of its variants do.
+    let (refused, gone) = rig
+        .call(
+            "propose_product_removal",
+            json!({ "shop": "acme-moto", "product_id": rig.product, "reason": "Not wanted." }),
+        )
+        .await;
+    assert!(!refused, "{gone}");
+    let proposal = proposals
+        .load_proposal(gone["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(proposal.change("removed").unwrap().after, "yes");
+
+    let sized = catalog
+        .create_product(
+            ALICE,
+            CreateProduct {
+                name: "Bottes cuir".to_owned(),
+                slug: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let size = catalog
+        .define_option(
+            ALICE,
+            &sized,
+            "Taille",
+            vec!["42".to_owned(), "47".to_owned()],
+        )
+        .await
+        .unwrap();
+    let mut variants = Vec::new();
+    for (value, cents) in [("42", 6_290), ("47", 18_090)] {
+        let id = catalog
+            .define_variant(
+                ALICE,
+                &sized,
+                DefineVariant {
+                    selections: vec![OptionSelection {
+                        option_id: size.clone(),
+                        value: value.to_owned(),
+                    }],
+                    sku: None,
+                    amount_cents: cents,
+                    currency: "EUR".to_owned(),
+                    image_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        variants.push(id);
+    }
+    let (refused, fewer) = rig
+        .call(
+            "propose_product_removal",
+            json!({ "shop": "acme-moto", "product_id": sized, "variant_ids": [variants[1]], "reason": "Three times the others' price." }),
+        )
+        .await;
+    assert!(!refused, "{fewer}");
+    let proposal = proposals
+        .load_proposal(fewer["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(proposal.changes.len(), 1);
+    assert_eq!(
+        proposal.changes[0].field,
+        format!("variant:{}", variants[1])
+    );
+    assert_eq!(proposal.changes[0].after, "(removed)");
+    // Which one goes, in a shopper's words.
+    assert_eq!(proposal.facts[0].value, "47, 180.90 EUR");
+    assert_eq!(proposal.facts[1].value, "1");
+    // Every variant is the product itself; one it does not have is no
+    // variant.
+    for named in [json!(variants), json!(["01NOSUCH"]), json!([])] {
+        let answer = rig
+            .ask(
+                Some(&rig.token),
+                json!({
+                    "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                    "params": { "name": "propose_product_removal", "arguments": { "shop": "acme-moto", "product_id": sized, "variant_ids": named, "reason": "x" } },
+                }),
+            )
+            .await;
+        let body = answer.body.unwrap();
+        assert!(
+            body["error"].is_object() || body["result"]["isError"] == true,
+            "{body}"
+        );
+    }
+    // Nothing of all this changed the shop.
+    let held = catalog.load_product(&sized).await.unwrap().unwrap();
+    assert_eq!(held.variants.len(), 2);
+    let held = catalog.load_category(vrac).await.unwrap().unwrap();
+    assert!(!held.archived);
+}
+
+#[tokio::test]
 async fn a_key_is_held_to_its_calls_a_minute() {
     let rig = Rig::new().await;
     for _ in 0..CALLS_A_MINUTE {

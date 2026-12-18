@@ -7,7 +7,7 @@
 pub mod answer;
 
 use timada_proposals::{
-    FIELD_BODY, FIELD_DESCRIPTION, MAX_NOTE_LEN, ProposalState, ProposalStatus,
+    FIELD_BODY, FIELD_DESCRIPTION, FIELD_QUESTIONS, MAX_NOTE_LEN, ProposalState, ProposalStatus,
 };
 use topcoat::{
     Result,
@@ -168,8 +168,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .iter()
         .map(|change| Edit {
             label: label_of(&change.field),
-            long: matches!(change.field.as_str(), FIELD_DESCRIPTION | FIELD_BODY)
-                || crate::campaigns::is_long(&change.field),
+            long: matches!(
+                change.field.as_str(),
+                FIELD_DESCRIPTION | FIELD_BODY | FIELD_QUESTIONS
+            ) || crate::campaigns::is_long(&change.field),
             field: change.field.clone(),
             before: change.before.clone(),
             after: change.after.clone(),
