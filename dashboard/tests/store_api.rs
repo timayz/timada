@@ -71,9 +71,13 @@ fn tls_files(dir: &std::path::Path) -> (PathBuf, PathBuf, TlsConnector) {
     std::fs::write(&key_path, key.serialize_pem()).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(cert.der().clone()).unwrap();
-    let client = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let client = ClientConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     (cert_path, key_path, TlsConnector::from(Arc::new(client)))
 }
 
