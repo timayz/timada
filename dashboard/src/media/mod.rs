@@ -573,6 +573,26 @@ impl Media {
     /// pointing at it, and a file nobody references is a waste of room, not
     /// a fault. A name that is not a picture of ours is logged and touches
     /// nothing.
+    /// Removes every file kept for a tenant, whatever it is: what erases the
+    /// pictures of a deleted shop. Returns how many it removed. Where every
+    /// node reads the same files, the first to get here removes them and
+    /// the others find none.
+    pub async fn remove_all_of(&self, tenant_id: &str) -> anyhow::Result<usize> {
+        use futures_util::TryStreamExt;
+        anyhow::ensure!(is_id(tenant_id), "not a tenant id");
+        let dir = FilePath::from(tenant_id);
+        let mut entries = self.files.list(Some(&dir));
+        let mut removed = 0;
+        while let Some(entry) = entries.try_next().await? {
+            match self.files.delete(&entry.location).await {
+                Ok(()) => removed += 1,
+                Err(object_store::Error::NotFound { .. }) => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Ok(removed)
+    }
+
     pub async fn remove_image(&self, tenant_id: &str, image_id: &str) {
         for rendition in Rendition::ALL {
             let path = match self.path_of(tenant_id, rendition, image_id) {
@@ -1254,6 +1274,31 @@ pub(crate) mod tests {
             again.held("t1", Rendition::Page, "i1").await,
             Some(upload.page)
         );
+    }
+
+    /// A deleted shop's files all go, and no other shop's.
+    #[tokio::test]
+    async fn every_file_of_a_tenant_is_removed_and_no_other() {
+        let upload = rendered(&png(90, 60, [10, 200, 10, 255]));
+        let (media, _dir) = media_in(None);
+        media.keep("t1", "i1", upload.clone()).await.unwrap();
+        media.keep("t1", "i2", upload.clone()).await.unwrap();
+        media.keep("t2", "i1", upload.clone()).await.unwrap();
+        // `t1` is the start of `t10`'s name, not its directory.
+        media.keep("t10", "i1", upload.clone()).await.unwrap();
+
+        assert_eq!(media.remove_all_of("t1").await.unwrap(), 4);
+        assert_eq!(
+            names(media.files.as_ref()).await,
+            [
+                "t10/1200/i1.webp",
+                "t10/400/i1.webp",
+                "t2/1200/i1.webp",
+                "t2/400/i1.webp"
+            ]
+        );
+        assert_eq!(media.remove_all_of("t1").await.unwrap(), 0);
+        assert!(media.remove_all_of("../t2").await.is_err());
     }
 
     /// A bucket holds the one copy every node reads: kept, read and removed
