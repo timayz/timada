@@ -1208,6 +1208,210 @@ async fn a_product_is_read_whole_and_the_list_says_what_each_lacks() {
 }
 
 #[tokio::test]
+async fn a_corrected_proposal_replaces_the_first_and_a_key_takes_its_own_back() {
+    let rig = Rig::new().await;
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let shown = async || {
+        timada_proposals::read_model_subscription::<Evento>(rig.db.clone())
+            .run_once(&rig.store)
+            .await
+            .unwrap();
+    };
+    let describe = async |text: &str| {
+        let (refused, prepared) = rig
+            .call(
+                "propose_product_change",
+                json!({ "shop": "acme-moto", "product_id": rig.product, "description": text, "reason": "A description." }),
+            )
+            .await;
+        assert!(!refused, "{prepared}");
+        shown().await;
+        prepared
+    };
+    let status = async |id: &str| proposals.load_proposal(id).await.unwrap().unwrap();
+
+    let first = describe("Des gants en cuire.").await;
+    let first_id = first["proposal_id"].as_str().unwrap().to_owned();
+    assert_eq!(first["replaced"], Value::Null);
+    // The corrected text stands in place of the first: one waits, not two.
+    let second = describe("Des gants en cuir.").await;
+    let second_id = second["proposal_id"].as_str().unwrap().to_owned();
+    assert_eq!(second["replaced"], json!([first_id]));
+    let withdrawn = status(&first_id).await;
+    assert_eq!(withdrawn.status, ProposalStatus::Withdrawn);
+    assert_eq!(
+        withdrawn.note,
+        format!("Replaced by the proposal {second_id}.")
+    );
+    assert_eq!(status(&second_id).await.status, ProposalStatus::Waiting);
+
+    // What a person wrote about the same field is never withdrawn by a key.
+    let by_hand = crate::proposals::prepare(
+        &rig.store,
+        &rig.shop,
+        ALICE,
+        crate::proposals::Draft {
+            kind: "product".to_owned(),
+            subject_id: rig.product.clone(),
+            values: vec![("description".to_owned(), "Mes gants.".to_owned())],
+            reason: "Mine.".to_owned(),
+            source: timada_proposals::SOURCE_PERSON.to_owned(),
+            ..Default::default()
+        },
+        rig.now,
+    )
+    .await
+    .unwrap();
+    shown().await;
+    let third = describe("Des gants en cuir souple.").await;
+    let third_id = third["proposal_id"].as_str().unwrap().to_owned();
+    assert_eq!(third["replaced"], json!([second_id]));
+    assert_eq!(status(&by_hand).await.status, ProposalStatus::Waiting);
+    let (refused, why) = rig
+        .call(
+            "withdraw_proposal",
+            json!({ "shop": "acme-moto", "proposal_id": by_hand }),
+        )
+        .await;
+    assert!(refused);
+    assert!(
+        why.as_str()
+            .unwrap()
+            .starts_with("Not withdrawn: only the key"),
+        "{why}"
+    );
+
+    // A proposal that changes other fields too is not dropped for one of
+    // them: the new one is refused, with the earlier one's id.
+    let (refused, both) = rig
+        .call(
+            "propose_product_change",
+            json!({ "shop": "acme-moto", "product_id": rig.product, "name": "Gants cuir", "price": "24.90", "reason": "x" }),
+        )
+        .await;
+    assert!(!refused, "{both}");
+    let both_id = both["proposal_id"].as_str().unwrap().to_owned();
+    shown().await;
+    let (refused, why) = rig
+        .call(
+            "propose_product_change",
+            json!({ "shop": "acme-moto", "product_id": rig.product, "price": "22.90", "reason": "x" }),
+        )
+        .await;
+    assert!(refused);
+    let why = why.as_str().unwrap();
+    assert!(
+        why.contains(&both_id) && why.contains("name") && why.contains("price"),
+        "{why}"
+    );
+    // The bulk tool says the same of that product, and prepares nothing.
+    let (refused, batch) = rig
+        .call(
+            "propose_product_changes",
+            json!({ "shop": "acme-moto", "reason": "x", "changes": [{ "product_id": rig.product, "price": "22.90" }] }),
+        )
+        .await;
+    assert!(!refused, "{batch}");
+    assert_eq!(batch["prepared"], json!([]));
+    assert!(
+        batch["left_out"][0]["why"]
+            .as_str()
+            .unwrap()
+            .contains(&both_id)
+    );
+    // Giving every field again replaces it.
+    let (refused, again) = rig
+        .call(
+            "propose_product_change",
+            json!({ "shop": "acme-moto", "product_id": rig.product, "name": "Gants cuir", "price": "22.90", "reason": "x" }),
+        )
+        .await;
+    assert!(!refused, "{again}");
+    assert_eq!(again["replaced"], json!([both_id]));
+    let again_id = again["proposal_id"].as_str().unwrap().to_owned();
+    shown().await;
+
+    // What waits about the product, and of which kind, in one call each.
+    let (refused, about) = rig
+        .call(
+            "list_proposals",
+            json!({ "shop": "acme-moto", "subject_id": rig.product }),
+        )
+        .await;
+    assert!(!refused, "{about}");
+    let ids: Vec<&str> = about["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3, "{about}");
+    for id in [&again_id, &third_id, &by_hand] {
+        assert!(ids.contains(&id.as_str()), "{about}");
+    }
+    let yours = |id: &str| {
+        about["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == json!(id))
+            .unwrap()["yours"]
+            .clone()
+    };
+    assert_eq!(yours(&again_id), true);
+    assert_eq!(yours(&by_hand), false);
+    let (_, categories) = rig
+        .call(
+            "list_proposals",
+            json!({ "shop": "acme-moto", "kind": "category" }),
+        )
+        .await;
+    assert_eq!(categories["waiting"], json!([]));
+    let (_, products) = rig
+        .call(
+            "list_proposals",
+            json!({ "shop": "acme-moto", "kind": "product" }),
+        )
+        .await;
+    assert_eq!(products["waiting"].as_array().unwrap().len(), 3);
+    assert_eq!(products["more"], false);
+
+    // A mistake with nothing to put in its place is taken back.
+    let (refused, taken) = rig
+        .call(
+            "withdraw_proposal",
+            json!({ "shop": "acme-moto", "proposal_id": again_id, "reason": "Wrong product." }),
+        )
+        .await;
+    assert!(!refused, "{taken}");
+    assert_eq!(taken["status"], "withdrawn");
+    let gone = status(&again_id).await;
+    assert_eq!(gone.status, ProposalStatus::Withdrawn);
+    assert_eq!(gone.note, "Wrong product.");
+    let (refused, why) = rig
+        .call(
+            "withdraw_proposal",
+            json!({ "shop": "acme-moto", "proposal_id": again_id }),
+        )
+        .await;
+    assert!(refused);
+    assert_eq!(why, json!("Not withdrawn: it was answered already."));
+    // Another key of the same user is not the key that prepared it.
+    let other = rig
+        .key(&[PERMISSION_PRODUCTS_READ, PERMISSION_PROPOSALS_PREPARE])
+        .await;
+    let (refused, why) = rig
+        .call_with(
+            &other,
+            "withdraw_proposal",
+            json!({ "shop": "acme-moto", "proposal_id": third_id }),
+        )
+        .await;
+    assert!(refused, "{why}");
+    assert_eq!(status(&third_id).await.status, ProposalStatus::Waiting);
+}
+
+#[tokio::test]
 async fn a_key_is_held_to_its_calls_a_minute() {
     let rig = Rig::new().await;
     for _ in 0..CALLS_A_MINUTE {

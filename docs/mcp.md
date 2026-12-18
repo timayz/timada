@@ -104,7 +104,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `list_discounts` | A shop's discount codes, active or not, and how many orders used each | `discounts:read` |
 | `list_studies` | The niche studies of the key's user | none |
 | `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for, the first results site by site and main keyword by main keyword, and the main keywords no specialist holds | none |
-| `list_proposals` | What waits for a person on a shop | `proposals:prepare` |
+| `list_proposals` | What waits for a person on a shop, 100 a page, by kind or about one product or category, with whether this key prepared each | `proposals:prepare` |
 | `search_supplier` | What AliExpress finds for a keyword, twenty results a page, each with whether the shop sells it already | `aliexpress:manage` |
 | `list_imports` | The items a shop asked to import, where each stands, and why a failed one made no product | `aliexpress:manage` |
 
@@ -140,6 +140,7 @@ with the right to approve does.
 |---|---|---|
 | `propose_product_change` | A product's name, description, search engines' title and description, price, the category it moves to, the facts of its table and what its pictures show | `proposals:prepare`, `products:read` |
 | `propose_product_changes` | The same for many products in one call, a hundred at most: prices (a variant's too), search engines' title and description, the category each moves to, and facts | `proposals:prepare`, `products:read` |
+| `withdraw_proposal` | Takes back a waiting proposal this key prepared | `proposals:prepare` |
 | `propose_product_removal` | A product archived for good, or only the variants named removed from it | `proposals:prepare`, `products:read` |
 | `propose_category_change` | A category's name, description, text below the products, search engines' title and description, the category above it, the questions its page answers, and whether campaigns show its products | `proposals:prepare`, `products:read` |
 | `propose_category_removal` | A category retired for good, once nothing live sits under it | `proposals:prepare`, `products:read` |
@@ -169,6 +170,32 @@ others are prepared all the same. A price at which a sale would lose
 money, where the product's cost is known, is prepared but marked
 (`marked`): a person approves it by itself, not with the rest of the
 batch. A single `propose_product_change` is marked the same way.
+
+### A second proposal about the same thing
+
+A key that prepares a proposal about fields of a product or a category it
+already has a waiting proposal about does not leave two for a person to
+sort out:
+
+- When the earlier one changes nothing but those fields, it is
+  **withdrawn**: it ends saying which proposal stands in its place, and
+  the answer names it under `replaced`. A corrected text is one call.
+- When the earlier one changes other fields too, the new one is
+  **refused**, with the earlier one's id and the fields it would have
+  dropped: give them again in one proposal, or take the earlier one back
+  first.
+- `withdraw_proposal` takes back a mistake with nothing to put in its
+  place.
+
+Only what the same key prepared is ever withdrawn: a proposal a person, a
+rule or another key prepared stays, and is a member's to refuse.
+`propose_product_changes` does the same product by product, a product
+whose earlier proposal would lose fields going under `left_out`.
+
+`list_proposals` reads a page of a hundred and gives the `cursor` of the
+next. `subject_id` answers what waits about one product or category in one
+call; `kind` narrows the list to one kind. Each row says `yours` when this
+key prepared it.
 
 ### Where things sit, and what leaves
 

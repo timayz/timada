@@ -84,6 +84,12 @@ pub enum Proposal {
     },
     /// A member said no.
     Refused { reason: String, refused_by: String },
+    /// Whoever prepared it took it back before anyone answered: `reason`
+    /// says why, or which proposal stands in its place.
+    Withdrawn {
+        reason: String,
+        withdrawn_by: String,
+    },
     /// The approved changes were made.
     Applied { applied_by: String },
     /// `field` no longer held what the proposal was prepared against, but

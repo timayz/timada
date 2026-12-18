@@ -275,3 +275,42 @@ async fn a_change_the_shop_refuses_ends_the_proposal_failed() {
     let missing = proposals.record_applied("saga", "nope").await;
     assert!(matches!(missing, Err(ProposalError::NotFound)));
 }
+
+#[tokio::test]
+async fn what_prepared_a_proposal_takes_it_back_and_nobody_else() {
+    let proposals = command().await;
+    let id = prepared(&proposals).await;
+    // Another member, or the same through something else, does not.
+    for (actor, source) in [(ALICE, "writer"), (BOB, "agent Claude")] {
+        assert!(matches!(
+            proposals.withdraw(actor, source, &id, "Mine now.").await,
+            Err(ProposalError::NotPreparer)
+        ));
+    }
+    proposals
+        .withdraw(BOB, "writer", &id, "Replaced by the proposal 01NEXT.")
+        .await
+        .unwrap();
+    let withdrawn = proposals.load_proposal(&id).await.unwrap().unwrap();
+    assert_eq!(withdrawn.status, ProposalStatus::Withdrawn);
+    assert_eq!(withdrawn.note, "Replaced by the proposal 01NEXT.");
+    // Nobody answered it: nobody is named.
+    assert_eq!(withdrawn.answered_by, "");
+    // It no longer waits: not taken back twice, not approved, not refused.
+    assert!(matches!(
+        proposals.withdraw(BOB, "writer", &id, "Again.").await,
+        Err(ProposalError::NotWaiting)
+    ));
+    assert!(matches!(
+        proposals.approve(ALICE, &id, Vec::new(), NOW).await,
+        Err(ProposalError::NotWaiting)
+    ));
+    assert!(matches!(
+        proposals.refuse(ALICE, &id, "No.").await,
+        Err(ProposalError::NotWaiting)
+    ));
+    assert!(matches!(
+        proposals.withdraw(BOB, "writer", "nope", "x").await,
+        Err(ProposalError::NotFound)
+    ));
+}

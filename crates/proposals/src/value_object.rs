@@ -263,6 +263,8 @@ pub enum ProposalStatus {
     Applied,
     /// A member said no.
     Refused,
+    /// Whoever prepared it took it back, or replaced it with another.
+    Withdrawn,
     /// The target changed since the proposal was prepared: not applied.
     OutOfDate,
     /// Approved, and the shop refused the change (a name too long, a
@@ -271,11 +273,12 @@ pub enum ProposalStatus {
 }
 
 impl ProposalStatus {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Waiting,
         Self::Approved,
         Self::Applied,
         Self::Refused,
+        Self::Withdrawn,
         Self::OutOfDate,
         Self::Failed,
     ];
@@ -286,6 +289,7 @@ impl ProposalStatus {
             Self::Approved => "approved",
             Self::Applied => "applied",
             Self::Refused => "refused",
+            Self::Withdrawn => "withdrawn",
             Self::OutOfDate => "out_of_date",
             Self::Failed => "failed",
         }

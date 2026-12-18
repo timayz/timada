@@ -128,6 +128,59 @@ pub async fn answered_proposals(
     page(db, tenant_id, false, from, limit).await
 }
 
+/// [`page_statement`] for the waiting list, narrowed to one kind (`?5`).
+pub(super) fn kind_page_statement(older: bool) -> String {
+    page_statement(true, older).replace("waiting = 1 AND", "waiting = 1 AND kind = ?5 AND")
+}
+
+/// A page of the tenant's waiting proposals of one kind, the latest
+/// prepared first: the waiting list read by what it is about.
+pub async fn waiting_of_kind(
+    db: &Db,
+    tenant_id: &str,
+    kind: &str,
+    from: PageFrom<'_>,
+    limit: i64,
+) -> anyhow::Result<Page<ProposalRow>> {
+    let older = kind_page_statement(true);
+    let newer = kind_page_statement(false);
+    let read = |side: Side, cursor: Option<Cursor>, n: i64| {
+        let (statement, top) = match side {
+            Side::Older => (older.as_str(), i64::MAX),
+            Side::Newer => (newer.as_str(), i64::MIN),
+        };
+        let (at, id) = cursor
+            .map(|cursor| (cursor.at, cursor.id))
+            .unwrap_or((top, String::new()));
+        db.fetch_all::<ProposalRow>(
+            statement,
+            (tenant_id.to_owned(), at, id, n, kind.to_owned()),
+        )
+    };
+    read_page(from, limit, read, cursor_of).await
+}
+
+/// The waiting rows about one subject, the latest prepared first.
+pub(super) const WAITING_ABOUT_SUBJECT: &str = "SELECT tenant_id, id, kind, subject_id,
+    subject_name, source, prepared_by, reason, changes, edited, status, valid_until,
+    prepared_at, answered_by, note, listed_at, batch_id, warnings, facts
+    FROM proposals INDEXED BY proposals_subject
+    WHERE tenant_id = ?1 AND waiting = 1 AND subject_id = ?2
+    ORDER BY listed_at DESC, id DESC LIMIT ?3";
+
+/// The tenant's waiting proposals about `subject_id`, of any kind, the
+/// latest prepared first, `limit` at most: what waits for one product or
+/// one category.
+pub async fn waiting_about_subject(
+    db: &Db,
+    tenant_id: &str,
+    subject_id: &str,
+    limit: i64,
+) -> anyhow::Result<Vec<ProposalRow>> {
+    db.fetch_all(WAITING_ABOUT_SUBJECT, (tenant_id, subject_id, limit))
+        .await
+}
+
 pub(super) const WAITING_ABOUT: &str = "SELECT id FROM proposals
     INDEXED BY proposals_listed WHERE tenant_id = ?1 AND waiting = 1
     AND kind = ?2 AND subject_id = ?3

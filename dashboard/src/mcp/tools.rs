@@ -8,7 +8,6 @@
 
 use serde_json::{Value, json};
 use timada_core::format_amount;
-use timada_core::page::PageFrom;
 use timada_google::{
     ACCESS_MERCHANT_CENTER, ACCESS_SEARCH_CONSOLE, AdsLine, KEPT_OUT, TUNED_ADS, ads_account_of,
     ads_by_ad_group, ads_by_campaign, ads_by_product, ads_by_term, ads_totals, day_before,
@@ -17,7 +16,6 @@ use timada_google::{
 use timada_proposals::{
     FIELD_BODY, FIELD_DESCRIPTION, FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_NAME,
     FIELD_PRICE, KIND_ADS_EXCLUSION, KIND_CATEGORY, KIND_NEW_CATEGORY, KIND_PRODUCT,
-    waiting_proposals,
 };
 use timada_tenancy::{
     PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_DISCOUNTS_READ, PERMISSION_ORDERS_READ,
@@ -27,8 +25,6 @@ use timada_tenancy::{
 use super::{Caller, Refused};
 use crate::proposals::{Draft, Refusal, prepare_marked};
 
-/// How many rows a listing answers with at most.
-const LISTED: i64 = 100;
 /// How many products, searches and pages a report names.
 const TOP: i64 = 50;
 
@@ -343,10 +339,30 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_proposals",
-        description: "The proposals that wait for a person on a shop, 100 at most: what each would change, why, and what prepared it.",
+        description: "The proposals that wait for a person on a shop, the latest prepared first, 100 a page: what each would change, why, what prepared it and whether this key did (yours). « cursor » reads the next page. Narrow to one kind, or to what waits about one product or category (subject_id).",
         permissions: &[PERMISSION_PROPOSALS_PREPARE],
         writes: false,
-        arguments: &[SHOP],
+        arguments: &[
+            SHOP,
+            (
+                "kind",
+                "string",
+                false,
+                "Only the proposals of this kind: product, category, new_category, import, ads_bid, and so on.",
+            ),
+            (
+                "subject_id",
+                "string",
+                false,
+                "Only what waits about this product or category, by its id.",
+            ),
+            (
+                "cursor",
+                "string",
+                false,
+                "Where to go on from, as the answer before gave it.",
+            ),
+        ],
     },
     Tool {
         name: "list_offers",
@@ -444,6 +460,27 @@ pub const TOOLS: &[Tool] = &[
                 "boolean",
                 false,
                 "true to read what delivering each result costs and takes: one more call a result.",
+            ),
+        ],
+    },
+    Tool {
+        name: "withdraw_proposal",
+        description: "Takes back a proposal this key prepared, while it still waits: it ends as withdrawn and nobody has to answer it. Only for what this very key prepared; what a person, a rule or another key prepared is a member's to refuse. A second proposal about the same fields of a product or a category withdraws the first by itself: this is for a mistake with nothing to put in its place.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "proposal_id",
+                "string",
+                true,
+                "The proposal's id, as the tool that prepared it or list_proposals gave it.",
+            ),
+            (
+                "reason",
+                "string",
+                false,
+                "Why, for whoever reads the proposal's history.",
             ),
         ],
     },
@@ -1029,6 +1066,9 @@ async fn proposed(
     mut draft: Draft,
 ) -> Result<Value, Refused> {
     draft.source = caller.source();
+    let earlier = super::proposals::earlier(caller, tenant_id, &draft)
+        .await
+        .map_err(|why| Refused::Tool(format!("Not prepared: {why}.")))?;
     match prepare_marked(caller.store, tenant_id, caller.user_id, draft, caller.now).await {
         Ok((id, warnings)) => {
             let mut prepared = json!({
@@ -1036,6 +1076,15 @@ async fn proposed(
                 "status": "waiting",
                 "note": "Prepared. Nothing changes until a person approves it on the dashboard.",
             });
+            // What this key prepared before about the same fields no
+            // longer waits beside it.
+            let replaced = super::proposals::replace(caller, tenant_id, &earlier, &id).await?;
+            if !replaced.is_empty() {
+                prepared["replaced"] = json!(replaced);
+                prepared["note"] = json!(
+                    "Prepared, in place of what this key had prepared about the same fields: those are withdrawn. Nothing changes until a person approves it on the dashboard."
+                );
+            }
             // What the person will see marked on it.
             if !warnings.is_empty() {
                 prepared["marked"] = json!(warnings);
@@ -1376,35 +1425,8 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 .collect();
             json!({ "studies": studies })
         }
-        "list_proposals" => {
-            let waiting = waiting_proposals(db, tenant_id, PageFrom::First, LISTED).await?;
-            let proposals: Vec<Value> = waiting
-                .rows
-                .iter()
-                .map(|row| {
-                    json!({
-                        "id": row.id,
-                        "kind": row.kind,
-                        "about": row.subject_name,
-                        "subject_id": row.subject_id,
-                        "prepared_by": row.source,
-                        "batch_id": (!row.batch_id.is_empty()).then_some(&row.batch_id),
-                        "marked": row.warnings.0,
-                        "facts": row.facts.0.iter().map(|fact| json!({
-                            "label": fact.label,
-                            "value": fact.value,
-                        })).collect::<Vec<_>>(),
-                        "reason": row.reason,
-                        "changes": row.changes.0.iter().map(|change| json!({
-                            "field": change.field,
-                            "from": change.before,
-                            "to": change.after,
-                        })).collect::<Vec<_>>(),
-                    })
-                })
-                .collect();
-            json!({ "waiting": proposals })
-        }
+        "list_proposals" => super::proposals::list(caller, tenant_id, arguments).await?,
+        "withdraw_proposal" => super::proposals::withdraw(caller, tenant_id, arguments).await?,
         "propose_product_change" | "propose_category_change" => {
             let product = name == "propose_product_change";
             let (kind, id, fields): (&str, &str, &[&str]) = if product {
