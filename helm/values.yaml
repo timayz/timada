@@ -1,6 +1,6 @@
 # Container image.
 image:
-  tag: "0.1.0"
+  tag: "0.3.0"
 
 # How many nodes run. One runs alone. Three (or five) are a cluster: each
 # keeps the whole store on a volume of its own, and they go on taking writes
