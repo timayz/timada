@@ -103,6 +103,34 @@ pub struct Followed {
     pub over: bool,
 }
 
+/// What AliExpress said when asked now where an order's parcels are
+/// ([`Aliexpress::ask_parcels`]).
+#[derive(Debug, Default)]
+pub struct ParcelsAsked {
+    /// Whether the shop's company has an access AliExpress still takes:
+    /// nothing was asked without one.
+    pub connected: bool,
+    /// The language the shopper reads the order's page in (`fr`), which the
+    /// second question is asked in when AliExpress has a site in it.
+    pub language: Option<String>,
+    /// One per AliExpress order with a parcel and per language asked in.
+    pub answers: Vec<ParcelsAnswer>,
+}
+
+/// One answer to one question.
+#[derive(Debug)]
+pub struct ParcelsAnswer {
+    pub ae_order_id: String,
+    /// The language asked in, as AliExpress names it (`en_US`, `fr_FR`).
+    pub asked_in: String,
+    /// What AliExpress answered, as it gave it (JSON); `None` when it
+    /// refused the call or did not answer.
+    pub said: Option<String>,
+    /// The parcels read from it, or the code and the message of its
+    /// refusal.
+    pub read: Result<Vec<timada_orders::ParcelNews>, (String, String)>,
+}
+
 /// The language a shopper reads their order's page in: the one they ordered
 /// in (`ordered`, their browser's in a shop read in one language) when the
 /// shop is read in it, else the shop's main one. A shop that never said what
@@ -740,6 +768,66 @@ impl Aliexpress {
             }
         }
         Ok(followed)
+    }
+
+    /// Asks AliExpress now where the parcels of the forward's orders are,
+    /// as [`Self::follow_parcels`] asks (in English, then in the language
+    /// the shopper reads the order's page in), and records nothing: what it
+    /// answered, as it gave it and as it is read here, for the page a
+    /// merchant checks the following of a real order on. An AliExpress
+    /// order with no parcel yet is not asked about.
+    pub async fn ask_parcels<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        tenant: &TenantState,
+        company: &CompanyState,
+        forward_id: &str,
+    ) -> anyhow::Result<ParcelsAsked> {
+        let mut asked = ParcelsAsked::default();
+        let forwards = timada_aliexpress::Command::new(store.clone(), &tenant.id);
+        let Some(forward) = forwards.load_forward_by_id(forward_id).await? else {
+            return Ok(asked);
+        };
+        let Some(client) = self.client_of(store, company)? else {
+            return Ok(asked);
+        };
+        asked.connected = true;
+        let orders = timada_orders::Command::new(store.clone(), &tenant.id);
+        let order = orders.load_order(&forward.order_id).await?;
+        let shop = timada_pages::Command::new(store.clone(), &tenant.id)
+            .languages()
+            .await?;
+        asked.language = read_in(
+            order.as_ref().and_then(|order| order.language.as_deref()),
+            shop.as_ref(),
+        );
+        let local = asked
+            .language
+            .as_deref()
+            .and_then(tracking_language)
+            .filter(|language| *language != TRACKING_ENGLISH);
+        for ae_order in &forward.ae_orders {
+            if ae_order.tracking.is_empty() {
+                continue;
+            }
+            for language in [Some(TRACKING_ENGLISH), local].into_iter().flatten() {
+                let answer = client.order_parcels_answer(&ae_order.id, language).await;
+                let (said, read) = match answer {
+                    Ok(body) => (
+                        Some(serde_json::to_string_pretty(&body).unwrap_or_default()),
+                        timada_aliexpress::parcels_from_response(&body),
+                    ),
+                    Err(err) => (None, Err(err)),
+                };
+                asked.answers.push(ParcelsAnswer {
+                    ae_order_id: ae_order.id.clone(),
+                    asked_in: language.to_owned(),
+                    said,
+                    read: read.map_err(|err| (err.code, err.message)),
+                });
+            }
+        }
+        Ok(asked)
     }
 
     pub async fn check_forward<E: evento::Executor + Clone>(

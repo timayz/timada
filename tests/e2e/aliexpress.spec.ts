@@ -1082,6 +1082,32 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(merchantSteps).toHaveCount(2);
     await expect(merchantSteps.first()).toContainText("Departed from origin country");
 
+    // The merchant asks AliExpress where the parcels are now: its answer in
+    // English and in the shopper's language, as it gave it and as it is
+    // read. Asking records nothing; recording finds nothing new.
+    await page.locator("[data-order-aliexpress-parcels]").click();
+    await expect(page).toHaveURL(new RegExp(`${second}/parcels$`));
+    await expect(page.locator("[data-parcels-tracking]")).toHaveText("LP00123456FR");
+    await expect(page.locator("[data-parcels-answer]")).toHaveCount(0);
+    await page.getByRole("button", { name: "Ask AliExpress now" }).click();
+    await expect(page.locator("[data-parcels-language]")).toHaveAttribute("data-parcels-language", "fr");
+    await expect(page.locator("[data-parcels-answer]")).toHaveCount(2);
+    const english = page.locator('[data-parcels-answer="en_US"]');
+    const englishParcel = english.locator('[data-parcels-parcel="LP00123456FR"]');
+    await expect(englishParcel).toHaveAttribute("data-parcel-status", "in_transit");
+    await expect(englishParcel).toContainText("YunExpress");
+    await expect(englishParcel.locator("ol li")).toHaveCount(2);
+    await expect(englishParcel.locator("ol li").first()).toContainText("Departed from origin country");
+    await expect(english.locator("[data-parcels-said]")).toContainText("tracking_detail_line_list");
+    const french = page.locator('[data-parcels-answer="fr_FR"]');
+    await expect(french.locator('[data-parcels-parcel="LP00123456FR"] ol li').first()).toContainText(
+      "Départ du pays d'origine",
+    );
+    await page.getByRole("button", { name: "Record what AliExpress says" }).click();
+    await expect(page.getByRole("status")).toContainText("Nothing new to record");
+    await page.locator("[data-parcels-back]").click();
+    await expect(page).toHaveURL(new RegExp(`${second}$`));
+
     // The shopper leaves the order's page open in another tab: what comes
     // next of the parcel shows on it without a load (#856).
     const left = await page.context().newPage();
