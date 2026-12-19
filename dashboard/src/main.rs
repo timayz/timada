@@ -67,6 +67,7 @@ mod shop_deletion;
 mod shop_erasure;
 mod shop_mail;
 mod shop_setup;
+mod shop_withdrawal;
 mod shopper_erasure;
 mod shopper_keys;
 mod store_api;

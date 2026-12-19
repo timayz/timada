@@ -1045,6 +1045,11 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
             media: d.media.clone(),
         })
     }),
+    // What a shop asked to be deleted, then deleted, was allowed at Google:
+    // its campaigns paused, its grant withdrawn.
+    ("shop withdrawal", Kind::Sharded, |d| {
+        crate::shop_withdrawal::subscription(d.store.clone(), d.db.clone(), d.google.clone())
+    }),
     ("shopper keys", Kind::PerNode, |d| {
         crate::shopper_keys::subscription(d.keys.clone())
     }),

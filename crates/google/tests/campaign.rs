@@ -289,3 +289,92 @@ async fn another_accounts_campaign_replaces_the_one_before() {
     assert_eq!(campaign.campaign_id, "77");
     assert_eq!(campaign.live_at, None);
 }
+
+#[tokio::test]
+async fn a_campaign_the_host_paused_runs_again_when_a_member_asks() {
+    let google = command().await;
+    google
+        .record_campaign(ALICE, SHOP, created("11", START_LIVE))
+        .await
+        .unwrap();
+    // Another campaign than the one recorded is not this one.
+    assert!(
+        !google
+            .record_paused(GOOGLE_ACTOR, SHOP, CAMPAIGN_SHOPPING, "12", "why")
+            .await
+            .unwrap()
+    );
+    // Google Ads did not take the pause: it still runs, and says why once.
+    for written in [true, false] {
+        assert_eq!(
+            google
+                .record_pause_failure(GOOGLE_ACTOR, SHOP, CAMPAIGN_SHOPPING, "11", "No answer.")
+                .await
+                .unwrap(),
+            written
+        );
+    }
+    let campaign = google
+        .load_campaign(SHOP, CAMPAIGN_SHOPPING)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(campaign.live_at.is_some());
+    assert_eq!(campaign.pause_error.as_deref(), Some("No answer."));
+    assert!(!campaign.is_held_paused());
+
+    for written in [true, false] {
+        assert_eq!(
+            google
+                .record_paused(
+                    GOOGLE_ACTOR,
+                    SHOP,
+                    CAMPAIGN_SHOPPING,
+                    "11",
+                    "The shop was asked to be deleted."
+                )
+                .await
+                .unwrap(),
+            written
+        );
+    }
+    let campaign = google
+        .load_campaign(SHOP, CAMPAIGN_SHOPPING)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(campaign.is_held_paused());
+    assert_eq!(campaign.live_at, None);
+    assert_eq!(campaign.settles_at(), None);
+    assert_eq!(campaign.pause_error, None);
+    assert_eq!(
+        campaign.paused.as_ref().map(|(_, why)| why.as_str()),
+        Some("The shop was asked to be deleted.")
+    );
+    // Held paused: a later failure says nothing new.
+    assert!(
+        !google
+            .record_pause_failure(GOOGLE_ACTOR, SHOP, CAMPAIGN_SHOPPING, "11", "Late.")
+            .await
+            .unwrap()
+    );
+
+    // The shop was taken back: a member sets it running again.
+    google
+        .request_live(ALICE, SHOP, CAMPAIGN_SHOPPING)
+        .await
+        .unwrap();
+    let campaign = google
+        .load_campaign(SHOP, CAMPAIGN_SHOPPING)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!campaign.is_held_paused());
+    assert_eq!(campaign.paused, None);
+    assert!(
+        google
+            .record_live(GOOGLE_ACTOR, SHOP, CAMPAIGN_SHOPPING, "11", u64::MAX)
+            .await
+            .unwrap()
+    );
+}

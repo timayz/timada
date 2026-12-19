@@ -150,6 +150,8 @@ export class FakeGoogle {
   merchantReads = 0;
   /// How many times a grant was renewed.
   renewals = 0;
+  /// The grants withdrawn at the platform's asking, by their refresh token.
+  readonly revoked: string[] = [];
   private readonly codes = new Map<string, string[]>();
   /// By refresh token, the scopes it covers.
   private readonly grantsGiven = new Map<string, string[]>();
@@ -232,6 +234,18 @@ export class FakeGoogle {
       }
       this.renewals += 1;
       send(200, { access_token: this.access(), expires_in: 3599, scope: scopes.join(" "), token_type: "Bearer" });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/revoke") {
+      const token = new URLSearchParams(body).get("token") ?? "";
+      if (!this.grantsGiven.delete(token)) {
+        send(400, { error: "invalid_token" });
+        return;
+      }
+      // Google ends the account's yes whole: every access goes with it.
+      this.accesses.clear();
+      this.revoked.push(token);
+      send(200, {});
       return;
     }
     const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");

@@ -17,7 +17,7 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 
 use crate::aggregator::{
     AdjustmentSet, BidSet, Campaign, CampaignAdGroup, CampaignCreated, CampaignSetting, LiveFailed,
-    LiveRequested, TermExcluded, WentLive,
+    LiveRequested, PauseFailed, Paused, TermExcluded, WentLive,
 };
 use crate::error::GoogleError;
 use crate::value_object::{
@@ -71,9 +71,21 @@ pub struct CampaignState {
     pub adjustments: Vec<(String, String, u64)>,
     /// The searches it no longer shows for.
     pub excluded_terms: Vec<String>,
+    /// Unix seconds since when the host holds it paused, and why; `None`
+    /// once a member asked for it to run again.
+    pub paused: Option<(u64, String)>,
+    /// Why Google Ads did not take the host's pause, the last time: it may
+    /// still run there.
+    pub pause_error: Option<String>,
 }
 
 impl CampaignState {
+    /// Whether the host holds it paused: paused by it, and neither asked
+    /// to run nor seen running since.
+    pub fn is_held_paused(&self) -> bool {
+        self.paused.is_some() && self.live_at.is_none() && !self.live_requested
+    }
+
     /// What `field` was approved at; empty for a setting left out.
     pub fn setting(&self, field: &str) -> &str {
         self.settings
@@ -149,6 +161,8 @@ pub fn campaign_projection<E: Executor>() -> Projection<E, CampaignState> {
         .handler(on_bid_set())
         .handler(on_adjustment_set())
         .handler(on_term_excluded())
+        .handler(on_paused())
+        .handler(on_pause_failed())
         .strict()
 }
 
@@ -189,6 +203,8 @@ async fn on_live_requested(
     campaign.live_requested = true;
     campaign.live_requested_by = event.data.requested_by.to_owned();
     campaign.live_error = None;
+    campaign.paused = None;
+    campaign.pause_error = None;
     Ok(())
 }
 
@@ -197,6 +213,8 @@ async fn on_went_live(event: Event<WentLive>, campaign: &mut CampaignState) -> a
     campaign.live_requested = false;
     campaign.live_error = None;
     campaign.live_at = Some(event.data.at);
+    campaign.paused = None;
+    campaign.pause_error = None;
     Ok(())
 }
 
@@ -252,6 +270,24 @@ async fn on_term_excluded(
     if !campaign.excludes(&event.data.term) {
         campaign.excluded_terms.push(event.data.term.to_owned());
     }
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_paused(event: Event<Paused>, campaign: &mut CampaignState) -> anyhow::Result<()> {
+    campaign.live_requested = false;
+    campaign.live_at = None;
+    campaign.paused = Some((event.timestamp, event.data.reason.to_owned()));
+    campaign.pause_error = None;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_pause_failed(
+    event: Event<PauseFailed>,
+    campaign: &mut CampaignState,
+) -> anyhow::Result<()> {
+    campaign.pause_error = Some(event.data.reason.to_owned());
     Ok(())
 }
 
@@ -493,6 +529,68 @@ impl<E: Executor> Command<E> {
         })
         .await?;
         Ok(())
+    }
+
+    /// Records that the host paused the shop's campaign of `kind`, number
+    /// `campaign_id` at Google Ads, and why. Whether it was written:
+    /// another campaign than the one recorded, or one held paused already,
+    /// is left alone.
+    pub async fn record_paused(
+        &self,
+        actor: &str,
+        tenant_id: &str,
+        kind: &str,
+        campaign_id: &str,
+        reason: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, GoogleError> {
+        let reason: String = reason.trim().chars().take(MAX_REASON_LEN).collect();
+        self.settle_campaign(tenant_id, kind, routing_key, |campaign, write| {
+            let Some(campaign) = campaign.filter(|campaign| campaign.campaign_id == campaign_id)
+            else {
+                return Ok(false);
+            };
+            if campaign.is_held_paused() {
+                return Ok(false);
+            }
+            write.event(&Paused {
+                reason: reason.clone(),
+                paused_by: actor.to_owned(),
+            });
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Records that Google Ads did not take the host's pause of the shop's
+    /// campaign of `kind`, number `campaign_id`, and why. Whether it was
+    /// written: another campaign than the one recorded, one held paused,
+    /// or the same reason again, is left alone.
+    pub async fn record_pause_failure(
+        &self,
+        actor: &str,
+        tenant_id: &str,
+        kind: &str,
+        campaign_id: &str,
+        reason: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, GoogleError> {
+        let reason: String = reason.trim().chars().take(MAX_REASON_LEN).collect();
+        self.settle_campaign(tenant_id, kind, routing_key, |campaign, write| {
+            let Some(campaign) = campaign.filter(|campaign| campaign.campaign_id == campaign_id)
+            else {
+                return Ok(false);
+            };
+            if campaign.is_held_paused() || campaign.pause_error.as_deref() == Some(&reason) {
+                return Ok(false);
+            }
+            write.event(&PauseFailed {
+                reason: reason.clone(),
+                failed_by: actor.to_owned(),
+            });
+            Ok(true)
+        })
+        .await
     }
 
     /// Records that a click of the ad group `ad_group_id` of the shop's

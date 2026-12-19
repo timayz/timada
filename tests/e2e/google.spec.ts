@@ -113,3 +113,35 @@ test("a shop connects a Google account and chooses its Search Console site", asy
     await google.stop();
   }
 });
+
+test("a deleted shop's Google grant is withdrawn at Google", async ({ page }) => {
+  const google = new FakeGoogle();
+  // An account no other shop of the suite is connected to: Google withdraws
+  // an account's yes whole, so a shared one is left.
+  google.account = uniqueEmail("withdrawn");
+  await google.start();
+  try {
+    await registerWithEmail(page, uniqueEmail("google-gone"));
+    const shop = uniqueTenant("Google Gone");
+    await createTenant(page, shop.name);
+    await page.goto(`/t/${shop.slug}/google`);
+    await page.getByRole("button", { name: "Connect a Google account" }).click();
+    await expect(page.getByRole("status")).toContainText("Google account connected.");
+    await expect(page.locator("[data-google-account]")).toHaveText(google.account);
+    expect(google.revoked).toHaveLength(0);
+
+    // The card says what is withdrawn and what is left to the owner.
+    await page.goto(`/t/${shop.slug}`);
+    const deletion = page.locator("[data-shop-deletion]");
+    await expect(deletion.locator("[data-deletion-terms]")).toContainText("is withdrawn at Google");
+    await expect(deletion.locator("[data-deletion-terms]")).toContainText("Left to you");
+
+    // A shop that holds nothing is deleted at once, and its grant goes.
+    await deletion.getByLabel("To confirm, type what the shop is called").fill(shop.name);
+    await deletion.getByRole("button", { name: "Delete the shop" }).click();
+    await expect(page.getByRole("status")).toContainText(`${shop.name} is deleted.`);
+    await expect.poll(() => google.revoked.length, { timeout: 20_000 }).toBe(1);
+  } finally {
+    await google.stop();
+  }
+});

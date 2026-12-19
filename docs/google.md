@@ -86,6 +86,27 @@ for Google Ads or Merchant Center will tell.
    shop's would end every other shop's connected to the same account. The page links
    to the account's own settings for that.
 
+**When the shop is deleted** (#935, `shop_withdrawal.rs`, a saga on the tenant's
+`DeletionRequested` and `Deleted`):
+
+- as soon as the deletion is asked, the campaigns timada created in the shop's Google
+  Ads account are **paused** there (`Campaign::Paused`), so no ad leads to a shop that
+  is offline. Paused, not removed: an owner who takes the shop back sets them running
+  again from the campaigns page. One Google Ads did not take is said on the shop's home
+  while it waits (`Campaign::PauseFailed`) and tried again at the deletion;
+- when the shop is deleted, the grant **is withdrawn at Google** (`POST …/revoke`,
+  beside the token address; `Connection::WithdrawalRequested` then `Withdrawn`), unless
+  another shop holds a grant of the same Google account (`google_grants`, then each
+  one's stream): that one is forgotten and left (`WithdrawalLeft`), for the reason
+  above. Not before the deletion: a shop taken back would have to connect again;
+- nothing here holds the deletion. Google not answering is asked three times; what is
+  left then is on the stream and, for a deleted shop, a dead letter on `/admin/cluster`.
+
+`google_grants` is new with this: on a store that held connections before it, run
+`timada-dashboard rebuild google` (server stopped, one node at a time) so the shops
+connected before are in it. Until then a deleted shop's grant is withdrawn even when
+such a shop shares its account, and that shop has to connect again.
+
 ## How it is kept
 
 - The connection is an aggregate of its own, `timada-google/Connection`, whose id is

@@ -189,3 +189,109 @@ async fn a_lapse_is_noted_once_for_the_grant_it_was_seen_on() {
     assert!(connection.reads(ACCESS_SEARCH_CONSOLE));
     assert_eq!(connection.site.as_deref(), Some(SITE));
 }
+
+#[tokio::test]
+async fn a_deleted_shops_grant_is_asked_to_be_withdrawn_then_forgotten() {
+    let google = command().await;
+    // Nothing to withdraw for a shop that never connected.
+    assert!(!google.request_withdrawal(GOOGLE_ACTOR, SHOP).await.unwrap());
+    assert!(!google.record_withdrawn(GOOGLE_ACTOR, SHOP).await.unwrap());
+
+    google
+        .connect(ALICE, SHOP, grant("alice@example.com", b"sealed-1"))
+        .await
+        .unwrap();
+    // Nobody asked yet: no answer is taken.
+    assert!(!google.record_withdrawn(GOOGLE_ACTOR, SHOP).await.unwrap());
+
+    assert!(google.request_withdrawal(GOOGLE_ACTOR, SHOP).await.unwrap());
+    assert!(!google.request_withdrawal(GOOGLE_ACTOR, SHOP).await.unwrap());
+    let connection = google.load_connection(SHOP).await.unwrap().unwrap();
+    // Nothing reads through it, and the grant is still there to withdraw.
+    assert!(!connection.connected);
+    assert!(!connection.reads(ACCESS_SEARCH_CONSOLE));
+    assert!(connection.withdrawing);
+    assert_eq!(connection.refresh_token_sealed, b"sealed-1");
+    assert_eq!(connection.account, "alice@example.com");
+
+    assert!(google.record_withdrawn(GOOGLE_ACTOR, SHOP).await.unwrap());
+    // Another node's answer comes second.
+    assert!(!google.record_withdrawn(GOOGLE_ACTOR, SHOP).await.unwrap());
+    assert!(
+        !google
+            .record_withdrawal_left(GOOGLE_ACTOR, SHOP, "late")
+            .await
+            .unwrap()
+    );
+    let connection = google.load_connection(SHOP).await.unwrap().unwrap();
+    assert!(connection.withdrawn);
+    assert!(!connection.withdrawing);
+    assert!(connection.refresh_token_sealed.is_empty());
+    assert_eq!(connection.withdrawal_left, None);
+    assert_eq!(connection.tenant_id, SHOP);
+}
+
+#[tokio::test]
+async fn a_grant_left_at_google_says_why_and_is_forgotten_all_the_same() {
+    let google = command().await;
+    google
+        .connect(ALICE, SHOP, grant("alice@example.com", b"sealed-1"))
+        .await
+        .unwrap();
+    assert!(google.request_withdrawal(GOOGLE_ACTOR, SHOP).await.unwrap());
+    assert!(
+        google
+            .record_withdrawal_left(GOOGLE_ACTOR, SHOP, " Another shop holds it. ")
+            .await
+            .unwrap()
+    );
+    let connection = google.load_connection(SHOP).await.unwrap().unwrap();
+    assert!(!connection.withdrawn);
+    assert!(!connection.withdrawing);
+    assert!(connection.refresh_token_sealed.is_empty());
+    assert_eq!(
+        connection.withdrawal_left.as_deref(),
+        Some("Another shop holds it.")
+    );
+}
+
+#[tokio::test]
+async fn the_shops_holding_a_grant_of_an_account_are_listed() {
+    let (store, db) = executor_with_pool().await;
+    let google = timada_google::Command(store.clone());
+    let pass = async || {
+        timada_google::read_model_subscription::<evento::Turso>(db.clone())
+            .run_once(&store)
+            .await
+            .unwrap();
+    };
+    for (shop, account) in [
+        ("shop-a", "Alice@Example.com"),
+        ("shop-b", "alice@example.com"),
+        ("shop-c", "carol@example.com"),
+    ] {
+        google
+            .connect(ALICE, shop, grant(account, b"sealed"))
+            .await
+            .unwrap();
+    }
+    pass().await;
+    let sharing = async |except: &str| {
+        timada_google::shops_granted_by(&db, "alice@EXAMPLE.com", except, 10)
+            .await
+            .unwrap()
+    };
+    assert_eq!(sharing("shop-a").await, ["shop-b"]);
+    assert_eq!(sharing("shop-c").await, ["shop-a", "shop-b"]);
+
+    // A grant taken off, and one being withdrawn, are held no more.
+    google.disconnect(ALICE, "shop-b").await.unwrap();
+    pass().await;
+    assert!(sharing("shop-a").await.is_empty());
+    google
+        .request_withdrawal(GOOGLE_ACTOR, "shop-a")
+        .await
+        .unwrap();
+    pass().await;
+    assert!(sharing("shop-c").await.is_empty());
+}

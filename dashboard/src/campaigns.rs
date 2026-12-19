@@ -53,7 +53,7 @@ pub const SOURCE: &str = "first campaign";
 
 /// How long Google Ads is waited for between two tries of a call it could
 /// not answer.
-const RETRY_AFTER: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
+pub(crate) const RETRY_AFTER: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
 
 /// The Google connections of the platform.
 type Connections = timada_google::Command<Executor>;

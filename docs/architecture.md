@@ -579,8 +579,17 @@ behind wrote in between. A read model rebuilt from the log writes a deleted
 shop's rows again: `rebuild_read_model` forgets the erasure's cursor with the
 read model's own, and a node that copied its store starts every cursor anew, so
 the erasure follows the rebuild. What was never sealed stays in the log, unread:
-the catalog, the pages, the settings and the sealed credentials. Nothing is
-withdrawn at Google, at the payment provider or at AliExpress.
+the catalog, the pages, the settings and the sealed credentials.
+
+What the shop was allowed elsewhere is withdrawn by a saga of its own,
+`shop_withdrawal` (#935), once for the work group and not on every node as the
+erasure is: the campaigns timada made in the shop's Google Ads account are paused
+when the deletion is asked, and the grant of its Google account is withdrawn at
+Google when the shop is deleted, unless another shop holds one of the same
+account (`docs/google.md`). Nothing else was granted to the platform for the
+shop: the AliExpress account is the company's and stays with it, and the payment
+provider's keys and Meta's token were pasted by the merchant, who deletes them
+where they made them; timada registers nothing there.
 
 ## One write, end to end
 
