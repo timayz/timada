@@ -1,8 +1,13 @@
 //! How far a parcel is, read from what its carrier said. A carrier gives
 //! steps in words and no status beside them, so the status is read from the
-//! English wording each step is kept in, when it is shown and never when it
-//! is recorded: a wording first met on a real parcel is taught here, and
-//! every journey already recorded reads right from then on.
+//! wording each step is kept in, when it is shown and never when it is
+//! recorded: a wording first met on a real parcel is taught here, and every
+//! journey already recorded reads right from then on.
+//!
+//! That wording is English until the parcel reaches the country it goes to,
+//! where the carrier of the last leg tells its steps in its own language
+//! whatever language was asked for (`Distribué`, from La Poste, on a real
+//! parcel of 2026-12): French is read beside English.
 
 use crate::value_object::ParcelStep;
 
@@ -91,6 +96,15 @@ impl ParcelStatus {
             "rejected",
             "cancel",
             "undeliverable",
+            "retour à l",
+            "retour expéditeur",
+            "retourné",
+            "renvoyé",
+            "renvoi",
+            "perdu",
+            "endommagé",
+            "détruit",
+            "refusé",
         ]) {
             return Self::Exception;
         }
@@ -108,10 +122,19 @@ impl ParcelStatus {
             "pick up point",
             "collection point",
             "parcel locker",
+            "point de retrait",
+            "point relais",
+            "à retirer",
+            "en attente de retrait",
+            "disponible en",
+            "disponible au",
+            "disponible dans",
+            "mis à disposition",
+            "mise à disposition",
         ]) {
             return Self::ToCollect;
         }
-        if said.any(&["held", "detained", "clearance fail"]) {
+        if said.any(&["held", "detained", "clearance fail", "retenu", "bloqué"]) {
             return Self::Exception;
         }
         if said.any(&[
@@ -125,6 +148,13 @@ impl ParcelStatus {
             "not home",
             "unable to deliver",
             "could not be delivered",
+            "non distribu",
+            "non livré",
+            "pas pu être",
+            "n a pu être",
+            "tentative",
+            "échec",
+            "avisé",
         ]) {
             return Self::FailedAttempt;
         }
@@ -134,10 +164,25 @@ impl ParcelStatus {
             "delivering",
             "delivery in progress",
             "with the courier",
+            "en cours de livraison",
+            "en cours de distribution",
+            "en livraison",
+            "sera livré",
+            "sera distribué",
+            "va être livré",
+            "va être distribué",
         ]) {
             return Self::OutForDelivery;
         }
-        if said.any(&["delivered", "signed"]) || said.handed_over() {
+        if said.any(&[
+            "delivered",
+            "signed",
+            "distribué",
+            "livré",
+            "remis au destinataire",
+            "remis contre signature",
+        ]) || said.handed_over()
+        {
             return Self::Delivered;
         }
         if said.any(&[
@@ -146,6 +191,9 @@ impl ParcelStatus {
             "label created",
             "shipping label",
             "electronic information",
+            "étiquette",
+            "informations reçues",
+            "en attente de prise en charge",
         ]) {
             return Self::InfoReceived;
         }
@@ -258,6 +306,30 @@ mod tests {
                 "Not collected from the pickup point, returned to sender",
                 Exception,
             ),
+            // The carrier of the last leg, in its own words: the first six
+            // are a real parcel's (La Poste, 2026-12).
+            ("", "Distribué", Delivered),
+            ("", "Affecté au bordereau", InTransit),
+            ("", "Arrivé", InTransit),
+            ("", "Trié", InTransit),
+            ("", "Arrivé au bureau d'échange d'import", InTransit),
+            ("", "Pris en charge", InTransit),
+            ("", "Votre colis a été livré", Delivered),
+            ("", "Colis remis au destinataire", Delivered),
+            ("", "Arrivé sur le site de distribution", InTransit),
+            ("", "Votre colis est en cours de livraison", OutForDelivery),
+            ("", "Votre colis sera livré demain", OutForDelivery),
+            ("", "Disponible en point de retrait", ToCollect),
+            ("", "Mis à disposition en bureau de poste", ToCollect),
+            (
+                "",
+                "Colis non distribué : destinataire absent",
+                FailedAttempt,
+            ),
+            ("", "Le colis n'a pu être livré", FailedAttempt),
+            ("", "Retour à l'expéditeur", Exception),
+            ("", "Colis refusé par le destinataire", Exception),
+            ("", "Retenu en douane", Exception),
         ] {
             assert_eq!(
                 ParcelStatus::of_step(&step(name, description)),

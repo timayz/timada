@@ -522,6 +522,17 @@ pub enum Shipment {
 
 impl From<ParcelTracked> for ParcelFollowed {
     fn from(old: ParcelTracked) -> Self {
+        // Recorded as the carrier listed them, the latest first on every
+        // real parcel: turned over, as steps are kept since, so that the
+        // last one says how far the parcel is. Steps of the same second
+        // keep the order they happened in; one with no time stays in place.
+        let mut steps: Vec<ParcelStep> = old.checkpoints.into_iter().map(Into::into).collect();
+        let timed = |step: &&ParcelStep| step.at > 0;
+        let first = steps.iter().find(timed).map(|step| step.at);
+        let last = steps.iter().rev().find(timed).map(|step| step.at);
+        if first > last {
+            steps.reverse();
+        }
         Self {
             // Not told then: nothing that needs the order follows these.
             order_id: String::new(),
@@ -529,7 +540,7 @@ impl From<ParcelTracked> for ParcelFollowed {
             carrier: String::new(),
             expected_at: 0,
             language: String::new(),
-            steps: old.checkpoints.into_iter().map(Into::into).collect(),
+            steps,
             tracked_by: old.tracked_by,
         }
     }

@@ -44,11 +44,25 @@ struct Step {
     /// Its day, for a machine and for the visitor.
     day: Option<(String, String)>,
     said: String,
+    /// Whether `said` is the carrier's own words, rather than the status.
+    worded: bool,
+}
+
+/// The steps to show, latest first: those with only a status to say that
+/// follow one another saying the same are one line, at the day of the
+/// latest. A journey the carrier did not word in the visitor's language
+/// would say « En route » a dozen times otherwise.
+fn told_once(mut steps: Vec<Step>) -> Vec<Step> {
+    steps.dedup_by(|earlier, later| {
+        !earlier.worded && !later.worded && earlier.status == later.status
+    });
+    steps
 }
 
 /// A card per parcel with news, each with its progress bar and its steps,
 /// latest first. A step reads in the carrier's words when it has them in
-/// the visitor's language, else as how far it says the parcel is. `late`
+/// the visitor's language, else as how far it says the parcel is, once for
+/// the steps in a row that say the same ([`told_once`]). `late`
 /// marks the parcels still not delivered as overdue.
 #[topcoat::view::component]
 pub async fn parcel_cards(
@@ -74,7 +88,8 @@ pub async fn parcel_cards(
                             long_date(cx, i64::try_from(step.at).unwrap_or_default()),
                         )
                     });
-                    let said = match parcel.wording_in(step, &language) {
+                    let carrier = parcel.wording_in(step, &language);
+                    let said = match carrier {
                         Some(said) => said.to_owned(),
                         None => parcel_status(step.status).resolve(cx).into_owned(),
                     };
@@ -82,9 +97,11 @@ pub async fn parcel_cards(
                         status: step.status.key(),
                         day,
                         said,
+                        worded: carrier.is_some(),
                     }
                 })
                 .collect();
+            let steps = told_once(steps);
             Card {
                 number: parcel.number.clone(),
                 status: parcel.status.key(),
@@ -163,5 +180,44 @@ pub fn parcel_status(status: ParcelStatus) -> Worded<'static> {
         ParcelStatus::Delivered => t!(order_parcel_delivered),
         ParcelStatus::FailedAttempt => t!(order_parcel_failed_attempt),
         ParcelStatus::Exception => t!(order_parcel_exception),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(status: &'static str, said: &str, worded: bool) -> Step {
+        Step {
+            status,
+            day: None,
+            said: said.to_owned(),
+            worded,
+        }
+    }
+
+    #[test]
+    fn steps_with_only_the_same_status_to_say_are_told_once() {
+        let steps = told_once(vec![
+            step("delivered", "Livré", false),
+            step("in_transit", "En route", false),
+            step("in_transit", "En route", false),
+            step("in_transit", "Départ du pays d'origine", true),
+            step("in_transit", "Arrivé au centre de tri", true),
+            step("in_transit", "En route", false),
+            step("info_received", "Annoncé au transporteur", false),
+        ]);
+        let said: Vec<&str> = steps.iter().map(|step| step.said.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "Livré",
+                "En route",
+                "Départ du pays d'origine",
+                "Arrivé au centre de tri",
+                "En route",
+                "Annoncé au transporteur",
+            ]
+        );
     }
 }

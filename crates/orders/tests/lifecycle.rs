@@ -1175,6 +1175,48 @@ async fn a_parcel_journey_is_recorded_once_per_change() {
     assert!(shipment.parcels[0].updated_at > 0);
 }
 
+/// The old shape held the steps as the carrier listed them, the latest
+/// first: read oldest first, so that the last step says how far the parcel
+/// is. The last leg's carrier tells its steps in its own language (a real
+/// parcel of 2026-12, delivered by La Poste).
+#[tokio::test]
+async fn a_journey_recorded_latest_first_is_read_oldest_first() {
+    let (orders, catalog) = store().await;
+    let order_id = paid(&orders, &catalog).await;
+    let checkpoint = |at: &str, description: &str| Checkpoint {
+        at: at.to_owned(),
+        place: String::new(),
+        description: description.to_owned(),
+    };
+    let mut write = evento::append(shipment_id(&order_id));
+    write
+        .tenant(TENANT)
+        .original_version(0)
+        .event(&ParcelTracked {
+            number: "CNG1".to_owned(),
+            checkpoints: vec![
+                checkpoint("2026-12-08 10:41:19", "Distribué"),
+                checkpoint("2026-12-08 05:45:00", "Affecté au bordereau"),
+                checkpoint("2026-11-25 04:44:31", "Accepted by carrier"),
+            ],
+            tracked_by: ALICE.to_owned(),
+        });
+    write.commit(orders.executor()).await.unwrap();
+
+    let shipment = orders.load_shipment(&order_id).await.unwrap().unwrap();
+    let parcel = &shipment.parcels[0];
+    let said: Vec<&str> = parcel
+        .steps
+        .iter()
+        .map(|step| step.description.as_str())
+        .collect();
+    assert_eq!(
+        said,
+        ["Accepted by carrier", "Affecté au bordereau", "Distribué"]
+    );
+    assert_eq!(parcel.status(), ParcelStatus::Delivered);
+}
+
 /// A journey recorded before its steps had a time of their own
 /// (`ParcelTracked`) reads as one recorded since: the steps' wording, their
 /// time read as UTC, their place left out.
