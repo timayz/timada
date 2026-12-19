@@ -13,3 +13,5 @@ helm
 scripts
 Makefile
 config
+flake.nix
+flake.lock

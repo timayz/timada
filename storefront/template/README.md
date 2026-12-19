@@ -50,7 +50,8 @@ value keeps its default. A setting in the environment wins over the file, and
 `make dev SETTINGS=config/prod.local.env` reads another one.
 
 Build it with Rust 1.99, the version the `Dockerfile` and the workflow name: the store's
-full-text search does not compile on 1.100 yet.
+full-text search does not compile on 1.100 yet. With [Nix](https://nixos.org),
+`nix develop` opens a shell holding that version and what `make dev` needs (`flake.nix`).
 
 ## Looking at the pages without a store
 
