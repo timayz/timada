@@ -767,16 +767,26 @@ impl Client {
         ae_order_id: &str,
         language: &str,
     ) -> Result<Vec<ParcelNews>, AeError> {
-        let body = self
-            .call(
-                "aliexpress.ds.order.tracking.get",
-                vec![
-                    ("ae_order_id", ae_order_id.to_owned()),
-                    ("language", language.to_owned()),
-                ],
-            )
-            .await?;
+        let body = self.order_parcels_answer(ae_order_id, language).await?;
         parcels_from_response(&body)
+    }
+
+    /// What AliExpress answers [`Self::order_parcels`]' question with, as it
+    /// gave it and not yet read ([`parcels_from_response`]): for the page
+    /// that shows a merchant what it really says of an order's parcels.
+    pub async fn order_parcels_answer(
+        &self,
+        ae_order_id: &str,
+        language: &str,
+    ) -> Result<Value, AeError> {
+        self.call(
+            "aliexpress.ds.order.tracking.get",
+            vec![
+                ("ae_order_id", ae_order_id.to_owned()),
+                ("language", language.to_owned()),
+            ],
+        )
+        .await
     }
 
     /// Signs and sends one call; the answer's body, or why there is none.

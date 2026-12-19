@@ -17,6 +17,7 @@ pub mod costs;
 pub mod fulfil;
 pub mod invoice;
 pub mod not_on_aliexpress;
+pub mod parcels;
 pub mod settle_outside;
 
 use std::sync::Arc;
@@ -758,6 +759,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     if !ae.also_placed.is_empty() {
                         <p class="mb-3 text-sm text-destructive" data-order-aliexpress-also-placed="">
                             "AliExpress took this order a second time, as " (ae.also_placed.join(", ")) ": cancel it there."
+                        </p>
+                    }
+                    if manages_aliexpress && forward.is_some() {
+                        <p class="mb-3 text-sm">
+                            <a class=(LINK) data-order-aliexpress-parcels="" href=(href!(parcels::index, slug: slug.clone(), order_id: order_id.clone()))>"Ask AliExpress where the parcels are"</a>
                         </p>
                     }
                     if let Some((label, again)) = ae.action {
