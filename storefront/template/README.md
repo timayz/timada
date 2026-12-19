@@ -12,6 +12,21 @@ This repository is written from `storefront/` in timada's repository at each rel
 tagged with that release. Changes to the base are made there; what is here is yours to
 change once you have made your own repository from it ("Use this template").
 
+## The repository's settings
+
+GitHub copies the files of a template and none of its settings. Once, after "Use this
+template":
+
+```sh
+scripts/repo-settings.sh
+```
+
+sets your repository the way timada's own is, with [`gh`](https://cli.github.com) signed
+in as one of its admins: pull requests merged by squash only, their branch deleted once
+merged, and a ruleset on the default branch (no deletion, no force-push, changes through
+a pull request only, which admins may bypass). GitHub keeps rulesets from private
+repositories on its free plan: the script says so and sets the rest.
+
 ## Running it
 
 You need a tenant on a running timada, and an API key from its *API keys* page (tick
