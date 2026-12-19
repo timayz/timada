@@ -68,6 +68,16 @@ fn verdict_label(verdict: &str) -> (&'static str, Tone) {
     }
 }
 
+/// The verdict of a listed study: one whose market is too small for the
+/// volume tests says so, not "incomplete" as if a number were missing.
+fn row_verdict(row: &timada_research::StudyRow) -> (&'static str, Tone) {
+    if row.verdict == "incomplete" && row.tally().too_small() {
+        ("Too small to judge", Tone::Warning)
+    } else {
+        verdict_label(&row.verdict)
+    }
+}
+
 /// The name of the study one was narrowed from, among the user's listed
 /// studies: a deleted one has no row left.
 fn parent_name<'a>(mine: &'a [timada_research::StudyRow], parent: &str) -> &'a str {
@@ -150,7 +160,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                             </span>
                                         }
                                     )
-                                    table_cell(status_badge(tone: verdict_label(&row.verdict).1, (verdict_label(&row.verdict).0)))
+                                    table_cell(status_badge(tone: row_verdict(row).1, (row_verdict(row).0)))
                                     table_cell(attrs: attributes! { class="tabular-nums" data-study-main="" }, (row.main_count))
                                     table_cell(attrs: attributes! { class="tabular-nums" data-study-long-tail="" }, (row.long_tail_count))
                                     table_cell(attrs: attributes! { class="tabular-nums" data-study-volume="" }, (row.kept_volume))

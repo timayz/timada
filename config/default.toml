@@ -422,8 +422,11 @@ dir = "data/shopper-keys"
 # Keyword data: how often a query is searched, what a click on it costs, how
 # hard it is to rank for. It is read from DataForSEO under the platform's own
 # account, which pays for every call: about 0.012 USD a call and 0.00012 USD
-# a keyword returned, 0.13 USD for the thousand a call returns at most. The
-# account is topped up ahead and a call is refused once it is spent.
+# a keyword returned, 0.13 USD for the thousand a call returns at most. A
+# country its keyword database does not hold (Martinique) is read from its
+# Google Ads API at 0.09 USD a call: search volumes and costs per click
+# alone. The account is topped up ahead and a call is refused once it is
+# spent.
 # Without this section keyword research is off.
 # `timada-dashboard keywords "<a keyword>"` makes one call and prints it:
 # the way to check the login.

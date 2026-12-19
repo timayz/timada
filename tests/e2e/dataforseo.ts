@@ -8,6 +8,10 @@ import { standInPort } from "./shard";
 // DataForSEO's own servers do, and one that says "nothing" has no keywords.
 // A search for a keyword gives a first page of an ad and three sites: two
 // every search finds, and one of the keyword's own.
+// Martinique it knows as the real one does (#927): not in the keyword
+// database, but in Google Ads' and the search API's lists of places, in the
+// languages Google Ads takes. A seed there gives Google Ads' keywords: small
+// volumes, a cost per click on one, neither difficulty nor intent.
 // config/e2e.toml points the dashboard at it, and scripts/e2e.sh each next
 // server 100 ports further on.
 
@@ -48,6 +52,19 @@ export function keywordsFor(seed: string) {
     row(`fabriquer un ${seed}`, 320, null, null, "informational"),
   ];
 }
+
+/// The keywords the stand-in gives for `seed` in Martinique, as the page
+/// lists them: the seed's own row first, then the most searched.
+export function smallMarketKeywordsFor(seed: string) {
+  return [
+    { keyword: seed, volume: 70, cpc: 0.11 },
+    { keyword: `${seed} mural`, volume: 30, cpc: null },
+    { keyword: `${seed} pas cher`, volume: 10, cpc: null },
+  ];
+}
+
+/// Google's code for Martinique, in both lists.
+export const MARTINIQUE_CODE = 2474;
 
 /// The sites the stand-in finds for a search of `keyword`, in their order,
 /// as DataForSEO names them: what a spec expects to read on the page,
@@ -142,6 +159,76 @@ export class FakeDataforseo {
                 ],
               })),
             ),
+          );
+          return;
+        }
+        if (req.method === "GET" && path === "/v3/keywords_data/google_ads/languages") {
+          send(
+            200,
+            envelope(20000, "Ok.", 0, [
+              { language_name: "English", language_code: "en" },
+              { language_name: "French", language_code: "fr" },
+            ]),
+          );
+          return;
+        }
+        // A country's places, in Google Ads' list and in the search API's.
+        const places = path.match(/^\/v3\/(?:keywords_data\/google_ads|serp\/google)\/locations\/([a-z]+)$/);
+        if (req.method === "GET" && places) {
+          if (places[1] !== "mq") {
+            send(200, envelope(40501, "Invalid Field: 'country'.", 0, null));
+            return;
+          }
+          send(
+            200,
+            envelope(20000, "Ok.", 0, [
+              {
+                location_code: 1011054,
+                location_name: "Fort-de-France,Martinique",
+                location_code_parent: MARTINIQUE_CODE,
+                country_iso_code: "MQ",
+                location_type: "City",
+              },
+              {
+                location_code: MARTINIQUE_CODE,
+                location_name: "Martinique",
+                location_code_parent: null,
+                country_iso_code: "MQ",
+                location_type: "Region",
+              },
+            ]),
+          );
+          return;
+        }
+        if (req.method === "POST" && path === "/v3/keywords_data/google_ads/keywords_for_keywords/live") {
+          const [task] = JSON.parse(body || "[]") as {
+            keywords?: string[];
+            location_code?: number;
+            language_code?: string;
+          }[];
+          const seed = task?.keywords?.[0] ?? "";
+          this.calls.push({
+            keyword: seed,
+            locationCode: task?.location_code ?? 0,
+            languageCode: task?.language_code ?? "",
+          });
+          // The result is the keywords themselves, one of them without any
+          // volume as most are in a small country.
+          send(
+            200,
+            envelope(20000, "Ok.", 0.09, [
+              ...smallMarketKeywordsFor(seed).map((row) => ({
+                keyword: row.keyword,
+                location_code: task?.location_code ?? null,
+                language_code: task?.language_code ?? null,
+                search_partners: false,
+                competition: "LOW",
+                competition_index: 8,
+                search_volume: row.volume,
+                cpc: row.cpc,
+              })),
+              { keyword: `${seed} geant`, competition: null, search_volume: null, cpc: null },
+            ]),
           );
           return;
         }

@@ -20,6 +20,7 @@ use timada_research::{
 
 use super::tools::{needed, text};
 use super::{Caller, Refused};
+use crate::keywords::KeywordError;
 use crate::research::{fetch_seed, format_usd};
 
 /// How many keywords of a kind `get_study` lists.
@@ -89,6 +90,9 @@ fn keyword(row: &KeywordRecord) -> Value {
     })
 }
 
+/// What a volume test says where it can neither pass nor fail (#927).
+const TOO_SMALL: &str = "The keyword source holds search volumes alone for this country and no keyword reaches 1,000 searches a month: the market is too small for this threshold to judge the niche. It waits for nothing, and the verdict stays incomplete: decide on the other tests.";
+
 /// What a test not checked yet waits for.
 fn waits_for(test: Test) -> &'static str {
     match test {
@@ -155,6 +159,18 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
     );
     let thresholds = Thresholds::default();
     let judgement = judge(&tally, stands.state, &study.inputs, &thresholds);
+    // What the keywords came without, so nothing was dropped for it.
+    let not_checked: Vec<&str> = [
+        tally.difficulty_unchecked().then_some(
+            "difficulty: the keyword source has none for this country, so no keyword was dropped as too difficult",
+        ),
+        tally.intent_unchecked().then_some(
+            "intent: the keyword source does not say what the searcher is after for this country, so only keywords holding a question word were dropped as informational",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let tests: Vec<Value> = Test::ALL
         .into_iter()
         .map(|test| {
@@ -163,6 +179,7 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
                 "test": test.as_str(),
                 "state": state.as_str(),
                 "waits_for": (state == TestState::NotChecked).then(|| waits_for(test)),
+                "too_small": (state == TestState::TooSmall).then_some(TOO_SMALL),
             })
         })
         .collect();
@@ -244,6 +261,8 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
             "main": tally.main,
             "long_tail": tally.long_tail,
             "searches_a_month_kept": tally.kept_volume,
+            "most_searched": tally.top_volume,
+            "not_checked": not_checked,
         },
         "sale": {
             "currency": said.sale.currency,
@@ -315,6 +334,35 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
     }))
 }
 
+/// Where a study may be searched: the countries the keyword source has
+/// every figure for, each with its languages, and the languages any other
+/// country may be asked in.
+pub async fn places(caller: &Caller<'_>) -> Result<Value, Refused> {
+    let unavailable = |err: KeywordError| Refused::Tool(format!("Not listed: {err}."));
+    let Some(source) = caller
+        .deps
+        .keywords
+        .and_then(|keywords| keywords.0.as_ref())
+    else {
+        return Err(Refused::Tool(
+            "Keyword research is not set up on this platform.".to_owned(),
+        ));
+    };
+    let places = source.places().await.map_err(unavailable)?;
+    let others = source.other_languages().await.map_err(unavailable)?;
+    Ok(json!({
+        "every_figure": places.iter().map(|place| json!({
+            "country": place.country,
+            "name": place.name,
+            "languages": place.languages.iter().map(|l| l.code.as_str()).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "other_countries": {
+            "languages": others.iter().map(|l| json!({ "language": l.code, "name": l.name })).collect::<Vec<_>>(),
+            "note": "Any other country Google has search volumes for, by its two letters (MQ for Martinique), in one of these languages. The keyword source has search volumes and costs per click alone there: get_study names difficulty and intent under « not_checked », and where no keyword reaches 1,000 searches a month the volume tests are « too_small » to judge and the verdict stays incomplete. fetch_keywords says so before it starts a study where the source has nothing.",
+        },
+    }))
+}
+
 /// Fetches the keywords of seeds for a study of the key's user: an
 /// existing one (`study_id`), or one started here, on its own or narrowed
 /// from another of theirs (`narrowed_from`). Each seed is a paid call, made
@@ -339,6 +387,9 @@ pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refu
     }
     let studies = studies(caller);
     let parent = text(arguments, "narrowed_from");
+    // A study started by this call is not left behind empty when not one
+    // of its seeds could be fetched (#927).
+    let started = text(arguments, "study_id").is_none();
     let study = match text(arguments, "study_id") {
         Some(_) if parent.is_some() => {
             return Err(Refused::Arguments(
@@ -370,18 +421,40 @@ pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refu
                 .await
                 .map_err(refused)?
         }
-        None => studies
-            .create_study(
-                caller.user_id,
-                CreateStudy {
-                    name: needed(arguments, "name")?.to_owned(),
-                    seeds: seeds.clone(),
-                    country: needed(arguments, "country")?.to_owned(),
-                    language: needed(arguments, "language")?.to_owned(),
-                },
-            )
-            .await
-            .map_err(refused)?,
+        None => {
+            let name = needed(arguments, "name")?;
+            let country = timada_research::normalize_country(needed(arguments, "country")?)
+                .map_err(refused)?;
+            let language = timada_research::normalize_language(needed(arguments, "language")?)
+                .map_err(refused)?;
+            // Asked before the study is started: the source says for free
+            // whether it has anything for the two.
+            if let Some(source) = &keywords.0 {
+                match source.coverage(&country, &language).await {
+                    Ok(_) => {}
+                    Err(KeywordError::Refused(reason)) => {
+                        return Err(Refused::Tool(format!(
+                            "No study started: {reason}. list_keyword_places names the countries and languages the keyword source has."
+                        )));
+                    }
+                    Err(err) => {
+                        return Err(Refused::Tool(format!("No study started: {err}.")));
+                    }
+                }
+            }
+            studies
+                .create_study(
+                    caller.user_id,
+                    CreateStudy {
+                        name: name.to_owned(),
+                        seeds: seeds.clone(),
+                        country,
+                        language,
+                    },
+                )
+                .await
+                .map_err(refused)?
+        }
     };
     let before = study.cost_usd_micros;
     let mut asked = Vec::new();
@@ -451,6 +524,16 @@ pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refu
         .filter_map(|seed| seed.last_error.as_deref())
         .collect();
     if !asked.is_empty() && failures.len() == asked.len() {
+        if started {
+            let reason = failures[0].to_owned();
+            studies
+                .delete_study(caller.user_id, &study.id)
+                .await
+                .map_err(refused)?;
+            return Err(Refused::Tool(format!(
+                "Not fetched, and no study started: {reason}"
+            )));
+        }
         return Err(Refused::Tool(format!(
             "Not fetched (study {}): {}",
             study.id, failures[0]

@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::{
-    FirstResults, Keyword, KeywordError, KeywordSource, Language, Place, SearchResult, Suggestions,
+    Coverage, FirstResults, Keyword, KeywordError, KeywordSource, Language, Place, SearchResult,
+    Suggestions,
 };
 
 /// What one call costs, and one keyword returned, in millionths of a dollar.
@@ -175,5 +176,26 @@ impl KeywordSource for FakeKeywords {
                 languages: vec![language("en", "English"), language("es", "Spanish")],
             },
         ])
+    }
+
+    async fn other_languages(&self) -> Result<Vec<Language>, KeywordError> {
+        self.answering()?;
+        Ok(vec![Language {
+            code: "fr".to_owned(),
+            name: "French".to_owned(),
+        }])
+    }
+
+    /// France and the United States whole, Martinique in French by its
+    /// volumes alone, nothing else. Said from what it holds, as the real
+    /// source says it from the lists it keeps: even while it fails.
+    async fn coverage(&self, country: &str, language: &str) -> Result<Coverage, KeywordError> {
+        match (country, language) {
+            ("FR", "fr") | ("US", "en" | "es") => Ok(Coverage::Whole),
+            ("MQ", "fr") => Ok(Coverage::VolumeOnly),
+            _ => Err(KeywordError::Refused(format!(
+                "no keywords for the country '{country}' in the language '{language}'"
+            ))),
+        }
     }
 }

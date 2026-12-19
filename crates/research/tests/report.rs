@@ -333,3 +333,77 @@ async fn a_fetch_scores_the_study_and_saving_scores_it_again_without_one() {
         row.price_per_click
     );
 }
+
+/// A keyword as Google Ads gives it: a volume, and nothing of its
+/// difficulty or of what its searcher is after.
+fn bare(keyword: &str, volume: u64) -> KeywordRow {
+    KeywordRow {
+        difficulty: None,
+        intent: None,
+        ..easy(keyword, volume, 11)
+    }
+}
+
+/// #927: a country the keyword database does not hold gives volumes and
+/// costs per click alone. The study's row keeps what its keywords came
+/// without, and a market where nothing reaches a main keyword's volume is
+/// too small to judge, not a no-go.
+#[tokio::test]
+async fn a_study_fetched_by_its_volumes_alone_says_what_was_not_checked() {
+    let (executor, db) = executor_with_pool().await;
+    let research = timada_research::Command(executor.clone());
+    let study = study(&research, &["arbre a chat", "griffoir"]).await;
+    fetch(
+        &research,
+        &study.id,
+        "arbre a chat",
+        vec![bare("arbre a chat", 70), bare("arbre a chat mural", 10)],
+    )
+    .await;
+    catch_up(&executor, &db).await;
+    let scored = study_row(&db, &study.id).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            scored.with_difficulty,
+            scored.with_intent,
+            scored.top_volume
+        ),
+        (Some(0), Some(0), Some(70))
+    );
+    let tally = scored.tally();
+    assert!(tally.difficulty_unchecked() && tally.intent_unchecked() && tally.too_small());
+    assert_eq!(scored.verdict, "incomplete");
+    let judgement = judge(
+        &tally,
+        TestState::NotChecked,
+        &study.inputs,
+        &Thresholds::default(),
+    );
+    assert_eq!(
+        judgement.test(timada_research::Test::MainKeywords),
+        TestState::TooSmall
+    );
+    assert_eq!(judgement.verdict, Verdict::Incomplete);
+
+    // One keyword that came with a difficulty: the source holds this
+    // country, and the same volumes are a no-go.
+    fetch(
+        &research,
+        &study.id,
+        "griffoir",
+        vec![easy("griffoir", 90, 10)],
+    )
+    .await;
+    catch_up(&executor, &db).await;
+    let scored = study_row(&db, &study.id).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            scored.with_difficulty,
+            scored.with_intent,
+            scored.top_volume
+        ),
+        (Some(1), Some(1), Some(90))
+    );
+    assert!(!scored.tally().too_small());
+    assert_eq!(scored.verdict, "no_go");
+}

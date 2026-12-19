@@ -6,6 +6,11 @@
 //! one source there is, set in the configuration's `[dataforseo]` section.
 //! Without it there is no source and nothing here calls anyone.
 //!
+//! A source does not hold every figure for every country ([`Coverage`]):
+//! where it has search volumes and costs per click alone, a keyword comes
+//! without a difficulty or an intent, and a score says it did not check
+//! them.
+//!
 //! The source also says who holds the first results of a search for a
 //! keyword ([`KeywordSource::first_results`]): whether a niche is held by
 //! specialist shops is read from them.
@@ -132,6 +137,17 @@ pub struct Place {
     pub languages: Vec<Language>,
 }
 
+/// What the source knows of the keywords of a country in a language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// Every figure of a [`Keyword`], for the keywords that contain a seed.
+    Whole,
+    /// How often a keyword is searched and what a click costs, and nothing
+    /// else: no difficulty, no intent. The keywords are the ones the search
+    /// engine's own planner ties to a seed, which do not all contain it.
+    VolumeOnly,
+}
+
 /// Why a call gave nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeywordError {
@@ -157,8 +173,10 @@ impl std::error::Error for KeywordError {}
 #[async_trait::async_trait]
 pub trait KeywordSource: Send + Sync {
     /// The keywords that contain the words of `seed`, in any order, as they
-    /// are searched in `country` (`FR`) in `language` (`fr`). One paid
-    /// call; a seed nobody searches gives no rows and still costs.
+    /// are searched in `country` (`FR`) in `language` (`fr`); where the
+    /// source has volumes alone ([`Coverage::VolumeOnly`]), the keywords
+    /// tied to the seed, each with a volume. One paid call; a seed nobody
+    /// searches gives no rows and still costs.
     async fn suggestions(
         &self,
         seed: &str,
@@ -185,9 +203,18 @@ pub trait KeywordSource: Send + Sync {
     /// cost, in millionths of a US dollar.
     fn most_results_usd_micros(&self) -> u64;
 
-    /// The countries the source has keywords for, by name, each with its
-    /// languages: what a form may offer. Free, and kept between calls.
+    /// The countries the source has every figure for, by name, each with
+    /// its languages: what a form may offer. Free, and kept between calls.
     async fn places(&self) -> Result<Vec<Place>, KeywordError>;
+
+    /// The languages a country outside [`places`](Self::places) may be
+    /// asked in, by name. Free, and kept between calls.
+    async fn other_languages(&self) -> Result<Vec<Language>, KeywordError>;
+
+    /// What the source knows of `country` (`MQ`) in `language` (`fr`);
+    /// refused when it has nothing, as a paid call for them would be. Free:
+    /// it is asked before a study is started there.
+    async fn coverage(&self, country: &str, language: &str) -> Result<Coverage, KeywordError>;
 }
 
 /// The keyword source as the pages and the sagas reach it; `None` inside

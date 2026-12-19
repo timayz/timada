@@ -1,23 +1,42 @@
-//! DataForSEO as the [`KeywordSource`]: its Labs and SERP APIs for Google,
-//! under the platform's own login (`[dataforseo]` in the configuration).
+//! DataForSEO as the [`KeywordSource`]: its Labs, Google Ads and SERP APIs
+//! for Google, under the platform's own login (`[dataforseo]` in the
+//! configuration).
 //!
-//! Three calls are made:
+//! Labs is DataForSEO's own keyword database: one call gives every figure,
+//! for the countries it holds (94 on 2026-12-18). Anywhere else Google has
+//! search volumes for (Martinique, #927), the keywords are read from its
+//! Google Ads API, which answers with Google's own planner: volumes, in
+//! Google's steps, and costs per click, with neither difficulty nor intent
+//! ([`Coverage::VolumeOnly`]).
+//!
+//! These calls are made:
 //!
 //! - `dataforseo_labs/google/keyword_suggestions/live`, paid: the keywords
 //!   that contain a seed's words, with what its database holds for each;
+//! - `keywords_data/google_ads/keywords_for_keywords/live`, paid, for a
+//!   country Labs does not hold: the keywords Google's planner ties to a
+//!   seed. Google lets an account ask twelve times a minute;
 //! - `serp/google/organic/live/regular`, paid: the first two pages of a
 //!   search, made as it is asked. DataForSEO also takes searches in a queue at a
 //!   third of the price and answers them minutes later; the live call is
 //!   the one made, since its answer is recorded by the pass that asked;
 //! - `dataforseo_labs/locations_and_languages`, free: the countries it has
 //!   keywords for. Read once a day ([`PLACES_FRESH_FOR`]) and kept, since a
-//!   suggestion call names its country by the code this list gives.
+//!   suggestion call names its country by the code this list gives;
+//! - `keywords_data/google_ads/locations/{country}` and
+//!   `serp/google/locations/{country}`, free: the code of a country Labs
+//!   does not hold, each API by its own list. Read country by country when
+//!   one is asked for, and kept a day: the lists whole are 78 and 33 MB,
+//!   down to the postal code;
+//! - `keywords_data/google_ads/languages`, free: the languages Google Ads
+//!   takes, read once a day.
 //!
 //! Each takes at most [`DATAFORSEO_TIMEOUT`]. DataForSEO answers most
 //! failures with HTTP 200 and says what went wrong in the body, once for the
 //! call and once for its one task, so the body's codes decide what a failure
 //! is ([`failure`]), and the HTTP status only when there is no body to read.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,8 +45,8 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use super::{
-    FirstResults, Intent, Keyword, KeywordError, KeywordSource, Language, MAX_RESULTS, MAX_ROWS,
-    Place, SearchResult, Suggestions,
+    Coverage, FirstResults, Intent, Keyword, KeywordError, KeywordSource, Language, MAX_RESULTS,
+    MAX_ROWS, Place, SearchResult, Suggestions,
 };
 
 /// DataForSEO's API.
@@ -55,8 +74,21 @@ const SOURCE: &str = "google";
 const CALL_USD_MICROS: u64 = 12_000;
 const ROW_USD_MICROS: u64 = 120;
 
-/// The most one call may cost: 0.132 USD, for the thousand it may return.
-pub const MOST_USD_MICROS: u64 = CALL_USD_MICROS + ROW_USD_MICROS * MAX_ROWS as u64;
+/// What a call to Google Ads' planner costs whatever it returns, in
+/// millionths of a US dollar: 0.09 USD was charged on 2026-12-18 for 2,564
+/// keywords.
+const ADS_CALL_USD_MICROS: u64 = 90_000;
+
+/// The most one call may cost, whichever API answers it: 0.132 USD, for the
+/// thousand keywords Labs may return.
+pub const MOST_USD_MICROS: u64 = {
+    let labs = CALL_USD_MICROS + ROW_USD_MICROS * MAX_ROWS as u64;
+    if labs > ADS_CALL_USD_MICROS {
+        labs
+    } else {
+        ADS_CALL_USD_MICROS
+    }
+};
 
 /// What a live search costs for each page of ten results asked for, in
 /// millionths of a US dollar, as read on 2026-11-23 (0.0006 in the queue,
@@ -71,6 +103,9 @@ pub const SEARCH_USD_MICROS: u64 = PAGE_USD_MICROS * MAX_RESULTS.div_ceil(PAGE_R
 const OK: u32 = 20000;
 /// "No search results": an answer, with no rows.
 const NO_RESULTS: u32 = 40102;
+/// "Invalid Field": what a list of locations answers for a country it does
+/// not have.
+const INVALID_FIELD: u32 = 40501;
 
 /// A country with the code DataForSEO knows it by.
 struct Located {
@@ -84,12 +119,50 @@ struct Held {
     fresh_until: Option<Instant>,
 }
 
+/// The APIs that name a country Labs does not hold, each by its own list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Api {
+    Ads,
+    Serp,
+}
+
+impl Api {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Ads => "keywords_data/google_ads",
+            Self::Serp => "serp/google",
+        }
+    }
+}
+
+/// What was read for the countries Labs does not hold.
+#[derive(Default)]
+struct Elsewhere {
+    /// The languages Google Ads takes, and until when they are fresh.
+    languages: Option<(Arc<Vec<Language>>, Instant)>,
+    /// The code an API knows a country (`MQ`) by, `None` when it does not
+    /// know it, and until when that is fresh. Two letters a country: a few
+    /// hundred entries at most.
+    codes: HashMap<(Api, String), (Option<u32>, Instant)>,
+}
+
+/// Where a country's keywords are read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Spot {
+    /// In Labs, under this code.
+    Labs(u32),
+    /// At Google Ads, under this code, in the language as Google Ads
+    /// spells it (`zh_CN`).
+    Ads { code: u32, language: String },
+}
+
 pub struct DataforseoClient {
     url: String,
     login: String,
     password: String,
     client: reqwest::Client,
     held: tokio::sync::Mutex<Held>,
+    elsewhere: tokio::sync::Mutex<Elsewhere>,
 }
 
 impl DataforseoClient {
@@ -107,6 +180,7 @@ impl DataforseoClient {
                 .build()
                 .unwrap_or_default(),
             held: tokio::sync::Mutex::default(),
+            elsewhere: tokio::sync::Mutex::default(),
         }
     }
 
@@ -156,21 +230,154 @@ impl DataforseoClient {
         Ok(held.located.clone())
     }
 
-    /// The code DataForSEO knows `country` by, when it holds `language`
-    /// for it; else the call is refused unasked.
-    async fn code_of(&self, country: &str, language: &str) -> Result<u32, KeywordError> {
+    /// The code Labs knows `country` by when it holds it: with the code
+    /// when it holds `language` for it too, refused when it does not.
+    /// `None` for a country Labs does not hold.
+    async fn labs_code(&self, country: &str, language: &str) -> Result<Option<u32>, KeywordError> {
         let located = self.located().await?;
-        located
+        let Some(located) = located
             .iter()
-            .find(|located| located.place.country.eq_ignore_ascii_case(country.trim()))
-            .filter(|located| located.place.languages.iter().any(|l| l.code == language))
-            .map(|located| located.code)
-            .ok_or_else(|| {
-                KeywordError::Refused(format!(
-                    "no keywords for the country '{country}' in the language '{language}'"
-                ))
-            })
+            .find(|located| located.place.country.eq_ignore_ascii_case(country))
+        else {
+            return Ok(None);
+        };
+        if located.place.languages.iter().any(|l| l.code == language) {
+            Ok(Some(located.code))
+        } else {
+            Err(nothing_for(country, language))
+        }
     }
+
+    /// The languages Google Ads takes, read again when a day old.
+    async fn ads_languages(&self) -> Result<Arc<Vec<Language>>, KeywordError> {
+        let mut elsewhere = self.elsewhere.lock().await;
+        if let Some((languages, until)) = &elsewhere.languages
+            && Instant::now() < *until
+        {
+            return Ok(languages.clone());
+        }
+        let request = self
+            .client
+            .get(format!("{}/v3/{}/languages", self.url, Api::Ads.path()));
+        match self.call::<AdsLanguage>(request).await {
+            Ok(answer) => {
+                let mut languages: Vec<Language> = answer
+                    .result
+                    .into_iter()
+                    .filter_map(|language| {
+                        Some(Language {
+                            code: language.language_code?,
+                            name: language.language_name?,
+                        })
+                    })
+                    .collect();
+                languages.sort_by(|a, b| a.name.cmp(&b.name));
+                let languages = Arc::new(languages);
+                elsewhere.languages = Some((languages.clone(), Instant::now() + PLACES_FRESH_FOR));
+                Ok(languages)
+            }
+            // A list that cannot be read again goes on being used.
+            Err(err) => match &mut elsewhere.languages {
+                Some((languages, until)) => {
+                    tracing::warn!(%err, "the Google Ads languages could not be read again");
+                    *until = Instant::now() + PLACES_RETRY_AFTER;
+                    Ok(languages.clone())
+                }
+                None => Err(err),
+            },
+        }
+    }
+
+    /// The code `api` knows `country` by, from its own list of that
+    /// country's places; `None` when it has none. Kept a day either way.
+    async fn code_elsewhere(&self, api: Api, country: &str) -> Result<Option<u32>, KeywordError> {
+        // The country goes into the address asked.
+        if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Ok(None);
+        }
+        let country = country.to_ascii_uppercase();
+        let key = (api, country.clone());
+        let mut elsewhere = self.elsewhere.lock().await;
+        if let Some((code, until)) = elsewhere.codes.get(&key)
+            && Instant::now() < *until
+        {
+            return Ok(*code);
+        }
+        let request = self.client.get(format!(
+            "{}/v3/{}/locations/{}",
+            self.url,
+            api.path(),
+            country.to_ascii_lowercase()
+        ));
+        let code = match self.call::<PlaceEntry>(request).await {
+            Ok(answer) => country_code(answer.result, &country),
+            Err(KeywordError::Refused(reason)) if reason.ends_with(&invalid_field()) => None,
+            Err(err) => match elsewhere.codes.get(&key) {
+                Some((code, _)) => {
+                    tracing::warn!(%err, %country, "a country's code could not be read again");
+                    *code
+                }
+                None => return Err(err),
+            },
+        };
+        elsewhere
+            .codes
+            .insert(key, (code, Instant::now() + PLACES_FRESH_FOR));
+        Ok(code)
+    }
+
+    /// Where the keywords of `country` in `language` are read; refused
+    /// unasked when nowhere. Labs when it holds the country, and then only
+    /// in the languages it holds for it.
+    async fn spot_of(&self, country: &str, language: &str) -> Result<Spot, KeywordError> {
+        let country = country.trim();
+        if let Some(code) = self.labs_code(country, language).await? {
+            return Ok(Spot::Labs(code));
+        }
+        let languages = self.ads_languages().await?;
+        let Some(spelled) = languages
+            .iter()
+            .find(|held| study_language(&held.code) == language)
+        else {
+            return Err(nothing_for(country, language));
+        };
+        match self.code_elsewhere(Api::Ads, country).await? {
+            Some(code) => Ok(Spot::Ads {
+                code,
+                language: spelled.code.clone(),
+            }),
+            None => Err(nothing_for(country, language)),
+        }
+    }
+
+    /// The code a search is made from `country` under: the one Labs knows
+    /// it by, which the search API shares (#791), else the one the search
+    /// API's own list gives.
+    async fn search_code(&self, country: &str, language: &str) -> Result<u32, KeywordError> {
+        let country = country.trim();
+        if let Some(code) = self.labs_code(country, language).await? {
+            return Ok(code);
+        }
+        self.code_elsewhere(Api::Serp, country)
+            .await?
+            .ok_or_else(|| nothing_for(country, language))
+    }
+}
+
+/// A language of Google Ads (`zh_CN`) as a study writes it (`zh-cn`).
+fn study_language(code: &str) -> String {
+    code.trim().to_lowercase().replace('_', "-")
+}
+
+fn nothing_for(country: &str, language: &str) -> KeywordError {
+    KeywordError::Refused(format!(
+        "no keywords for the country '{country}' in the language '{language}'"
+    ))
+}
+
+/// How [`failure`] ends the reason of an [`INVALID_FIELD`].
+fn invalid_field() -> String {
+    format!("(code {INVALID_FIELD})")
 }
 
 #[async_trait::async_trait]
@@ -186,7 +393,32 @@ impl KeywordSource for DataforseoClient {
             return Err(KeywordError::Refused("no seed keyword".to_owned()));
         }
         let language = language.trim().to_lowercase();
-        let code = self.code_of(country, &language).await?;
+        let code = match self.spot_of(country, &language).await? {
+            Spot::Labs(code) => code,
+            Spot::Ads { code, language } => {
+                // One task a call, and one seed a task: a second seed would
+                // mix its keywords with the first's.
+                let body = json!([{
+                    "keywords": [seed],
+                    "location_code": code,
+                    "language_code": language,
+                    "sort_by": "search_volume",
+                }]);
+                let request = self
+                    .client
+                    .post(format!(
+                        "{}/v3/{}/keywords_for_keywords/live",
+                        self.url,
+                        Api::Ads.path()
+                    ))
+                    .json(&body);
+                let answer = self.call::<AdsItem>(request).await?;
+                return Ok(Suggestions {
+                    rows: ads_rows(seed, answer.result),
+                    cost_usd_micros: answer.cost_usd_micros,
+                });
+            }
+        };
         // One task a call: DataForSEO refuses more.
         let body = json!([{
             "keyword": seed,
@@ -224,8 +456,7 @@ impl KeywordSource for DataforseoClient {
             return Err(KeywordError::Refused("no keyword to search".to_owned()));
         }
         let language = language.trim().to_lowercase();
-        // The search API names a country by the code the keywords do.
-        let code = self.code_of(country, &language).await?;
+        let code = self.search_code(country, &language).await?;
         let body = json!([{
             "keyword": keyword,
             "location_code": code,
@@ -251,6 +482,27 @@ impl KeywordSource for DataforseoClient {
     async fn places(&self) -> Result<Vec<Place>, KeywordError> {
         let located = self.located().await?;
         Ok(located.iter().map(|l| l.place.clone()).collect())
+    }
+
+    async fn other_languages(&self) -> Result<Vec<Language>, KeywordError> {
+        // By the code a study keeps, not Google Ads' spelling of it.
+        Ok(self
+            .ads_languages()
+            .await?
+            .iter()
+            .map(|language| Language {
+                code: study_language(&language.code),
+                name: language.name.clone(),
+            })
+            .collect())
+    }
+
+    async fn coverage(&self, country: &str, language: &str) -> Result<Coverage, KeywordError> {
+        let language = language.trim().to_lowercase();
+        Ok(match self.spot_of(country, &language).await? {
+            Spot::Labs(_) => Coverage::Whole,
+            Spot::Ads { .. } => Coverage::VolumeOnly,
+        })
     }
 }
 
@@ -418,6 +670,80 @@ fn rows(result: Vec<SuggestionsResult>) -> Vec<Keyword> {
     }
     rows.truncate(MAX_ROWS);
     rows
+}
+
+/// One keyword of Google's planner. It comes with more (the competition
+/// among advertisers, the searches month by month) that nothing reads.
+#[derive(Deserialize)]
+struct AdsItem {
+    keyword: Option<String>,
+    search_volume: Option<f64>,
+    cpc: Option<f64>,
+}
+
+/// The seed first, when the planner knows it, then the keywords it has a
+/// volume for, the most searched first, [`MAX_ROWS`] at most. Most of what
+/// the planner ties to a seed comes without any volume in a small country
+/// (1,525 keywords of 2,564 in Martinique on 2026-12-18): those say nothing
+/// and are left out.
+fn ads_rows(seed: &str, items: Vec<AdsItem>) -> Vec<Keyword> {
+    let whole = |figure: f64| figure.is_finite().then(|| figure.max(0.0).round() as u64);
+    let mut own = None;
+    let mut rows: Vec<Keyword> = Vec::new();
+    for item in items {
+        let Some(keyword) = item.keyword.filter(|k| !k.trim().is_empty()) else {
+            continue;
+        };
+        let row = Keyword {
+            volume: item.search_volume.and_then(whole),
+            cpc_usd_cents: item.cpc.and_then(|cpc| whole(cpc * 100.0)),
+            difficulty: None,
+            intent: None,
+            keyword,
+        };
+        if row.keyword.to_lowercase() == seed.to_lowercase() {
+            own.get_or_insert(row);
+        } else if row.volume.is_some() {
+            rows.push(row);
+        }
+    }
+    // Asked for in this order; sorted again in case it was not given so.
+    rows.sort_by_key(|row| std::cmp::Reverse(row.volume));
+    if let Some(own) = own {
+        rows.insert(0, own);
+    }
+    rows.truncate(MAX_ROWS);
+    rows
+}
+
+#[derive(Deserialize)]
+struct AdsLanguage {
+    language_name: Option<String>,
+    language_code: Option<String>,
+}
+
+/// One place of a country in an API's list: the country itself, then its
+/// regions, cities and postal codes.
+#[derive(Deserialize)]
+struct PlaceEntry {
+    location_code: Option<u32>,
+    location_code_parent: Option<u32>,
+    country_iso_code: Option<String>,
+}
+
+/// The code of `country` itself among its places: the one under no other.
+/// Google calls some of them a region (Martinique), which changes nothing.
+fn country_code(entries: Vec<PlaceEntry>, country: &str) -> Option<u32> {
+    entries
+        .into_iter()
+        .find(|entry| {
+            entry.location_code_parent.is_none()
+                && entry
+                    .country_iso_code
+                    .as_deref()
+                    .is_some_and(|iso| iso.eq_ignore_ascii_case(country))
+        })
+        .and_then(|entry| entry.location_code)
 }
 
 #[derive(Deserialize)]
@@ -666,6 +992,192 @@ mod tests {
         }]
     }"#;
 
+    /// The languages Google Ads takes, as it spells them.
+    const ADS_LANGUAGES: &str = r#"{
+        "status_code": 20000, "status_message": "Ok.", "cost": 0, "tasks_count": 1,
+        "tasks": [{
+            "status_code": 20000, "status_message": "Ok.", "cost": 0,
+            "result": [
+                {"language_name": "French", "language_code": "fr"},
+                {"language_name": "Chinese (Simplified)", "language_code": "zh_CN"},
+                {"language_name": "English", "language_code": "en"}
+            ]
+        }]
+    }"#;
+
+    /// Martinique's places as `keywords_data/google_ads/locations/mq` and
+    /// `serp/google/locations/mq` both answered on 2026-12-18: Google calls
+    /// it a region, under no other place.
+    const MQ_PLACES: &str = r#"{
+        "status_code": 20000, "status_message": "Ok.", "cost": 0, "tasks_count": 1,
+        "tasks": [{
+            "status_code": 20000, "status_message": "Ok.", "cost": 0, "result_count": 3,
+            "result": [
+                {"location_code": 1011054, "location_name": "Fort-de-France,Martinique",
+                 "location_code_parent": 2474, "country_iso_code": "MQ", "location_type": "City"},
+                {"location_code": 2474, "location_name": "Martinique",
+                 "location_code_parent": null, "country_iso_code": "MQ", "location_type": "Region"},
+                {"location_code": 9069526, "location_name": "97200,Martinique",
+                 "location_code_parent": 2474, "country_iso_code": "MQ",
+                 "location_type": "Postal Code"}
+            ]
+        }]
+    }"#;
+
+    /// `keywords_data/google_ads/keywords_for_keywords/live` for « arbre à
+    /// chat » in Martinique as answered on 2026-12-18, cut down from 2,564
+    /// keywords: the result is the keywords themselves.
+    const ADS_KEYWORDS: &str = r#"{
+        "version": "0.1.20261210", "status_code": 20000, "status_message": "Ok.",
+        "time": "4.9228 sec.", "cost": 0.09, "tasks_count": 1, "tasks_error": 0,
+        "tasks": [{
+            "id": "12190124-3276-0367-0000-5fd4253d107e",
+            "status_code": 20000, "status_message": "Ok.", "cost": 0.09, "result_count": 6,
+            "path": ["v3", "keywords_data", "google_ads", "keywords_for_keywords", "live"],
+            "result": [
+                {"keyword": "arbre a chat", "location_code": 2474, "language_code": "fr",
+                 "search_partners": false, "competition": "LOW", "competition_index": 8,
+                 "search_volume": 70, "low_top_of_page_bid": 0.05,
+                 "high_top_of_page_bid": 0.11, "cpc": 0.11,
+                 "monthly_searches": [{"year": 2026, "month": 11, "search_volume": 70}],
+                 "keyword_annotations": {"concepts": null}},
+                {"keyword": "arbre à chat", "location_code": 2474, "language_code": "fr",
+                 "competition": "LOW", "competition_index": 8, "search_volume": 10,
+                 "low_top_of_page_bid": null, "high_top_of_page_bid": null, "cpc": null},
+                {"keyword": "griffoir chat", "location_code": 2474, "language_code": "fr",
+                 "competition": "LOW", "competition_index": 14, "search_volume": 10,
+                 "cpc": null},
+                {"keyword": "arbre a chat geant", "competition": null,
+                 "competition_index": null, "search_volume": null, "cpc": null,
+                 "monthly_searches": null},
+                {"keyword": "arbre a chat xxl", "search_volume": 0, "cpc": null},
+                {"keyword": "arbre a chat mural", "search_volume": 30.0, "cpc": 0.2}
+            ]
+        }]
+    }"#;
+
+    fn volume_only(keyword: &str, volume: u64, cpc_usd_cents: Option<u64>) -> Keyword {
+        Keyword {
+            keyword: keyword.into(),
+            volume: Some(volume),
+            cpc_usd_cents,
+            difficulty: None,
+            intent: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_country_labs_does_not_hold_is_read_from_google_ads() {
+        let (url, requests) = stand_in(SUGGESTIONS).await;
+        let client = DataforseoClient::new("ops@example.com", "s3cret", Some(url));
+        assert_eq!(client.coverage("FR", "fr").await, Ok(Coverage::Whole));
+        assert_eq!(
+            client.coverage(" mq ", "FR").await,
+            Ok(Coverage::VolumeOnly)
+        );
+
+        let found = client
+            .suggestions(" arbre à chat ", "MQ", "fr")
+            .await
+            .unwrap();
+        assert_eq!(found.cost_usd_micros, 90_000);
+        assert!(found.cost_usd_micros <= client.most_usd_micros());
+        // The seed first, then the keywords with a volume, the most
+        // searched first; one without any volume is left out.
+        assert_eq!(
+            found.rows,
+            vec![
+                volume_only("arbre à chat", 10, None),
+                volume_only("arbre a chat", 70, Some(11)),
+                volume_only("arbre a chat mural", 30, Some(20)),
+                volume_only("griffoir chat", 10, None),
+                volume_only("arbre a chat xxl", 0, None),
+            ]
+        );
+        // A second seed reads nothing again but its keywords.
+        client.suggestions("griffoir", "MQ", "fr").await.unwrap();
+
+        let requests = requests.lock().unwrap();
+        let lines: Vec<_> = requests.iter().map(|r| r.line.as_str()).collect();
+        assert_eq!(
+            lines,
+            vec![
+                "GET /v3/dataforseo_labs/locations_and_languages HTTP/1.1",
+                "GET /v3/keywords_data/google_ads/languages HTTP/1.1",
+                "GET /v3/keywords_data/google_ads/locations/mq HTTP/1.1",
+                "POST /v3/keywords_data/google_ads/keywords_for_keywords/live HTTP/1.1",
+                "POST /v3/keywords_data/google_ads/keywords_for_keywords/live HTTP/1.1",
+            ]
+        );
+        let sent: serde_json::Value = serde_json::from_str(&requests[3].body).unwrap();
+        assert_eq!(
+            sent,
+            json!([{
+                "keywords": ["arbre à chat"],
+                "location_code": 2474,
+                "language_code": "fr",
+                "sort_by": "search_volume",
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_language_is_asked_as_google_ads_spells_it() {
+        let (url, requests) = stand_in(SUGGESTIONS).await;
+        let client = DataforseoClient::new("login", "password", Some(url));
+        let languages = client.other_languages().await.unwrap();
+        let codes: Vec<_> = languages.iter().map(|l| l.code.as_str()).collect();
+        assert_eq!(codes, vec!["zh-cn", "en", "fr"]);
+        client.suggestions("猫爬架", "MQ", "zh-cn").await.unwrap();
+        // A language Google Ads does not take is refused unasked, as is a
+        // country it does not know and one that is no country.
+        for (country, language) in [("MQ", "tlh"), ("ZZ", "fr"), ("M/", "fr"), ("MTQ", "fr")] {
+            let err = client.coverage(country, language).await.unwrap_err();
+            assert!(matches!(err, KeywordError::Refused(_)), "{err}");
+        }
+        // What a country is not known by is kept as its code is.
+        client.coverage("ZZ", "fr").await.unwrap_err();
+        let requests = requests.lock().unwrap();
+        let posts: Vec<_> = requests
+            .iter()
+            .filter(|r| r.line.starts_with("POST "))
+            .collect();
+        assert_eq!(posts.len(), 1);
+        let sent: serde_json::Value = serde_json::from_str(&posts[0].body).unwrap();
+        assert_eq!(sent[0]["language_code"], "zh_CN");
+        let asked_zz = requests
+            .iter()
+            .filter(|r| r.line.contains("/locations/zz"))
+            .count();
+        assert_eq!(asked_zz, 1);
+    }
+
+    #[tokio::test]
+    async fn a_search_from_a_country_labs_does_not_hold_reads_the_search_apis_own_list() {
+        let (url, requests) = stand_in(SEARCH).await;
+        let client = DataforseoClient::new("login", "password", Some(url));
+        let found = client
+            .first_results("arbre à chat", "MQ", "fr")
+            .await
+            .unwrap();
+        assert_eq!(found.results.len(), 2);
+        client.first_results("griffoir", "MQ", "fr").await.unwrap();
+        let requests = requests.lock().unwrap();
+        let lines: Vec<_> = requests.iter().map(|r| r.line.as_str()).collect();
+        assert_eq!(
+            lines,
+            vec![
+                "GET /v3/dataforseo_labs/locations_and_languages HTTP/1.1",
+                "GET /v3/serp/google/locations/mq HTTP/1.1",
+                "POST /v3/serp/google/organic/live/regular HTTP/1.1",
+                "POST /v3/serp/google/organic/live/regular HTTP/1.1",
+            ]
+        );
+        let sent: serde_json::Value = serde_json::from_str(&requests[2].body).unwrap();
+        assert_eq!(sent[0]["location_code"], 2474);
+        assert_eq!(sent[0]["language_code"], "fr");
+    }
+
     #[test]
     fn the_organic_results_are_kept_in_their_order() {
         let answer = open::<SearchPage>(200, SEARCH.as_bytes()).unwrap();
@@ -908,8 +1420,9 @@ mod tests {
         body: String,
     }
 
-    /// A stand-in for DataForSEO: the countries on a GET, `suggestions` on a
-    /// POST, keeping what it was sent.
+    /// A stand-in for DataForSEO: the countries on a GET, Google Ads'
+    /// languages, Martinique's places and its keywords at their addresses,
+    /// `suggestions` on any other POST, keeping what it was sent.
     async fn stand_in(suggestions: &'static str) -> (String, Arc<Mutex<Vec<Request>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -949,10 +1462,20 @@ mod tests {
                                 .then(|| line["authorization:".len()..].trim().to_owned())
                         })
                         .unwrap_or_default();
-                    let answer = if line.starts_with("GET ") {
-                        PLACES
+                    let path = line.split(' ').nth(1).unwrap_or_default();
+                    let answer = if path.ends_with("/google_ads/languages") {
+                        ADS_LANGUAGES.to_owned()
+                    } else if path.ends_with("/locations/mq") {
+                        MQ_PLACES.to_owned()
+                    } else if path.contains("/locations/") {
+                        // As answered for `zz` on 2026-12-18.
+                        self::body(40501, "Invalid Field: 'country'.")
+                    } else if line.starts_with("GET ") {
+                        PLACES.to_owned()
+                    } else if path.ends_with("/keywords_for_keywords/live") {
+                        ADS_KEYWORDS.to_owned()
                     } else {
-                        suggestions
+                        suggestions.to_owned()
                     };
                     requests.lock().unwrap().push(Request {
                         line,

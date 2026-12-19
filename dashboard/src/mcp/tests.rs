@@ -2433,6 +2433,79 @@ async fn an_agent_proposes_an_offer_and_a_discount_and_reads_what_the_shop_holds
     );
 }
 
+/// #927: a study for Martinique could not be fetched, and each try left an
+/// empty study behind.
+#[tokio::test]
+async fn no_study_is_started_where_the_source_has_nothing_nor_left_when_no_seed_is_fetched() {
+    use crate::keywords::KeywordError;
+    use crate::keywords::fake::{FakeKeywords, keyword};
+
+    let mut rig = Rig::new().await;
+    let source = FakeKeywords::new();
+    rig.keywords = Some(crate::keywords::Keywords(Some(source.clone())));
+    let (token, _) = rig.spender(&[PERMISSION_PRODUCTS_READ]).await;
+
+    // Where a study may be searched is said for free.
+    let (refused, places) = rig
+        .call_with(&token, "list_keyword_places", json!({}))
+        .await;
+    assert!(!refused, "{places}");
+    assert_eq!(
+        places["every_figure"][0],
+        json!({ "country": "FR", "name": "France", "languages": ["fr"] })
+    );
+    assert_eq!(
+        places["other_countries"]["languages"],
+        json!([{ "language": "fr", "name": "French" }])
+    );
+
+    // A country the source has nothing for: no study, no paid call.
+    let nowhere = json!({
+        "name": "Nowhere", "country": "ZZ", "language": "fr", "seeds": ["arbre a chat"],
+    });
+    let (refused, why) = rig.call_with(&token, "fetch_keywords", nowhere).await;
+    assert!(refused);
+    let why = why.as_str().unwrap();
+    assert!(why.starts_with("No study started:"), "{why}");
+    assert!(why.contains("list_keyword_places"), "{why}");
+    assert!(source.asked().is_empty());
+
+    // Every seed of a new study refused: the study does not stay.
+    let island = json!({
+        "name": "Arbres à chat", "country": "mq", "language": "fr", "seeds": ["arbre a chat"],
+    });
+    source.fail(Some(KeywordError::Refused("Insufficient Funds.".into())));
+    let (refused, why) = rig
+        .call_with(&token, "fetch_keywords", island.clone())
+        .await;
+    assert!(refused);
+    let why = why.as_str().unwrap();
+    assert!(
+        why.starts_with("Not fetched, and no study started:"),
+        "{why}"
+    );
+    assert!(why.contains("Insufficient Funds."), "{why}");
+    assert_eq!(source.asked().len(), 1);
+
+    // Martinique is fetched by its volumes alone, and the score says what
+    // it could not check.
+    source.fail(None);
+    let small = |name: &str, volume: u64| crate::keywords::Keyword {
+        difficulty: None,
+        intent: None,
+        ..keyword(name, volume, 11, 0)
+    };
+    source.give(
+        "arbre a chat",
+        vec![small("arbre a chat", 70), small("griffoir chat", 10)],
+    );
+    let (refused, fetched) = rig.call_with(&token, "fetch_keywords", island).await;
+    assert!(!refused, "{fetched}");
+    assert_eq!(fetched["seeds"][0]["status"], "fetched");
+    let asked = source.asked();
+    assert_eq!(asked.last().unwrap().country, "MQ");
+}
+
 #[tokio::test]
 async fn a_key_that_may_spend_fetches_keywords_within_its_users_cap() {
     use crate::keywords::fake::{FakeKeywords, keyword};

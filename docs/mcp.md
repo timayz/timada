@@ -106,7 +106,8 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `get_page` | One page whole: title, text (Markdown), what search engines show | `pages:read` |
 | `list_shipping` | A shop's shipping methods and its return terms | `shipping:manage` |
 | `list_studies` | The niche studies of the key's user | none |
-| `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for, the first results site by site and main keyword by main keyword, and the main keywords no specialist holds | none |
+| `list_keyword_places` | Where a study may be searched: the countries the keyword source has every figure for, with their languages, and the languages any other country may be asked in (search volumes and costs per click alone there) | none |
+| `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for (or that the market is too small for it), what the keyword source could not give for its country, the first results site by site and main keyword by main keyword, and the main keywords no specialist holds | none |
 | `list_proposals` | What waits for a person on a shop, 100 a page, by kind or about one product or category, with whether this key prepared each | `proposals:prepare` |
 | `search_supplier` | What AliExpress finds for a keyword, twenty results a page, each with whether the shop sells it already | `aliexpress:manage` |
 | `get_supplier_item` | One AliExpress item by its number or address: what it is, each combination with its values, costs and the price the shop's rule gives, its delivery, and whether the shop sells it | `aliexpress:manage` |
@@ -254,7 +255,10 @@ spend:
   ([keywords](keywords.md)): it is counted against the **user's** cap of
   the day and the platform's, and refused with the cap named and when it
   frees. A seed fetched not long ago for the same country and language
-  answers at no cost. With `narrowed_from`, the study started takes that
+  answers at no cost. `list_keyword_places` says where a study may be
+  searched; where the source has nothing for the country and language no
+  study is started, and a study started by the call does not stay when not
+  one of its seeds could be fetched. With `narrowed_from`, the study started takes that
   study's country, language and sale, and keeps a link back to it: the
   seeds to give are the main keywords `get_study` names in
   `first_results.without_specialist`

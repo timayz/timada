@@ -30,7 +30,8 @@ account. The code that asks sits behind the `KeywordSource` trait
    ```
 
    Without a seed the command lists the countries and languages the source has
-   keywords for, which is free.
+   every figure for, which is free. Another country is asked by its two letters
+   (`--country MQ`); see *A country the keyword database does not hold*.
 
 Without the login keyword research is off: the server says so when it starts and
 nothing calls DataForSEO.
@@ -52,6 +53,43 @@ Prices read on 2026-11-18. The code does not reckon what a call cost: it reads t
 `cost` field of each answer and returns it with the rows, in millionths of a dollar,
 which is what the caps count. The prices are only used for the most a call not made
 yet may cost (0.132 USD), the room a cap keeps for it; see *What a day may cost*.
+
+### A country the keyword database does not hold
+
+Labs is DataForSEO's own keyword database and holds a set of countries (94 on
+2026-12-18), each with its languages. Martinique, Guadeloupe, Réunion and many
+smaller countries are not in it. Where Labs does not hold the country, the seed is
+asked of DataForSEO's Google Ads API instead (`keywords_data/google_ads/
+keywords_for_keywords/live`), which answers with Google's own keyword planner for any
+country Google has search volumes for, in any language Google Ads takes.
+
+What differs there:
+
+| | |
+|---|---|
+| volume | given, in Google's steps (10, 20, 30, 50, 70…) |
+| cost per click | given, for the keywords advertisers bid on |
+| difficulty | not given |
+| intent | not given |
+| keywords | the ones Google ties to the seed: most contain its words, some are only near it (`griffoir chat` for `arbre à chat`) |
+| a call | 0.09 USD whatever it returns (charged on 2026-12-18 for 2,564 keywords) |
+
+A keyword the planner gives without any volume is left out: in a small country that
+is most of them (1,525 of 2,564 for `arbre à chat` in Martinique). The seed's own row
+is kept first, then the most searched, 1,000 at the most. Google lets an account ask
+its planner twelve times a minute; past that the call is *unavailable* and may be
+asked again.
+
+A country Labs holds is always asked of Labs, in the languages Labs holds for it.
+
+The country's code is read from each API's own list of that country's places
+(`keywords_data/google_ads/locations/{country}` for keywords,
+`serp/google/locations/{country}` for a search), free, when the country is first asked
+for, and kept a day. The lists whole are 78 MB and 33 MB, down to the postal code, so
+they are never read whole: this is why the study form cannot offer these countries by
+name and takes their two letters. Whether the source has anything for a country and a
+language is asked before a study is started there, so one that could never be fetched
+is not created.
 
 A second call asks who holds the first results of a search: the first two pages
 Google gives for one keyword from one country in one language, on a desktop
@@ -99,15 +137,17 @@ records the answer, as a seed's fetch does. Moving to the queue is a change to
 The cost per click is in US dollars whatever the country. A figure DataForSEO has
 nothing for stays empty; it is never shown as zero.
 
-The list of countries is read once a day and kept in memory. A country or a language
-that is not on it is refused without a call.
+The list of Labs's countries is read once a day and kept in memory, as are the
+languages Google Ads takes. A country neither has, or a language that is not held for
+it, is refused without a paid call.
 
 ## Studies
 
 A signed-in user keeps the keywords of a candidate niche in a **study**, under
 *Research* in the workspace: a name, up to 20 seed keywords, and the country and
-language they are searched in, picked from the list above. A study is its owner's
-only.
+language they are searched in, picked from the list of the countries the source has
+every figure for, or typed by its two letters for another country (`MQ`), with one
+of the languages Google Ads takes. A study is its owner's only.
 
 Nothing is fetched when a study is started. On its page the owner asks for the
 keywords of one seed or of every seed that still wants its own; each seed is one
@@ -263,6 +303,26 @@ the two are compared as they are, and the page says so until the owner saves aga
 A test whose numbers are not there yet is *not checked*: nothing fetched, no price, no
 cost per click on any kept keyword, a figure not entered, a site not marked. The verdict is **go** when
 every test passes, **no-go** when one fails, **incomplete** otherwise.
+
+**What the source did not give.** A study whose keywords came without a single
+difficulty says so under its verdict: no keyword was dropped as too difficult because
+none could be. The same for the intent: only a question word dropped a keyword as
+informational. Both are the case for a country the keyword database does not hold.
+Over MCP, `get_study` names them under `keywords.not_checked`.
+
+**Too small to judge.** The volume thresholds (1,000 searches a month for a main
+keyword, 150 for the long tail) are written for the countries the keyword database
+holds. In a territory of a few hundred thousand people a sound niche stays far under
+them: `arbre à chat` is searched 70 times a month in Martinique and 18,100 in France.
+So when a study's keywords came with volumes alone *and* not one of them reaches 1,000
+searches a month, a volume test that falls short is **too small to judge** instead of
+failed: it neither passes nor fails and waits for nothing. The verdict is then
+*incomplete*, shown as *Too small to judge*, unless another test fails, which is still
+a no-go. Such a study never says go: the thresholds are not lowered for a small
+market (nothing here knows how many people live in one), so the decision is its
+owner's, on the other tests. A country outside the database where a keyword does reach
+1,000 searches is judged by the thresholds like any other, and a small niche in a
+country the database holds is a no-go as before.
 
 **Settings.** The highest difficulty kept, how many main and long-tail keywords are
 enough, the safety and the conversion rate are settings with these defaults
@@ -438,7 +498,26 @@ Read on 2026-11-25 with the platform's login, for `arbre à chat` in France in F
 - France in French returns a difficulty, for 616 of the 1,000 keywords of the call.
   The 384 others have none and are not held to be difficult.
 
+Read on 2026-12-18 for `arbre à chat` in Martinique in French (#927):
+
+- Martinique is in Google Ads' list of places and in the search API's, under the same
+  code (2474), as a *region* under no other place; so are Guadeloupe (2312) and
+  Réunion (2638). An unknown country answers `Invalid Field: 'country'` (40501);
+- the keywords call took 4.9 seconds, cost 0.09 USD and returned 2,564 keywords: 3
+  with 70 searches a month, 498 with 10, 538 with 0 and 1,525 with no volume. Seven
+  had a cost per click (0.11 USD for the most searched);
+- Google counts spellings apart: `arbre a chat` 70, `arbre à chat` 10. The score
+  already counts the second under the first as a variant;
+- a search from Martinique (0.004 USD) is answered by google.com with French-language
+  pages, most of them from mainland France.
+
 ## Not confirmed yet
+
+- French Guiana, Mayotte and the other countries Labs does not hold: only Martinique
+  was fetched; Guadeloupe's and Réunion's codes were read, no keyword of theirs;
+- whether one planner call may carry several seeds of a study (it takes up to twenty
+  keywords for the same 0.09 USD): each seed is its own call today, since a fetch is
+  recorded seed by seed;
 
 - how DataForSEO's difficulty compares with the Ahrefs and Semrush scores the usual
   thresholds are written for. Fetch a few keywords whose scores in those tools are
