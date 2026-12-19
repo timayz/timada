@@ -1,6 +1,6 @@
 [package]
 name = "timada-dashboard"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -17,7 +17,7 @@ futures-util.workspace = true
 httpdate.workspace = true
 http-body.workspace = true
 evento = { workspace = true, features = ["turso-fts"] }
-timada-core = { path = "../crates/core", version = "0.2.0" }
+timada-core = { path = "../crates/core", version = "0.3.0" }
 jiff.workspace = true
 serde.workspace = true
 anyhow.workspace = true
@@ -25,25 +25,25 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 clap.workspace = true
 config.workspace = true
-timada-identity = { path = "../crates/identity", version = "0.2.0" }
-timada-tenancy = { path = "../crates/tenancy", version = "0.2.0" }
-timada-aliexpress = { path = "../crates/aliexpress", version = "0.2.0" }
-timada-catalog = { path = "../crates/catalog", version = "0.2.0" }
-timada-catalog-import = { path = "../crates/catalog-import", version = "0.2.0" }
-timada-orders = { path = "../crates/orders", version = "0.2.0" }
-timada-discounts = { path = "../crates/discounts", version = "0.2.0" }
-timada-reviews = { path = "../crates/reviews", version = "0.2.0" }
-timada-support = { path = "../crates/support", version = "0.2.0" }
-timada-research = { path = "../crates/research", version = "0.2.0" }
-timada-google = { path = "../crates/google", version = "0.2.0" }
-timada-launch = { path = "../crates/launch", version = "0.2.0" }
-timada-proposals = { path = "../crates/proposals", version = "0.2.0" }
-timada-writer = { path = "../crates/writer", version = "0.2.0" }
-timada-newsletter = { path = "../crates/newsletter", version = "0.2.0" }
-timada-pages = { path = "../crates/pages", version = "0.2.0" }
-timada-automations = { path = "../crates/automations", version = "0.2.0" }
-timada-shoppers = { path = "../crates/shoppers", version = "0.2.0" }
-timada-invoicing = { path = "../crates/invoicing", features = ["pdf"], version = "0.2.0" }
+timada-identity = { path = "../crates/identity", version = "0.3.0" }
+timada-tenancy = { path = "../crates/tenancy", version = "0.3.0" }
+timada-aliexpress = { path = "../crates/aliexpress", version = "0.3.0" }
+timada-catalog = { path = "../crates/catalog", version = "0.3.0" }
+timada-catalog-import = { path = "../crates/catalog-import", version = "0.3.0" }
+timada-orders = { path = "../crates/orders", version = "0.3.0" }
+timada-discounts = { path = "../crates/discounts", version = "0.3.0" }
+timada-reviews = { path = "../crates/reviews", version = "0.3.0" }
+timada-support = { path = "../crates/support", version = "0.3.0" }
+timada-research = { path = "../crates/research", version = "0.3.0" }
+timada-google = { path = "../crates/google", version = "0.3.0" }
+timada-launch = { path = "../crates/launch", version = "0.3.0" }
+timada-proposals = { path = "../crates/proposals", version = "0.3.0" }
+timada-writer = { path = "../crates/writer", version = "0.3.0" }
+timada-newsletter = { path = "../crates/newsletter", version = "0.3.0" }
+timada-pages = { path = "../crates/pages", version = "0.3.0" }
+timada-automations = { path = "../crates/automations", version = "0.3.0" }
+timada-shoppers = { path = "../crates/shoppers", version = "0.3.0" }
+timada-invoicing = { path = "../crates/invoicing", features = ["pdf"], version = "0.3.0" }
 openidconnect.workspace = true
 webauthn-rs.workspace = true
 webauthn-rs-proto.workspace = true
