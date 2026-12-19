@@ -44,6 +44,11 @@ cargo run
 The shop is then at <http://127.0.0.1:3457/>. Its copy of the catalogue fills from the
 store on the first start, which takes a while for a large one.
 
+To keep them in a file instead, copy `config/dev.env.example` to `config/dev.local.env`,
+which git ignores, fill it in and start the shop with `make dev`. A name left without a
+value keeps its default. A setting in the environment wins over the file, and
+`make dev SETTINGS=config/prod.local.env` reads another one.
+
 Build it with Rust 1.99, the version the `Dockerfile` and the workflow name: the store's
 full-text search does not compile on 1.100 yet.
 

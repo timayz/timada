@@ -11,3 +11,5 @@ README.md
 Dockerfile
 helm
 scripts
+Makefile
+config
