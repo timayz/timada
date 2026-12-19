@@ -520,8 +520,8 @@ async fn groups(cx: &Cx, sample: &Sample) -> Vec<Group> {
                     ),
                 ),
                 case(
-                    "A regular shopper",
-                    "Orders in every state, two saved addresses.",
+                    "The account",
+                    "Who is signed in, signing out, deleting the account.",
                     through(
                         cx,
                         Scene {
@@ -532,13 +532,61 @@ async fn groups(cx: &Cx, sample: &Sample) -> Vec<Group> {
                     ),
                 ),
                 case(
-                    "A new account",
-                    "No order, no address.",
+                    "Orders of a regular shopper",
+                    "Orders in every state.",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: regular(),
+                            to: href!(account::orders::index).resolve(cx),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "Orders of a new account",
+                    "No order.",
                     through(
                         cx,
                         Scene {
                             shopper: Some(sample.shoppers.new.to_owned()),
-                            to: account_page(),
+                            to: href!(account::orders::index).resolve(cx),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "Addresses of a regular shopper",
+                    "Two saved addresses.",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: regular(),
+                            to: href!(account::addresses::index).resolve(cx),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "Addresses of a new account",
+                    "No address.",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: Some(sample.shoppers.new.to_owned()),
+                            to: href!(account::addresses::index).resolve(cx),
+                            ..Default::default()
+                        },
+                    ),
+                ),
+                case(
+                    "Newsletter",
+                    "The switch, on for this shopper.",
+                    through(
+                        cx,
+                        Scene {
+                            shopper: regular(),
+                            to: href!(account::newsletter::index).resolve(cx),
                             ..Default::default()
                         },
                     ),

@@ -933,12 +933,18 @@ test("a returning shopper signs in with a mailed code and finds their orders and
       await signInToShop(device, shopper, "000000");
       await expect(device).toHaveURL(`${SHOP}/account`);
       await expect(device.locator("[data-account-email]")).toHaveText(shopper);
-      await expect(async () => {
-        await device.reload();
-        await expect(device.locator("[data-account-order]")).toHaveCount(2, {
-          timeout: 1000,
-        });
-      }).toPass({ timeout: 15_000 });
+      // The account is a page per part: this one holds neither the orders nor
+      // the addresses, which its menu leads to.
+      await expect(device.locator("[data-account-order]")).toHaveCount(0);
+      await expect(device.locator("[data-saved-address]")).toHaveCount(0);
+      await expect(
+        device.locator("[data-account-part=profile]"),
+      ).toHaveAttribute("aria-current", "page");
+      await device.locator("[data-account-part=addresses]").click();
+      await expect(device).toHaveURL(`${SHOP}/account/addresses`);
+      await expect(
+        device.getByRole("heading", { level: 1, name: "Mes adresses" }),
+      ).toBeVisible();
       await expect(device.locator("[data-saved-address]")).toHaveCount(2);
       await expect(device.locator("[data-saved-address=Paris]")).toContainText(
         "1 rue de la Paix",
@@ -946,6 +952,17 @@ test("a returning shopper signs in with a mailed code and finds their orders and
       await expect(device.locator("[data-saved-address=Berlin]")).toContainText(
         "Unter den Linden 1",
       );
+      await device.locator("[data-account-part=orders]").click();
+      await expect(device).toHaveURL(`${SHOP}/account/orders`);
+      await expect(
+        device.locator("[data-account-part=orders]"),
+      ).toHaveAttribute("aria-current", "page");
+      await expect(async () => {
+        await device.reload();
+        await expect(device.locator("[data-account-order]")).toHaveCount(2, {
+          timeout: 1000,
+        });
+      }).toPass({ timeout: 15_000 });
 
       // The guest order opens here: it was placed with this address.
       const guestPath = new URL(guestOrder).pathname;
@@ -1013,17 +1030,16 @@ test("a returning shopper signs in with a mailed code and finds their orders and
 
       // Signed out, an order this browser did not place asks to sign in
       // first (the confirmation's link, opened elsewhere), then shows.
-      // Signed in, the masthead leads to the orders of the account page; signed
-      // out, the link is gone.
+      // Signed in, the masthead leads to the orders; signed out, the link is
+      // gone.
       await device.goto(`${SHOP}/account`);
       await expect(device.locator("[data-orders-link]")).toHaveText(
         "Mes commandes",
       );
-      await expect(device.locator("[data-orders-link]")).toHaveAttribute(
-        "href",
-        "/account#orders",
-      );
-      await expect(device.locator("#orders")).toHaveCount(1);
+      await device.locator("[data-orders-link]").click();
+      await expect(device).toHaveURL(`${SHOP}/account/orders`);
+      await expect(device.locator("[data-account-order]")).toHaveCount(2);
+      await device.goto(`${SHOP}/account`);
       await device
         .getByRole("button", { name: "Se déconnecter", exact: true })
         .click();
@@ -1037,8 +1053,9 @@ test("a returning shopper signs in with a mailed code and finds their orders and
       await expect(device).toHaveURL(guestOrder);
       await expect(device.getByRole("heading", { level: 1 })).toBeVisible();
 
-      // Removing the addresses, back on the first browser.
-      await page.goto(`${SHOP}/account`);
+      // Removing the addresses, back on the first browser: each removal comes
+      // back to the addresses.
+      await page.goto(`${SHOP}/account/addresses`);
       await page
         .locator("[data-saved-address=Paris]")
         .getByRole("button", { name: "Retirer" })
@@ -1048,6 +1065,7 @@ test("a returning shopper signs in with a mailed code and finds their orders and
         .getByRole("button", { name: "Retirer" })
         .click();
       await expect(page.locator("[data-saved-address]")).toHaveCount(0);
+      await expect(page).toHaveURL(`${SHOP}/account/addresses`);
 
       // The merchant finds the shopper among the shop's customers, with both
       // orders (the guest one too) and no address left.
@@ -1072,7 +1090,7 @@ test("a returning shopper signs in with a mailed code and finds their orders and
         "Vous êtes déconnecté de tous les autres navigateurs.",
       );
       await expect(page.locator("[data-account-email]")).toHaveText(shopper);
-      await device.goto(`${SHOP}/account`);
+      await device.goto(`${SHOP}/account/orders`);
       await expect(device).toHaveURL(/\/account\/sign-in\?/);
 
       // Deleting the account: signed out, gone from the customers, while the
@@ -1095,8 +1113,12 @@ test("a returning shopper signs in with a mailed code and finds their orders and
 
       // Signing in again starts a new account, with the orders and no address.
       await signInToShop(device, shopper);
-      await expect(device).toHaveURL(`${SHOP}/account`);
+      await expect(device).toHaveURL(`${SHOP}/account/orders`);
       await expect(device.locator("[data-account-order]")).toHaveCount(2);
+      await device.goto(`${SHOP}/account/addresses`);
+      await expect(
+        device.getByRole("heading", { level: 1, name: "Mes adresses" }),
+      ).toBeVisible();
       await expect(device.locator("[data-saved-address]")).toHaveCount(0);
 
       // An erasure request: the merchant deletes the new account from the

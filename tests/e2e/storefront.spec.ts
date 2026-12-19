@@ -867,7 +867,7 @@ test("a shopper signs up to the newsletter from the footer and confirms from the
   const code = await latestCode(request, email, before);
   await shopper.getByLabel("Code", { exact: true }).fill(code);
   await shopper.getByRole("button", { name: "Valider" }).click();
-  await shopper.goto(`${app.url}/account`);
+  await shopper.goto(`${app.url}/account/newsletter`);
   const section = shopper.locator("[data-account-newsletter]");
   await expect(section).toHaveAttribute("data-account-newsletter", "on");
   await section

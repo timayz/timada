@@ -1333,8 +1333,9 @@ its reviews, the shop's own pages on routes of their own, a blog (`/blog`), a ca
 one-page checkout (steps, details, address and Stripe's Payment and Express Checkout
 elements beside an editable cart with its VAT, reassurance and recent reviews), an
 order confirmation where the shopper reviews what they bought, and shopper accounts
-(sign-in from the checkout's "Déjà client ?" or the header, `/account` with the
-orders and saved addresses, the checkout prefilled from them).
+(sign-in from the checkout's "Déjà client ?" or the header, `/account` with a page
+each for the orders, the saved addresses and the newsletter, the checkout prefilled from
+the addresses).
 
 To run it, fill a tenant (`LIMIT=200` for a quick one, see "Seeding a catalogue"), then
 start it with the settings the seed wrote:
