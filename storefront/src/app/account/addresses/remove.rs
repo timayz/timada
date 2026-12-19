@@ -1,5 +1,5 @@
 //! `POST /account/addresses/remove`: forgets a saved address, then back to
-//! the account.
+//! the addresses.
 
 use timada_storefront::remove_address;
 use topcoat::{
@@ -12,7 +12,7 @@ use topcoat::{
     },
 };
 
-use crate::app::account::account_url;
+use crate::app::account::Part;
 use timada_storefront::browser::{forget_shopper, shopper_token};
 
 #[derive(serde::Deserialize)]
@@ -23,7 +23,7 @@ pub struct RemoveForm {
 #[route(POST)]
 pub async fn remove(cx: &Cx, Form(form): Form<RemoveForm>) -> Result<SeeOther> {
     let Some(token) = shopper_token(cx) else {
-        return Ok(see_other(account_url(cx, None)));
+        return Ok(see_other(Part::Addresses.url(cx, None)));
     };
     let error = match remove_address(cx, &token, &form.address_id).await? {
         Ok(()) => None,
@@ -34,5 +34,5 @@ pub async fn remove(cx: &Cx, Form(form): Form<RemoveForm>) -> Result<SeeOther> {
             Some(refusal.code())
         }
     };
-    Ok(see_other(account_url(cx, error)))
+    Ok(see_other(Part::Addresses.url(cx, error)))
 }
