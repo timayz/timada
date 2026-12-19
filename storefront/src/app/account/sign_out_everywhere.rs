@@ -11,7 +11,7 @@ use topcoat::{
     },
 };
 
-use crate::app::account::{account_done_url, account_url};
+use crate::app::account::{Part, account_url};
 use timada_storefront::browser::{forget_shopper, shopper_token};
 
 /// What the account page says once done.
@@ -23,7 +23,7 @@ pub async fn sign_out_everywhere(cx: &Cx) -> Result<SeeOther> {
         return Ok(see_other(account_url(cx, None)));
     };
     match sign_out_everywhere_else(cx, &token).await? {
-        Ok(()) => Ok(see_other(account_done_url(cx, DONE))),
+        Ok(()) => Ok(see_other(Part::Profile.done_url(cx, DONE))),
         Err(refusal) => {
             if refusal.is_signed_out() {
                 forget_shopper(cx);
