@@ -46,7 +46,7 @@ use topcoat::{
 };
 
 use self::look::{LookLine, Offer, looked_keyword};
-use super::{research, verdict_label};
+use super::{research, row_verdict};
 use crate::auth::require_user;
 use crate::cluster::LocalReads;
 use crate::components::alert::{AlertVariant, alert, alert_description};
@@ -252,13 +252,23 @@ fn test_lines(
                 TestState::Passed => ("Passed", Tone::Success),
                 TestState::Failed => ("Failed", Tone::Danger),
                 TestState::NotChecked => ("Not checked", Tone::Neutral),
+                TestState::TooSmall => ("Too small to judge", Tone::Warning),
+            };
+            // Why a volume test neither passes nor fails (#927).
+            let too_small = if state == TestState::TooSmall {
+                format!(
+                    " The most searched keyword here has {} searches a month: the market is too small for this threshold to judge the niche.",
+                    tally.top_volume
+                )
+            } else {
+                String::new()
             };
             let (name, numbers) = match test {
                 Test::MainKeywords => (
                     "Main keywords",
                     if fetched {
                         format!(
-                            "{} kept with 1,000 searches a month or more; {} are needed.",
+                            "{} kept with 1,000 searches a month or more; {} are needed.{too_small}",
                             tally.main, thresholds.enough_main
                         )
                     } else {
@@ -269,7 +279,7 @@ fn test_lines(
                     "Long-tail keywords",
                     if fetched {
                         format!(
-                            "{} kept with 150 to 999 searches a month; {} are needed.",
+                            "{} kept with 150 to 999 searches a month; {} are needed.{too_small}",
                             tally.long_tail, thresholds.enough_long_tail
                         )
                     } else {
@@ -787,12 +797,34 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let (verdict, verdict_tone, verdict_text) = match judgement.verdict {
         Verdict::Go => ("Go", Tone::Success, "Every test passes."),
         Verdict::NoGo => ("No-go", Tone::Danger, "One test at least fails."),
+        Verdict::Incomplete if tally.too_small() => (
+            "Too small to judge",
+            Tone::Warning,
+            "No test fails, but the keyword source holds search volumes alone for this country and no keyword reaches 1,000 searches a month: the volume thresholds, written for larger markets, cannot say go or no-go here. The other tests still count.",
+        ),
         Verdict::Incomplete => (
             "Incomplete",
             Tone::Neutral,
             "No test fails, and one at least is not checked yet.",
         ),
     };
+    // What the keywords came without, so nothing was dropped for it.
+    let unchecked: Vec<(&str, &str)> = [
+        (
+            tally.difficulty_unchecked(),
+            "difficulty",
+            "Difficulty was not checked: the keyword source has none for this country, so no keyword was dropped as too difficult.",
+        ),
+        (
+            tally.intent_unchecked(),
+            "intent",
+            "What the searcher is after was not checked: the keyword source does not say it for this country. Only keywords that hold a question word were dropped as informational.",
+        ),
+    ]
+    .into_iter()
+    .filter(|(unchecked, _, _)| *unchecked)
+    .map(|(_, key, text)| (key, text))
+    .collect();
     let tests = test_lines(&study, &tally, &held, &judgement, &thresholds);
     let economics = sale_lines(&study, &tally, &judgement, &thresholds);
     let said = &study.inputs;
@@ -1156,7 +1188,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     for (i, row) in narrowed.iter().enumerate() {
                         if i > 0 { ", " }
                         <a class=(LINK) href=(href!(index, study_id: row.id.clone())) data-narrowed-study=(&row.name)>(&row.name)</a>
-                        " (" (verdict_label(&row.verdict).0) ")"
+                        " (" (row_verdict(row).0) ")"
                     }
                     "."
                 </p>
@@ -1309,6 +1341,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     status_badge(tone: verdict_tone, (verdict))
                     <span class="text-muted-foreground">(verdict_text)</span>
                 </p>
+                for (key, text) in &unchecked {
+                    <p class="px-6 text-sm text-muted-foreground" data-unchecked=(*key)>(*text)</p>
+                }
                 table(
                     table_header(
                         table_row(

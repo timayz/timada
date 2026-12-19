@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { FakeDataforseo, keywordsFor, sitesFor } from "./dataforseo";
+import { FakeDataforseo, MARTINIQUE_CODE, keywordsFor, sitesFor, smallMarketKeywordsFor } from "./dataforseo";
 import { registerWithEmail, uniqueEmail } from "./email";
 import { ADMIN_STATE } from "./fixtures";
 import { createTenant, uniqueTenant } from "./tenants";
@@ -1104,6 +1104,68 @@ test("a keyword is looked around without a study of its own", async ({ page }) =
     await expect(page.locator("#looks")).toHaveCount(0);
     await keywordsListed(page, 10);
     expect(source.calls).toHaveLength(3);
+  } finally {
+    await source.stop();
+  }
+});
+
+// A country the keyword database does not hold (#927): the study is started
+// by the country's two letters, once the source said it has keywords there,
+// and fetched from Google Ads, which gives search volumes and costs per click
+// alone. The page says what was not checked, and where not one keyword
+// reaches what makes a main keyword the volume tests are too small to judge:
+// neither passed nor failed.
+test("a study in a country the keyword database does not hold says what it could not check", async ({ page }) => {
+  const source = new FakeDataforseo();
+  await source.start();
+  const tag = Date.now().toString(36);
+  const seed = `arbre a chat ${tag}`;
+  try {
+    await registerWithEmail(page, uniqueEmail("islander"));
+    await page.goto("/research/new");
+
+    // A country no list has: said before any study is started.
+    await page.getByLabel("Name").fill(`Nowhere ${tag}`);
+    await page.getByLabel("Seed keywords, one a line").fill(seed);
+    await page.getByLabel("Country", { exact: true }).fill("zz");
+    await page.getByRole("button", { name: "Start the study" }).click();
+    await expect(page).toHaveURL(/error=unknown_study_country/);
+    await expect(page.getByRole("alert").first()).toContainText("no keywords for this country");
+    await page.goto("/research");
+    await expect(page.getByText("No study yet")).toBeVisible();
+
+    await page.goto("/research/new");
+    const name = `Cat trees in Martinique ${tag}`;
+    await page.getByLabel("Name").fill(name);
+    await page.getByLabel("Seed keywords, one a line").fill(seed);
+    await page.getByLabel("Country", { exact: true }).fill("mq");
+    await expect(page.getByLabel("Language", { exact: true })).toHaveValue("fr");
+    await page.getByRole("button", { name: "Start the study" }).click();
+    await expect(page.getByRole("status")).toContainText("Study started.");
+    await expect(page.locator("[data-study-name]")).toHaveText(name);
+
+    await page.getByRole("button", { name: "Fetch the keywords of 1 seed" }).click();
+    await seedStands(page, seed, "fetched");
+    // Asked of Google Ads, under Martinique's own code.
+    expect(source.calls).toEqual([{ keyword: seed, locationCode: MARTINIQUE_CODE, languageCode: "fr" }]);
+    // The keyword without any volume is left out.
+    const expected = smallMarketKeywordsFor(seed);
+    await keywordsListed(page, expected.length);
+    await expect(page.locator("[data-keyword]").first()).toHaveAttribute("data-keyword", seed);
+    await spentToday(page, 90000);
+
+    // Seventy searches a month at the most: too small to judge, not a no-go.
+    await testStands(page, "main_keywords", "too_small");
+    await testStands(page, "long_tail", "too_small");
+    await expect(page.locator("[data-verdict]")).toHaveAttribute("data-verdict", "incomplete");
+    await expect(page.locator("[data-verdict]")).toContainText("Too small to judge");
+    await expect(page.locator('[data-test="main_keywords"] [data-test-numbers]')).toContainText("has 70 searches a month");
+    await expect(page.locator('[data-unchecked="difficulty"]')).toContainText("Difficulty was not checked");
+    await expect(page.locator('[data-unchecked="intent"]')).toContainText("What the searcher is after was not checked");
+
+    // The list says the same.
+    await page.goto("/research");
+    await expect(page.getByRole("row").filter({ hasText: name })).toContainText("Too small to judge");
   } finally {
     await source.stop();
   }

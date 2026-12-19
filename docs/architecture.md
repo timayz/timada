@@ -1521,7 +1521,8 @@ a company does, and its `Study` stream lives in the platform's tenant
 (`timada-research`): a name, up to 20 seed keywords, and the country and language
 they are searched in. `/research` lists a user's studies (the `research_studies` read
 model), `/research/new` starts one from the countries and languages the keyword
-source covers, and `/research/{id}` is the study's page, which only its owner opens
+source has every figure for, or by its two letters in a country it has search volumes
+alone for ([keywords](keywords.md)), and `/research/{id}` is the study's page, which only its owner opens
 (anyone else gets a 404).
 
 Fetching is asked on the page and done off it. The page writes `FetchRequested`, one

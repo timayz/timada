@@ -418,6 +418,10 @@ pub enum TestState {
     /// What it reads is not there yet: nothing fetched, a number the owner
     /// has not entered.
     NotChecked,
+    /// The market is too small for the test to say anything
+    /// ([`Tally::too_small`]): it neither passes nor fails, and waits for
+    /// nothing.
+    TooSmall,
 }
 
 impl TestState {
@@ -430,6 +434,7 @@ impl TestState {
             Self::Passed => "passed",
             Self::Failed => "failed",
             Self::NotChecked => "not_checked",
+            Self::TooSmall => "too_small",
         }
     }
 
@@ -438,6 +443,7 @@ impl TestState {
         match text {
             "passed" => Self::Passed,
             "failed" => Self::Failed,
+            "too_small" => Self::TooSmall,
             _ => Self::NotChecked,
         }
     }
@@ -450,7 +456,8 @@ pub enum Verdict {
     Go,
     /// One test fails, whatever the others say.
     NoGo,
-    /// None fails and one at least is not checked.
+    /// None fails and one at least is not checked, or cannot be: the
+    /// market is too small for it ([`TestState::TooSmall`]).
     Incomplete,
 }
 
@@ -599,6 +606,43 @@ pub struct Tally {
     /// unit of [`ScoredKeyword::cpc_millis`]; `None` when none has both a
     /// cost per click and a volume.
     pub avg_cpc_millis: Option<u64>,
+    /// How many of the keywords came with a difficulty.
+    pub with_difficulty: u64,
+    /// How many came with what the searcher is after.
+    pub with_intent: u64,
+    /// The searches a month of the most searched keyword, kept or not.
+    pub top_volume: u64,
+}
+
+impl Tally {
+    /// Whether no keyword was dropped for its difficulty because none came
+    /// with one: the source has none for this country (#927).
+    pub fn difficulty_unchecked(&self) -> bool {
+        self.keywords > 0 && self.with_difficulty == 0
+    }
+
+    /// Whether the source said of no keyword what its searcher is after:
+    /// only a question word dropped one as informational.
+    pub fn intent_unchecked(&self) -> bool {
+        self.keywords > 0 && self.with_intent == 0
+    }
+
+    /// Whether the keywords came with volumes and costs per click alone, as
+    /// they do for a country the source's keyword database does not hold.
+    pub fn volume_only(&self) -> bool {
+        self.difficulty_unchecked() && self.intent_unchecked()
+    }
+
+    /// Whether the market is too small for the volume thresholds to judge
+    /// the niche: a country outside the keyword database, where not one
+    /// keyword is searched [`MAIN_VOLUME`] times a month. The thresholds
+    /// are written for the countries the database holds; in a territory of
+    /// a few hundred thousand people the most searched keyword of a sound
+    /// niche stays far under them (70 a month for « arbre à chat » in
+    /// Martinique, 18,100 in France).
+    pub fn too_small(&self) -> bool {
+        self.volume_only() && self.top_volume < MAIN_VOLUME
+    }
 }
 
 /// What the tests say of a [`Tally`] and of what the owner said.
@@ -640,6 +684,8 @@ pub fn judge(
     let enough = |count: u32, enough: u32| {
         if tally.keywords == 0 {
             TestState::NotChecked
+        } else if count < enough && tally.too_small() {
+            TestState::TooSmall
         } else {
             TestState::of(count >= enough)
         }
@@ -717,6 +763,11 @@ pub struct Score {
     pub avg_cpc_millis: Option<u64>,
     /// The sale's price over that average, in hundredths.
     pub price_per_click: Option<u64>,
+    /// See [`Tally::with_difficulty`], [`Tally::with_intent`] and
+    /// [`Tally::top_volume`].
+    pub with_difficulty: u64,
+    pub with_intent: u64,
+    pub top_volume: u64,
     pub tests: [(Test, TestState); 6],
     pub verdict: Verdict,
 }
@@ -730,6 +781,9 @@ impl Score {
             long_tail: self.long_tail,
             kept_volume: self.kept_volume,
             avg_cpc_millis: self.avg_cpc_millis,
+            with_difficulty: self.with_difficulty,
+            with_intent: self.with_intent,
+            top_volume: self.top_volume,
         }
     }
 
@@ -954,7 +1008,11 @@ pub fn score(
 
     let (mut main, mut long_tail, mut kept_volume) = (0u32, 0u32, 0u64);
     let (mut weighed_cpc, mut weight) = (0u128, 0u128);
+    let (mut with_difficulty, mut with_intent, mut top_volume) = (0u64, 0u64, 0u64);
     for keyword in &mut keywords {
+        with_difficulty += u64::from(keyword.row.difficulty.is_some());
+        with_intent += u64::from(keyword.row.intent.is_some());
+        top_volume = top_volume.max(keyword.row.volume.unwrap_or(0));
         keyword.price_per_click = sale
             .zip(keyword.cpc_millis)
             .and_then(|(sale, cpc)| sale.price_per_click(cpc));
@@ -981,6 +1039,9 @@ pub fn score(
         long_tail,
         kept_volume,
         avg_cpc_millis,
+        with_difficulty,
+        with_intent,
+        top_volume,
     };
     let judgement = judge(&tally, competition, inputs, thresholds);
 
@@ -993,6 +1054,9 @@ pub fn score(
         cpc_converted: judgement.cpc_converted,
         avg_cpc_millis,
         price_per_click: judgement.price_per_click,
+        with_difficulty,
+        with_intent,
+        top_volume,
         tests: judgement.tests,
         verdict: judgement.verdict,
     }
@@ -1623,7 +1687,7 @@ mod tests {
 
     #[test]
     fn one_more_test_joins_a_verdict() {
-        use TestState::{Failed, NotChecked, Passed};
+        use TestState::{Failed, NotChecked, Passed, TooSmall};
         assert_eq!(Verdict::Go.with(Passed), Verdict::Go);
         assert_eq!(Verdict::Go.with(NotChecked), Verdict::Incomplete);
         assert_eq!(Verdict::Go.with(Failed), Verdict::NoGo);
@@ -1633,9 +1697,63 @@ mod tests {
         for verdict in [Verdict::Go, Verdict::NoGo, Verdict::Incomplete] {
             assert_eq!(Verdict::parse(verdict.as_str()), verdict);
         }
-        for state in [Passed, Failed, NotChecked] {
+        for state in [Passed, Failed, NotChecked, TooSmall] {
             assert_eq!(TestState::parse(state.as_str()), state);
         }
+        assert_eq!(Verdict::Go.with(TooSmall), Verdict::Incomplete);
+        assert_eq!(Verdict::NoGo.with(TooSmall), Verdict::NoGo);
+    }
+
+    /// Martinique on 2026-12-18 (#927): volumes and costs per click from
+    /// Google Ads, nothing else, and 70 searches a month at the most.
+    #[test]
+    fn a_market_too_small_for_the_thresholds_is_not_judged_on_its_volumes() {
+        let small = vec![
+            clicked("arbre a chat", 70, 11),
+            row("griffoir chat", 10),
+            row("arbre a chat mural", 10),
+        ];
+        let score = scored(small.clone(), &inputs());
+        assert_eq!((score.with_difficulty, score.with_intent), (0, 0));
+        assert_eq!(score.top_volume, 70);
+        let tally = score.tally();
+        assert!(tally.difficulty_unchecked() && tally.intent_unchecked());
+        assert!(tally.too_small());
+        assert_eq!(score.test(Test::MainKeywords), TestState::TooSmall);
+        assert_eq!(score.test(Test::LongTail), TestState::TooSmall);
+        assert_eq!(score.verdict, Verdict::Incomplete);
+        // Another test that fails is still a no-go.
+        let few = StudyInputs {
+            supplier_products: Some(3),
+            ..inputs()
+        };
+        assert_eq!(scored(small.clone(), &few).verdict, Verdict::NoGo);
+
+        // The same volumes where the source holds every figure: the niche
+        // is what is small, and that is a no-go.
+        let held: Vec<KeywordRow> = small
+            .iter()
+            .cloned()
+            .map(|row| KeywordRow {
+                difficulty: Some(4),
+                intent: Some("commercial".into()),
+                ..row
+            })
+            .collect();
+        let score = scored(held, &inputs());
+        assert!(!score.tally().too_small());
+        assert_eq!(score.test(Test::MainKeywords), TestState::Failed);
+        assert_eq!(score.verdict, Verdict::NoGo);
+
+        // A country outside the keyword database that is searched enough
+        // is judged by the thresholds like any other.
+        let mut large = vec![row("griffoir", 4_000)];
+        large.extend((0..3).map(|n| row(&format!("griffoir mural {n}"), 200)));
+        let score = scored(large, &inputs());
+        let tally = score.tally();
+        assert!(tally.volume_only() && !tally.too_small());
+        assert_eq!(score.test(Test::MainKeywords), TestState::Failed);
+        assert_eq!(score.test(Test::LongTail), TestState::Failed);
     }
 
     #[test]

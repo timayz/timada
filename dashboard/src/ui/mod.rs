@@ -692,6 +692,9 @@ pub fn describe_error(code: &str) -> &'static str {
         "look_not_fetched" => "The keywords of this look are not there yet.",
         "too_many_looks" => "A study holds at most 100 looks: forget one first.",
         "invalid_study_place" => "Pick the country and the language from the list.",
+        "unknown_study_country" => {
+            "The keyword source has no keywords for this country in this language: give the country's two letters, as MQ, and a language searched there."
+        }
         "study_not_found" => "This study does not exist.",
         "unknown_seed" => "The study has no such seed keyword.",
         "keywords_fetching" => "These keywords are being fetched: look again in a moment.",

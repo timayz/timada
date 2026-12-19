@@ -52,6 +52,13 @@ pub struct StudyRow {
     pub created_count: i64,
     /// The study it was narrowed from; empty for one started on its own.
     pub narrowed_from: String,
+    /// How many of the scored keywords came with a difficulty, and with
+    /// what the searcher is after; `None` on a row scored before these were
+    /// counted.
+    pub with_difficulty: Option<i64>,
+    pub with_intent: Option<i64>,
+    /// The searches a month of its most searched keyword.
+    pub top_volume: Option<i64>,
 }
 
 impl StudyRow {
@@ -63,6 +70,11 @@ impl StudyRow {
             long_tail: self.long_tail_count as u32,
             kept_volume: self.kept_volume as u64,
             avg_cpc_millis: self.avg_cpc_millis.map(|millis| millis as u64),
+            // A row scored before these were counted is of a country whose
+            // keywords came with every figure: no other was fetched then.
+            with_difficulty: self.with_difficulty.unwrap_or(self.scored_keywords) as u64,
+            with_intent: self.with_intent.unwrap_or(self.scored_keywords) as u64,
+            top_volume: self.top_volume.unwrap_or(0) as u64,
         }
     }
 }
@@ -71,7 +83,8 @@ const STUDY_COLUMNS: &str =
     "SELECT id, owner_id, name, country, language, seed_count, keyword_count, created_at,
         updated_at, verdict, scored_keywords, main_count, long_tail_count, kept_volume,
         avg_cpc_millis, currency, break_even_roas, price_per_click, needed_price_per_click,
-        competition, searched_count, owed_count, tenant_id, created_count, narrowed_from
+        competition, searched_count, owed_count, tenant_id, created_count, narrowed_from,
+        with_difficulty, with_intent, top_volume
      FROM research_studies";
 
 /// The statement of [`studies_of_user`].

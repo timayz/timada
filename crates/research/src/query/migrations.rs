@@ -37,6 +37,10 @@ pub const MIGRATION_APP: &str = "research";
 /// A study's row names the study it was narrowed from (`narrowed_from`,
 /// empty for one started on its own); `research_studies_narrowed` lists the
 /// studies narrowed from one.
+/// A study's row counts how many of its scored keywords came with a
+/// difficulty and with an intent, and keeps the volume of its most
+/// searched one (`NULL` until it is scored again): a source that holds
+/// volumes alone for a country gives neither, and the score says so.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[
@@ -172,6 +176,12 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             "ALTER TABLE research_studies ADD COLUMN narrowed_from TEXT NOT NULL DEFAULT '';
         CREATE INDEX research_studies_narrowed ON research_studies
             (narrowed_from, created_at DESC, id DESC);",
+        ),
+        Migration::up(
+            "0009_figures",
+            "ALTER TABLE research_studies ADD COLUMN with_difficulty INTEGER;
+        ALTER TABLE research_studies ADD COLUMN with_intent INTEGER;
+        ALTER TABLE research_studies ADD COLUMN top_volume INTEGER;",
         ),
     ],
 );

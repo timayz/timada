@@ -584,7 +584,8 @@ async fn set_score(db: &Db, study: &StudyState, score: &Score) -> anyhow::Result
     db.execute(
         "UPDATE research_studies SET base_verdict = ?2, scored_keywords = ?3, main_count = ?4,
             long_tail_count = ?5, kept_volume = ?6, avg_cpc_millis = ?7, currency = ?8,
-            break_even_roas = ?9, price_per_click = ?10, needed_price_per_click = ?11
+            break_even_roas = ?9, price_per_click = ?10, needed_price_per_click = ?11,
+            with_difficulty = ?12, with_intent = ?13, top_volume = ?14
          WHERE id = ?1",
         (
             study.id.as_str(),
@@ -600,6 +601,9 @@ async fn set_score(db: &Db, study: &StudyState, score: &Score) -> anyhow::Result
             score.price_per_click.map(|ratio| ratio as i64),
             sale.and_then(|sale| sale.needed_price_per_click)
                 .map(|ratio| ratio as i64),
+            score.with_difficulty as i64,
+            score.with_intent as i64,
+            score.top_volume as i64,
         ),
     )
     .await?;
