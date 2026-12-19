@@ -1013,13 +1013,24 @@ test("a returning shopper signs in with a mailed code and finds their orders and
 
       // Signed out, an order this browser did not place asks to sign in
       // first (the confirmation's link, opened elsewhere), then shows.
+      // Signed in, the masthead leads to the orders of the account page; signed
+      // out, the link is gone.
       await device.goto(`${SHOP}/account`);
+      await expect(device.locator("[data-orders-link]")).toHaveText(
+        "Mes commandes",
+      );
+      await expect(device.locator("[data-orders-link]")).toHaveAttribute(
+        "href",
+        "/account#orders",
+      );
+      await expect(device.locator("#orders")).toHaveCount(1);
       await device
         .getByRole("button", { name: "Se déconnecter", exact: true })
         .click();
       await expect(device.locator("[data-account-link]")).toHaveText(
         "Se connecter",
       );
+      await expect(device.locator("[data-orders-link]")).toHaveCount(0);
       await device.goto(guestOrder);
       await expect(device).toHaveURL(/\/account\/sign-in\?/);
       await signInToShop(device, shopper);
