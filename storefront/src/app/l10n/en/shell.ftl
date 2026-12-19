@@ -5,6 +5,7 @@ shop_tagline = Your shop's tagline
 shell_home_title = { $shop }: { $tagline }
 shell_quick_label = Account and cart
 shell_support = Customer support
+shell_orders = My orders
 shell_account = My account
 shell_sign_in = Sign in
 shell_cart = Cart

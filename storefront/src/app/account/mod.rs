@@ -107,7 +107,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 if let Some(done) = query.done.as_deref().and_then(say_done) {
                     <p class="notice" role="status">(done)</p>
                 }
-                <section data-account-orders="">
+                <section id="orders" data-account-orders="">
                     <h2>(t!(account_orders_title))</h2>
                     if orders.is_empty() {
                         <p>(t!(account_orders_empty))</p>
