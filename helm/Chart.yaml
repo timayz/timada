@@ -2,7 +2,7 @@ apiVersion: v2
 name: timada
 description: Helm chart for the Timada dashboard
 type: application
-version: 0.3.0
+version: 0.1.1
 appVersion: "0.3.0"
 sources:
   - https://github.com/timayz/timada
