@@ -59,7 +59,7 @@ nav.quick .count { min-width: 1.3rem; height: 1.3rem; line-height: 1.2rem; borde
   .brand { font-size: 1.25rem; margin-right: auto; }
   form.search { order: 10; flex-basis: 100%; max-width: none; }
   nav.quick { gap: .75rem; white-space: nowrap; }
-  nav.quick .quick-support, nav.quick .quick-label, nav.quick .cart-total { display: none; }
+  nav.quick .quick-support, nav.quick .quick-orders, nav.quick .quick-label, nav.quick .cart-total { display: none; }
   nav.quick .cart-link { padding: .5rem .7rem; }
   nav.quick .cart-link::before { content: "Panier"; }
 }

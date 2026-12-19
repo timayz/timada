@@ -262,6 +262,8 @@ pub async fn document(
         .unwrap_or_else(|| money(0, "EUR").resolve(cx));
     let accounts = accounts_enabled(cx);
     let signed_in = accounts && !away && timada_storefront::browser::signed_in(cx).await.is_some();
+    // The orders are a part of the account page.
+    let orders_link = format!("{}#orders", href!(account::index).resolve(cx));
     let announcements = timada_storefront::announcements(cx).await?;
     // The newsletter's pop-up, for a visitor it was never put to.
     let invitation = if away {
@@ -370,6 +372,10 @@ pub async fn document(
                         </form>
                         <nav class="quick" aria-label=(t!(shell_quick_label))>
                             <a class="quick-support" href=(href!(support_client::index))>(t!(shell_support))</a>
+                            if signed_in {
+                                // Signed out, "Sign in" leads there.
+                                <a class="quick-orders" href=(&orders_link) data-orders-link="">(t!(shell_orders))</a>
+                            }
                             if accounts {
                                 <a class="account-link" href=(href!(account::index)) data-account-link="">
                                     if signed_in { (t!(shell_account)) } else { (t!(shell_sign_in)) }
