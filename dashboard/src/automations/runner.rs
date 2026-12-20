@@ -1482,7 +1482,7 @@ mod tests {
                 steps: said
                     .iter()
                     .map(|description| ParcelStep {
-                        at: 1,
+                        at: crate::auth::now(),
                         description: (*description).to_owned(),
                         ..ParcelStep::default()
                     })
@@ -1520,6 +1520,44 @@ mod tests {
             .unwrap();
         assert_eq!(run.trigger, ORDER_DELIVERED);
         assert_eq!(run.subject_id, "order-1");
+    }
+
+    /// A delivery first recorded days after the parcel was handed over
+    /// starts nothing.
+    #[tokio::test]
+    async fn a_delivery_heard_of_days_late_starts_nothing() {
+        use timada_automations::catalog::ORDER_DELIVERED;
+        use timada_orders::{ParcelNews, ParcelStep};
+
+        let (store, db) = store().await;
+        let mut definition = Definition::default();
+        definition.set_trigger(ORDER_DELIVERED).unwrap();
+        definition.insert(&Slot::new(Lane::Root, 0), WAIT).unwrap();
+        publish(&store, &definition).await;
+        follow_at(&store, &db, alone()).await;
+        let news = ParcelNews {
+            number: "LZ1".to_owned(),
+            steps: vec![ParcelStep {
+                at: crate::auth::now() - 12 * 24 * 60 * 60,
+                description: "Package delivered.".to_owned(),
+                ..ParcelStep::default()
+            }],
+            ..ParcelNews::default()
+        };
+        timada_orders::Command::new(store.clone(), TENANT)
+            .record_parcel_tracking("timada-dashboard", "order-1", news)
+            .await
+            .unwrap();
+        follow_at(&store, &db, alone()).await;
+        catch_up(&store, &db).await;
+        let runs: Vec<(i64,)> = db
+            .fetch_all(
+                "SELECT count(*) FROM automations_runs WHERE tenant_id = ?1",
+                (TENANT,),
+            )
+            .await
+            .unwrap();
+        assert_eq!(runs[0].0, 0);
     }
 
     #[tokio::test]

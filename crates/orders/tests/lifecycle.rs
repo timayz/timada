@@ -1217,6 +1217,67 @@ async fn a_journey_recorded_latest_first_is_read_oldest_first() {
     assert_eq!(parcel.status(), ParcelStatus::Delivered);
 }
 
+/// A parcel recorded in the old shape was named by another number than the
+/// one its supplier tells of since (a real parcel of 2026-12:
+/// `CNG00100251615322` then, `LZ992103935FR` now). The first news that names
+/// the order takes the place of what was recorded before: the parcel is
+/// told once.
+#[tokio::test]
+async fn news_that_names_the_order_takes_the_place_of_old_journeys() {
+    let (orders, catalog) = store().await;
+    let order_id = paid(&orders, &catalog).await;
+    let mut write = evento::append(shipment_id(&order_id));
+    write
+        .tenant(TENANT)
+        .original_version(0)
+        .event(&ParcelTracked {
+            number: "CNG00100251615322".to_owned(),
+            checkpoints: vec![Checkpoint {
+                at: "2026-12-08 10:41:19".to_owned(),
+                place: String::new(),
+                description: "Distribué".to_owned(),
+            }],
+            tracked_by: ALICE.to_owned(),
+        });
+    write.commit(orders.executor()).await.unwrap();
+    let numbers = async || -> Vec<String> {
+        let shipment = orders.load_shipment(&order_id).await.unwrap().unwrap();
+        shipment
+            .parcels
+            .into_iter()
+            .map(|parcel| parcel.number)
+            .collect()
+    };
+    assert_eq!(numbers().await, ["CNG00100251615322"]);
+
+    let news = |number: &str, said: &str| ParcelNews {
+        number: number.to_owned(),
+        steps: vec![ParcelStep {
+            at: 1_796_665_279,
+            description: said.to_owned(),
+            ..ParcelStep::default()
+        }],
+        ..ParcelNews::default()
+    };
+    let told = news("LZ992103935FR", "Package delivered.");
+    assert!(
+        orders
+            .record_parcel_tracking(ALICE, &order_id, told)
+            .await
+            .unwrap()
+    );
+    assert_eq!(numbers().await, ["LZ992103935FR"]);
+    // A second parcel of the same order stays beside the first.
+    let second = news("LZ2", "Package out for delivery");
+    assert!(
+        orders
+            .record_parcel_tracking(ALICE, &order_id, second)
+            .await
+            .unwrap()
+    );
+    assert_eq!(numbers().await, ["LZ992103935FR", "LZ2"]);
+}
+
 /// A journey recorded before its steps had a time of their own
 /// (`ParcelTracked`) reads as one recorded since: the steps' wording, their
 /// time read as UTC, their place left out.

@@ -206,6 +206,11 @@ async fn on_parcel_followed<E: Executor>(
     if news.order_id.is_empty() {
         return Ok(());
     }
+    // A delivery first heard of days after the parcel was handed over is
+    // no news to its shopper.
+    if timada_orders::delivered_long_before(&news.steps, event.timestamp) {
+        return Ok(());
+    }
     // News the parcel has moved on from (a pass over events seen before,
     // a node reading its history) owes nothing: only where it stands does.
     let stands = timada_orders::shipment_projection()
@@ -829,6 +834,41 @@ mod tests {
             mail_of(&store, &shop, ShopMailKind::OrderPaid).await,
             Sending::Pending
         );
+    }
+
+    /// A delivery first recorded twelve days after the parcel was handed
+    /// over, as a real one was in 2026-12, is mailed to no one.
+    #[tokio::test]
+    async fn a_delivery_heard_of_days_late_is_not_mailed() {
+        use timada_orders::{ParcelNews, ParcelStep};
+
+        let store = store().await;
+        let gateway = FakeGateway::new();
+        let transport = MemoryTransport::new();
+        let room = node(&store, transport.clone(), &gateway, "node-a");
+        let shop = shop_with_order(&store, &room, &gateway).await;
+        let now = crate::auth::now();
+        let orders = timada_orders::Command::new(Evento::new(store.clone()), &shop.id);
+        // The confirmation.
+        assert_eq!(run(&store, &room, now).await, 1);
+        let news = ParcelNews {
+            number: "LZ1".to_owned(),
+            steps: vec![ParcelStep {
+                at: now - 12 * DAY_SECS,
+                description: "Package delivered.".to_owned(),
+                ..ParcelStep::default()
+            }],
+            ..ParcelNews::default()
+        };
+        assert!(
+            orders
+                .record_parcel_tracking("timada-aliexpress", ORDER, news)
+                .await
+                .unwrap()
+        );
+        assert_eq!(run(&store, &room, now).await, 0);
+        assert!(rows(&store).await.is_empty(), "{:?}", rows(&store).await);
+        assert_eq!(transport.sent().len(), 1);
     }
 
     /// A shop that turned a parcel's mails on tells its shopper once per
