@@ -21,7 +21,7 @@ use topcoat::{
     },
 };
 
-use super::mail_url;
+use super::{Tab, mail_tab_url};
 use crate::app::t::slug::require_tenant;
 use crate::app::tenants::{error_code, tenancy};
 use crate::media::{Media, Quota, Room, STORAGE_FULL};
@@ -36,7 +36,15 @@ pub async fn save(cx: &Cx, mut multipart: Multipart) -> Result<SeeOther> {
         .await?;
     let tenant = &access.tenant;
     let slug = tenant.slug.as_str();
-    let refuse = |code: &str| Ok(see_other(mail_url(cx, slug, Some(code), None)));
+    let refuse = |code: &str| {
+        Ok(see_other(mail_tab_url(
+            cx,
+            slug,
+            Tab::Look,
+            Some(code),
+            None,
+        )))
+    };
 
     // The body has to be read to the end whatever happens to it.
     let mut bytes = Bytes::new();
@@ -105,9 +113,10 @@ pub async fn save(cx: &Cx, mut multipart: Multipart) -> Result<SeeOther> {
         )
         .await;
     match saved {
-        Ok(()) => Ok(see_other(mail_url(
+        Ok(()) => Ok(see_other(mail_tab_url(
             cx,
             slug,
+            Tab::Look,
             None,
             Some("Saved: all your mails carry this look."),
         ))),

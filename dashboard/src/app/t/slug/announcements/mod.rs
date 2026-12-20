@@ -33,7 +33,7 @@ use crate::components::table::{
     table, table_body, table_cell, table_head, table_header, table_row,
 };
 use crate::ui::{
-    Shell, Tone, document, empty_row, notice, page_header, section_card, status_badge,
+    Shell, Tone, document, empty_row, jump_link, notice, page_header, section_card, status_badge,
 };
 
 #[topcoat::router::query_params(error = bad_request)]
@@ -262,6 +262,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             page_header(
                 title: "Announcements",
                 subtitle: Some("The short messages at the top of every storefront page. Several live ones take turns, in this order."),
+                if can_manage {
+                    jump_link(label: "Add an announcement", target: "add-announcement")
+                }
             )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
@@ -347,6 +350,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if can_manage {
                 section_card(
                     title: Some("Add an announcement"),
+                    attrs: attributes! { id="add-announcement" class="scroll-mt-20" },
                     if full {
                         <p class="text-sm text-muted-foreground">"The bar holds " (MAX_ANNOUNCEMENTS) " messages. Delete one to add another."</p>
                     } else {

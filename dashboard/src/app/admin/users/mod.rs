@@ -25,8 +25,8 @@ use crate::components::table::{
 use crate::config::Config;
 use crate::db::Db;
 use crate::ui::{
-    LINK, Shell, Tone, document, empty_row, empty_state, filter_bar, format_time, icons, notice,
-    page_header, pager, section_card, status_badge,
+    LINK, PageTab, Shell, Tone, document, empty_row, empty_state, filter_bar, format_time, icons,
+    notice, page_header, page_tabs, pager, section_card, status_badge,
 };
 
 const PAGE_SIZE: i64 = 50;
@@ -37,6 +37,8 @@ struct UsersQuery {
     q: Option<String>,
     /// 1-based.
     page: Option<i64>,
+    /// `invitations` for the tab of invitations; anything else lists users.
+    tab: Option<String>,
     error: Option<String>,
     message: Option<String>,
 }
@@ -48,6 +50,8 @@ struct UsersLink<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     page: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tab: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a str>,
@@ -58,20 +62,25 @@ pub fn users_url(cx: &Cx, message: Option<&str>) -> String {
         .query(UsersLink {
             q: None,
             page: None,
+            tab: None,
             message,
             error: None,
         })
         .resolve(cx)
 }
 
-/// The page, saying why an action on it was refused.
-pub fn users_error_url(cx: &Cx, error: &str) -> String {
+/// What `?tab=` says for the tab of invitations.
+const INVITATIONS: &str = "invitations";
+
+/// The tab of invitations, where sending or withdrawing one comes back to.
+pub fn invitations_url(cx: &Cx, error: Option<&str>, message: Option<&str>) -> String {
     href!(users)
         .query(UsersLink {
             q: None,
             page: None,
-            message: None,
-            error: Some(error),
+            tab: Some(INVITATIONS),
+            message,
+            error,
         })
         .resolve(cx)
 }
@@ -127,6 +136,7 @@ pub async fn users(cx: &Cx) -> Result<impl View> {
             .query(UsersLink {
                 q,
                 page: Some(page),
+                tab: None,
                 message: None,
                 error: None,
             })
@@ -143,6 +153,21 @@ pub async fn users(cx: &Cx) -> Result<impl View> {
         Vec::new()
     };
     let signup_open = context::<Config>(cx).auth.signup.is_open();
+    let on_invitations = is_root && query.tab.as_deref() == Some(INVITATIONS);
+    let tabs = [
+        PageTab {
+            label: "Users",
+            href: users_url(cx, None),
+            count: None,
+            current: !on_invitations,
+        },
+        PageTab {
+            label: "Invitations",
+            href: invitations_url(cx, None, None),
+            count: Some(invitations.len()),
+            current: on_invitations,
+        },
+    ];
 
     Ok(view! {
         document(
@@ -150,69 +175,74 @@ pub async fn users(cx: &Cx) -> Result<impl View> {
             shell: Shell::page("admin_users").follows("identity"),
             page_header(title: "Users", subtitle: Some("Everyone with an account on the platform."))
             notice(error: query.error.as_deref(), message: query.message.as_deref())
+            if is_root {
+                page_tabs(label: "Users and invitations", tabs: &tabs)
+            }
 
-            section_card(
-                filter_bar(
-                    <label class="sr-only" for="users-q">"Search users"</label>
-                    input(attrs: attributes! {
-                        id="users-q" name="q" type="search" value=(q.unwrap_or(""))
-                        class="sm:max-w-xs" placeholder="Account or name"
-                    })
-                    button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Search")
-                    <span class="ml-auto text-sm text-muted-foreground">(&summary)</span>
-                )
-                table(
-                    table_header(
-                        table_row(
-                            table_head("Name")
-                            table_head("Role")
-                            table_head("Sign-in methods")
-                            table_head("Last sign-in")
+            if !on_invitations {
+                section_card(
+                    filter_bar(
+                        <label class="sr-only" for="users-q">"Search users"</label>
+                        input(attrs: attributes! {
+                            id="users-q" name="q" type="search" value=(q.unwrap_or(""))
+                            class="sm:max-w-xs" placeholder="Account or name"
+                        })
+                        button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Search")
+                        <span class="ml-auto text-sm text-muted-foreground">(&summary)</span>
+                    )
+                    table(
+                        table_header(
+                            table_row(
+                                table_head("Name")
+                                table_head("Role")
+                                table_head("Sign-in methods")
+                                table_head("Last sign-in")
+                            )
+                        )
+                        table_body(
+                            if rows.is_empty() {
+                                empty_row(colspan: 4, text: "No user matches.")
+                            }
+                            for row in &rows {
+                                table_row(
+                                    attrs: attributes! { class=(if row.deleted { "text-muted-foreground" } else { "" }) },
+                                    table_cell(
+                                        <span class="flex flex-wrap items-center gap-2">
+                                            <a class=(LINK) href=(href!(user_id::user, user_id::user_id: row.id.clone()))>(&row.label)</a>
+                                            if row.id == me.id { <span class="text-muted-foreground">"(you)"</span> }
+                                            if row.deleted { status_badge(tone: Tone::Neutral, "deleted") }
+                                        </span>
+                                        <span class="block text-xs text-muted-foreground">(&row.account)</span>
+                                    )
+                                    table_cell((role_label(&row.id, row.is_admin)))
+                                    table_cell(
+                                        if row.id == ROOT_USER_ID {
+                                            "password, in the configuration"
+                                        } else {
+                                            (methods_label(row.has_password, row.oauth2_count, row.passkey_count))
+                                        }
+                                    )
+                                    table_cell(
+                                        if let Some(at) = row.last_sign_in_at {
+                                            <time datetime=(at)>(format_time(at as u64))</time>
+                                        } else {
+                                            "never"
+                                        }
+                                    )
+                                )
+                            }
                         )
                     )
-                    table_body(
-                        if rows.is_empty() {
-                            empty_row(colspan: 4, text: "No user matches.")
-                        }
-                        for row in &rows {
-                            table_row(
-                                attrs: attributes! { class=(if row.deleted { "text-muted-foreground" } else { "" }) },
-                                table_cell(
-                                    <span class="flex flex-wrap items-center gap-2">
-                                        <a class=(LINK) href=(href!(user_id::user, user_id::user_id: row.id.clone()))>(&row.label)</a>
-                                        if row.id == me.id { <span class="text-muted-foreground">"(you)"</span> }
-                                        if row.deleted { status_badge(tone: Tone::Neutral, "deleted") }
-                                    </span>
-                                    <span class="block text-xs text-muted-foreground">(&row.account)</span>
-                                )
-                                table_cell((role_label(&row.id, row.is_admin)))
-                                table_cell(
-                                    if row.id == ROOT_USER_ID {
-                                        "password, in the configuration"
-                                    } else {
-                                        (methods_label(row.has_password, row.oauth2_count, row.passkey_count))
-                                    }
-                                )
-                                table_cell(
-                                    if let Some(at) = row.last_sign_in_at {
-                                        <time datetime=(at)>(format_time(at as u64))</time>
-                                    } else {
-                                        "never"
-                                    }
-                                )
-                            )
-                        }
+                    pager(
+                        page: page_number,
+                        pages: pages,
+                        previous: (page_number > 1).then(|| page_link(page_number - 1)),
+                        next: (page_number < pages).then(|| page_link(page_number + 1)),
                     )
                 )
-                pager(
-                    page: page_number,
-                    pages: pages,
-                    previous: (page_number > 1).then(|| page_link(page_number - 1)),
-                    next: (page_number < pages).then(|| page_link(page_number + 1)),
-                )
-            )
+            }
 
-            if is_root {
+            if on_invitations {
                 section_card(
                     title: Some("Invite someone"),
                     description: Some(if signup_open {

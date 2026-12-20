@@ -47,8 +47,8 @@ use crate::export::{schedule_card, schedule_view};
 use crate::sales_report::{ItemRow, Paid, Verdict, ad_report};
 use crate::sales_tax::{Thresholds, standings, threshold_label};
 use crate::ui::{
-    LINK, Shell, Tone, document, empty_row, fact, facts, filter_bar, notice, page_header,
-    section_card, signed_money, status_badge,
+    LINK, Shell, Tone, document, empty_row, fact, facts, filter_bar, icons, jump_link, notice,
+    page_header, section_card, signed_money, status_badge,
 };
 
 /// How many products the best sellers list.
@@ -282,6 +282,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             page_header(
                 title: "Sales report",
                 subtitle: Some("What the orders placed over a period add up to. An order counts from the day it is placed, on the shop's clock, and for nothing once cancelled; its refunds count with it, whenever they were made."),
+                jump_link(label: "Export", target: "export", symbol: Some(icons::ARROW_DOWN))
             )
 
             notice(error: query.error.as_deref(), message: query.message.as_deref())
@@ -644,6 +645,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("Export"),
+                attrs: attributes! { id="export" class="scroll-mt-20" },
                 description: Some("These days' report as a CSV file: the totals, each source, each kind of click, each product, each category and each state of the United States, with what the ads cost."),
                 <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(&export_url) data-sales-export="">"Export these days as CSV"</a>
             )

@@ -31,8 +31,8 @@ use crate::components::table::{
 };
 use crate::db::Db;
 use crate::ui::{
-    LINK, Shell, Tone, document, empty_row, format_date, notice, page_header, section_card,
-    status_badge,
+    LINK, Shell, Tone, document, empty_row, format_date, jump_link, notice, page_header,
+    section_card, status_badge,
 };
 
 #[topcoat::router::query_params(error = bad_request)]
@@ -122,7 +122,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         document(
             title: &title,
             shell: Shell::tenant(&tenant, &nav, "discounts").follows("discounts orders/Order"),
-            page_header(title: "Discounts", subtitle: Some("Codes shoppers enter in the cart for something off the whole order."))
+            page_header(
+                title: "Discounts",
+                subtitle: Some("Codes shoppers enter in the cart for something off the whole order."),
+                if can_manage {
+                    jump_link(label: "Create a discount", target: "create-discount")
+                }
+            )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
             section_card(
@@ -165,6 +171,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if can_manage {
                 section_card(
                     title: Some("Create a discount"),
+                    attrs: attributes! { id="create-discount" class="scroll-mt-20" },
                     <form method="post" action=(href!(create::create, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
                         field(
                             field_label(attrs: attributes! { for="new-discount-code" }, "Code")

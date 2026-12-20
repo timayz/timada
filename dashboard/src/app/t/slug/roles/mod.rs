@@ -22,7 +22,9 @@ use crate::components::button::{ButtonSize, ButtonVariant, button};
 use crate::components::checkbox::checkbox;
 use crate::components::field::{field, field_label};
 use crate::components::input::input;
-use crate::ui::{Shell, describe_permission, document, notice, page_header, section_card};
+use crate::ui::{
+    Shell, describe_permission, document, jump_link, notice, page_header, section_card,
+};
 
 /// The form field of a permission checkbox: `perm:<permission>`.
 const PERMISSION_FIELD_PREFIX: &str = "perm:";
@@ -69,7 +71,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         document(
             title: &title,
             shell: Shell::tenant(&tenant, &nav, "roles"),
-            page_header(title: "Roles", subtitle: Some(subtitle))
+            page_header(
+                title: "Roles",
+                subtitle: Some(subtitle),
+                if is_owner {
+                    jump_link(label: "Define a role", target: "define-role")
+                }
+            )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
             section_card(
@@ -133,6 +141,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if is_owner {
             section_card(
                 title: Some("Define a role"),
+                attrs: attributes! { id="define-role" class="scroll-mt-20" },
                 <form method="post" action=(href!(define::define, slug: slug.clone())) class="flex flex-col gap-4">
                     <div class="grid gap-4 md:grid-cols-2">
                         field(

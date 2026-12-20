@@ -1300,7 +1300,7 @@ test.describe("a French-speaking shopper", () => {
       const webhookUrl = await connectStripe(page, slug);
 
       // The shop mails in English and French, and words two mails in French.
-      await page.goto(`/t/${slug}/mail`);
+      await page.goto(`/t/${slug}/mail?tab=mails`);
       await page
         .locator("[data-mail-languages]")
         .getByRole("checkbox", { name: "French" })

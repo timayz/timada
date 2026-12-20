@@ -27,7 +27,7 @@ use crate::components::input::input;
 use crate::components::table::{
     table, table_body, table_cell, table_head, table_header, table_row,
 };
-use crate::ui::{Shell, document, empty_row, notice, page_header, section_card};
+use crate::ui::{Shell, document, empty_row, jump_link, notice, page_header, section_card};
 
 #[topcoat::router::query_params(error = bad_request)]
 struct RedirectsQuery {
@@ -73,6 +73,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             page_header(
                 title: "Redirects",
                 subtitle: Some("Old addresses the storefront sends on for good, so links and search engines follow. A product or a page you rename is redirected without being listed here."),
+                if can_manage {
+                    jump_link(label: "Add a redirect", target: "add-redirect")
+                }
             )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
@@ -114,6 +117,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if can_manage {
                 section_card(
                     title: Some("Add a redirect"),
+                    attrs: attributes! { id="add-redirect" class="scroll-mt-20" },
                     if full {
                         <p class="text-sm text-muted-foreground">"A shop keeps " (MAX_REDIRECTS) " redirects. Delete one to add another."</p>
                     } else {

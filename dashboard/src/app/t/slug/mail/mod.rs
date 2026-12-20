@@ -43,19 +43,73 @@ use crate::components::textarea::textarea;
 use crate::media::Media;
 use crate::shop_mail::ShopMail;
 use crate::ui::{
-    LINK, Shell, Tone, document, empty_row, fact, facts, format_time, icons, notice, page_header,
-    section_card, status_badge,
+    LINK, PageTab, Shell, Tone, document, empty_row, fact, facts, format_time, icons, notice,
+    page_header, page_tabs, section_card, status_badge,
 };
 
 #[topcoat::router::query_params(error = bad_request)]
 struct MailQuery {
+    tab: Option<String>,
     error: Option<String>,
     message: Option<String>,
 }
 
+/// The part of the page shown, named in the URL so that an action comes back
+/// to the tab it was sent from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    /// The servers, and which one sends what.
+    Servers,
+    /// The languages, the parcel news and the wording of each mail.
+    Mails,
+    /// The logo, the colour and the footer every mail carries.
+    Look,
+}
+
+impl Tab {
+    /// What `?tab=` says; nothing for the tab the page opens on.
+    fn key(self) -> Option<&'static str> {
+        match self {
+            Self::Servers => None,
+            Self::Mails => Some("mails"),
+            Self::Look => Some("look"),
+        }
+    }
+
+    fn of(key: Option<&str>) -> Self {
+        [Self::Mails, Self::Look]
+            .into_iter()
+            .find(|tab| tab.key() == key)
+            .unwrap_or(Self::Servers)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct TabQuery<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tab: Option<&'a str>,
+    #[serde(flatten)]
+    flash: Flash<'a>,
+}
+
+/// The page on its tab of servers.
 pub fn mail_url(cx: &Cx, slug: &str, error: Option<&str>, message: Option<&str>) -> String {
+    mail_tab_url(cx, slug, Tab::Servers, error, message)
+}
+
+/// The page on one of its tabs.
+pub fn mail_tab_url(
+    cx: &Cx,
+    slug: &str,
+    tab: Tab,
+    error: Option<&str>,
+    message: Option<&str>,
+) -> String {
     href!(index, slug: slug.to_owned())
-        .query(Flash { error, message })
+        .query(TabQuery {
+            tab: tab.key(),
+            flash: Flash { error, message },
+        })
         .resolve(cx)
 }
 
@@ -167,6 +221,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             (kind, wordings)
         })
         .collect();
+    let tab = Tab::of(query.tab.as_deref());
+    let page_tab = |of: Tab, label: &'static str, count: Option<usize>| PageTab {
+        label,
+        href: mail_tab_url(cx, &slug, of, None, None),
+        count,
+        current: tab == of,
+    };
+    let tabs = [
+        page_tab(Tab::Servers, "Servers", Some(servers.len())),
+        page_tab(Tab::Mails, "Mails to shoppers", None),
+        page_tab(Tab::Look, "Look", None),
+    ];
 
     Ok(view! {
         document(
@@ -186,267 +252,274 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 )
             }
 
-            section_card(
-                title: Some("Mail servers"),
-                description: Some("The servers your shop sends through, and which one sends what. Without one picked, the mails to your shoppers go out through the platform's server; marketing never does."),
-                action: add_link,
-                attrs: attributes! { data-mail-servers="" },
-                facts(
-                    fact(
-                        term: "Shop mails go out through",
-                        attrs: attributes! { data-mail-server=(if shop_mails.is_some() { "own" } else { "platform" }) },
-                        if let Some(server) = &shop_mails {
-                            <span data-mail-from="">(server.from_name.as_deref().unwrap_or(&tenant.name)) " <" (&server.from_address) ">"</span>
-                            " · " <code data-mail-host="">(&server.host) ":" (server.port)</code>
-                        } else {
-                            "The platform's server, under the name " <strong>(&tenant.name)</strong>
-                        }
-                    )
-                    fact(
-                        term: "Marketing goes out through",
-                        attrs: attributes! { data-mail-marketing=(if marketing.is_some() { "own" } else { "none" }) },
-                        if let Some(server) = &marketing {
-                            (server.from_name.as_deref().unwrap_or(&tenant.name)) " <" (&server.from_address) ">"
-                            " · " <code>(&server.host) ":" (server.port)</code>
-                        } else {
-                            "No server: newsletter campaigns and automated mails wait until you pick one."
-                        }
-                    )
-                )
-                <div class="mt-4">
-                    table(
-                        table_header(
-                            table_row(
-                                table_head("Name")
-                                table_head("Sends from")
-                                table_head("Host")
-                                table_head("Picked for")
-                            )
-                        )
-                        table_body(
-                            if servers.is_empty() {
-                                empty_row(colspan: 4, text: "No server yet.")
-                            }
-                            for (server, shop_mails, marketing) in &servers {
-                                table_row(
-                                    attrs: attributes! { data-mail-server-row=(&server.id) },
-                                    table_cell(
-                                        <a class=(LINK) href=(href!(servers::server_id::index, slug: slug.clone(), servers::server_id::server_id: server.id.clone()))>(server.label())</a>
-                                    )
-                                    table_cell((&server.from_address))
-                                    table_cell(<code>(&server.host) ":" (server.port)</code>)
-                                    table_cell(
-                                        <div class="flex flex-wrap gap-1">
-                                            if *shop_mails {
-                                                status_badge(tone: Tone::Success, attrs: attributes! { data-sends="shop-mails" }, "Shop mails")
-                                            }
-                                            if *marketing {
-                                                status_badge(tone: Tone::Info, attrs: attributes! { data-sends="marketing" }, "Marketing")
-                                            }
-                                        </div>
-                                    )
-                                )
-                            }
-                        )
-                    )
-                </div>
-            )
+            page_tabs(label: "Mail sections", tabs: &tabs)
 
-            if !servers.is_empty() {
+            if tab == Tab::Servers {
                 section_card(
-                    title: Some("Which server sends what"),
-                    description: Some("The mails to your shoppers can go through any of your servers, or the platform's. Marketing only ever goes through one of yours."),
-                    attrs: attributes! { data-mail-picks="" },
-                    <form method="post" action=(href!(servers::pick::pick, slug: slug.clone())) class="grid max-w-3xl gap-4 md:grid-cols-2">
-                        field(
-                            field_label(attrs: attributes! { for="mail-shop-mails" }, "Shop mails go through")
-                            select(
-                                attrs: attributes! { id="mail-shop-mails" name="shop_mails" },
-                                <option value=(servers::pick::PLATFORM) selected=(picked_shop_mails.is_none())>"The platform's server, under the shop's name"</option>
-                                for (server, _, _) in &servers {
-                                    <option value=(&server.id) selected=(picked_shop_mails.as_deref() == Some(server.id.as_str()))>
-                                        (server.label()) " · " (&server.host)
-                                    </option>
+                    title: Some("Mail servers"),
+                    description: Some("The servers your shop sends through, and which one sends what. Without one picked, the mails to your shoppers go out through the platform's server; marketing never does."),
+                    action: add_link,
+                    attrs: attributes! { data-mail-servers="" },
+                    facts(
+                        fact(
+                            term: "Shop mails go out through",
+                            attrs: attributes! { data-mail-server=(if shop_mails.is_some() { "own" } else { "platform" }) },
+                            if let Some(server) = &shop_mails {
+                                <span data-mail-from="">(server.from_name.as_deref().unwrap_or(&tenant.name)) " <" (&server.from_address) ">"</span>
+                                " · " <code data-mail-host="">(&server.host) ":" (server.port)</code>
+                            } else {
+                                "The platform's server, under the name " <strong>(&tenant.name)</strong>
+                            }
+                        )
+                        fact(
+                            term: "Marketing goes out through",
+                            attrs: attributes! { data-mail-marketing=(if marketing.is_some() { "own" } else { "none" }) },
+                            if let Some(server) = &marketing {
+                                (server.from_name.as_deref().unwrap_or(&tenant.name)) " <" (&server.from_address) ">"
+                                " · " <code>(&server.host) ":" (server.port)</code>
+                            } else {
+                                "No server: newsletter campaigns and automated mails wait until you pick one."
+                            }
+                        )
+                    )
+                    <div class="mt-4">
+                        table(
+                            table_header(
+                                table_row(
+                                    table_head("Name")
+                                    table_head("Sends from")
+                                    table_head("Host")
+                                    table_head("Picked for")
+                                )
+                            )
+                            table_body(
+                                if servers.is_empty() {
+                                    empty_row(colspan: 4, text: "No server yet.")
+                                }
+                                for (server, shop_mails, marketing) in &servers {
+                                    table_row(
+                                        attrs: attributes! { data-mail-server-row=(&server.id) },
+                                        table_cell(
+                                            <a class=(LINK) href=(href!(servers::server_id::index, slug: slug.clone(), servers::server_id::server_id: server.id.clone()))>(server.label())</a>
+                                        )
+                                        table_cell((&server.from_address))
+                                        table_cell(<code>(&server.host) ":" (server.port)</code>)
+                                        table_cell(
+                                            <div class="flex flex-wrap gap-1">
+                                                if *shop_mails {
+                                                    status_badge(tone: Tone::Success, attrs: attributes! { data-sends="shop-mails" }, "Shop mails")
+                                                }
+                                                if *marketing {
+                                                    status_badge(tone: Tone::Info, attrs: attributes! { data-sends="marketing" }, "Marketing")
+                                                }
+                                            </div>
+                                        )
+                                    )
                                 }
                             )
-                            <p class="text-sm text-muted-foreground">"Order confirmations, review requests, sign-in codes and newsletter confirmations."</p>
                         )
+                    </div>
+                )
+
+                if !servers.is_empty() {
+                    section_card(
+                        title: Some("Which server sends what"),
+                        description: Some("The mails to your shoppers can go through any of your servers, or the platform's. Marketing only ever goes through one of yours."),
+                        attrs: attributes! { data-mail-picks="" },
+                        <form method="post" action=(href!(servers::pick::pick, slug: slug.clone())) class="grid max-w-3xl gap-4 md:grid-cols-2">
+                            field(
+                                field_label(attrs: attributes! { for="mail-shop-mails" }, "Shop mails go through")
+                                select(
+                                    attrs: attributes! { id="mail-shop-mails" name="shop_mails" },
+                                    <option value=(servers::pick::PLATFORM) selected=(picked_shop_mails.is_none())>"The platform's server, under the shop's name"</option>
+                                    for (server, _, _) in &servers {
+                                        <option value=(&server.id) selected=(picked_shop_mails.as_deref() == Some(server.id.as_str()))>
+                                            (server.label()) " · " (&server.host)
+                                        </option>
+                                    }
+                                )
+                                <p class="text-sm text-muted-foreground">"Order confirmations, review requests, sign-in codes and newsletter confirmations."</p>
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="mail-marketing" }, "Marketing goes through")
+                                select(
+                                    attrs: attributes! { id="mail-marketing" name="marketing" },
+                                    <option value=(servers::pick::NONE) selected=(picked_marketing.is_none())>"None: campaigns and automated mails wait"</option>
+                                    for (server, _, _) in &servers {
+                                        <option value=(&server.id) selected=(picked_marketing.as_deref() == Some(server.id.as_str()))>
+                                            (server.label()) " · " (&server.host)
+                                        </option>
+                                    }
+                                )
+                                <p class="text-sm text-muted-foreground">"Newsletter campaigns and the automated mails of your scenarios."</p>
+                            )
+                            <div class="md:col-span-2">
+                                button(attrs: attributes! { type="submit" }, "Save choices")
+                            </div>
+                        </form>
+                    )
+                }
+
+                if enabled && !full {
+                    section_card(
+                        title: Some(add_title),
+                        description: Some("Your mail provider gives these settings for sending (SMTP). Saving sends a test mail through them first: they are kept only if it goes out."),
+                        attrs: attributes! { id="mail-add-server" class="scroll-mt-20" },
+                        servers::server_form(action: add_action, current: &blank, shop_name: &tenant.name, test_to: &test_to)
+                    )
+                } else if enabled {
+                    section_card(
+                        title: Some("Add a server"),
+                        <p class="text-sm text-muted-foreground">"Your shop keeps at most ten mail servers: delete one to add another."</p>
+                    )
+                }
+            }
+
+            if tab == Tab::Mails {
+                section_card(
+                    title: Some("Languages"),
+                    description: Some("Your shop mails each shopper in the language they browse in, when you have worded the mail in it; otherwise in the default language. The built-in wording is English."),
+                    attrs: attributes! { data-mail-languages="" },
+                    <form method="post" action=(href!(languages::save, slug: slug.clone())) class="flex flex-col gap-4">
                         field(
-                            field_label(attrs: attributes! { for="mail-marketing" }, "Marketing goes through")
+                            attrs: attributes! { class="max-w-xs" },
+                            field_label(attrs: attributes! { for="mail-default-language" }, "Default language")
                             select(
-                                attrs: attributes! { id="mail-marketing" name="marketing" },
-                                <option value=(servers::pick::NONE) selected=(picked_marketing.is_none())>"None: campaigns and automated mails wait"</option>
-                                for (server, _, _) in &servers {
-                                    <option value=(&server.id) selected=(picked_marketing.as_deref() == Some(server.id.as_str()))>
-                                        (server.label()) " · " (&server.host)
-                                    </option>
+                                attrs: attributes! { id="mail-default-language" name="default" },
+                                for (code, name) in LANGUAGES {
+                                    <option value=(code) selected=(*code == default_language)>(name)</option>
                                 }
                             )
-                            <p class="text-sm text-muted-foreground">"Newsletter campaigns and the automated mails of your scenarios."</p>
                         )
-                        <div class="md:col-span-2">
-                            button(attrs: attributes! { type="submit" }, "Save choices")
+                        <fieldset class="min-w-0">
+                            <legend class="text-sm font-medium">"Also in"</legend>
+                            <div class="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3 md:grid-cols-4">
+                                for (code, name) in LANGUAGES {
+                                    <label class="flex items-center gap-2 py-0.5 text-sm" data-language-option=(code)>
+                                        checkbox(attrs: attributes! {
+                                            name=(format!("{}{code}", languages::LANGUAGE_FIELD_PREFIX)) value="on"
+                                            checked=(*code != default_language && shop_languages.iter().any(|language| language == code))
+                                        })
+                                        (name)
+                                    </label>
+                                }
+                            </div>
+                        </fieldset>
+                        <div>
+                            button(attrs: attributes! { type="submit" }, "Save languages")
                         </div>
                     </form>
                 )
-            }
 
-            if enabled && !full {
                 section_card(
-                    title: Some(add_title),
-                    description: Some("Your mail provider gives these settings for sending (SMTP). Saving sends a test mail through them first: they are kept only if it goes out."),
-                    attrs: attributes! { id="mail-add-server" class="scroll-mt-20" },
-                    servers::server_form(action: add_action, current: &blank, shop_name: &tenant.name, test_to: &test_to)
-                )
-            } else if enabled {
-                section_card(
-                    title: Some("Add a server"),
-                    <p class="text-sm text-muted-foreground">"Your shop keeps at most ten mail servers: delete one to add another."</p>
-                )
-            }
-
-            section_card(
-                title: Some("Languages"),
-                description: Some("Your shop mails each shopper in the language they browse in, when you have worded the mail in it; otherwise in the default language. The built-in wording is English."),
-                attrs: attributes! { data-mail-languages="" },
-                <form method="post" action=(href!(languages::save, slug: slug.clone())) class="flex flex-col gap-4">
-                    field(
-                        attrs: attributes! { class="max-w-xs" },
-                        field_label(attrs: attributes! { for="mail-default-language" }, "Default language")
-                        select(
-                            attrs: attributes! { id="mail-default-language" name="default" },
-                            for (code, name) in LANGUAGES {
-                                <option value=(code) selected=(*code == default_language)>(name)</option>
-                            }
-                        )
-                    )
-                    <fieldset class="min-w-0">
-                        <legend class="text-sm font-medium">"Also in"</legend>
-                        <div class="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3 md:grid-cols-4">
-                            for (code, name) in LANGUAGES {
-                                <label class="flex items-center gap-2 py-0.5 text-sm" data-language-option=(code)>
+                    title: Some("Parcel news"),
+                    description: Some("Mail your shoppers when a parcel followed for them gets this far, once per parcel, and its news while it is on its way, at most once a day. All go out unless you untick them, in the built-in wording (French or English) until you word them your way below."),
+                    attrs: attributes! { data-parcel-mails="" },
+                    <form method="post" action=(href!(parcel_mails::save, slug: slug.clone())) class="flex flex-col gap-4">
+                        <div class="flex flex-col gap-1">
+                            for (kind, on) in &parcel_mails {
+                                <label class="flex items-center gap-2 py-0.5 text-sm" data-parcel-mail=(kind.key())>
                                     checkbox(attrs: attributes! {
-                                        name=(format!("{}{code}", languages::LANGUAGE_FIELD_PREFIX)) value="on"
-                                        checked=(*code != default_language && shop_languages.iter().any(|language| language == code))
+                                        name=(format!("{}{}", parcel_mails::MAIL_FIELD_PREFIX, kind.key())) value="on"
+                                        checked=(*on)
                                     })
-                                    (name)
+                                    (kind.label())
+                                    <span class="text-muted-foreground">(kind.description())</span>
                                 </label>
                             }
                         </div>
-                    </fieldset>
-                    <div>
-                        button(attrs: attributes! { type="submit" }, "Save languages")
-                    </div>
-                </form>
-            )
+                        <div>
+                            button(attrs: attributes! { type="submit" }, "Save parcel news")
+                        </div>
+                    </form>
+                )
 
-            section_card(
-                title: Some("Parcel news"),
-                description: Some("Mail your shoppers when a parcel followed for them gets this far, once per parcel, and its news while it is on its way, at most once a day. All go out unless you untick them, in the built-in wording (French or English) until you word them your way below."),
-                attrs: attributes! { data-parcel-mails="" },
-                <form method="post" action=(href!(parcel_mails::save, slug: slug.clone())) class="flex flex-col gap-4">
-                    <div class="flex flex-col gap-1">
-                        for (kind, on) in &parcel_mails {
-                            <label class="flex items-center gap-2 py-0.5 text-sm" data-parcel-mail=(kind.key())>
-                                checkbox(attrs: attributes! {
-                                    name=(format!("{}{}", parcel_mails::MAIL_FIELD_PREFIX, kind.key())) value="on"
-                                    checked=(*on)
-                                })
-                                (kind.label())
-                                <span class="text-muted-foreground">(kind.description())</span>
+                section_card(
+                    title: Some("Mails to shoppers"),
+                    description: Some("Word the mails your shop sends in your own way, in each of its languages. A mail you have not changed goes out as below."),
+                    attrs: attributes! { data-mail-templates="" },
+                    <ul class="divide-y divide-border">
+                        for (kind, wordings) in &mails {
+                            <li class="py-3" data-mail-template=(kind.key())>
+                                <a class=(LINK)
+                                    href=(href!(templates::kind::index, slug: slug.clone(), templates::kind::kind: kind.key().to_owned()))>
+                                    (kind.label())
+                                </a>
+                                <p class="text-sm text-muted-foreground">(kind.description())</p>
+                                <ul class="mt-2 space-y-1">
+                                    for (code, name, edited) in wordings {
+                                        <li class="flex items-center justify-between gap-4 text-sm" data-language=(code)>
+                                            <a class=(LINK)
+                                                href=(href!(templates::kind::language::index, slug: slug.clone(), templates::kind::kind: kind.key().to_owned(), templates::kind::language::language: code.clone()))>
+                                                (name)
+                                            </a>
+                                            <span class="text-muted-foreground">
+                                                if let Some((by, at)) = edited {
+                                                    "Edited by " (by) " on " <time datetime=(at)>(format_time(*at))</time>
+                                                } else {
+                                                    "Built-in wording"
+                                                }
+                                            </span>
+                                        </li>
+                                    }
+                                </ul>
+                            </li>
+                        }
+                    </ul>
+                )
+            }
+
+            if tab == Tab::Look {
+                section_card(
+                    title: Some("Look of your mails"),
+                    attrs: attributes! { data-mail-branding="" },
+                    <p class="mb-4 text-sm text-muted-foreground">
+                        "A logo, an accent colour and a footer, shared by all your mails. In your own wording, use "
+                        <code>"{{ shop.logo_url }}"</code> ", " <code>"{{ shop.accent }}"</code> " and " <code>"{{ shop.footer }}"</code> "."
+                    </p>
+                    <form method="post" enctype="multipart/form-data" action=(href!(branding::save, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
+                        if let Some(logo_url) = &logo_url {
+                            <img src=(logo_url) alt="Your logo" data-mail-logo="" class="max-h-16 self-start rounded-lg border border-border bg-card p-1">
+                            <label class="flex items-center gap-2 text-sm">
+                                checkbox(attrs: attributes! { name="remove_logo" value="1" })
+                                "Remove the logo"
                             </label>
                         }
-                    </div>
-                    <div>
-                        button(attrs: attributes! { type="submit" }, "Save parcel news")
-                    </div>
-                </form>
-            )
-
-            section_card(
-                title: Some("Mails to shoppers"),
-                description: Some("Word the mails your shop sends in your own way, in each of its languages. A mail you have not changed goes out as below."),
-                attrs: attributes! { data-mail-templates="" },
-                <ul class="divide-y divide-border">
-                    for (kind, wordings) in &mails {
-                        <li class="py-3" data-mail-template=(kind.key())>
-                            <a class=(LINK)
-                                href=(href!(templates::kind::index, slug: slug.clone(), templates::kind::kind: kind.key().to_owned()))>
-                                (kind.label())
-                            </a>
-                            <p class="text-sm text-muted-foreground">(kind.description())</p>
-                            <ul class="mt-2 space-y-1">
-                                for (code, name, edited) in wordings {
-                                    <li class="flex items-center justify-between gap-4 text-sm" data-language=(code)>
-                                        <a class=(LINK)
-                                            href=(href!(templates::kind::language::index, slug: slug.clone(), templates::kind::kind: kind.key().to_owned(), templates::kind::language::language: code.clone()))>
-                                            (name)
-                                        </a>
-                                        <span class="text-muted-foreground">
-                                            if let Some((by, at)) = edited {
-                                                "Edited by " (by) " on " <time datetime=(at)>(format_time(*at))</time>
-                                            } else {
-                                                "Built-in wording"
-                                            }
-                                        </span>
-                                    </li>
-                                }
-                            </ul>
-                        </li>
-                    }
-                </ul>
-            )
-
-            section_card(
-                title: Some("Look of your mails"),
-                attrs: attributes! { data-mail-branding="" },
-                <p class="mb-4 text-sm text-muted-foreground">
-                    "A logo, an accent colour and a footer, shared by all the mails above. In your own wording, use "
-                    <code>"{{ shop.logo_url }}"</code> ", " <code>"{{ shop.accent }}"</code> " and " <code>"{{ shop.footer }}"</code> "."
-                </p>
-                <form method="post" enctype="multipart/form-data" action=(href!(branding::save, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
-                    if let Some(logo_url) = &logo_url {
-                        <img src=(logo_url) alt="Your logo" data-mail-logo="" class="max-h-16 self-start rounded-lg border border-border bg-card p-1">
-                        <label class="flex items-center gap-2 text-sm">
-                            checkbox(attrs: attributes! { name="remove_logo" value="1" })
-                            "Remove the logo"
-                        </label>
-                    }
-                    field(
-                        field_label(
-                            attrs: attributes! { for="mail-logo" },
-                            if logo_url.is_some() { "Replace the logo" } else { "Logo" }
+                        field(
+                            field_label(
+                                attrs: attributes! { for="mail-logo" },
+                                if logo_url.is_some() { "Replace the logo" } else { "Logo" }
+                            )
+                            input(attrs: attributes! { id="mail-logo" name="logo" type="file" accept="image/png,image/jpeg,image/webp,image/gif" })
                         )
-                        input(attrs: attributes! { id="mail-logo" name="logo" type="file" accept="image/png,image/jpeg,image/webp,image/gif" })
-                    )
-                    field(
-                        field_label(attrs: attributes! { for="mail-accent" }, "Accent colour")
-                        input(attrs: attributes! {
-                            id="mail-accent" name="accent" maxlength="7" placeholder="#1a73e8" pattern="#[0-9a-fA-F]{6}"
-                            value=(branding.accent.as_deref().unwrap_or_default()) class="w-40 font-mono"
-                        })
-                    )
-                    field(
-                        field_label(attrs: attributes! { for="mail-footer" }, "Footer")
-                        textarea(
-                            attrs: attributes! {
-                                id="mail-footer" name="footer" rows="3" maxlength=(&max_footer)
-                                placeholder="Your shop's address, a line about returns…"
-                            },
-                            (branding.footer.as_deref().unwrap_or_default())
+                        field(
+                            field_label(attrs: attributes! { for="mail-accent" }, "Accent colour")
+                            input(attrs: attributes! {
+                                id="mail-accent" name="accent" maxlength="7" placeholder="#1a73e8" pattern="#[0-9a-fA-F]{6}"
+                                value=(branding.accent.as_deref().unwrap_or_default()) class="w-40 font-mono"
+                            })
                         )
-                    )
-                    <div>
-                        button(attrs: attributes! { type="submit" }, "Save the look")
-                    </div>
-                </form>
-                if tenant.mail_branding.is_some() {
-                    <form method="post" class="mt-4" action=(href!(branding::clear::clear, slug: slug.clone()))>
-                        button(variant: ButtonVariant::Destructive, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Back to the plain look")
+                        field(
+                            field_label(attrs: attributes! { for="mail-footer" }, "Footer")
+                            textarea(
+                                attrs: attributes! {
+                                    id="mail-footer" name="footer" rows="3" maxlength=(&max_footer)
+                                    placeholder="Your shop's address, a line about returns…"
+                                },
+                                (branding.footer.as_deref().unwrap_or_default())
+                            )
+                        )
+                        <div>
+                            button(attrs: attributes! { type="submit" }, "Save the look")
+                        </div>
                     </form>
-                }
-            )
-
+                    if tenant.mail_branding.is_some() {
+                        <form method="post" class="mt-4" action=(href!(branding::clear::clear, slug: slug.clone()))>
+                            button(variant: ButtonVariant::Destructive, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Back to the plain look")
+                        </form>
+                    }
+                )
+            }
         )
     })
 }

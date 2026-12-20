@@ -35,8 +35,8 @@ use crate::components::table::{
 };
 use crate::db::Db;
 use crate::ui::{
-    LINK, Shell, Tone, cursor_pager, document, empty_row, filter_bar, format_time, notice,
-    page_header, section_card, status_badge,
+    LINK, Shell, Tone, cursor_pager, document, empty_row, filter_bar, format_time, jump_link,
+    notice, page_header, section_card, status_badge,
 };
 
 const PAGE_SIZE: i64 = 50;
@@ -239,7 +239,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         document(
             title: &title,
             shell: Shell::tenant(&tenant, &nav, "products").follows("catalog"),
-            page_header(title: "Products", subtitle: Some("The catalog shoppers browse."))
+            page_header(
+                title: "Products",
+                subtitle: Some("The catalog shoppers browse."),
+                if can_manage {
+                    jump_link(label: "Create a product", target: "create-product")
+                }
+            )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
             section_card(
@@ -360,6 +366,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if can_manage {
                 section_card(
                     title: Some("Create a product"),
+                    attrs: attributes! { id="create-product" class="scroll-mt-20" },
                     description: Some("A new product is a draft: set its price and publish it from its page. The slug derives from the name unless given."),
                     <form method="post" action=(href!(create::create, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
                         field(

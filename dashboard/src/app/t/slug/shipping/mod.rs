@@ -35,7 +35,7 @@ use crate::components::select::select;
 use crate::components::table::{
     table, table_body, table_cell, table_head, table_header, table_row,
 };
-use crate::ui::{LINK, Shell, document, empty_row, notice, page_header, section_card};
+use crate::ui::{LINK, Shell, document, empty_row, jump_link, notice, page_header, section_card};
 
 #[topcoat::router::query_params(error = bad_request)]
 struct ShippingQuery {
@@ -252,7 +252,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         document(
             title: &title,
             shell: Shell::tenant(&tenant, &nav, "shipping"),
-            page_header(title: "Shipping", subtitle: Some("The ways the shop ships, and what each costs."))
+            page_header(
+                title: "Shipping",
+                subtitle: Some("The ways the shop ships, and what each costs."),
+                jump_link(label: "Add a shipping method", target: "add-shipping-method")
+            )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
             section_card(
@@ -353,6 +357,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("Add a shipping method"),
+                attrs: attributes! { id="add-shipping-method" class="scroll-mt-20" },
                 <form method="post" action=(href!(add::add, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
                     field(
                         field_label(attrs: attributes! { for="new-shipping-name" }, "Name")

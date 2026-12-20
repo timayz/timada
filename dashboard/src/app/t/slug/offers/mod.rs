@@ -32,7 +32,7 @@ use crate::components::table::{
 };
 use crate::db::Db;
 use crate::ui::{
-    Shell, Tone, document, empty_row, notice, page_header, section_card, status_badge,
+    Shell, Tone, document, empty_row, jump_link, notice, page_header, section_card, status_badge,
 };
 
 /// How many products the pickers list, most recently changed first.
@@ -201,7 +201,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         document(
             title: &title,
             shell: Shell::tenant(&tenant, &nav, "offers"),
-            page_header(title: "Offers", subtitle: Some("One unit of a product below its price while the cart meets the conditions."))
+            page_header(
+                title: "Offers",
+                subtitle: Some("One unit of a product below its price while the cart meets the conditions."),
+                if can_manage {
+                    jump_link(label: "Create an offer", target: "create-offer")
+                }
+            )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
             section_card(
@@ -269,6 +275,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if can_manage {
                 section_card(
                     title: Some("Create an offer"),
+                    attrs: attributes! { id="create-offer" class="scroll-mt-20" },
                     if items.is_empty() {
                         <p class="text-sm text-muted-foreground">"Add a product first: an offer is for one of them."</p>
                     } else {

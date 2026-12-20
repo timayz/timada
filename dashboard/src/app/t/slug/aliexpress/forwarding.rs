@@ -10,7 +10,7 @@ use topcoat::{
     },
 };
 
-use super::aliexpress_url;
+use super::{Tab, aliexpress_tab_url};
 use crate::app::t::slug::require_tenant;
 use crate::app::tenants::{error_code, tenancy};
 
@@ -52,15 +52,17 @@ pub async fn forwarding(cx: &Cx, Form(form): Form<ForwardingForm>) -> Result<See
         Err(err) => Err(err),
     };
     match saved {
-        Ok(()) => Ok(see_other(aliexpress_url(
+        Ok(()) => Ok(see_other(aliexpress_tab_url(
             cx,
             slug,
+            Tab::Orders,
             None,
             Some("Orders settings saved."),
         ))),
-        Err(err) if err.is_user_facing() => Ok(see_other(aliexpress_url(
+        Err(err) if err.is_user_facing() => Ok(see_other(aliexpress_tab_url(
             cx,
             slug,
+            Tab::Orders,
             Some(error_code(&err)),
             None,
         ))),

@@ -15,7 +15,7 @@ use topcoat::{
     },
 };
 
-use super::mail_url;
+use super::{Tab, mail_tab_url};
 use crate::app::t::slug::require_tenant;
 use crate::app::tenants::{error_code, tenancy};
 
@@ -48,9 +48,10 @@ pub async fn save(cx: &Cx, Form(form): Form<ParcelMailsForm>) -> Result<SeeOther
         .set_parcel_mails(&access.user_id, &access.tenant.id, &mails)
         .await
     {
-        Ok(()) => Ok(see_other(mail_url(
+        Ok(()) => Ok(see_other(mail_tab_url(
             cx,
             slug,
+            Tab::Mails,
             None,
             Some(if mails.is_empty() {
                 "Saved: your shoppers are not mailed about their parcels' journey."
@@ -58,9 +59,13 @@ pub async fn save(cx: &Cx, Form(form): Form<ParcelMailsForm>) -> Result<SeeOther
                 "Saved: your shoppers are mailed these steps of their parcels' journey."
             }),
         ))),
-        Err(err) if err.is_user_facing() => {
-            Ok(see_other(mail_url(cx, slug, Some(error_code(&err)), None)))
-        }
+        Err(err) if err.is_user_facing() => Ok(see_other(mail_tab_url(
+            cx,
+            slug,
+            Tab::Mails,
+            Some(error_code(&err)),
+            None,
+        ))),
         Err(err) => Err(err.into()),
     }
 }

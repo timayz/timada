@@ -46,6 +46,7 @@ async function rootPage(browser: Browser): Promise<Page> {
 
 /// From root's page of users: invites `email`.
 async function inviteAccount(root: Page, email: string) {
+  await root.goto("/admin/users?tab=invitations");
   const form = root.locator("form", { has: root.getByRole("button", { name: "Send invitation" }) });
   await form.getByLabel("E-mail address").fill(email);
   await form.getByRole("button", { name: "Send invitation" }).click();
@@ -107,8 +108,9 @@ test("root invites an address, whose link creates its account once", async ({ br
 
   // Used, it left root's list; the account is on the list of users.
   await expect(async () => {
-    await root.reload();
+    await root.goto("/admin/users?tab=invitations");
     await expect(pending).toHaveCount(0, { timeout: 1000 });
+    await root.goto("/admin/users");
     await root.getByLabel("Search users").fill(email);
     await root.getByRole("button", { name: "Search" }).click();
     await expect(root.getByRole("row", { name: email })).toContainText("password", { timeout: 1000 });
@@ -144,7 +146,7 @@ test("a withdrawn invitation creates nothing, and an account is not invited agai
   // An address with an account is refused.
   const taken = uniqueEmail("taken");
   const member = await invitedAccount(browser, root, taken);
-  await root.goto("/admin/users");
+  await root.goto("/admin/users?tab=invitations");
   const form = root.locator("form", { has: root.getByRole("button", { name: "Send invitation" }) });
   await form.getByLabel("E-mail address").fill(taken);
   await form.getByRole("button", { name: "Send invitation" }).click();
@@ -171,6 +173,9 @@ test("an administrator who is not root sees no invitations", async ({ browser })
 
   await admin.goto("/admin/users");
   await expect(admin.getByRole("heading", { name: "Users" })).toBeVisible();
+  await expect(admin.getByRole("button", { name: "Send invitation" })).toHaveCount(0);
+  await expect(admin.locator("[data-page-tabs]")).toHaveCount(0);
+  await admin.goto("/admin/users?tab=invitations");
   await expect(admin.getByRole("button", { name: "Send invitation" })).toHaveCount(0);
   await expect(admin.getByText("Pending invitations")).toHaveCount(0);
 });

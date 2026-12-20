@@ -41,7 +41,7 @@ use crate::db::Db;
 use crate::media::Media;
 use crate::ui::{
     Shell, Tone, describe_api_key_scope, document, empty_row, fact, facts, format_time, icons,
-    notice, page_header, section_card, status_badge,
+    jump_link, notice, page_header, section_card, status_badge,
 };
 
 /// The form field of a scope checkbox: `scope:<scope>`.
@@ -124,7 +124,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         document(
             title: &title,
             shell: Shell::tenant(&tenant, &nav, "api_keys"),
-            page_header(title: "API keys", subtitle: Some("What a storefront presents to connect to this tenant's store."))
+            page_header(
+                title: "API keys",
+                subtitle: Some("What a storefront presents to connect to this tenant's store."),
+                jump_link(label: "Create a key", target: "create-key")
+            )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
             if let Some(reveal) = &reveal {
@@ -258,6 +262,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("Create a key"),
+                attrs: attributes! { id="create-key" class="scroll-mt-20" },
                 <form method="post" action=(href!(create::create, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
                     field(
                         field_label(attrs: attributes! { for="new-key-label" }, "Label")
