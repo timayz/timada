@@ -50,6 +50,39 @@ pub fn shown_variant<'a>(product: &'a Product, id: Option<&str>) -> Option<&'a V
     product.variants.iter().find(|variant| variant.id == id)
 }
 
+/// The variant a product's page prices and picks in its menus: the one its
+/// address names, else the cheapest left to sell (the first of them, in
+/// the merchant's order), so the page opens on the price its card
+/// announced; the cheapest of all once nothing is left. `None` for a
+/// product sold as is.
+pub fn picked_variant<'a>(product: &'a Product, shown: Option<&'a Variant>) -> Option<&'a Variant> {
+    let cheapest = |left_only: bool| {
+        product
+            .variants
+            .iter()
+            .filter(|variant| !left_only || !product.is_sold_out(Some(&variant.id)))
+            // `min_by_key` keeps the first of equals.
+            .min_by_key(|variant| variant.amount_cents)
+    };
+    shown.or_else(|| cheapest(true)).or_else(|| cheapest(false))
+}
+
+/// The values a product's menus were sent with in the address
+/// (`option:<option id>=<value>`): what a browser without JavaScript asks
+/// the page to price. Empty when the address names none.
+pub fn menus_asked(cx: &Cx) -> Vec<(String, String)> {
+    let query = topcoat_router::request::uri(cx).query().unwrap_or_default();
+    serde_urlencoded::from_str::<Vec<(String, String)>>(query)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(field, value)| {
+            field
+                .strip_prefix(crate::OPTION_FIELD_PREFIX)
+                .map(|option| (option.to_owned(), value))
+        })
+        .collect()
+}
+
 /// The product's pictures as its page shows them: the variant's own
 /// first, when the page opens on one that has a picture.
 pub fn gallery(product: &Product, shown: Option<&Variant>) -> Vec<Image> {
@@ -125,5 +158,90 @@ pub async fn order_parcels(cx: &Cx, order: &OrderState) -> Result<Vec<ParcelAnsw
         parcels(cx, &order.id).await
     } else {
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn variant(id: &str, amount_cents: i64) -> Variant {
+        Variant {
+            id: id.into(),
+            selections: Vec::new(),
+            sku: None,
+            amount_cents,
+            currency: "EUR".into(),
+            image_id: None,
+            gtin: None,
+            mpn: None,
+            compare_at_cents: None,
+        }
+    }
+
+    fn product(variants: Vec<Variant>, stock: &[(&str, u32)]) -> Product {
+        Product {
+            id: "01COLLAR".into(),
+            slug: "collar".into(),
+            name: "Collar".into(),
+            description: String::new(),
+            amount_cents: None,
+            currency: Some("EUR".into()),
+            updated_at: 1,
+            images: Vec::new(),
+            options: Vec::new(),
+            variants,
+            attributes: Vec::new(),
+            min_amount_cents: None,
+            max_amount_cents: None,
+            review_count: 0,
+            rating_x100: 0,
+            stock: stock
+                .iter()
+                .map(|(id, left)| ((*id).to_owned(), *left))
+                .collect::<BTreeMap<_, _>>(),
+            in_stock: true,
+            delivery_days: None,
+            brand: None,
+            gtin: None,
+            mpn: None,
+            compare_at_cents: None,
+            categories: Vec::new(),
+        }
+    }
+
+    fn picked(product: &Product, shown: Option<&str>) -> Option<String> {
+        let shown = shown_variant(product, shown);
+        picked_variant(product, shown).map(|variant| variant.id.clone())
+    }
+
+    #[test]
+    fn a_page_opens_on_the_cheapest_variant_left_to_sell() {
+        let collar = product(
+            vec![variant("A", 1500), variant("B", 990), variant("C", 990)],
+            &[],
+        );
+        // The first of the cheapest, in the merchant's order.
+        assert_eq!(picked(&collar, None).as_deref(), Some("B"));
+        // The one the address names wins, dearer or not.
+        assert_eq!(picked(&collar, Some("A")).as_deref(), Some("A"));
+        // An id the product does not sell names nothing.
+        assert_eq!(picked(&collar, Some("Z")).as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn a_sold_out_variant_is_passed_over_while_another_is_left() {
+        let variants = vec![variant("A", 1500), variant("B", 990)];
+        let collar = product(variants.clone(), &[("B", 0)]);
+        assert_eq!(picked(&collar, None).as_deref(), Some("A"));
+        // Named by the address, it is shown all the same.
+        assert_eq!(picked(&collar, Some("B")).as_deref(), Some("B"));
+        // Nothing left at all: the cheapest, to show what it cost.
+        let gone = product(variants, &[("A", 0), ("B", 0)]);
+        assert_eq!(picked(&gone, None).as_deref(), Some("B"));
+        // Sold as is, there is nothing to pick.
+        assert_eq!(picked(&product(Vec::new(), &[]), None), None);
     }
 }

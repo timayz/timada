@@ -26,7 +26,6 @@ p.notice { padding: .75rem 1rem; border: 1px solid; }
 .unavailable .actions { display: flex; flex-wrap: wrap; gap: 1rem; }
 p.stock { font-weight: 600; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
-tr[data-sold-out] { opacity: .6; }
 
 /* Top bar */
 .consent { font-size: .85rem; border-bottom: 1px solid; padding: .75rem 0; }
@@ -192,8 +191,8 @@ form.picker .btn { width: 100%; max-width: 24rem; text-align: center; font-size:
 .reassure-list { list-style: none; margin: 1.25rem 0; border: 1px solid; padding: 1rem 1.25rem; }
 .reassure-list li { padding-left: 1.5rem; position: relative; margin: .3rem 0; font-size: .9rem; }
 .reassure-list li::before { content: '✓'; position: absolute; left: 0; font-weight: 700; }
-table.variants, table.attributes { border-collapse: collapse; width: 100%; margin: .5rem 0; font-size: .9rem; }
-table.variants th, table.variants td, table.attributes th, table.attributes td { border-bottom: 1px solid; padding: .5rem .6rem; text-align: left; vertical-align: top; }
+table.attributes { border-collapse: collapse; width: 100%; margin: .5rem 0; font-size: .9rem; }
+table.attributes th, table.attributes td { border-bottom: 1px solid; padding: .5rem .6rem; text-align: left; vertical-align: top; }
 table.attributes th { width: 30%; font-weight: 600; }
 section.reviews { margin-top: 3rem; }
 section.reviews ul { list-style: none; padding: 0; display: grid; gap: 1rem; }

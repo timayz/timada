@@ -618,7 +618,33 @@ test("the storefront shows the catalogue in French", async ({
   ]);
   const blue: string = collar.hasVariant[1].offers.url;
   expect(blue).toMatch(new RegExp(`^${app.url}/couchage/tapis/collier-etoile\\?v=`));
-  await expect(page.locator("[data-variants] a").nth(1)).toHaveAttribute("href", blue.slice(app.url.length));
+  // The page opens on the cheapest, and prices what the menu picks as it
+  // changes: its price, what it is down from, and its own address. No
+  // table of prices.
+  const colour = page.locator("select[data-option=Couleur]");
+  const shownPrice = page.locator(".buy [data-price]");
+  await expect(page.locator(".buy table.variants")).toHaveCount(0);
+  await expect(page.locator(".buy")).not.toContainText("Tarifs par option");
+  await expect(colour).toHaveValue("Rose");
+  await expect(shownPrice).toHaveText("9,90€");
+  await expect(page.locator("s[data-compare-at]")).toHaveCount(0);
+  await colour.selectOption("Bleu");
+  await expect(shownPrice).toHaveText("59,90€");
+  await expect(page.locator("s[data-compare-at]")).toHaveText("Ancien prix : 69,90€");
+  await expect(page).toHaveURL(blue);
+  await colour.selectOption("Rose");
+  await expect(shownPrice).toHaveText("9,90€");
+  await expect(page.locator("s[data-compare-at]")).toHaveCount(0);
+  await expect(page).not.toHaveURL(blue);
+  // Without JavaScript the menus are sent to the page, which leads to
+  // the variant they name; a combination not on sale is told.
+  const collarPath = "/couchage/tapis/collier-etoile";
+  const menu = `option:${await colour.getAttribute("data-option-id")}`;
+  const asked = await request.get(`${app.url}${collarPath}`, { params: { [menu]: "Bleu", quantity: "1" }, maxRedirects: 0 });
+  expect(asked.status()).toBe(307);
+  expect(asked.headers()["location"]).toBe(blue.slice(app.url.length));
+  const unsold = await request.get(`${app.url}${collarPath}`, { params: { [menu]: "Vert" }, maxRedirects: 0 });
+  expect(unsold.headers()["location"]).toBe(`${collarPath}?error=variant_not_found`);
   expect(collar.hasVariant[1].offers.priceSpecification).toMatchObject({
     priceType: "https://schema.org/StrikethroughPrice",
     price: "69.90",

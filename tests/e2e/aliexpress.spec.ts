@@ -1255,13 +1255,16 @@ test("a merchant picks the warehouse a product ships from, and shoppers never se
     await expect(page.getByRole("status")).toContainText("Stripe connected.");
     await app.start(request, await mintKey(page, slug, true), 1);
 
+    // The variants the shop's page says its menus pick.
+    const picks = () =>
+      page.locator("script[data-variants]").evaluate((data) => JSON.parse(data.textContent ?? "{}").variants as unknown[]);
+
     // The shop asks for a colour, and only France's, at France's price.
     await page.goto(`${app.url}/p/cat-tunnel-deluxe`);
     await expect(page.getByLabel("Ships From")).toHaveCount(0);
     await expect(page.getByLabel("Colour").locator("option")).toHaveText(["Rose"]);
-    await expect(page.locator("[data-variants] tbody tr")).toHaveCount(1);
-    await expect(page.locator("[data-variants] tbody tr")).toHaveAttribute("data-price", "1200");
-    await expect(page.locator("[data-variants] thead")).not.toContainText("Ships From");
+    expect(await picks()).toHaveLength(1);
+    await expect(page.locator(".buy [data-price]")).toHaveText("12,00€");
 
     // Bought and placed: the order names the rose, and AliExpress gets the
     // French one.
@@ -1301,7 +1304,7 @@ test("a merchant picks the warehouse a product ships from, and shoppers never se
       await page.goto(`${app.url}/p/cat-tunnel-deluxe`);
       await expect(page.getByLabel("Ships From")).toHaveCount(1, { timeout: 1000 });
     }).toPass({ timeout: 20_000 });
-    await expect(page.locator("[data-variants] tbody tr")).toHaveCount(3);
+    expect(await picks()).toHaveLength(3);
     expect(aliexpress.badSignatures).toBe(0);
   } finally {
     await stripe.stop();
