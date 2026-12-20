@@ -15,7 +15,7 @@ use topcoat::{
     },
 };
 
-use super::mail_url;
+use super::{Tab, mail_tab_url};
 use crate::app::t::slug::require_tenant;
 use crate::app::tenants::{error_code, tenancy};
 
@@ -55,15 +55,20 @@ pub async fn save(cx: &Cx, Form(form): Form<LanguagesForm>) -> Result<SeeOther> 
         )
         .await
     {
-        Ok(()) => Ok(see_other(mail_url(
+        Ok(()) => Ok(see_other(mail_tab_url(
             cx,
             slug,
+            Tab::Mails,
             None,
             Some("Saved: your mails go out in these languages."),
         ))),
-        Err(err) if err.is_user_facing() => {
-            Ok(see_other(mail_url(cx, slug, Some(error_code(&err)), None)))
-        }
+        Err(err) if err.is_user_facing() => Ok(see_other(mail_tab_url(
+            cx,
+            slug,
+            Tab::Mails,
+            Some(error_code(&err)),
+            None,
+        ))),
         Err(err) => Err(err.into()),
     }
 }

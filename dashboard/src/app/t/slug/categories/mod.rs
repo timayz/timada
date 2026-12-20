@@ -31,12 +31,37 @@ use crate::components::table::{
 };
 use crate::components::textarea::textarea;
 use crate::db::Db;
-use crate::ui::{LINK, Shell, document, empty_row, notice, page_header, section_card};
+use crate::ui::{
+    LINK, PageTab, Shell, document, empty_row, jump_link, notice, page_header, page_tabs,
+    section_card,
+};
 
 #[topcoat::router::query_params(error = bad_request)]
 struct CategoriesQuery {
+    /// `filters` for the tab of filters; anything else shows the tree.
+    tab: Option<String>,
     error: Option<String>,
     message: Option<String>,
+}
+
+/// What `?tab=` says for the tab of filters.
+const FILTERS: &str = "filters";
+
+#[derive(serde::Serialize)]
+struct TabQuery<'a> {
+    tab: &'a str,
+    #[serde(flatten)]
+    flash: Flash<'a>,
+}
+
+/// The tab of filters, where saving them comes back to.
+pub fn filters_url(cx: &Cx, slug: &str, error: Option<&str>, message: Option<&str>) -> String {
+    href!(index, slug: slug.to_owned())
+        .query(TabQuery {
+            tab: FILTERS,
+            flash: Flash { error, message },
+        })
+        .resolve(cx)
 }
 
 pub fn categories_url(cx: &Cx, slug: &str, error: Option<&str>, message: Option<&str>) -> String {
@@ -151,95 +176,126 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .filter(|row| row.depth + 2 <= timada_catalog::MAX_CATEGORY_DEPTH)
         .map(Choice::of)
         .collect();
+    let on_filters = can_manage && query.tab.as_deref() == Some(FILTERS);
+    let tabs = [
+        PageTab {
+            label: "Categories",
+            href: categories_url(cx, &slug, None, None),
+            count: Some(rows.len()),
+            current: !on_filters,
+        },
+        PageTab {
+            label: "Filters",
+            href: filters_url(cx, &slug, None, None),
+            count: None,
+            current: on_filters,
+        },
+    ];
 
     Ok(view! {
         document(
             title: &title,
             shell: Shell::tenant(&tenant, &nav, "categories").follows("catalog"),
-            page_header(title: "Categories", subtitle: Some("The tree shoppers browse the catalog by."))
+            page_header(
+                title: "Categories",
+                subtitle: Some("The tree shoppers browse the catalog by."),
+                if can_manage && !on_filters {
+                    jump_link(label: "Create a category", target: "create-category")
+                }
+            )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
-            section_card(
-                <p class="mb-4 text-sm text-muted-foreground">
-                    "Categories are what a shopper browses: a top-level one holds sub-categories, three levels deep at most. A product belongs to as many as fit it."
-                </p>
-                <p class="mb-4 text-sm text-muted-foreground">
-                    "A category's page in the shop lists what is filed under it and under every sub-category below it, so a product in a sub-category counts for its parents too."
-                </p>
-                table(
-                    table_header(
-                        table_row(
-                            table_head("Name")
-                            table_head("Slug")
-                            table_head("On its page")
-                        )
-                    )
-                    table_body(
-                        if rows.is_empty() {
-                            empty_row(colspan: 3, text: "No category yet.")
-                        }
-                        for row in &rows {
-                            table_row(
-                                attrs: attributes! { data-category=(&row.category.slug) data-category-depth=(row.depth) },
-                                table_cell(
-                                    attrs: attributes! { class=(indent(row.depth)) },
-                                    <a class=(LINK) href=(href!(category_id::index, slug: slug.clone(), category_id::category_id: row.category.id.clone()))>(&row.category.name)</a>
-                                    if row.category.draft {
-                                        " " badge(variant: BadgeVariant::Secondary, attrs: attributes! { data-category-draft="" }, "Draft")
-                                    }
-                                    if row.category.out_of_ads {
-                                        " " badge(variant: BadgeVariant::Secondary, attrs: attributes! { data-category-out-of-ads="" }, "Out of ads")
-                                    }
-                                    if !row.category.in_menu {
-                                        " " badge(variant: BadgeVariant::Secondary, attrs: attributes! { data-hidden-from-menu="" }, "Hidden from menu")
-                                    }
-                                )
-                                table_cell(<code class="text-xs">(&row.category.slug)</code>)
-                                table_cell(
-                                    <span class="tabular-nums" data-category-count=(row.category.subtree_count)>(row.category.subtree_count)</span>
-                                    if row.inherits() {
-                                        <span class="text-muted-foreground" data-category-direct=(row.category.product_count)>
-                                            " (" (row.category.product_count) " filed here)"
-                                        </span>
-                                    }
-                                )
-                            )
-                        }
-                    )
-                )
-            )
-
             if can_manage {
+                page_tabs(label: "Categories and filters", tabs: &tabs)
+            }
+
+            if !on_filters {
                 section_card(
-                    title: Some("Create a category"),
-                    description: Some("A top-level category, or one under another. The slug derives from the name unless given."),
-                    <form method="post" action=(href!(create::create, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
-                        field(
-                            field_label(attrs: attributes! { for="new-category-name" }, "Name")
-                            input(attrs: attributes! {
-                                id="new-category-name" name="name" type="text"
-                                maxlength=(MAX_CATEGORY_NAME_LEN) required="" placeholder="Cat bedding"
-                            })
-                        )
-                        field(
-                            field_label(attrs: attributes! { for="new-category-parent" }, "Parent")
-                            select(
-                                attrs: attributes! { id="new-category-parent" name="parent_id" },
-                                <option value="">"Top level"</option>
-                                for parent in &parents {
-                                    <option value=(&parent.id)>(&parent.label)</option>
-                                }
+                    <p class="mb-4 text-sm text-muted-foreground">
+                        "Categories are what a shopper browses: a top-level one holds sub-categories, three levels deep at most. A product belongs to as many as fit it."
+                    </p>
+                    <p class="mb-4 text-sm text-muted-foreground">
+                        "A category's page in the shop lists what is filed under it and under every sub-category below it, so a product in a sub-category counts for its parents too."
+                    </p>
+                    table(
+                        table_header(
+                            table_row(
+                                table_head("Name")
+                                table_head("Slug")
+                                table_head("On its page")
                             )
                         )
-                        field(
-                            field_label(attrs: attributes! { for="new-category-slug" }, "Slug (optional)")
-                            input(attrs: attributes! { id="new-category-slug" name="slug" type="text" placeholder="cat-bedding" })
+                        table_body(
+                            if rows.is_empty() {
+                                empty_row(colspan: 3, text: "No category yet.")
+                            }
+                            for row in &rows {
+                                table_row(
+                                    attrs: attributes! { data-category=(&row.category.slug) data-category-depth=(row.depth) },
+                                    table_cell(
+                                        attrs: attributes! { class=(indent(row.depth)) },
+                                        <a class=(LINK) href=(href!(category_id::index, slug: slug.clone(), category_id::category_id: row.category.id.clone()))>(&row.category.name)</a>
+                                        if row.category.draft {
+                                            " " badge(variant: BadgeVariant::Secondary, attrs: attributes! { data-category-draft="" }, "Draft")
+                                        }
+                                        if row.category.out_of_ads {
+                                            " " badge(variant: BadgeVariant::Secondary, attrs: attributes! { data-category-out-of-ads="" }, "Out of ads")
+                                        }
+                                        if !row.category.in_menu {
+                                            " " badge(variant: BadgeVariant::Secondary, attrs: attributes! { data-hidden-from-menu="" }, "Hidden from menu")
+                                        }
+                                    )
+                                    table_cell(<code class="text-xs">(&row.category.slug)</code>)
+                                    table_cell(
+                                        <span class="tabular-nums" data-category-count=(row.category.subtree_count)>(row.category.subtree_count)</span>
+                                        if row.inherits() {
+                                            <span class="text-muted-foreground" data-category-direct=(row.category.product_count)>
+                                                " (" (row.category.product_count) " filed here)"
+                                            </span>
+                                        }
+                                    )
+                                )
+                            }
                         )
-                        <div>
-                            button(attrs: attributes! { type="submit" }, "Create category")
-                        </div>
-                    </form>
+                    )
                 )
+
+                if can_manage {
+                    section_card(
+                        title: Some("Create a category"),
+                        attrs: attributes! { id="create-category" class="scroll-mt-20" },
+                        description: Some("A top-level category, or one under another. The slug derives from the name unless given."),
+                        <form method="post" action=(href!(create::create, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
+                            field(
+                                field_label(attrs: attributes! { for="new-category-name" }, "Name")
+                                input(attrs: attributes! {
+                                    id="new-category-name" name="name" type="text"
+                                    maxlength=(MAX_CATEGORY_NAME_LEN) required="" placeholder="Cat bedding"
+                                })
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="new-category-parent" }, "Parent")
+                                select(
+                                    attrs: attributes! { id="new-category-parent" name="parent_id" },
+                                    <option value="">"Top level"</option>
+                                    for parent in &parents {
+                                        <option value=(&parent.id)>(&parent.label)</option>
+                                    }
+                                )
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="new-category-slug" }, "Slug (optional)")
+                                input(attrs: attributes! { id="new-category-slug" name="slug" type="text" placeholder="cat-bedding" })
+                            )
+                            <div>
+                                button(attrs: attributes! { type="submit" }, "Create category")
+                            </div>
+                        </form>
+                    )
+                }
+            }
+
+            if on_filters {
                 section_card(
                     title: Some("Filters"),
                     description: Some("What shoppers narrow a category's products by, beside the price: options of your products, such as a size or a colour, or facts of their tables, such as a material. Each shows the values the listed products come in."),

@@ -13,7 +13,7 @@ use topcoat::{
     },
 };
 
-use super::{categories_url, error_code};
+use super::{error_code, filters_url};
 use crate::app::t::slug::products::catalog;
 use crate::app::t::slug::require_tenant;
 
@@ -35,13 +35,13 @@ pub async fn filters(cx: &Cx, Form(form): Form<FiltersForm>) -> Result<SeeOther>
         .set_listing_filters(&access.user_id, &names)
         .await
     {
-        Ok(()) => Ok(see_other(categories_url(
+        Ok(()) => Ok(see_other(filters_url(
             cx,
             slug,
             None,
             Some("Filters saved."),
         ))),
-        Err(err) if err.is_user_facing() => Ok(see_other(categories_url(
+        Err(err) if err.is_user_facing() => Ok(see_other(filters_url(
             cx,
             slug,
             Some(error_code(&err)),

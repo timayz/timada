@@ -340,7 +340,7 @@ async fn editor(
             page_header(
                 title: &heading,
                 subtitle: Some(kind.description()),
-                <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(href!(super::super::super::index, slug: slug.clone()))>"Back to Mail"</a>
+                <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(super::super::super::mail_tab_url(cx, &slug, super::super::super::Tab::Mails, None, None))>"Back to Mail"</a>
             )
             notice(error: error, message: message)
 

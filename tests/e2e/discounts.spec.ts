@@ -67,6 +67,10 @@ test("an owner creates, deactivates and archives a discount code", async ({ page
   // Archived, it leaves the list and its code is free again.
   await page.goto(`/t/${slug}/discounts`);
   await expect(page.locator("[data-discount=FIVE-OFF]")).toHaveCount(0, { timeout: 15_000 });
+  // The title row leads straight to the form, whatever the list's length.
+  await page.locator("[data-jump=create-discount]").click();
+  await expect(page).toHaveURL(/#create-discount$/);
+  await expect(page.locator("#create-discount")).toBeInViewport();
   await page.getByLabel("Code").fill("five-off");
   await page.getByLabel("Percentage or amount").fill("20");
   await page.getByRole("button", { name: "Create discount" }).click();

@@ -9,7 +9,7 @@ use topcoat::{
     },
 };
 
-use crate::app::admin::users::{users_error_url, users_url};
+use crate::app::admin::users::invitations_url;
 use crate::app::admin::{error_code, require_admin};
 use crate::auth::{identity, now};
 use crate::seal::InvitationTokens;
@@ -35,14 +35,17 @@ pub async fn send(cx: &Cx, Form(form): Form<InviteForm>) -> Result<SeeOther> {
         )
         .await
     {
-        Ok(sent) => Ok(see_other(users_url(
+        Ok(sent) => Ok(see_other(invitations_url(
             cx,
+            None,
             Some(&format!(
                 "Sending the invitation to {}…",
                 sent.invitation.email
             )),
         ))),
-        Err(err) if err.is_user_facing() => Ok(see_other(users_error_url(cx, error_code(&err)))),
+        Err(err) if err.is_user_facing() => {
+            Ok(see_other(invitations_url(cx, Some(error_code(&err)), None)))
+        }
         Err(err) => Err(err.into()),
     }
 }

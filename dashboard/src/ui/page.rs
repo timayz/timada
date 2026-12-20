@@ -93,6 +93,29 @@ pub async fn page_header(
     })
 }
 
+/// A button of the title row that leads to a form further down the page, so
+/// that nobody scrolls past a long list to reach it. `target` is the `id` of
+/// the card that holds the form; the card takes `scroll-mt-20` to land clear
+/// of the topbar.
+#[component]
+pub async fn jump_link(
+    cx: &Cx,
+    label: &str,
+    target: &str,
+    #[default] symbol: Option<IconData>,
+) -> Result<impl View> {
+    Ok(view! {
+        <a
+            class=(button_variants(ButtonVariant::Primary, ButtonSize::Sm))
+            href=(format!("#{target}"))
+            data-jump=(target)
+        >
+            icon(data: symbol.unwrap_or(icons::PLUS))
+            (label)
+        </a>
+    })
+}
+
 /// A card that is a `<section>` of the page, with an optional `<h2>`, a
 /// line under it, and a primary link button on the right (`action` is its
 /// label and address).

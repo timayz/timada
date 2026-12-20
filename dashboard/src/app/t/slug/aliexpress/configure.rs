@@ -12,7 +12,7 @@ use topcoat::{
     },
 };
 
-use super::{aliexpress_url, price_tolerance_of_form, pricing_of_form};
+use super::{Tab, aliexpress_tab_url, price_tolerance_of_form, pricing_of_form};
 use crate::aliexpress::Aliexpress;
 use crate::app::t::slug::require_tenant;
 use crate::app::tenants::{error_code, tenancy};
@@ -27,7 +27,15 @@ pub async fn configure(cx: &Cx, Form(form): Form<HashMap<String, String>>) -> Re
         .require_permission(cx, PERMISSION_ALIEXPRESS_MANAGE)
         .await?;
     let slug = access.tenant.slug.as_str();
-    let refused = |code: &str| Ok(see_other(aliexpress_url(cx, slug, Some(code), None)));
+    let refused = |code: &str| {
+        Ok(see_other(aliexpress_tab_url(
+            cx,
+            slug,
+            Tab::Settings,
+            Some(code),
+            None,
+        )))
+    };
     if !context::<Arc<Aliexpress>>(cx).enabled() {
         return refused("aliexpress_disabled");
     }
@@ -55,9 +63,10 @@ pub async fn configure(cx: &Cx, Form(form): Form<HashMap<String, String>>) -> Re
         )
         .await;
     match configured {
-        Ok(()) => Ok(see_other(aliexpress_url(
+        Ok(()) => Ok(see_other(aliexpress_tab_url(
             cx,
             slug,
+            Tab::Settings,
             None,
             Some("AliExpress settings saved."),
         ))),

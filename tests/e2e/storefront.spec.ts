@@ -1393,7 +1393,7 @@ test("a listing is narrowed by the options the merchant marks as filters", async
   await expect(filters.locator("[data-filter=couleur]")).toHaveText(["Rose (1)"]);
 
   // The merchant marks the size, then the colour.
-  await page.goto(`/t/${slug}/categories`);
+  await page.goto(`/t/${slug}/categories?tab=filters`);
   await expect(page.locator("[data-listing-filters]")).toHaveAttribute("data-listing-filters", "unset");
   await page.getByLabel("Options and facts shoppers filter by").fill("Taille\nCouleur\ntaille\n");
   await page.getByRole("button", { name: "Save filters" }).click();
@@ -1441,7 +1441,7 @@ test("a listing is narrowed by the options the merchant marks as filters", async
 
   // A name no option has is a fact of the products' tables: the products
   // already copied are filed under it.
-  await page.goto(`/t/${slug}/categories`);
+  await page.goto(`/t/${slug}/categories?tab=filters`);
   await page.getByLabel("Options and facts shoppers filter by").fill("Taille\nMatière");
   await page.getByRole("button", { name: "Save filters" }).click();
   await expect(page.getByRole("status")).toContainText("Filters saved.");
@@ -1460,7 +1460,7 @@ test("a listing is narrowed by the options the merchant marks as filters", async
   await expect(page.locator("ul.catalog > li[data-product]")).toHaveCount(0);
 
   // None at all: the price alone, and an address naming one shows everything.
-  await page.goto(`/t/${slug}/categories`);
+  await page.goto(`/t/${slug}/categories?tab=filters`);
   await page.getByLabel("Options and facts shoppers filter by").fill("");
   await page.getByRole("button", { name: "Save filters" }).click();
   await expect(page.getByRole("status")).toContainText("Filters saved.");

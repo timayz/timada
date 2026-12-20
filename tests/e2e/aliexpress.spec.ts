@@ -109,6 +109,7 @@ test("a merchant imports an AliExpress product and keeps it in step", async ({ p
     );
 
     // An address that is not an item's is refused; an item's is imported.
+    await page.goto(`/t/${slug}/aliexpress?tab=products`);
     await page.getByLabel("AliExpress product").fill("https://example.com/p/12");
     await page.getByRole("button", { name: "Import", exact: true }).click();
     await expect(page).toHaveURL(/error=invalid_aliexpress_product/);
@@ -311,6 +312,7 @@ test("two shops of one company buy through the same AliExpress account", async (
     await expect(page.locator("[data-aliexpress-account]")).toHaveText("shop@example.org");
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.locator("[data-aliexpress]")).toHaveAttribute("data-aliexpress", "connected");
+    await page.getByRole("link", { name: /^Imported products/ }).click();
     await expect(page.getByLabel("AliExpress product")).toBeVisible();
     expect(aliexpress.calls.filter((call) => call === "/auth/token/create").length).toBe(connections);
 
@@ -332,8 +334,10 @@ test("two shops of one company buy through the same AliExpress account", async (
 /// A shop connected to the stand-in with one product imported from it; the
 /// product page's address.
 async function importedShop(page: Page, aliexpress: FakeAliexpress, owner?: string): Promise<string> {
-  await connectedShop(page, "Ali Sync Shop", owner);
+  const slug = await connectedShop(page, "Ali Sync Shop", owner);
   expect(aliexpress.calls).toContain("/auth/token/create");
+  // Set up, the page opens on what was imported and the form that imports.
+  await page.goto(`/t/${slug}/aliexpress`);
   await page.getByLabel("AliExpress product").fill(PRODUCT_ID);
   await page.getByRole("button", { name: "Import", exact: true }).click();
   const row = page.locator(`[data-aliexpress-link="${PRODUCT_ID}"]`);
@@ -889,7 +893,7 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
 
     // By hand first: only the seller delivers, untracked, so the order is not placed
     // and says why, with what was offered.
-    await page.goto(`/t/${slug}/aliexpress`);
+    await page.goto(`/t/${slug}/aliexpress?tab=orders`);
     await expect(page.locator("[data-aliexpress-forwarding]")).toHaveAttribute("data-aliexpress-forwarding", "manual");
     aliexpress.freight = [{ service_name: "YANWEN_JYT", cents: 120, tracking: false }];
     const first = `/t/${slug}/orders/${await buyRoses(page, request, stripe, webhookUrl, 1)}`;
@@ -942,7 +946,7 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
 
     // Then as they come, paid by AliExpress: the order is placed on its
     // own, and once its parcel ships the order is fulfilled with it.
-    await page.goto(`/t/${slug}/aliexpress`);
+    await page.goto(`/t/${slug}/aliexpress?tab=orders`);
     await page.getByLabel("Place paid orders on AliExpress automatically").check();
     await page.getByLabel("Ask AliExpress to pay them with the account's saved payment method").check();
     await page.getByLabel("Phone for orders whose shopper gave none").fill("01 89 76 02 12");
@@ -1139,7 +1143,7 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     // The merchant turns that mail off and leaves the others on. The parcel
     // then reaches its shopper: they are mailed so, once, with what the
     // carrier said, and the order's page says it.
-    await page.goto(`/t/${slug}/mail`);
+    await page.goto(`/t/${slug}/mail?tab=mails`);
     await expect(page.locator('[data-parcel-mails] [data-parcel-mail="parcel_delivered"] input')).toBeChecked();
     await page.locator('[data-parcel-mails] [data-parcel-mail="parcel_problem"] input').uncheck();
     await page.getByRole("button", { name: "Save parcel news" }).click();
@@ -1384,7 +1388,7 @@ test("a small move in what AliExpress asks leaves a price alone, by the shop's t
     const slug = new URL(productUrl).pathname.split("/")[2];
     const reads = () => aliexpress.calls.filter((call) => call === "aliexpress.ds.product.get").length;
 
-    await page.goto(`/t/${slug}/aliexpress`);
+    await page.goto(`/t/${slug}/aliexpress?tab=settings`);
     await page.getByLabel("Price tolerance (%)").fill("21");
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page).toHaveURL(/error=invalid_price_tolerance/);

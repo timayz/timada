@@ -55,5 +55,11 @@ pub fn back_to(
             message,
         ));
     }
-    see_other(super::super::aliexpress_url(cx, slug, error, message))
+    see_other(super::super::aliexpress_tab_url(
+        cx,
+        slug,
+        super::super::Tab::Products,
+        error,
+        message,
+    ))
 }

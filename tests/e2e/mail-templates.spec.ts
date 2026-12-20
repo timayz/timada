@@ -31,7 +31,7 @@ test("a shop words its sign-in code mail its own way, and back", async ({ page }
   const { name, slug } = uniqueTenant("Worded Shop");
   await createTenant(page, name);
 
-  await page.goto(`/t/${slug}/mail`);
+  await page.goto(`/t/${slug}/mail?tab=mails`);
   const row = page.locator('[data-mail-template="shopper_code"]');
   await expect(row).toContainText("Built-in wording");
   await row.getByRole("link", { name: "Sign-in code" }).click();
@@ -89,7 +89,7 @@ test("a shop words its sign-in code mail its own way, and back", async ({ page }
   expect(worded.html).toMatch(/<b>\d{6}<\/b>/);
   expect(worded.text).toMatch(new RegExp(`Plain hello from ${name}: \\d{6}`));
 
-  await page.goto(`/t/${slug}/mail`);
+  await page.goto(`/t/${slug}/mail?tab=mails`);
   await expect(row).toContainText("Edited by");
   await row.getByRole("link", { name: "Sign-in code" }).click();
   await page.getByRole("button", { name: "Back to the built-in wording" }).click();
@@ -109,7 +109,7 @@ test("a shop words a mail per language and falls back to its default", async ({ 
   const askCode = await codeAsker(page, slug);
 
   // English by default, French too.
-  await page.goto(`/t/${slug}/mail`);
+  await page.goto(`/t/${slug}/mail?tab=mails`);
   const row = page.locator('[data-mail-template="shopper_code"]');
   await expect(row.locator("[data-language]")).toHaveCount(1);
   const languages = page.locator("[data-mail-languages]");
@@ -132,7 +132,7 @@ test("a shop words a mail per language and falls back to its default", async ({ 
   await page.getByRole("navigation", { name: "Languages" }).getByRole("link", { name: "English" }).click();
   await expect(page.locator('[data-mail-language="en"]')).toBeVisible();
   await expect(page.getByLabel("Subject")).toHaveValue("Your sign-in code for {{ shop.name }}");
-  await page.goto(`/t/${slug}/mail`);
+  await page.goto(`/t/${slug}/mail?tab=mails`);
   await expect(row.locator('[data-language="fr"]')).toContainText("Edited by");
   await expect(row.locator('[data-language="en"]')).toContainText("Built-in wording");
 
@@ -154,7 +154,7 @@ test("a shop words a mail per language and falls back to its default", async ({ 
   expect(response.status()).toBe(404);
 
   // French dropped: its wording is kept, out of use.
-  await page.goto(`/t/${slug}/mail`);
+  await page.goto(`/t/${slug}/mail?tab=mails`);
   await languages.getByRole("checkbox", { name: "French" }).uncheck();
   await languages.getByRole("button", { name: "Save languages" }).click();
   await expect(page.getByRole("status")).toContainText("your mails go out in these languages");
@@ -174,7 +174,7 @@ test("a shop gives all its mails a logo, an accent colour and a footer", async (
   await createTenant(page, name);
   const askCode = await codeAsker(page, slug);
 
-  await page.goto(`/t/${slug}/mail`);
+  await page.goto(`/t/${slug}/mail?tab=look`);
   const look = page.locator("[data-mail-branding]");
   await look.getByLabel("Logo").setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: PNG });
   await look.getByLabel("Accent colour").fill("#C0FFEE");
@@ -188,6 +188,7 @@ test("a shop gives all its mails a logo, an accent colour and a footer", async (
   await expect(look.getByLabel("Accent colour")).toHaveValue("#c0ffee");
 
   // The editor's preview carries the look too.
+  await page.goto(`/t/${slug}/mail?tab=mails`);
   await page.locator('[data-mail-template="shopper_code"]').getByRole("link", { name: "Sign-in code" }).click();
   await expect(page.frameLocator("iframe").getByText(`${name} SARL`)).toBeVisible();
 
@@ -199,7 +200,7 @@ test("a shop gives all its mails a logo, an accent colour and a footer", async (
   // The listing rendition, in a mail whose slashes are escaped.
   expect(branded.html).toMatch(/<img src="[^"]+(\/|&#x2f;)400(\/|&#x2f;)[0-9A-Z]{26}\.webp"/);
 
-  await page.goto(`/t/${slug}/mail`);
+  await page.goto(`/t/${slug}/mail?tab=look`);
   await page.getByRole("button", { name: "Back to the plain look" }).click();
   await expect(page.getByRole("status")).toContainText("plain look");
   await expect(page.locator("[data-mail-logo]")).toHaveCount(0);

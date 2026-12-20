@@ -28,7 +28,7 @@ use topcoat::{
     view::{Unescaped, View, attributes, view},
 };
 
-use super::aliexpress_url;
+use super::{Tab, aliexpress_tab_url};
 use crate::aliexpress::Aliexpress;
 use crate::aliexpress::search::{Delivered, Filters, Held, NoSearch, wait_label};
 use crate::app::auth::Flash;
@@ -504,7 +504,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     };
 
     let connected = searcher.is_ok();
-    let back = aliexpress_url(cx, &slug, None, None);
+    let back = aliexpress_tab_url(cx, &slug, Tab::Products, None, None);
     let every_category = ae_category.as_ref().map(|_| link(None, None));
     let (page_number, pages) = (
         i64::from(page_index),

@@ -46,8 +46,8 @@ use crate::components::table::{
 };
 use crate::db::Db;
 use crate::ui::{
-    LINK, Shell, Tone, document, empty_row, fact, facts, format_time, icons, notice, page_header,
-    section_card, status_badge,
+    LINK, PageTab, Shell, Tone, document, empty_row, fact, facts, format_time, icons, notice,
+    page_header, page_tabs, section_card, status_badge,
 };
 
 /// How many imports the page lists.
@@ -55,13 +55,78 @@ const LISTED: i64 = 200;
 
 #[topcoat::router::query_params(error = bad_request)]
 struct AliexpressQuery {
+    tab: Option<String>,
     error: Option<String>,
     message: Option<String>,
 }
 
+/// The part of the page shown, named in the URL so that an action comes back
+/// to the tab it was sent from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    /// What was imported, and the form that imports one more.
+    Products,
+    /// What happens to a paid order's AliExpress items.
+    Orders,
+    /// What the shop buys in, how it prices it, and stopping.
+    Settings,
+}
+
+impl Tab {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Products => "products",
+            Self::Orders => "orders",
+            Self::Settings => "settings",
+        }
+    }
+
+    /// The tab `?tab=` names. Without one, a shop that is set up opens on its
+    /// products and one that is not on what it has to set. Orders have
+    /// nothing to show before the account is connected.
+    fn of(key: Option<&str>, state: State) -> Self {
+        let fallback = if state == State::None {
+            Self::Settings
+        } else {
+            Self::Products
+        };
+        match key {
+            Some("products") => Self::Products,
+            Some("orders") if state == State::Connected => Self::Orders,
+            Some("settings") => Self::Settings,
+            _ => fallback,
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct TabQuery<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tab: Option<&'a str>,
+    #[serde(flatten)]
+    flash: Flash<'a>,
+}
+
+/// The page on the tab its state opens it on.
 pub fn aliexpress_url(cx: &Cx, slug: &str, error: Option<&str>, message: Option<&str>) -> String {
     href!(index, slug: slug.to_owned())
         .query(Flash { error, message })
+        .resolve(cx)
+}
+
+/// The page on one of its tabs.
+pub fn aliexpress_tab_url(
+    cx: &Cx,
+    slug: &str,
+    tab: Tab,
+    error: Option<&str>,
+    message: Option<&str>,
+) -> String {
+    href!(index, slug: slug.to_owned())
+        .query(TabQuery {
+            tab: Some(tab.key()),
+            flash: Flash { error, message },
+        })
         .resolve(cx)
 }
 
@@ -421,6 +486,22 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .unwrap_or_else(|| "fr".to_owned());
     let title = format!("AliExpress · {}", tenant.name);
     let find = href!(find::index, slug: slug.clone()).resolve(cx);
+    let tab = Tab::of(query.tab.as_deref(), state);
+    let page_tab = |of: Tab, label: &'static str, count: Option<usize>| PageTab {
+        label,
+        href: aliexpress_tab_url(cx, &slug, of, None, None),
+        count,
+        current: tab == of,
+    };
+    let mut tabs = vec![page_tab(
+        Tab::Products,
+        "Imported products",
+        Some(links.len()),
+    )];
+    if state == State::Connected {
+        tabs.push(page_tab(Tab::Orders, "Orders", None));
+    }
+    tabs.push(page_tab(Tab::Settings, "Settings", None));
 
     Ok(view! {
         document(
@@ -440,7 +521,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("Connection"),
-                <div class="mb-4" data-aliexpress=(state.as_str())>
+                <div data-aliexpress=(state.as_str())>
                     facts(
                         fact(
                             term: "Company",
@@ -483,19 +564,15 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         if let Some(settings) = &settings {
                             fact(term: "Buys for", (&settings.ship_to_country) " · " (&settings.currency) " · " (&settings.language))
                         } else {
-                            fact(term: "Buys for", status_badge(tone: Tone::Neutral, "Not set") " " <span class="text-muted-foreground">"Choose below what the shop buys in."</span>)
+                            fact(term: "Buys for", status_badge(tone: Tone::Neutral, "Not set") " " <span class="text-muted-foreground">"Choose in Settings what the shop buys in."</span>)
                         }
                         fact(term: "Price rule", attrs: attributes! { data-aliexpress-rule="" }, (&pricing_text))
                     )
                 </div>
-                if settings.is_some() {
-                    <form method="post" action=(href!(remove::remove, slug: slug.clone()))>
-                        button(variant: ButtonVariant::Destructive, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Stop importing")
-                    </form>
-                }
             )
+            page_tabs(label: "AliExpress sections", tabs: &tabs)
 
-            if state == State::Connected {
+            if tab == Tab::Products && state == State::Connected {
                 section_card(
                     title: Some("Import a product"),
                     description: Some("It becomes a draft, priced by the rule, with AliExpress's pictures, options and stock. Check it, then publish it."),
@@ -513,7 +590,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 )
             }
 
-            if let Some(settings) = settings.as_ref().filter(|_| state == State::Connected) {
+            if let Some(settings) = settings.as_ref().filter(|_| tab == Tab::Orders) {
                 section_card(
                     title: Some("Orders"),
                     description: Some("A paid order's AliExpress items are bought there for the shopper, delivered by AliExpress itself; its tracking fulfils the order once every item ships."),
@@ -539,173 +616,186 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 )
             }
 
-            section_card(
-                title: Some("Imported products"),
-                table(
-                    attrs: attributes! { data-aliexpress-links="" },
-                    table_header(
-                        table_row(
-                            table_head("AliExpress")
-                            table_head("Product")
-                            table_head("Status")
-                            table_head("Last read")
-                            table_head(<span class="sr-only">"Actions"</span>)
-                        )
-                    )
-                    table_body(
-                        if links.is_empty() {
-                            empty_row(colspan: 5, text: "Nothing imported yet.")
-                        }
-                        for row in &links {
+            if tab == Tab::Products {
+                section_card(
+                    title: Some("Imported products"),
+                    table(
+                        attrs: attributes! { data-aliexpress-links="" },
+                        table_header(
                             table_row(
-                                attrs: attributes! { data-aliexpress-link=(&row.ae_product_id) data-link-status=(&row.status) data-link-offline=(row.offline) },
-                                table_cell(
-                                    <a class=(LINK) href=(format!("https://www.aliexpress.com/item/{}.html", row.ae_product_id)) rel="noopener noreferrer" target="_blank">(&row.ae_product_id)</a>
-                                )
-                                table_cell(
-                                    if let Some(product_id) = &row.product_id {
-                                        <a class=(LINK) href=(crate::app::t::slug::products::product_id::product_url(cx, &slug, product_id, None, None))>"Open"</a>
-                                    } else { "—" }
-                                )
-                                table_cell(
-                                    status_badge(tone: status_of(row).1, (status_of(row).0))
-                                    if let Some(error) = &row.last_error {
-                                        <p class="mt-1 text-xs text-muted-foreground" data-link-error="">(error)</p>
-                                    }
-                                    if row.status == "linked" && row.new_combinations > 0 {
-                                        if let Some(product_id) = &row.product_id {
-                                            <p class="mt-1 text-xs" data-link-new=(row.new_combinations)>
-                                                <a class=(LINK) href=(crate::app::t::slug::products::product_id::product_url(cx, &slug, product_id, None, None))>
-                                                    if row.new_combinations == 1 { "1 new combination" } else { (format!("{} new combinations", row.new_combinations)) }
-                                                </a>
-                                            </p>
-                                        }
-                                    }
-                                )
-                                table_cell(
-                                    if let Some(at) = row.last_synced_at {
-                                        <time datetime=(at)>(format_time(at as u64))</time>
-                                    } else { "—" }
-                                )
-                                table_cell(
-                                    attrs: attributes! { class="text-right" },
-                                    if row.status == "linked" {
-                                        <form method="post" action=(href!(products::link_id::sync::sync, slug: slug.clone(), products::link_id::link_id: row.id.clone()))>
-                                            button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" class="h-7 px-2 text-xs" aria-label=(format!("Read {} again", row.ae_product_id)) }, "Sync now")
-                                        </form>
-                                    }
-                                )
+                                table_head("AliExpress")
+                                table_head("Product")
+                                table_head("Status")
+                                table_head("Last read")
+                                table_head(<span class="sr-only">"Actions"</span>)
                             )
-                        }
+                        )
+                        table_body(
+                            if links.is_empty() {
+                                empty_row(colspan: 5, text: "Nothing imported yet.")
+                            }
+                            for row in &links {
+                                table_row(
+                                    attrs: attributes! { data-aliexpress-link=(&row.ae_product_id) data-link-status=(&row.status) data-link-offline=(row.offline) },
+                                    table_cell(
+                                        <a class=(LINK) href=(format!("https://www.aliexpress.com/item/{}.html", row.ae_product_id)) rel="noopener noreferrer" target="_blank">(&row.ae_product_id)</a>
+                                    )
+                                    table_cell(
+                                        if let Some(product_id) = &row.product_id {
+                                            <a class=(LINK) href=(crate::app::t::slug::products::product_id::product_url(cx, &slug, product_id, None, None))>"Open"</a>
+                                        } else { "—" }
+                                    )
+                                    table_cell(
+                                        status_badge(tone: status_of(row).1, (status_of(row).0))
+                                        if let Some(error) = &row.last_error {
+                                            <p class="mt-1 text-xs text-muted-foreground" data-link-error="">(error)</p>
+                                        }
+                                        if row.status == "linked" && row.new_combinations > 0 {
+                                            if let Some(product_id) = &row.product_id {
+                                                <p class="mt-1 text-xs" data-link-new=(row.new_combinations)>
+                                                    <a class=(LINK) href=(crate::app::t::slug::products::product_id::product_url(cx, &slug, product_id, None, None))>
+                                                        if row.new_combinations == 1 { "1 new combination" } else { (format!("{} new combinations", row.new_combinations)) }
+                                                    </a>
+                                                </p>
+                                            }
+                                        }
+                                    )
+                                    table_cell(
+                                        if let Some(at) = row.last_synced_at {
+                                            <time datetime=(at)>(format_time(at as u64))</time>
+                                        } else { "—" }
+                                    )
+                                    table_cell(
+                                        attrs: attributes! { class="text-right" },
+                                        if row.status == "linked" {
+                                            <form method="post" action=(href!(products::link_id::sync::sync, slug: slug.clone(), products::link_id::link_id: row.id.clone()))>
+                                                button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" class="h-7 px-2 text-xs" aria-label=(format!("Read {} again", row.ae_product_id)) }, "Sync now")
+                                            </form>
+                                        }
+                                    )
+                                )
+                            }
+                        )
                     )
                 )
-            )
+            }
 
-            section_card(
-                title: Some(if settings.is_some() { "Change what the shop buys" } else { "Set up" }),
-                <ol class="mb-4 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
-                    <li>"Link the shop to the company it sells as, on its Invoicing page."</li>
-                    <li>"An owner of the company connects its AliExpress buyer account on the company's page. Every shop of the company buys through it."</li>
-                    <li>"Choose here what this shop buys in, and how it prices what it imports."</li>
-                </ol>
-                <form method="post" action=(href!(configure::configure, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
-                    <div class="flex flex-wrap gap-4">
-                        field(
-                            field_label(attrs: attributes! { for="aliexpress-country" }, "Ships to (country)")
-                            input(attrs: attributes! { id="aliexpress-country" name="ship_to_country" required="" maxlength="2" class="w-24 uppercase" value=(&country) })
-                        )
-                        field(
-                            field_label(attrs: attributes! { for="aliexpress-currency" }, "Bought in (currency)")
-                            select(
-                                attrs: attributes! { id="aliexpress-currency" name="currency" class="w-28" },
-                                for code in CURRENCIES {
-                                    <option value=(*code) selected=(currency == *code)>(*code)</option>
-                                }
+            if tab == Tab::Settings {
+                section_card(
+                    title: Some(if settings.is_some() { "Change what the shop buys" } else { "Set up" }),
+                    <ol class="mb-4 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+                        <li>"Link the shop to the company it sells as, on its Invoicing page."</li>
+                        <li>"An owner of the company connects its AliExpress buyer account on the company's page. Every shop of the company buys through it."</li>
+                        <li>"Choose here what this shop buys in, and how it prices what it imports."</li>
+                    </ol>
+                    <form method="post" action=(href!(configure::configure, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
+                        <div class="flex flex-wrap gap-4">
+                            field(
+                                field_label(attrs: attributes! { for="aliexpress-country" }, "Ships to (country)")
+                                input(attrs: attributes! { id="aliexpress-country" name="ship_to_country" required="" maxlength="2" class="w-24 uppercase" value=(&country) })
                             )
-                        )
-                        field(
-                            field_label(attrs: attributes! { for="aliexpress-language" }, "Worded in (language)")
-                            input(attrs: attributes! { id="aliexpress-language" name="language" required="" maxlength="2" class="w-24" value=(&language) })
-                        )
-                    </div>
-                    <fieldset>
-                        <legend class="mb-2 text-sm font-medium">"Price rule (blank: price by hand)"</legend>
-                        <p class="mb-3 text-sm text-muted-foreground">"One rule for every cost, or one per cost band: a cost takes the first band reaching it, and any higher cost takes the last row. A price never falls below the one at the end of a lower band. A blank band is dropped."</p>
-                        table(
-                            attrs: attributes! { data-aliexpress-bands="" },
-                            table_header(
-                                table_row(
-                                    table_head("Costs up to")
-                                    table_head("Multiply the cost by")
-                                    table_head("Then add")
-                                    table_head("Round")
+                            field(
+                                field_label(attrs: attributes! { for="aliexpress-currency" }, "Bought in (currency)")
+                                select(
+                                    attrs: attributes! { id="aliexpress-currency" name="currency" class="w-28" },
+                                    for code in CURRENCIES {
+                                        <option value=(*code) selected=(currency == *code)>(*code)</option>
+                                    }
                                 )
                             )
-                            table_body(
-                                for band in &bands {
+                            field(
+                                field_label(attrs: attributes! { for="aliexpress-language" }, "Worded in (language)")
+                                input(attrs: attributes! { id="aliexpress-language" name="language" required="" maxlength="2" class="w-24" value=(&language) })
+                            )
+                        </div>
+                        <fieldset>
+                            <legend class="mb-2 text-sm font-medium">"Price rule (blank: price by hand)"</legend>
+                            <p class="mb-3 text-sm text-muted-foreground">"One rule for every cost, or one per cost band: a cost takes the first band reaching it, and any higher cost takes the last row. A price never falls below the one at the end of a lower band. A blank band is dropped."</p>
+                            table(
+                                attrs: attributes! { data-aliexpress-bands="" },
+                                table_header(
                                     table_row(
-                                        attrs: attributes! { data-aliexpress-band=(band.n) },
+                                        table_head("Costs up to")
+                                        table_head("Multiply the cost by")
+                                        table_head("Then add")
+                                        table_head("Round")
+                                    )
+                                )
+                                table_body(
+                                    for band in &bands {
+                                        table_row(
+                                            attrs: attributes! { data-aliexpress-band=(band.n) },
+                                            table_cell(
+                                                input(attrs: attributes! { name=(band.input_name("up_to")) inputmode="decimal" placeholder="30.00" class="w-28" value=(&band.up_to) aria-label=(format!("{}: costs up to", band.name())) })
+                                            )
+                                            table_cell(
+                                                input(attrs: attributes! { name=(band.input_name("multiplier")) inputmode="decimal" placeholder="2.5" class="w-28" value=(&band.rule.multiplier) aria-label=(format!("{}: multiplier", band.name())) })
+                                            )
+                                            table_cell(
+                                                input(attrs: attributes! { name=(band.input_name("plus")) inputmode="decimal" placeholder="1.00" class="w-28" value=(&band.rule.plus) aria-label=(format!("{}: amount added", band.name())) })
+                                            )
+                                            table_cell(
+                                                select(
+                                                    attrs: attributes! { name=(band.input_name("rounding")) class="w-48" aria-label=(format!("{}: rounding", band.name())) },
+                                                    for (value, label) in ROUNDINGS {
+                                                        <option value=(value) selected=(band.rule.rounding == value)>(label)</option>
+                                                    }
+                                                )
+                                            )
+                                        )
+                                    }
+                                    table_row(
+                                        attrs: attributes! { data-aliexpress-band="above" },
                                         table_cell(
-                                            input(attrs: attributes! { name=(band.input_name("up_to")) inputmode="decimal" placeholder="30.00" class="w-28" value=(&band.up_to) aria-label=(format!("{}: costs up to", band.name())) })
+                                            <span class="text-sm" id="aliexpress-above">
+                                                if bands.len() > 1 { "Any higher cost" } else { "Every cost" }
+                                            </span>
                                         )
                                         table_cell(
-                                            input(attrs: attributes! { name=(band.input_name("multiplier")) inputmode="decimal" placeholder="2.5" class="w-28" value=(&band.rule.multiplier) aria-label=(format!("{}: multiplier", band.name())) })
+                                            input(attrs: attributes! { id="aliexpress-multiplier" name="multiplier" inputmode="decimal" placeholder="2.5" class="w-28" value=(&fields.multiplier) aria-label="Multiply the cost by" })
                                         )
                                         table_cell(
-                                            input(attrs: attributes! { name=(band.input_name("plus")) inputmode="decimal" placeholder="1.00" class="w-28" value=(&band.rule.plus) aria-label=(format!("{}: amount added", band.name())) })
+                                            input(attrs: attributes! { id="aliexpress-plus" name="plus" inputmode="decimal" placeholder="1.00" class="w-28" value=(&fields.plus) aria-label="Then add" })
                                         )
                                         table_cell(
                                             select(
-                                                attrs: attributes! { name=(band.input_name("rounding")) class="w-48" aria-label=(format!("{}: rounding", band.name())) },
+                                                attrs: attributes! { id="aliexpress-rounding" name="rounding" class="w-48" aria-label="Round" },
                                                 for (value, label) in ROUNDINGS {
-                                                    <option value=(value) selected=(band.rule.rounding == value)>(label)</option>
+                                                    <option value=(value) selected=(fields.rounding == value)>(label)</option>
                                                 }
                                             )
                                         )
                                     )
-                                }
-                                table_row(
-                                    attrs: attributes! { data-aliexpress-band="above" },
-                                    table_cell(
-                                        <span class="text-sm" id="aliexpress-above">
-                                            if bands.len() > 1 { "Any higher cost" } else { "Every cost" }
-                                        </span>
-                                    )
-                                    table_cell(
-                                        input(attrs: attributes! { id="aliexpress-multiplier" name="multiplier" inputmode="decimal" placeholder="2.5" class="w-28" value=(&fields.multiplier) aria-label="Multiply the cost by" })
-                                    )
-                                    table_cell(
-                                        input(attrs: attributes! { id="aliexpress-plus" name="plus" inputmode="decimal" placeholder="1.00" class="w-28" value=(&fields.plus) aria-label="Then add" })
-                                    )
-                                    table_cell(
-                                        select(
-                                            attrs: attributes! { id="aliexpress-rounding" name="rounding" class="w-48" aria-label="Round" },
-                                            for (value, label) in ROUNDINGS {
-                                                <option value=(value) selected=(fields.rounding == value)>(label)</option>
-                                            }
-                                        )
-                                    )
                                 )
                             )
+                        </fieldset>
+                        field(
+                            field_label(attrs: attributes! { for="aliexpress-tolerance" }, "Price tolerance (%)")
+                            input(attrs: attributes! { id="aliexpress-tolerance" name="price_tolerance" inputmode="decimal" placeholder="0" class="w-24" value=(&price_tolerance) aria-describedby="aliexpress-tolerance-help" })
+                            <p class="text-sm text-muted-foreground" id="aliexpress-tolerance-help">"A read leaves a price alone while what the rule gives is within this much of it, so a small move in the cost neither changes the price nor stops a shopper at checkout. Blank: every price follows its rule. Sync now always follows it."</p>
                         )
-                    </fieldset>
-                    field(
-                        field_label(attrs: attributes! { for="aliexpress-tolerance" }, "Price tolerance (%)")
-                        input(attrs: attributes! { id="aliexpress-tolerance" name="price_tolerance" inputmode="decimal" placeholder="0" class="w-24" value=(&price_tolerance) aria-describedby="aliexpress-tolerance-help" })
-                        <p class="text-sm text-muted-foreground" id="aliexpress-tolerance-help">"A read leaves a price alone while what the rule gives is within this much of it, so a small move in the cost neither changes the price nor stops a shopper at checkout. Blank: every price follows its rule. Sync now always follows it."</p>
+                        <div class="flex flex-col gap-1">
+                            <label class="flex items-center gap-2 text-sm">
+                                checkbox(attrs: attributes! { id="aliexpress-duty-paid" name="duty_paid" value="on" checked=(duty_paid) aria-describedby="aliexpress-duty-paid-help" })
+                                " AliExpress charges this shop's orders duty paid"
+                            </label>
+                            <p class="text-sm text-muted-foreground" id="aliexpress-duty-paid-help">"For a shop that buys for a country outside the EU. Unticked, what the border takes there is what the shop's Costs page says (a share of what the goods cost, an amount per parcel), which a price rule prices from with the cost; goods AliExpress ships from inside the country pay none. Ticked, what AliExpress asks is taken to hold it already, and nothing is added. Compare an order's total on AliExpress with what its product page asked to know which it is. Into the EU, AliExpress adds the EU's charges to the order and they are counted whatever this says."</p>
+                        </div>
+                        <div>
+                            button(attrs: attributes! { type="submit" }, "Save")
+                        </div>
+                    </form>
+                )
+                if settings.is_some() {
+                    section_card(
+                        title: Some("Stop importing"),
+                        description: Some("Nothing more is imported or read from AliExpress until the shop is set up again."),
+                        <form method="post" action=(href!(remove::remove, slug: slug.clone()))>
+                            button(variant: ButtonVariant::Destructive, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Stop importing")
+                        </form>
                     )
-                    <div class="flex flex-col gap-1">
-                        <label class="flex items-center gap-2 text-sm">
-                            checkbox(attrs: attributes! { id="aliexpress-duty-paid" name="duty_paid" value="on" checked=(duty_paid) aria-describedby="aliexpress-duty-paid-help" })
-                            " AliExpress charges this shop's orders duty paid"
-                        </label>
-                        <p class="text-sm text-muted-foreground" id="aliexpress-duty-paid-help">"For a shop that buys for a country outside the EU. Unticked, what the border takes there is what the shop's Costs page says (a share of what the goods cost, an amount per parcel), which a price rule prices from with the cost; goods AliExpress ships from inside the country pay none. Ticked, what AliExpress asks is taken to hold it already, and nothing is added. Compare an order's total on AliExpress with what its product page asked to know which it is. Into the EU, AliExpress adds the EU's charges to the order and they are counted whatever this says."</p>
-                    </div>
-                    <div>
-                        button(attrs: attributes! { type="submit" }, "Save")
-                    </div>
-                </form>
-            )
+                }
+            }
         )
     })
 }
