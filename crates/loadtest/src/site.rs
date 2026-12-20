@@ -98,25 +98,39 @@ fn product_links(body: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The variants the product page's table offers, those left to sell.
+/// The variants the product page says its menus pick (the JSON its script
+/// prices them from), those left to sell.
 pub fn variants_on_sale(body: &str) -> Vec<String> {
-    static ROW: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"<tr\s[^>]*data-variant[^>]*>").unwrap());
-    static ID: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"data-variant="?([^"\s>]+)"#).unwrap());
-    ROW.find_iter(body)
-        .filter(|row| !sold_out(row.as_str()))
-        .filter_map(|row| ID.captures(row.as_str()).map(|c| c[1].to_owned()))
-        .collect()
+    static PICKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?s)<script\s[^>]*data-variants[^>]*>(.*?)</script>").unwrap()
+    });
+    #[derive(serde::Deserialize)]
+    struct Picks {
+        variants: Vec<Pick>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Pick {
+        id: String,
+        /// `None` when the shop does not count it.
+        left: Option<u32>,
+    }
+    PICKS
+        .captures(body)
+        .and_then(|captures| serde_json::from_str::<Picks>(&captures[1]).ok())
+        .map(|picks| {
+            picks
+                .variants
+                .into_iter()
+                .filter(|pick| pick.left != Some(0))
+                .map(|pick| pick.id)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether the page says the product itself cannot be bought.
 pub fn product_sold_out(body: &str) -> bool {
     body.contains(r#"data-stock="sold-out""#)
-}
-
-fn sold_out(tag: &str) -> bool {
-    tag.contains("data-sold-out") && !tag.contains(r#"data-sold-out="false""#)
 }
 
 /// A line of the cart page: what its forms send back.
@@ -213,11 +227,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn variants_left_to_sell_are_read_off_the_table() {
-        let body = r#"<tr data-variant="A1" data-price="900" data-sold-out="false"><td>
-            <tr data-variant="B2" data-price="900" data-sold-out=""><td>
-            <tr data-variant="C3" data-price="900"><td>"#;
+    fn variants_left_to_sell_are_read_off_the_page() {
+        let body = r#"<form class="picker"></form>
+            <script type="application/json" data-variants="">{"former":"Was","variants":[
+            {"id":"A1","values":{"O1":"Rose"},"price":"9,00€","left":null},
+            {"id":"B2","values":{"O1":"Bleu"},"price":"9,00€","left":0},
+            {"id":"C3","values":{"O1":"Vert"},"price":"9,00€","left":4}]}</script>
+            <script>(() => {})();</script>"#;
         assert_eq!(variants_on_sale(body), vec!["A1", "C3"]);
+        assert!(variants_on_sale("<p>sold as is</p>").is_empty());
     }
 
     #[test]

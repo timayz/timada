@@ -2,15 +2,18 @@
 //! it, what shoppers said, and what goes with it.
 
 use timada_storefront::{
-    ProductPageLd, ProductPlace, breadcrumb_ld, categories, gallery, menu_of, offer_terms,
-    product_image, product_ld, product_place, product_seo, related_products, require_product,
-    reviews_of, shown_variant, stars,
+    ProductPageLd, ProductPlace, breadcrumb_ld, categories, gallery, menu_of, menus_asked,
+    offer_terms, picked_variant, product_image, product_ld, product_place, product_seo,
+    related_products, require_product, reviews_of, shown_variant, stars,
 };
 use topcoat::{
     Result,
     context::Cx,
-    router::{error::redirect_permanent, href, module_param, page, query_params},
-    view::{View, attributes, view},
+    router::{
+        error::{redirect, redirect_permanent},
+        href, module_param, page, query_params,
+    },
+    view::{Unescaped, View, attributes, view},
 };
 
 use crate::app::cart::add::add;
@@ -39,6 +42,11 @@ struct VariantLink<'a> {
 }
 
 #[derive(serde::Serialize)]
+struct ErrorLink<'a> {
+    error: &'a str,
+}
+
+#[derive(serde::Serialize)]
 struct ReviewsLink {
     reviews: u32,
 }
@@ -57,6 +65,22 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         ProductPlace::Here { path, here, under } => (path, here, under),
         ProductPlace::Moved(to) => return Err(redirect_permanent(to).into()),
     };
+    // Without JavaScript the menus are sent here to be priced: on to the
+    // address of the variant they name, or back with the refusal the cart
+    // would give for a combination the shop does not sell.
+    let asked = menus_asked(cx);
+    if !asked.is_empty() {
+        let to = match product.variant(&asked) {
+            Some(variant) => timada_storefront::with_query(&here, &VariantLink { v: &variant.id }),
+            None => timada_storefront::with_query(
+                &here,
+                &ErrorLink {
+                    error: "variant_not_found",
+                },
+            ),
+        };
+        return Err(redirect(to).into());
+    }
     let seo = product_seo(cx, &product).await?;
     let reviews = reviews_of(cx, &product, query.reviews.unwrap_or(1)).await?;
     let reviews_link = {
@@ -77,13 +101,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         Some(category_id) => timada_storefront::trail(&tree, category_id),
         None => Vec::new(),
     };
-    let varies = product.price_range().is_some_and(|range| range.varies());
     let sold_out = !product.in_stock;
-    // A product with nothing to pick says how many are left once few are:
-    // of itself, or of the one variant on sale when every option is hidden.
-    let few_left = product
-        .left(product.variants.first().map(|variant| variant.id.as_str()))
-        .filter(|left| product.options.is_empty() && (1..=5).contains(left));
     let currency = product.currency.clone().unwrap_or_else(|| "EUR".to_owned());
     // The average as it is written, to one decimal.
     let average = product
@@ -100,9 +118,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     // are copies.
     let shown = shown_variant(&product, query.v.as_deref()).cloned();
     let gallery = gallery(&product, shown.as_ref());
-    let shown_sold_out = shown
+    // The variant the page prices and its menus pick: that one, else the
+    // cheapest left to sell. The page's script prices the others as the
+    // menus change, from what `picks` says of each.
+    let picked = picked_variant(&product, shown.as_ref()).cloned();
+    let picked_sold_out = picked
         .as_ref()
         .is_some_and(|variant| product.is_sold_out(Some(&variant.id)));
+    // How many are left, once few are: of the variant picked, or of a
+    // product sold as is.
+    let few_left = product
+        .left(picked.as_ref().map(|variant| variant.id.as_str()))
+        .filter(|left| (1..=5).contains(left));
     // Each variant's own address, in the variants' order.
     let variant_paths: Vec<String> = product
         .variants
@@ -172,6 +199,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     };
 
     let events = timada_storefront::product_events(cx, &product, shown.as_ref()).await?;
+    let picks = picks(cx, &product, &variant_paths);
 
     Ok(view! {
         document(
@@ -221,18 +249,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             <span class="eyebrow" data-brand="">(brand)</span>
                         }
                         <h1 data-product=(&product.slug)>(&product.name)</h1>
-                        <p class="price">
-                            if let Some(variant) = &shown {
+                        // Said again to a screen reader when a menu changes it.
+                        <p class="price" aria-live=((!product.options.is_empty()).then_some("polite"))>
+                            if let Some(variant) = &picked {
                                 if let Some(was) = variant.compare_at_cents {
                                     <s class="was" data-compare-at=""><span class="unseen">(t!(price_former)) " "</span>(money(was, &variant.currency))</s>
                                 }
                                 <span data-price="" data-shown-variant=(&variant.id)>(money(variant.amount_cents, &variant.currency))</span>
                             } else {
-                                if varies { <small>(t!(card_price_range))</small> }
                                 if let (Some(was), Some(currency)) = (product.compare_at_cents, product.currency.as_deref()) {
-                                    if product.variants.is_empty() {
-                                        <s class="was" data-compare-at=""><span class="unseen">(t!(price_former)) " "</span>(money(was, currency))</s>
-                                    }
+                                    <s class="was" data-compare-at=""><span class="unseen">(t!(price_former)) " "</span>(money(was, currency))</s>
                                 }
                                 <span data-price="">(price_line(cx, &product))</span>
                             }
@@ -252,22 +278,24 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         if let Some(code) = query.error.as_deref() {
                             <p class="notice" role="alert">(say(code))</p>
                         }
-                        if sold_out || shown_sold_out {
+                        if sold_out || picked_sold_out {
                             <p class="stock" data-stock="sold-out">(t!(product_sold_out))</p>
                         } else if let Some(left) = few_left {
                             <p class="stock" data-stock=(left)>(t!(product_few_left, left))</p>
                         }
                         // Plain HTML: the menus pick the variant on the server, so a
-                        // shopper with no JavaScript buys the same way; the table
-                        // below prices every combination.
+                        // shopper with no JavaScript buys the same way, and asks
+                        // for the price of what the menus say with a button of
+                        // their own. With it, the script below prices the pick as
+                        // the menus change.
                         <form class="picker" method="post" action=(href!(add))>
                             <input type="hidden" name="slug" value=(&product.slug)>
                             for option in &product.options {
                                 <p>
                                     <label for=(format!("option-{}", option.id))>(option.display_name())</label>
-                                    <select id=(format!("option-{}", option.id)) name=(format!("{OPTION_FIELD_PREFIX}{}", option.id)) data-option=(&option.name)>
+                                    <select id=(format!("option-{}", option.id)) name=(format!("{OPTION_FIELD_PREFIX}{}", option.id)) data-option=(&option.name) data-option-id=(&option.id)>
                                         for value in &option.values {
-                                            <option value=(value) selected=(shown.as_ref().is_some_and(|variant| variant.value_of(&option.id) == Some(value.as_str())))>(option.display_value(value))</option>
+                                            <option value=(value) selected=(picked.as_ref().is_some_and(|variant| variant.value_of(&option.id) == Some(value.as_str())))>(option.display_value(value))</option>
                                         }
                                     </select>
                                 </p>
@@ -276,8 +304,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 <label for="quantity">(t!(product_quantity))</label>
                                 <input id="quantity" name="quantity" type="number" min="1" max="99" value="1" aria-label=(t!(product_quantity.label, name: &product.name))>
                             </p>
-                            <button class="btn" disabled=(sold_out)>(t!(card_add_to_cart))</button>
+                            <button class="btn" disabled=(sold_out) data-add="">(t!(card_add_to_cart))</button>
+                            if !product.options.is_empty() {
+                                <noscript>
+                                    <button class="btn" formmethod="get" formaction=(&here) data-see-price="">(t!(product_see_price))</button>
+                                </noscript>
+                            }
                         </form>
+                        if !product.options.is_empty() {
+                            <script type="application/json" data-variants="">(Unescaped::new_unchecked(picks))</script>
+                            <script>(Unescaped::new_unchecked(PICKER_SCRIPT))</script>
+                        }
                         <ul class="reassure-list" data-reassure="">
                             if let Some(days) = product.delivery_days {
                                 <li data-delivery-days=(delivery_days(days))>(t!(product_delivery_within, days: delivery_days(days).resolve(cx)))</li>
@@ -287,47 +324,6 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             <li>(t!(product_money_back))</li>
                             <li>(t!(product_service))</li>
                         </ul>
-                        if !product.options.is_empty() {
-                            <details>
-                                <summary>(t!(product_variants))</summary>
-                                <table class="variants" data-variants="">
-                                    <thead>
-                                        <tr>
-                                            for option in &product.options {
-                                                <th scope="col">(option.display_name())</th>
-                                            }
-                                            <th scope="col">(t!(product_variants_price))</th>
-                                            <th scope="col">(t!(product_variants_stock))</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        for (nth, variant) in product.variants.iter().enumerate() {
-                                            <tr data-variant=(&variant.id) data-price=(variant.amount_cents) data-sold-out=(product.is_sold_out(Some(&variant.id)))>
-                                                // The first cell links to the page opened on
-                                                // this variant: its own address.
-                                                for (position, option) in product.options.iter().enumerate() {
-                                                    <td>
-                                                        if position == 0 {
-                                                            <a href=(&variant_paths[nth]) aria-current=((shown.as_ref().map(|shown| shown.id.as_str()) == Some(variant.id.as_str())).then_some("true"))>(variant.value_of(&option.id).map_or("—", |value| option.display_value(value)))</a>
-                                                        } else {
-                                                            (variant.value_of(&option.id).map_or("—", |value| option.display_value(value)))
-                                                        }
-                                                    </td>
-                                                }
-                                                <td class="price">(money(variant.amount_cents, &currency))</td>
-                                                <td>
-                                                    match product.left(Some(&variant.id)) {
-                                                        Some(0) => (t!(product_sold_out)),
-                                                        Some(left) if left <= 5 => (t!(product_variant_few_left, left)),
-                                                        _ => (t!(product_variant_in_stock)),
-                                                    }
-                                                </td>
-                                            </tr>
-                                        }
-                                    </tbody>
-                                </table>
-                            </details>
-                        }
                         if !more.is_empty() {
                             <details open="">
                                 <summary>(t!(product_description))</summary>
@@ -410,3 +406,108 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         )
     })
 }
+
+/// What the page's script needs to price a pick: each variant on sale with
+/// the values that name it, its price as the page writes it, what is left
+/// of it and its own address, and the words it may have to say. JSON, safe
+/// inside a `<script>`.
+fn picks(cx: &Cx, product: &timada_storefront::Product, paths: &[String]) -> String {
+    let variants: Vec<serde_json::Value> = product
+        .variants
+        .iter()
+        .zip(paths)
+        .map(|(variant, path)| {
+            let left = product.left(Some(&variant.id));
+            let values: serde_json::Map<String, serde_json::Value> = variant
+                .selections
+                .iter()
+                .map(|pick| (pick.option_id.clone(), pick.value.clone().into()))
+                .collect();
+            serde_json::json!({
+                "id": variant.id,
+                "values": values,
+                "price": money(variant.amount_cents, &variant.currency).resolve(cx),
+                "was": variant
+                    .compare_at_cents
+                    .map(|was| money(was, &variant.currency).resolve(cx)),
+                "left": left,
+                "few": left
+                    .filter(|left| (1..=5).contains(left))
+                    .map(|left| t!(product_few_left, left).resolve(cx)),
+                "picture": variant.image_id,
+                "path": path,
+            })
+        })
+        .collect();
+    timada_storefront::json_ld(&serde_json::json!({
+        "former": t!(price_former).resolve(cx),
+        "sold_out": t!(product_sold_out).resolve(cx),
+        "not_sold": t!(error_variant_not_found).resolve(cx),
+        "variants": variants,
+    }))
+}
+
+/// Prices the pick as the menus change, in place: the price and the one it
+/// is down from, what is left, the button, the variant's picture and the
+/// address, which becomes the variant's own. Run once as the page opens
+/// too, since a browser coming back to it restores the menus it left.
+const PICKER_SCRIPT: &str = r##"
+(() => {
+const data = document.querySelector("script[data-variants]");
+const form = document.querySelector("form.picker");
+if (!data || !form) return;
+const said = JSON.parse(data.textContent);
+const menus = [...form.querySelectorAll("select[data-option-id]")];
+const price = document.querySelector(".buy .price");
+const amount = price.querySelector("[data-price]");
+const button = form.querySelector("button[data-add]");
+const nothingLeft = button.disabled;
+
+function show(changed) {
+  const variant = said.variants.find((variant) =>
+    menus.every((menu) => variant.values[menu.dataset.optionId] === menu.value));
+  const gone = !variant || variant.left === 0;
+  const words = !variant ? said.not_sold : gone || nothingLeft ? said.sold_out : variant.few;
+  let note = document.querySelector(".buy p.stock");
+  if (words) {
+    if (!note) {
+      note = document.createElement("p");
+      note.className = "stock";
+      form.before(note);
+    }
+    note.dataset.stock = gone || nothingLeft ? "sold-out" : String(variant.left);
+    note.textContent = words;
+  } else {
+    note?.remove();
+  }
+  button.disabled = nothingLeft || gone;
+  if (!variant) return;
+  amount.textContent = variant.price;
+  amount.dataset.shownVariant = variant.id;
+  let was = price.querySelector("[data-compare-at]");
+  if (variant.was) {
+    if (!was) {
+      was = document.createElement("s");
+      was.className = "was";
+      was.dataset.compareAt = "";
+      amount.before(was);
+    }
+    const former = document.createElement("span");
+    former.className = "unseen";
+    former.textContent = said.former + " ";
+    was.replaceChildren(former, variant.was);
+  } else {
+    was?.remove();
+  }
+  if (!changed) return;
+  const picture = variant.picture &&
+    document.querySelector(`.gallery label[data-picture="${CSS.escape(variant.picture)}"]`);
+  if (picture?.control) picture.control.checked = true;
+  history.replaceState(history.state, "", variant.path);
+}
+
+for (const menu of menus) menu.addEventListener("change", () => show(true));
+show(false);
+window.addEventListener("pageshow", (event) => { if (event.persisted) show(false); });
+})();
+"##;
