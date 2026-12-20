@@ -80,6 +80,10 @@ pub struct ParcelState {
     pub steps: Vec<ParcelStep>,
     /// Unix seconds of the last read that found something new.
     pub updated_at: u64,
+    /// Recorded before a parcel's news named its order
+    /// (`ParcelTracked`): kept until news that does comes.
+    #[serde(default)]
+    pub before_order: bool,
 }
 
 impl ParcelState {
@@ -114,6 +118,16 @@ async fn on_parcel_followed(
     state.id = event.aggregate_id.to_owned();
     let at = event.timestamp;
     let data = event.data;
+    // The journeys recorded before news named its order were read from
+    // another call, which named a parcel by another number
+    // (`CNG00100251615322` then, `LZ992103935FR` since, for one real parcel
+    // of 2026-12): matched by number, the same parcel would be told twice.
+    // The first news that names the order holds every parcel its supplier
+    // tells of, and takes their place.
+    let before_order = data.order_id.is_empty();
+    if !before_order {
+        state.parcels.retain(|parcel| !parcel.before_order);
+    }
     let read = ParcelState {
         number: data.number,
         carrier: data.carrier,
@@ -121,6 +135,7 @@ async fn on_parcel_followed(
         language: data.language,
         steps: data.steps,
         updated_at: at,
+        before_order,
     };
     match state
         .parcels

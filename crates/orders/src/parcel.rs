@@ -207,6 +207,24 @@ impl ParcelStatus {
     }
 }
 
+/// How long after a parcel was handed over its delivery is still news to
+/// its shopper, in seconds: three days.
+pub const DELIVERY_NEWS_SECS: u64 = 3 * 24 * 60 * 60;
+
+/// Whether these steps tell of a delivery that was no longer news when it
+/// was recorded, at `recorded_at` (unix seconds): the parcel was handed over
+/// more than [`DELIVERY_NEWS_SECS`] before. A journey first read long after
+/// its end (a shop that could not ask its supplier for a while, a parcel its
+/// supplier came to name by another number) is shown and owes its shopper
+/// nothing more: no mail, nothing started. A last step with no time is
+/// taken as news.
+pub fn delivered_long_before(steps: &[ParcelStep], recorded_at: u64) -> bool {
+    ParcelStatus::of(steps) == ParcelStatus::Delivered
+        && steps
+            .last()
+            .is_some_and(|step| step.at > 0 && step.at + DELIVERY_NEWS_SECS < recorded_at)
+}
+
 /// A step's wording, made to be searched: lower case, every run of anything
 /// but letters and digits one space, a space before the first word.
 struct Said(String);
@@ -258,6 +276,33 @@ impl Said {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_delivery_is_news_for_three_days() {
+        use super::{DELIVERY_NEWS_SECS, delivered_long_before};
+        let at = 1_796_665_279;
+        let steps = |said: &str, at: u64| {
+            vec![ParcelStep {
+                at,
+                description: said.to_owned(),
+                ..ParcelStep::default()
+            }]
+        };
+        let delivered = steps("Package delivered.", at);
+        assert!(!delivered_long_before(&delivered, at));
+        assert!(!delivered_long_before(&delivered, at + DELIVERY_NEWS_SECS));
+        assert!(delivered_long_before(
+            &delivered,
+            at + DELIVERY_NEWS_SECS + 1
+        ));
+        // Recorded twelve days after, as a real parcel was (2026-12).
+        assert!(delivered_long_before(&delivered, at + 12 * 24 * 60 * 60));
+        // On its way however long ago, and a delivery with no time: news.
+        let moving = steps("Package left carrier facility", at);
+        assert!(!delivered_long_before(&moving, at + 30 * 24 * 60 * 60));
+        assert!(!delivered_long_before(&steps("Delivered", 0), at));
+        assert!(!delivered_long_before(&[], at));
+    }
+
     use super::*;
 
     fn step(name: &str, description: &str) -> ParcelStep {

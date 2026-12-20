@@ -156,7 +156,9 @@ async fn on_order_fulfilled<E: Executor>(
 /// follows (a second wording of the last step, a parcel told delivered
 /// again), their id being derived from the order and not from the event.
 /// News that is not a delivery reads nothing. News recorded before a
-/// shipment named its order starts nothing.
+/// shipment named its order starts nothing, and neither does a delivery
+/// recorded more than three days after it
+/// ([`timada_orders::delivered_long_before`]).
 #[evento::subscription]
 async fn on_parcel_followed<E: Executor>(
     context: &Context<'_, E>,
@@ -164,6 +166,12 @@ async fn on_parcel_followed<E: Executor>(
 ) -> anyhow::Result<()> {
     let order_id = event.data.order_id.as_str();
     if order_id.is_empty() || ParcelStatus::of(&event.data.steps) != ParcelStatus::Delivered {
+        return Ok(());
+    }
+    // A delivery first heard of days after the parcel was handed over
+    // starts nothing: what a scenario does on a delivery (a word of thanks,
+    // a review asked for) is meant for the days that follow it.
+    if timada_orders::delivered_long_before(&event.data.steps, event.timestamp) {
         return Ok(());
     }
     let store: TenantStore = context.extract();

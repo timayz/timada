@@ -44,8 +44,9 @@ export type PlacedOrder = {
   items: { product_id: number; sku_attr: string; product_count: number; logistics_service_name: string }[];
   tryToPay: boolean;
   tracking?: string;
-  /// Its parcel is at the door.
-  delivered?: boolean;
+  /// Its parcel is at the door, since this time (milliseconds): a delivery
+  /// heard of more than three days late is mailed to no one.
+  delivered?: number;
   /// The courier came and could not hand its parcel over, at this time
   /// (milliseconds); forgotten once it is delivered.
   failedAt?: number;
@@ -156,7 +157,7 @@ export class FakeAliexpress {
 
   /// The parcel of an order reaches its shopper.
   deliver(orderId: string) {
-    this.orders.find((order) => order.id === orderId)!.delivered = true;
+    this.orders.find((order) => order.id === orderId)!.delivered = Date.now();
   }
 
   /// AliExpress closes an order without shipping it (the seller cancelled,
@@ -418,7 +419,7 @@ export class FakeAliexpress {
                         ...(order.delivered
                           ? [
                               {
-                                time_stamp: "1794648600000",
+                                time_stamp: String(order.delivered),
                                 tracking_name: "Delivered",
                                 tracking_detail_desc: french ? "Colis livré" : "Package delivered",
                               },
