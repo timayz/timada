@@ -4244,9 +4244,9 @@ checksum = "0c2cdeb66e45e9f36bfad5bbdb4d2384e70936afbee843c6f6543f0c551ebb25"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libfuzzer-sys"
@@ -7615,7 +7615,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storefront"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -8088,7 +8088,7 @@ dependencies = [
 
 [[package]]
 name = "timada-aliexpress"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8114,7 +8114,7 @@ dependencies = [
 
 [[package]]
 name = "timada-automations"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8132,7 +8132,7 @@ dependencies = [
 
 [[package]]
 name = "timada-catalog"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bitcode",
@@ -8149,7 +8149,7 @@ dependencies = [
 
 [[package]]
 name = "timada-catalog-import"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bytes",
@@ -8170,7 +8170,7 @@ dependencies = [
 
 [[package]]
 name = "timada-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -8191,7 +8191,7 @@ dependencies = [
 
 [[package]]
 name = "timada-dashboard"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -8259,7 +8259,7 @@ dependencies = [
 
 [[package]]
 name = "timada-discounts"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bitcode",
@@ -8274,7 +8274,7 @@ dependencies = [
 
 [[package]]
 name = "timada-google"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bitcode",
@@ -8286,7 +8286,7 @@ dependencies = [
 
 [[package]]
 name = "timada-identity"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "argon2",
@@ -8302,7 +8302,7 @@ dependencies = [
 
 [[package]]
 name = "timada-invoicing"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bitcode",
@@ -8322,7 +8322,7 @@ dependencies = [
 
 [[package]]
 name = "timada-launch"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bitcode",
@@ -8334,7 +8334,7 @@ dependencies = [
 
 [[package]]
 name = "timada-loadtest"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -8358,7 +8358,7 @@ dependencies = [
 
 [[package]]
 name = "timada-newsletter"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8376,7 +8376,7 @@ dependencies = [
 
 [[package]]
 name = "timada-orders"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8397,7 +8397,7 @@ dependencies = [
 
 [[package]]
 name = "timada-pages"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -8412,7 +8412,7 @@ dependencies = [
 
 [[package]]
 name = "timada-proposals"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bitcode",
@@ -8426,7 +8426,7 @@ dependencies = [
 
 [[package]]
 name = "timada-research"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bitcode",
@@ -8440,7 +8440,7 @@ dependencies = [
 
 [[package]]
 name = "timada-reviews"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8455,7 +8455,7 @@ dependencies = [
 
 [[package]]
 name = "timada-shoppers"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8474,7 +8474,7 @@ dependencies = [
 
 [[package]]
 name = "timada-storefront"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bytes",
@@ -8512,7 +8512,7 @@ dependencies = [
 
 [[package]]
 name = "timada-support"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8526,7 +8526,7 @@ dependencies = [
 
 [[package]]
 name = "timada-tenancy"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8546,7 +8546,7 @@ dependencies = [
 
 [[package]]
 name = "timada-writer"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "bitcode",

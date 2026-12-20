@@ -1,17 +1,17 @@
 [package]
 name = "timada-aliexpress"
-version = "0.3.1"
+version = "0.3.2"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
 [dependencies]
 evento.workspace = true
-timada-core = { path = "../core", version = "0.3.1" }
-timada-catalog = { path = "../catalog", version = "0.3.1" }
-timada-catalog-import = { path = "../catalog-import", version = "0.3.1" }
-timada-tenancy = { path = "../tenancy", version = "0.3.1" }
-timada-orders = { path = "../orders", version = "0.3.1" }
+timada-core = { path = "../core", version = "0.3.2" }
+timada-catalog = { path = "../catalog", version = "0.3.2" }
+timada-catalog-import = { path = "../catalog-import", version = "0.3.2" }
+timada-tenancy = { path = "../tenancy", version = "0.3.2" }
+timada-orders = { path = "../orders", version = "0.3.2" }
 bitcode.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true

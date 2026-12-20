@@ -1,6 +1,6 @@
 [package]
 name = "timada-newsletter"
-version = "0.3.1"
+version = "0.3.2"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ ignored = ["bitcode"]
 
 [dependencies]
 evento.workspace = true
-timada-core = { path = "../core", version = "0.3.1" }
+timada-core = { path = "../core", version = "0.3.2" }
 bitcode.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
