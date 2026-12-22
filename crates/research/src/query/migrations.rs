@@ -45,6 +45,10 @@ pub const MIGRATION_APP: &str = "research";
 /// (`country_of`) and the one its niche was first studied in (`family`),
 /// both empty for a study that is nobody's country;
 /// `research_studies_family` lists the studies of one niche.
+/// A study's row keeps when it was linked to its shop (`linked_at`, 0 on a
+/// row written before it was kept): a shop goes by the last linked of a
+/// country and language, and `research_studies_shop_linked` lists a shop's
+/// studies in the order they were linked.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[
@@ -193,6 +197,12 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         ALTER TABLE research_studies ADD COLUMN family TEXT NOT NULL DEFAULT '';
         CREATE INDEX research_studies_family ON research_studies
             (family, created_at, id);",
+        ),
+        Migration::up(
+            "0011_shop_countries",
+            "ALTER TABLE research_studies ADD COLUMN linked_at INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX research_studies_shop_linked ON research_studies
+            (tenant_id, linked_at, created_at, id);",
         ),
     ],
 );

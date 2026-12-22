@@ -255,10 +255,18 @@ pub enum Study {
         requested_by: String,
     },
     /// The study's shop: the one its categories are created in, from then
-    /// on.
+    /// on, and the one that reads it as its study for the study's country
+    /// and language. A shop goes by one study a country and language: the
+    /// last linked.
     ShopLinked {
         tenant_id: String,
         linked_by: String,
+    },
+    /// The study is no shop's any more: its owner took it off `tenant_id`,
+    /// where it had created no category.
+    ShopUnlinked {
+        tenant_id: String,
+        unlinked_by: String,
     },
     /// The category of `keyword` exists in the study's shop, as a draft.
     CategoryCreated {

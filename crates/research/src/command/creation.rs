@@ -15,7 +15,7 @@ use ulid::Ulid;
 
 use crate::aggregator::{
     CategoryCreated, CategoryNotCreated, CreationFailed, CreationRequested, PlannedCategory,
-    ShopLinked,
+    ShopLinked, ShopUnlinked,
 };
 use crate::error::ResearchError;
 use crate::value_object::{MAX_NAME_LEN, MAX_REASON_LEN, MAX_STUDY_EVENTS};
@@ -190,6 +190,79 @@ impl<E: Executor> Command<E> {
             })
             .await?;
         Ok(linked.unwrap_or(false))
+    }
+
+    /// Links the study to `tenant_id`, a shop its owner may manage the
+    /// catalog of (the caller checked that they may), as that shop's study
+    /// for the study's country and language. Already linked to it is a
+    /// no-op; a study that created categories in another shop stays that
+    /// shop's.
+    pub async fn link_own_study(
+        &self,
+        actor_user_id: &str,
+        study_id: &str,
+        tenant_id: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), ResearchError> {
+        let tenant_id = tenant_id.trim();
+        if tenant_id.is_empty() {
+            return Err(ResearchError::InvalidShop);
+        }
+        self.settle_owned(actor_user_id, study_id, routing_key, |study, write| {
+            if study.shop.as_deref() == Some(tenant_id) {
+                return Ok(Step::Leave(()));
+            }
+            if study.shop.is_some() && !study.created.is_empty() {
+                return Err(ResearchError::ShopHoldsCategories);
+            }
+            if study
+                .creation
+                .as_ref()
+                .is_some_and(|creation| creation.is_pending(unix_now()))
+            {
+                return Err(ResearchError::CreationPending);
+            }
+            super::inputs::room_for_a_change(study)?;
+            write.event(&ShopLinked {
+                tenant_id: tenant_id.to_owned(),
+                linked_by: actor_user_id.to_owned(),
+            });
+            Ok(Step::Write(()))
+        })
+        .await
+    }
+
+    /// Takes the study off its shop: the shop goes by it no more. One that
+    /// has no shop is a no-op; one that created categories there stays that
+    /// shop's.
+    pub async fn unlink_shop(
+        &self,
+        actor_user_id: &str,
+        study_id: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), ResearchError> {
+        self.settle_owned(actor_user_id, study_id, routing_key, |study, write| {
+            let Some(tenant_id) = &study.shop else {
+                return Ok(Step::Leave(()));
+            };
+            if !study.created.is_empty() {
+                return Err(ResearchError::ShopHoldsCategories);
+            }
+            if study
+                .creation
+                .as_ref()
+                .is_some_and(|creation| creation.is_pending(unix_now()))
+            {
+                return Err(ResearchError::CreationPending);
+            }
+            super::inputs::room_for_a_change(study)?;
+            write.event(&ShopUnlinked {
+                tenant_id: tenant_id.clone(),
+                unlinked_by: actor_user_id.to_owned(),
+            });
+            Ok(Step::Write(()))
+        })
+        .await
     }
 
     /// Records that the category `request` planned for `keyword` exists in
