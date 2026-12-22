@@ -94,6 +94,8 @@ pub enum ResearchError {
     LookNotFetched,
     #[error("a study holds at most {MAX_LOOKS} looks: forget one first")]
     TooManyLooks,
+    #[error("the study is searched there already: pick another country or another language")]
+    SamePlace,
     #[error(transparent)]
     Write(#[from] WriteError),
     #[error(transparent)]
@@ -166,6 +168,7 @@ impl ResearchError {
             Self::UnknownLook => "unknown_look",
             Self::LookNotFetched => "look_not_fetched",
             Self::TooManyLooks => "too_many_looks",
+            Self::SamePlace => "study_same_place",
             Self::Write(err) => return timada_core::write_refusal(err),
             Self::Other(_) => return None,
         })

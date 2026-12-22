@@ -691,6 +691,9 @@ pub fn describe_error(code: &str) -> &'static str {
         "unknown_look" => "The study has no look at this keyword.",
         "look_not_fetched" => "The keywords of this look are not there yet.",
         "too_many_looks" => "A study holds at most 100 looks: forget one first.",
+        "study_same_place" => {
+            "The study is searched there already: pick another country or another language."
+        }
         "invalid_study_place" => "Pick the country and the language from the list.",
         "unknown_study_country" => {
             "The keyword source has no keywords for this country in this language: give the country's two letters, as MQ, and a language searched there."

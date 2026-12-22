@@ -191,7 +191,7 @@ impl KeywordSource for FakeKeywords {
     /// source says it from the lists it keeps: even while it fails.
     async fn coverage(&self, country: &str, language: &str) -> Result<Coverage, KeywordError> {
         match (country, language) {
-            ("FR", "fr") | ("US", "en" | "es") => Ok(Coverage::Whole),
+            ("FR", "fr") | ("US", "en" | "es") | ("DE", "de") => Ok(Coverage::Whole),
             ("MQ", "fr") => Ok(Coverage::VolumeOnly),
             _ => Err(KeywordError::Refused(format!(
                 "no keywords for the country '{country}' in the language '{language}'"

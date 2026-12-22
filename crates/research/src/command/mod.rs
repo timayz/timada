@@ -40,11 +40,11 @@ use crate::aggregator::{
 };
 use crate::aggregator::{
     CategoryParked, CategoryPlaced, CategoryPriced, CategoryRefused, CategoryRemoved,
-    ChecksDismissed, ChecksSuggested, ChecksTaken, Created, Deleted, FetchFailed, FetchRequested,
-    FetchStarted, InputsSet, KeywordDropped, KeywordRestored, KeywordsFetched, KeywordsReused,
-    LookFailed, LookFetched, LookForgotten, LookRequested, LookReused, LookStarted, NarrowedFrom,
-    NicheWordsSet, Renamed, ResultsFailed, ResultsFetched, ResultsRequested, ResultsStarted,
-    SeedAdded, Study, SuggestedSite,
+    ChecksDismissed, ChecksSuggested, ChecksTaken, CountryOf, Created, Deleted, FetchFailed,
+    FetchRequested, FetchStarted, InputsSet, KeywordDropped, KeywordRestored, KeywordsFetched,
+    KeywordsReused, LookFailed, LookFetched, LookForgotten, LookRequested, LookReused, LookStarted,
+    NarrowedFrom, NicheWordsSet, Renamed, ResultsFailed, ResultsFetched, ResultsRequested,
+    ResultsStarted, SeedAdded, Study, SuggestedSite,
 };
 use crate::error::ResearchError;
 use crate::score::{Sale, StudyInputs};
@@ -164,6 +164,9 @@ pub struct StudyState {
     /// The study it was narrowed from: the one whose main keywords it
     /// started from. `None` for a study started on its own.
     pub narrowed_from: Option<String>,
+    /// The study it was made from for another country, and how its seeds
+    /// stand for that one's. `None` for a study that is nobody's country.
+    pub country_of: Option<MadeFrom>,
     /// In the order they were added.
     pub seeds: Vec<SeedState>,
     /// The keywords whose first results were asked for, in the order they
@@ -200,6 +203,29 @@ pub struct StudyState {
     pub suggested: Option<SuggestedChecks>,
     /// The sale an agent suggests, while the owner has not answered it.
     pub suggested_sale: Option<SuggestedSale>,
+}
+
+/// Where a study made for another country comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MadeFrom {
+    /// The study it was made from.
+    pub source: String,
+    /// The study the niche was first studied in: what every study of the
+    /// niche, whatever its country, names alike.
+    pub origin: String,
+    /// The seeds that stand for a seed of `source`: that seed, then this
+    /// study's.
+    pub pairs: Vec<(String, String)>,
+}
+
+impl MadeFrom {
+    /// The seed of the source that `seed`, one of this study's, stands for.
+    pub fn stands_for(&self, seed: &str) -> Option<&str> {
+        self.pairs
+            .iter()
+            .find(|(_, own)| own == seed)
+            .map(|(from, _)| from.as_str())
+    }
 }
 
 /// A sale an agent suggests for a study, which waits for its owner.
@@ -271,6 +297,14 @@ impl StudyState {
         self.created_category(keyword).is_some()
     }
 
+    /// The study its niche was first studied in: its own id for a study
+    /// that is nobody's country. The studies of one niche share it.
+    pub fn origin(&self) -> &str {
+        self.country_of
+            .as_ref()
+            .map_or(self.id.as_str(), |made| made.origin.as_str())
+    }
+
     /// How many rows its seeds' last fetches gave together.
     pub fn keywords(&self) -> u64 {
         self.seeds.iter().map(|seed| u64::from(seed.keywords)).sum()
@@ -319,6 +353,7 @@ pub fn study_projection<E: Executor>() -> Projection<E, StudyState> {
         .handler(on_look_failed())
         .handler(on_look_forgotten())
         .handler(on_narrowed_from())
+        .handler(on_country_of())
         .strict()
 }
 
@@ -872,6 +907,22 @@ async fn on_narrowed_from(
     study: &mut StudyState,
 ) -> anyhow::Result<()> {
     study.narrowed_from = Some(event.data.parent.to_owned());
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_country_of(event: Event<CountryOf>, study: &mut StudyState) -> anyhow::Result<()> {
+    study.country_of = Some(MadeFrom {
+        source: event.data.source.to_owned(),
+        origin: event.data.origin.to_owned(),
+        pairs: event
+            .data
+            .pairs
+            .iter()
+            .map(|pair| (pair.from.to_owned(), pair.seed.to_owned()))
+            .collect(),
+    });
     study.updated_at = event.timestamp;
     Ok(())
 }

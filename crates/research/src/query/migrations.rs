@@ -41,6 +41,10 @@ pub const MIGRATION_APP: &str = "research";
 /// difficulty and with an intent, and keeps the volume of its most
 /// searched one (`NULL` until it is scored again): a source that holds
 /// volumes alone for a country gives neither, and the score says so.
+/// A study made for another country names the study it was made from
+/// (`country_of`) and the one its niche was first studied in (`family`),
+/// both empty for a study that is nobody's country;
+/// `research_studies_family` lists the studies of one niche.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[
@@ -182,6 +186,13 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             "ALTER TABLE research_studies ADD COLUMN with_difficulty INTEGER;
         ALTER TABLE research_studies ADD COLUMN with_intent INTEGER;
         ALTER TABLE research_studies ADD COLUMN top_volume INTEGER;",
+        ),
+        Migration::up(
+            "0010_countries",
+            "ALTER TABLE research_studies ADD COLUMN country_of TEXT NOT NULL DEFAULT '';
+        ALTER TABLE research_studies ADD COLUMN family TEXT NOT NULL DEFAULT '';
+        CREATE INDEX research_studies_family ON research_studies
+            (family, created_at, id);",
         ),
     ],
 );

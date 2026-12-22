@@ -483,6 +483,7 @@ event timada-research/Study::CategoryRemoved { keyword: String, removed_by: Stri
 event timada-research/Study::ChecksDismissed { dismissed_by: String }
 event timada-research/Study::ChecksSuggested { brands: Vec<String>, supplier_products: Option<u32>, sites: Vec<SuggestedSite>, reason: String, source: String, suggested_by: String }
 event timada-research/Study::ChecksTaken { sites: Vec<SuggestedSite>, taken_by: String }
+event timada-research/Study::CountryOf { source: String, origin: String, pairs: Vec<SeedPair>, made_by: String }
 event timada-research/Study::Created { name: String, country: String, language: String, created_by: String }
 event timada-research/Study::CreationFailed { request: String, reason: String, failed_by: String }
 event timada-research/Study::CreationRequested { request: String, tenant_id: String, shop_name: Option<String>, categories: Vec<PlannedCategory>, requested_by: String }
@@ -683,6 +684,7 @@ type timada_proposals::aggregator::Fact { label: String, value: String }
 type timada_research::aggregator::KeywordRow { keyword: String, volume: Option<u64>, cpc_usd_cents: Option<u64>, difficulty: Option<u8>, intent: Option<String> }
 type timada_research::aggregator::PlannedCategory { keyword: String, category_id: String, parent_id: Option<String>, name: String, slug: String, meta_title: String, out_of_ads: bool, position: u32 }
 type timada_research::aggregator::ResultRow { position: u8, domain: String, url: String, title: String }
+type timada_research::aggregator::SeedPair { from: String, seed: String }
 type timada_research::aggregator::SuggestedSite { domain: String, specialist: bool }
 type timada_reviews::value_object::ReviewPhoto { id: String, picture: timada_core::Picture }
 type timada_shoppers::value_object::NewsletterSubscription { subscriber_id: String, key_id: String }

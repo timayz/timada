@@ -235,6 +235,21 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
         None => None,
     };
     let narrowed = studies_narrowed_from(db, &study.id, NARROWED_NAMED).await?;
+    // The study it was made from for another country, while it exists.
+    let country_of = match &study.country_of {
+        Some(made) => {
+            let source = study_row(db, &made.source)
+                .await?
+                .filter(|row| row.owner_id == caller.user_id);
+            Some(json!({
+                "id": made.source,
+                "name": source.as_ref().map(|row| row.name.as_str()),
+                "country": source.as_ref().map(|row| row.country.as_str()),
+                "language": source.as_ref().map(|row| row.language.as_str()),
+            }))
+        }
+        None => None,
+    };
     Ok(json!({
         "id": study.id,
         "name": study.name,
@@ -246,8 +261,11 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
             "name": row.name,
             "verdict": row.verdict,
         })).collect::<Vec<_>>(),
+        "country_of": country_of,
+        "to_other_country": "fetch_keywords with « country_of » set to this study's id, a name, a country and a language starts the same study there: give as « seeds » what that country searches for each seed of this one (the word shoppers type there, which is not always the dictionary's), and as « stand_for » the seed of this study each stands for. It takes this study's sale, brands and count of products at the supplier to start from; first results are searched again there.",
         "seeds": study.seeds.iter().map(|seed| json!({
             "seed": seed.seed,
+            "stands_for": study.country_of.as_ref().and_then(|made| made.stands_for(&seed.seed)),
             "status": seed.status.as_str(),
             "keywords": seed.keywords,
             "fetched_at": seed.fetched_at,
@@ -363,9 +381,30 @@ pub async fn places(caller: &Caller<'_>) -> Result<Value, Refused> {
     }))
 }
 
+/// Refuses a study where the keyword source has nothing: asked before the
+/// study is started, the source says for free whether it has anything for
+/// the two.
+async fn covered(
+    keywords: &crate::keywords::Keywords,
+    country: &str,
+    language: &str,
+) -> Result<(), Refused> {
+    let Some(source) = &keywords.0 else {
+        return Ok(());
+    };
+    match source.coverage(country, language).await {
+        Ok(_) => Ok(()),
+        Err(KeywordError::Refused(reason)) => Err(Refused::Tool(format!(
+            "No study started: {reason}. list_keyword_places names the countries and languages the keyword source has."
+        ))),
+        Err(err) => Err(Refused::Tool(format!("No study started: {err}."))),
+    }
+}
+
 /// Fetches the keywords of seeds for a study of the key's user: an
-/// existing one (`study_id`), or one started here, on its own or narrowed
-/// from another of theirs (`narrowed_from`). Each seed is a paid call, made
+/// existing one (`study_id`), or one started here, on its own, narrowed
+/// from another of theirs (`narrowed_from`) or made from another of theirs
+/// for another country (`country_of`). Each seed is a paid call, made
 /// now, within the user's cap of the day and the platform's.
 pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refused> {
     caller.may_spend()?;
@@ -380,13 +419,33 @@ pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refu
         ));
     };
     let seeds = texts(arguments, "seeds")?;
-    if seeds.is_empty() || seeds.len() > MAX_FETCHED_SEEDS {
+    let source = text(arguments, "country_of");
+    // A study made for another country takes every seed at once, so each
+    // keeps the seed it stands for; the first ones are fetched now.
+    let most = if source.is_some() {
+        timada_research::MAX_SEEDS
+    } else {
+        MAX_FETCHED_SEEDS
+    };
+    if seeds.is_empty() || seeds.len() > most {
         return Err(Refused::Arguments(format!(
-            "Give « seeds »: one to {MAX_FETCHED_SEEDS} seed keywords."
+            "Give « seeds »: one to {most} seed keywords."
         )));
+    }
+    let stand_for = texts(arguments, "stand_for")?;
+    if !stand_for.is_empty() && (source.is_none() || stand_for.len() != seeds.len()) {
+        return Err(Refused::Arguments(
+            "« stand_for » goes with « country_of », and names one seed of that study for each of « seeds », in their order: an empty text for a seed that stands for none.".to_owned(),
+        ));
     }
     let studies = studies(caller);
     let parent = text(arguments, "narrowed_from");
+    if source.is_some() && (parent.is_some() || text(arguments, "study_id").is_some()) {
+        return Err(Refused::Arguments(
+            "« country_of » starts a study: leave « study_id » and « narrowed_from » out."
+                .to_owned(),
+        ));
+    }
     // A study started by this call is not left behind empty when not one
     // of its seeds could be fetched (#927).
     let started = text(arguments, "study_id").is_none();
@@ -421,27 +480,51 @@ pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refu
                 .await
                 .map_err(refused)?
         }
+        None if source.is_some() => {
+            let source = owned(caller, source.unwrap_or_default()).await?;
+            let name = needed(arguments, "name")?;
+            let country = timada_research::normalize_country(needed(arguments, "country")?)
+                .map_err(refused)?;
+            let language = timada_research::normalize_language(needed(arguments, "language")?)
+                .map_err(refused)?;
+            covered(keywords, &country, &language).await?;
+            let excluded = match &arguments["words_excluded"] {
+                Value::Null => None,
+                _ => Some(texts(arguments, "words_excluded")?),
+            };
+            studies
+                .study_for_country(
+                    caller.user_id,
+                    &source.id,
+                    timada_research::CountryStudy {
+                        name: name.to_owned(),
+                        vat_bps: crate::app::research::study_id::country::vat_there(&country),
+                        country,
+                        language,
+                        seeds: seeds
+                            .iter()
+                            .enumerate()
+                            .map(|(at, seed)| timada_research::CountrySeed {
+                                seed: seed.clone(),
+                                from: stand_for
+                                    .get(at)
+                                    .filter(|from| !from.trim().is_empty())
+                                    .cloned(),
+                            })
+                            .collect(),
+                        excluded_words: excluded,
+                    },
+                )
+                .await
+                .map_err(refused)?
+        }
         None => {
             let name = needed(arguments, "name")?;
             let country = timada_research::normalize_country(needed(arguments, "country")?)
                 .map_err(refused)?;
             let language = timada_research::normalize_language(needed(arguments, "language")?)
                 .map_err(refused)?;
-            // Asked before the study is started: the source says for free
-            // whether it has anything for the two.
-            if let Some(source) = &keywords.0 {
-                match source.coverage(&country, &language).await {
-                    Ok(_) => {}
-                    Err(KeywordError::Refused(reason)) => {
-                        return Err(Refused::Tool(format!(
-                            "No study started: {reason}. list_keyword_places names the countries and languages the keyword source has."
-                        )));
-                    }
-                    Err(err) => {
-                        return Err(Refused::Tool(format!("No study started: {err}.")));
-                    }
-                }
-            }
+            covered(keywords, &country, &language).await?;
             studies
                 .create_study(
                     caller.user_id,
@@ -458,7 +541,14 @@ pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refu
     };
     let before = study.cost_usd_micros;
     let mut asked = Vec::new();
-    for seed in &seeds {
+    // The seeds past the first ones of a study made for another country
+    // are its own already, and wait for another call.
+    let later: Vec<String> = seeds
+        .iter()
+        .skip(MAX_FETCHED_SEEDS)
+        .filter_map(|seed| timada_research::normalize_seed(seed).ok())
+        .collect();
+    for seed in seeds.iter().take(MAX_FETCHED_SEEDS) {
         let seed = timada_research::normalize_seed(seed).map_err(refused)?;
         match studies
             .request_fetch(caller.user_id, &study.id, Some(&seed))
@@ -544,6 +634,8 @@ pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refu
         "seeds": outcomes,
         "cost": format_usd(cost),
         "cost_usd": cost as f64 / 1_000_000.0,
+        "not_fetched_yet": later,
+        "to_fetch_the_rest": (!later.is_empty()).then_some("The study holds these seeds, not fetched yet: call fetch_keywords again with « study_id » and up to five of them as « seeds »."),
         "note": "The keywords are scored a moment after they are fetched: get_study reads the study whole. A seed fetched not long ago for the same country and language is answered from then, at no cost.",
     }))
 }
