@@ -1,0 +1,424 @@
+//! `/research/{study_id}/country`: the same study for another country. The
+//! owner picks where, then says what that country searches, seed by seed
+//! beside this study's: a word-for-word rendering is not what a country
+//! types, so nothing is translated here and every word is the owner's to
+//! check before anything is paid. The new study takes what was said of
+//! this one's sale, its brands and its count of products at the supplier,
+//! and keeps which of its seeds stands for which of this one's, so the two
+//! countries are read side by side.
+
+use timada_research::{CountrySeed, CountryStudy, MAX_NAME_LEN, MAX_SEEDS, studies_of_family};
+use topcoat::{
+    Result,
+    context::{Cx, context},
+    icon::icon,
+    router::{
+        content::Form,
+        error::{SeeOther, see_other},
+        href, page, query_params, route,
+    },
+    view::{View, attributes, view},
+};
+
+use super::{require_owned, study_id, study_url};
+use crate::app::research::new::{
+    DEFAULT_OTHER_LANGUAGE, chosen_place, other_languages, place_options,
+};
+use crate::app::research::{error_code, research};
+use crate::components::alert::{AlertVariant, alert, alert_description};
+use crate::components::button::{ButtonVariant, button};
+use crate::components::card::CARD;
+use crate::components::field::{field, field_description, field_label};
+use crate::components::input::input;
+use crate::components::select::select;
+use crate::components::textarea::textarea;
+use crate::config::Config;
+use crate::db::Db;
+use crate::keywords::Keywords;
+use crate::research::format_usd;
+use crate::ui::{LINK, Shell, describe_error, document, icons, notice, page_header};
+
+/// The studies of the niche the page looks through for one already
+/// searched in the place picked.
+const FAMILY_READ: i64 = 100;
+
+#[topcoat::router::query_params(error = bad_request)]
+struct CountryQuery {
+    /// `DE:de`, picked from the list.
+    place: Option<String>,
+    /// A country outside the list (`MQ`), and its language.
+    other_country: Option<String>,
+    other_language: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct CountryLink<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    other_country: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    other_language: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+}
+
+/// The form for another country of a study: at the choice of the place, or
+/// with `place` (`DE:de`) at the seeds of that place.
+pub fn country_url(cx: &Cx, of_study: &str, place: Option<&str>, error: Option<&str>) -> String {
+    href!(index, study_id: of_study.to_owned())
+        .query(CountryLink {
+            place,
+            other_country: None,
+            other_language: None,
+            error,
+        })
+        .resolve(cx)
+}
+
+/// The VAT rate in a price in `country`, where the platform knows one: a
+/// member of the European Union has its standard rate. Elsewhere what the
+/// source said of its own is kept, for the owner to correct.
+pub(crate) fn vat_there(country: &str) -> Option<u32> {
+    timada_invoicing::tax::in_eu(country).then(|| timada_invoicing::tax::rate_bps(country, ""))
+}
+
+#[page]
+pub async fn index(cx: &Cx) -> Result<impl View> {
+    let (study, user_id) = require_owned(cx).await?;
+    let query = query_params::<CountryQuery>(cx)?;
+    let keywords = context::<Keywords>(cx);
+    let options = place_options(keywords).await;
+    let elsewhere = match &options {
+        Ok(_) => other_languages(keywords).await,
+        Err(_) => Vec::new(),
+    };
+    let unavailable = options.as_ref().err().map(|code| describe_error(code));
+    let here = format!("{}:{}", study.country, study.language);
+    // The place the study is searched in already is not one to pick.
+    let options: Vec<(String, String)> = options
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|option| option.value != here)
+        .map(|option| (option.value, option.label))
+        .collect();
+    // The place picked, once the source said it covers it.
+    let asked = query.place.is_some()
+        || query
+            .other_country
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty());
+    let picked = if asked && unavailable.is_none() {
+        Some(
+            chosen_place(
+                keywords,
+                query.place.as_deref().unwrap_or_default(),
+                query.other_country.as_deref().unwrap_or_default(),
+                query.other_language.as_deref().unwrap_or_default(),
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+    let (place, place_error) = match picked {
+        Some(Ok((country, language))) if country == study.country && language == study.language => {
+            (None, Some("study_same_place"))
+        }
+        Some(Ok(place)) => (Some(place), None),
+        Some(Err(code)) => (None, Some(code)),
+        None => (None, None),
+    };
+    let error = query.error.as_deref().or(place_error);
+    let back = study_url(cx, &study.id, None, None);
+    let title = format!("{} · Another country", study.name);
+    let subtitle = format!(
+        "This study is searched in {} · {}. The same niche is studied again where you say, with what that country searches.",
+        study.country, study.language
+    );
+    // The form of the seeds, for the place picked.
+    let same_language = place
+        .as_ref()
+        .is_some_and(|(_, language)| *language == study.language);
+    let seeds: Vec<(String, String)> = study
+        .seeds
+        .iter()
+        .map(|seed| {
+            let there = if same_language {
+                seed.seed.clone()
+            } else {
+                String::new()
+            };
+            (seed.seed.clone(), there)
+        })
+        .collect();
+    let (country, language) = place.clone().unwrap_or_default();
+    let there = format!("{country} · {language}");
+    let name: String = format!("{} · {country}", study.name)
+        .chars()
+        .take(MAX_NAME_LEN)
+        .collect();
+    let said = study.inputs_set_at.is_some();
+    let excluded_here = study.inputs.excluded_words.join("\n");
+    let excluded_there = if same_language {
+        excluded_here.clone()
+    } else {
+        String::new()
+    };
+    let excluded_hint = if study.inputs.excluded_words.is_empty() {
+        "The words that drop the keywords that hold them, in that country's language, one a line. This study excludes none.".to_owned()
+    } else if same_language {
+        "The words that drop the keywords that hold them, one a line: this study's, as the language is the same.".to_owned()
+    } else {
+        format!(
+            "The words that drop the keywords that hold them, in that country's language, one a line. This study excludes: {}.",
+            study.inputs.excluded_words.join(", ")
+        )
+    };
+    let vat = vat_there(&country);
+    let taken_over = match (said, vat) {
+        (false, _) => "Nothing was said of this study's sale yet: the new study starts bare, and you say its sale on its page.".to_owned(),
+        (true, Some(bps)) => format!(
+            "The new study starts from what you said of this one: the sale's price and costs, the brands and the count of products at the supplier. The VAT in the price becomes that country's standard rate, {}.{:02} %. Sending a parcel there, the payment fee and the price itself may differ: correct them on the new study's page.",
+            bps / 100,
+            bps % 100
+        ),
+        (true, None) => "The new study starts from what you said of this one: the sale's price and costs, its VAT, the brands and the count of products at the supplier. The tax in a price there, sending a parcel and the border may differ: correct them on the new study's page.".to_owned(),
+    };
+    let config = &context::<Config>(cx).research;
+    let cost = keywords.0.as_ref().map_or_else(String::new, |source| {
+        let reused = match config.reuse_days {
+            0 => String::new(),
+            1 => ", unless it was fetched in the last day in that country and language: it is then answered from that fetch at no cost".to_owned(),
+            days => format!(", unless it was fetched in the last {days} days in that country and language: it is then answered from that fetch at no cost"),
+        };
+        format!(
+            "Nothing is paid until you start the study. Its keywords are then fetched at once: one paid call to the keyword source for each seed, {} at the most{reused}. The first results of its main keywords are searched there when you ask for them: another country has other first results. A study holds {MAX_SEEDS} seeds at the most.",
+            format_usd(source.most_usd_micros()),
+        )
+    });
+    // A study of the niche searched there already: said, and not refused.
+    let already = match &place {
+        Some((country, language)) => {
+            studies_of_family(context::<Db>(cx), study.origin(), FAMILY_READ)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?
+                .into_iter()
+                .find(|row| {
+                    row.owner_id == user_id && row.country == *country && row.language == *language
+                })
+                .map(|row| (row.id, row.name))
+        }
+        None => None,
+    };
+    let id = study.id.clone();
+    Ok(view! {
+        document(
+            title: &title,
+            shell: Shell::page("research").follows("research"),
+            page_header(
+                title: "The same study for another country",
+                subtitle: Some(&subtitle),
+            )
+            notice(error: error)
+            <p class="mb-4 text-sm">
+                <a class=(LINK) href=(&back)>"Back to " (&study.name)</a>
+            </p>
+            if let Some(unavailable) = unavailable {
+                alert(
+                    variant: AlertVariant::Warning,
+                    attrs: attributes! { role="alert" data-research-disabled="" },
+                    icon(data: icons::WARNING)
+                    alert_description((unavailable))
+                )
+            } else if place.is_none() {
+                <form method="get" action=(href!(index, study_id: id.clone())) class=(topcoat::view::class!(CARD, "gap-4 px-6")) data-country-place="">
+                    field(
+                        field_label(attrs: attributes! { for="country-place" }, "Searched in")
+                        select(
+                            attrs: attributes! { id="country-place" name="place" required="" },
+                            for (value, label) in &options {
+                                <option value=(value)>(label)</option>
+                            }
+                        )
+                    )
+                    if !elsewhere.is_empty() {
+                        <fieldset class="grid gap-4 rounded-md border p-4" data-other-place="">
+                            <legend class="px-1 text-sm font-medium">"Or in a country the list does not have"</legend>
+                            <p id="country-other-hint" class="text-sm text-muted-foreground">
+                                "Its two letters, as MQ for Martinique. There the keyword source has search volumes and costs per click alone. Left empty, the study is searched in the place picked above."
+                            </p>
+                            field(
+                                field_label(attrs: attributes! { for="country-other-country" }, "Country")
+                                input(attrs: attributes! { id="country-other-country" name="other_country" maxlength="2" pattern="[A-Za-z]{2}" autocomplete="off" class="w-24 uppercase" aria-describedby="country-other-hint" placeholder="MQ" })
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="country-other-language" }, "Language")
+                                select(
+                                    attrs: attributes! { id="country-other-language" name="other_language" },
+                                    for language in &elsewhere {
+                                        <option value=(&language.code) selected=(language.code == DEFAULT_OTHER_LANGUAGE)>(&language.name)</option>
+                                    }
+                                )
+                            )
+                        </fieldset>
+                    }
+                    <p class="text-sm text-muted-foreground">"Nothing is paid here: the next step shows this study's seeds for you to say what that country searches."</p>
+                    <div>
+                        button(attrs: attributes! { type="submit" }, "Continue")
+                    </div>
+                </form>
+            } else {
+                if let Some((id, name)) = &already {
+                    alert(
+                        variant: AlertVariant::Info,
+                        attrs: attributes! { class="mb-4" data-country-already=(id) },
+                        icon(data: icons::INFO)
+                        alert_description(
+                            "This niche is studied there already: "
+                            <a class="font-medium underline underline-offset-4" href=(href!(super::index, study_id: id.clone()))>(name)</a>
+                            ". Starting another gives it a second study there."
+                        )
+                    )
+                }
+                <form method="post" action=(href!(start, study_id: id.clone())) class=(topcoat::view::class!(CARD, "gap-4 px-6")) data-country-seeds=(&there)>
+                    <input type="hidden" name="country" value=(&country)>
+                    <input type="hidden" name="language" value=(&language)>
+                    <p class="text-sm" data-country-there="">
+                        "Searched in " <strong>(&there)</strong> ". "
+                        <a class=(LINK) href=(href!(index, study_id: id.clone()))>"Pick another place"</a>
+                    </p>
+                    field(
+                        field_label(attrs: attributes! { for="country-name" }, "Name of the new study")
+                        input(attrs: attributes! { id="country-name" name="name" required="" maxlength="80" value=(&name) })
+                    )
+                    <fieldset class="grid gap-3">
+                        <legend class="text-sm font-medium">"What that country searches, seed by seed"</legend>
+                        <p id="country-seeds-hint" class="text-sm text-muted-foreground">
+                            if same_language {
+                                "The language is the same, so each seed starts as this study's: change the ones that country says otherwise. One left empty is passed over."
+                            } else {
+                                "For each seed of this study, type what a shopper of that country would type for it: the word they search, which is not always the word a dictionary gives. One left empty is passed over."
+                            }
+                        </p>
+                        for (at, (from, there)) in seeds.iter().enumerate() {
+                            <div class="grid gap-1 sm:grid-cols-2 sm:items-center sm:gap-3" data-country-seed=(from)>
+                                <label class="text-sm" for=(format!("country-seed-{at}"))>(from)</label>
+                                <input type="hidden" name="from" value=(from)>
+                                input(attrs: attributes! { id=(format!("country-seed-{at}")) name="seed" maxlength="80" value=(there) aria-describedby="country-seeds-hint" })
+                            </div>
+                        }
+                    </fieldset>
+                    field(
+                        field_label(attrs: attributes! { for="country-more" }, "Seeds that country has of its own, one a line")
+                        textarea(attrs: attributes! { id="country-more" name="more" rows="3" aria-describedby="country-more-hint" })
+                        field_description(attrs: attributes! { id="country-more-hint" }, "What is searched there and stands for no seed of this study.")
+                    )
+                    if said {
+                        field(
+                            field_label(attrs: attributes! { for="country-excluded" }, "Excluded words")
+                            textarea(attrs: attributes! { id="country-excluded" name="excluded" rows="3" aria-describedby="country-excluded-hint" }, (&excluded_there))
+                            field_description(attrs: attributes! { id="country-excluded-hint" }, (&excluded_hint))
+                        )
+                    }
+                    <p class="text-sm whitespace-normal text-muted-foreground" data-country-taken-over="">(&taken_over)</p>
+                    <p id="country-cost" class="text-sm whitespace-normal text-muted-foreground" data-country-cost="">(&cost)</p>
+                    <div>
+                        button(variant: ButtonVariant::Primary, attrs: attributes! { type="submit" aria-describedby="country-cost" }, "Start the study and fetch its keywords")
+                    </div>
+                </form>
+            }
+        )
+    })
+}
+
+/// Starts the study for the country picked, from the seeds typed: each
+/// input of the form follows the seed of this study it stands for
+/// (`from`, then `seed`), and `more` lists the ones that country has of its
+/// own. Its keywords are asked for at once, as the form says: the requests
+/// are answered off the page (`crate::research`), each a paid call unless
+/// a recent fetch answers it.
+#[route(POST)]
+pub async fn start(cx: &Cx, Form(form): Form<Vec<(String, String)>>) -> Result<SeeOther> {
+    let (study, user_id) = require_owned(cx).await?;
+    let keywords = context::<Keywords>(cx);
+    let mut name = String::new();
+    let mut country = String::new();
+    let mut language = String::new();
+    let mut excluded: Option<String> = None;
+    let mut from: Option<String> = None;
+    let mut seeds: Vec<CountrySeed> = Vec::new();
+    for (field, value) in form {
+        match field.as_str() {
+            "name" => name = value,
+            "country" => country = value,
+            "language" => language = value,
+            "excluded" => excluded = Some(value),
+            "from" => from = Some(value),
+            "seed" => seeds.push(CountrySeed {
+                seed: value,
+                from: from.take(),
+            }),
+            "more" => seeds.extend(value.lines().map(|seed| CountrySeed {
+                seed: seed.to_owned(),
+                from: None,
+            })),
+            _ => {}
+        }
+    }
+    let place = format!("{country}:{language}");
+    let back = |code: &str| {
+        Ok(see_other(country_url(
+            cx,
+            &study.id,
+            Some(&place),
+            Some(code),
+        )))
+    };
+    if !keywords.enabled() {
+        return back("keywords_disabled");
+    }
+    // Only a place the source covers, as for a study started on its own:
+    // one from the list, or else one it says it has keywords for.
+    let chosen = match chosen_place(keywords, &place, "", "").await {
+        Ok(place) => Ok(place),
+        Err("invalid_study_place") => chosen_place(keywords, "", &country, &language).await,
+        Err(code) => Err(code),
+    };
+    let (country, language) = match chosen {
+        Ok(place) => place,
+        Err(code) => return Ok(see_other(country_url(cx, &study.id, None, Some(code)))),
+    };
+    let input = CountryStudy {
+        name,
+        vat_bps: vat_there(&country),
+        country,
+        language,
+        seeds,
+        excluded_words: excluded.map(|words| words.lines().map(str::to_owned).collect()),
+    };
+    let studies = research(cx);
+    let made = match studies.study_for_country(&user_id, &study.id, input).await {
+        Ok(made) => made,
+        Err(err) if err.is_user_facing() => return back(error_code(&err)),
+        Err(err) => return Err(err.into()),
+    };
+    // The study exists whatever becomes of the request: its own page asks
+    // again.
+    match studies.request_fetch(&user_id, &made.id, None).await {
+        Ok(_) => Ok(see_other(study_url(
+            cx,
+            &made.id,
+            None,
+            Some("Study started. Its keywords are being fetched."),
+        ))),
+        Err(err) if err.is_user_facing() => Ok(see_other(study_url(
+            cx,
+            &made.id,
+            Some(error_code(&err)),
+            None,
+        ))),
+        Err(err) => Err(err.into()),
+    }
+}

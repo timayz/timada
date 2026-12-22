@@ -45,19 +45,21 @@ pub fn new_study_url(cx: &Cx, error: Option<&str>) -> String {
 }
 
 /// The place a new study is searched in unless its owner picks another.
-const DEFAULT_PLACE: &str = "FR:fr";
+pub(crate) const DEFAULT_PLACE: &str = "FR:fr";
 
 /// One choice of the form's list: a country in one of its languages.
-struct PlaceOption {
+pub(crate) struct PlaceOption {
     /// `FR:fr`, as the form posts it.
-    value: String,
+    pub value: String,
     /// `France · French`.
-    label: String,
+    pub label: String,
 }
 
 /// What the form offers, by country name; or the code of why it offers
 /// nothing.
-async fn place_options(keywords: &Keywords) -> std::result::Result<Vec<PlaceOption>, &'static str> {
+pub(crate) async fn place_options(
+    keywords: &Keywords,
+) -> std::result::Result<Vec<PlaceOption>, &'static str> {
     let places = places(keywords).await?;
     let mut options: Vec<PlaceOption> = places
         .iter()
@@ -85,7 +87,7 @@ async fn places(keywords: &Keywords) -> std::result::Result<Vec<Place>, &'static
 
 /// The languages a country outside the list may be searched in; none when
 /// they cannot be told, and the form then offers the list alone.
-async fn other_languages(keywords: &Keywords) -> Vec<Language> {
+pub(crate) async fn other_languages(keywords: &Keywords) -> Vec<Language> {
     let Some(source) = &keywords.0 else {
         return Vec::new();
     };
@@ -96,7 +98,7 @@ async fn other_languages(keywords: &Keywords) -> Vec<Language> {
 }
 
 /// The language picked for another country unless its owner picks one.
-const DEFAULT_OTHER_LANGUAGE: &str = "fr";
+pub(crate) const DEFAULT_OTHER_LANGUAGE: &str = "fr";
 
 #[page]
 pub async fn new(cx: &Cx) -> Result<impl View> {
@@ -194,15 +196,16 @@ pub struct NewForm {
 /// source said it has keywords for them; or the code of why not.
 async fn other_place(
     keywords: &Keywords,
-    form: &NewForm,
+    other_country: &str,
+    other_language: &str,
 ) -> std::result::Result<(String, String), &'static str> {
     let Some(source) = &keywords.0 else {
         return Err("keywords_disabled");
     };
-    let country = timada_research::normalize_country(&form.other_country)
-        .map_err(|_| "unknown_study_country")?;
-    let language = timada_research::normalize_language(&form.other_language)
-        .map_err(|_| "unknown_study_country")?;
+    let country =
+        timada_research::normalize_country(other_country).map_err(|_| "unknown_study_country")?;
+    let language =
+        timada_research::normalize_language(other_language).map_err(|_| "unknown_study_country")?;
     match source.coverage(&country, &language).await {
         Ok(_) => Ok((country, language)),
         Err(KeywordError::Refused(reason)) => {
@@ -216,29 +219,44 @@ async fn other_place(
     }
 }
 
-#[route(POST)]
-pub async fn create(cx: &Cx, Form(form): Form<NewForm>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
-    // Only a place the source covers: one typed by hand could never be
-    // fetched.
-    let (country, language) = if form.other_country.trim().is_empty() {
-        let places = match places(context::<Keywords>(cx)).await {
-            Ok(places) => places,
-            Err(code) => return Ok(see_other(new_study_url(cx, Some(code)))),
-        };
-        let Some((country, language)) = form.place.split_once(':').filter(|(country, language)| {
+/// The country and the language a form picked: `place` (`FR:fr`) from the
+/// list, or with `other_country` a country outside it and one of the
+/// languages the source takes there. Only a place the source covers: one
+/// typed by hand could never be fetched. Or the code of why not.
+pub(crate) async fn chosen_place(
+    keywords: &Keywords,
+    place: &str,
+    other_country: &str,
+    other_language: &str,
+) -> std::result::Result<(String, String), &'static str> {
+    if !other_country.trim().is_empty() {
+        return other_place(keywords, other_country, other_language).await;
+    }
+    let places = places(keywords).await?;
+    place
+        .split_once(':')
+        .filter(|(country, language)| {
             places.iter().any(|place| {
                 place.country == *country && place.languages.iter().any(|l| l.code == *language)
             })
-        }) else {
-            return Ok(see_other(new_study_url(cx, Some("invalid_study_place"))));
-        };
-        (country.to_owned(), language.to_owned())
-    } else {
-        match other_place(context::<Keywords>(cx), &form).await {
-            Ok(place) => place,
-            Err(code) => return Ok(see_other(new_study_url(cx, Some(code)))),
-        }
+        })
+        .map(|(country, language)| (country.to_owned(), language.to_owned()))
+        .ok_or("invalid_study_place")
+}
+
+#[route(POST)]
+pub async fn create(cx: &Cx, Form(form): Form<NewForm>) -> Result<SeeOther> {
+    let user = require_user(cx).await?;
+    let (country, language) = match chosen_place(
+        context::<Keywords>(cx),
+        &form.place,
+        &form.other_country,
+        &form.other_language,
+    )
+    .await
+    {
+        Ok(place) => place,
+        Err(code) => return Ok(see_other(new_study_url(cx, Some(code)))),
     };
     let input = timada_research::CreateStudy {
         name: form.name.clone(),

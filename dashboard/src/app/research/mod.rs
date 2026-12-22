@@ -6,7 +6,7 @@
 //! studies side by side, each with its verdict and the numbers three or
 //! four candidates are compared by before one is chosen. A study narrowed
 //! from another names it: the broad niche and the narrow one each keep
-//! their own verdict.
+//! their own verdict. So does a study made again for another country.
 
 pub mod new;
 pub mod study_id;
@@ -78,7 +78,7 @@ fn row_verdict(row: &timada_research::StudyRow) -> (&'static str, Tone) {
     }
 }
 
-/// The name of the study one was narrowed from, among the user's listed
+/// The name of the study one was narrowed from, or made from, among the user's listed
 /// studies: a deleted one has no row left.
 fn parent_name<'a>(mine: &'a [timada_research::StudyRow], parent: &str) -> &'a str {
     mine.iter()
@@ -154,6 +154,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     attrs: attributes! { data-study=(&row.name) data-study-verdict=(&row.verdict) },
                                     table_cell(
                                         <a class=(LINK) href=(href!(study_id::index, study_id::study_id: row.id.clone()))>(&row.name)</a>
+                                        if !row.country_of.is_empty() {
+                                            <span class="block text-xs text-muted-foreground" data-study-country-of=(&row.country_of)>
+                                                "the same niche as " (parent_name(&mine, &row.country_of))
+                                            </span>
+                                        }
                                         if !row.narrowed_from.is_empty() {
                                             <span class="block text-xs text-muted-foreground" data-study-narrowed-from=(&row.narrowed_from)>
                                                 "narrowed from " (parent_name(&mine, &row.narrowed_from))

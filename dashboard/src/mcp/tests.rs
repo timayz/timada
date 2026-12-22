@@ -2913,6 +2913,128 @@ async fn a_study_says_which_main_keywords_each_site_holds() {
     assert_eq!(marks.specialist("dafy.example"), Some(false));
 }
 
+/// A study is made again for another country: the seeds the agent gives,
+/// each standing for one of the source's, and the source's sale (#961).
+#[tokio::test]
+async fn an_agent_makes_a_study_again_for_another_country() {
+    use crate::keywords::fake::{FakeKeywords, keyword};
+
+    let mut rig = Rig::new().await;
+    let source = FakeKeywords::new();
+    source.give("gants moto", vec![keyword("gants moto été", 2_400, 45, 20)]);
+    source.give(
+        "motorradhandschuhe",
+        vec![keyword("motorradhandschuhe sommer", 5_400, 80, 30)],
+    );
+    rig.keywords = Some(crate::keywords::Keywords(Some(source.clone())));
+    let (token, _) = rig.spender(&[PERMISSION_PRODUCTS_READ]).await;
+    let (refused, fetched) = rig
+        .call_with(
+            &token,
+            "fetch_keywords",
+            json!({ "name": "Gants moto", "country": "FR", "language": "fr", "seeds": ["gants moto", "bottes moto"] }),
+        )
+        .await;
+    assert!(!refused, "{fetched}");
+    let study_id = fetched["study_id"].as_str().unwrap().to_owned();
+    let studies = timada_research::Command(rig.store.clone());
+    studies
+        .set_inputs(
+            BOB,
+            &study_id,
+            timada_research::SetInputs {
+                sale: timada_research::Sale {
+                    currency: "EUR".into(),
+                    price_cents: Some(6_000),
+                    cost_cents: Some(1_500),
+                    vat_bps: 2_000,
+                    ..Default::default()
+                },
+                excluded_words: vec!["occasion".into()],
+                supplier_products: Some(64),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (refused, whole) = rig
+        .call_with(&token, "get_study", json!({ "study_id": study_id }))
+        .await;
+    assert!(!refused, "{whole}");
+    assert_eq!(whole["country_of"], Value::Null);
+    assert!(
+        whole["to_other_country"]
+            .as_str()
+            .is_some_and(|how| how.contains("country_of")),
+        "{whole}"
+    );
+
+    // The same place is the study itself, and the seeds it stands for go
+    // one for one.
+    let (refused, same) = rig
+        .call_with(
+            &token,
+            "fetch_keywords",
+            json!({ "name": "Encore", "country": "FR", "language": "fr", "country_of": study_id, "seeds": ["gants moto"] }),
+        )
+        .await;
+    assert!(refused, "{same}");
+    let asked = source.asked().len();
+    let german = json!({
+        "name": "Motorradhandschuhe",
+        "country": "de",
+        "language": "DE",
+        "country_of": study_id,
+        "seeds": ["Motorradhandschuhe", "motorradstiefel", "motorradjacke"],
+        "stand_for": ["gants moto", "bottes moto", ""],
+        "words_excluded": ["gebraucht"],
+    });
+    let (refused, made) = rig.call_with(&token, "fetch_keywords", german).await;
+    assert!(!refused, "{made}");
+    let german_id = made["study_id"].as_str().unwrap().to_owned();
+    assert_ne!(german_id, study_id);
+    assert_eq!(made["seeds"][0]["status"], "fetched", "{made}");
+    assert_eq!(made["not_fetched_yet"], json!([]), "{made}");
+    // Searched in the country asked for, in its language.
+    let calls = source.asked();
+    assert_eq!(calls.len(), asked + 3);
+    assert!(
+        calls[asked..]
+            .iter()
+            .all(|call| call.country == "DE" && call.language == "de"),
+        "{calls:?}"
+    );
+    let state = studies.load_study(&german_id).await.unwrap().unwrap();
+    let from = state.country_of.as_ref().unwrap();
+    assert_eq!(from.source, study_id);
+    assert_eq!(from.stands_for("motorradhandschuhe"), Some("gants moto"));
+    assert_eq!(from.stands_for("motorradjacke"), None);
+    // The source's sale with Germany's VAT, its count of products, and the
+    // country's own excluded words.
+    assert_eq!(state.inputs.sale.price_cents, Some(6_000));
+    assert_eq!(state.inputs.sale.vat_bps, 1_900);
+    assert_eq!(state.inputs.supplier_products, Some(64));
+    assert_eq!(state.inputs.excluded_words, ["gebraucht"]);
+    timada_research::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let (refused, there) = rig
+        .call_with(&token, "get_study", json!({ "study_id": german_id }))
+        .await;
+    assert!(!refused, "{there}");
+    assert_eq!(
+        there["country_of"],
+        json!({ "id": study_id, "name": "Gants moto", "country": "FR", "language": "fr" })
+    );
+    assert_eq!(
+        (there["country"].as_str(), there["language"].as_str()),
+        (Some("DE"), Some("de"))
+    );
+    assert_eq!(there["seeds"][0]["stands_for"], "gants moto", "{there}");
+    assert_eq!(there["seeds"][2]["stands_for"], Value::Null, "{there}");
+}
+
 /// The read models run behind the store, as on a node: a study read right
 /// after its fetch is answered once they show it (#843).
 #[tokio::test]

@@ -40,11 +40,11 @@ use crate::aggregator::{
 };
 use crate::aggregator::{
     CategoryParked, CategoryPlaced, CategoryPriced, CategoryRefused, CategoryRemoved,
-    ChecksDismissed, ChecksSuggested, ChecksTaken, CountryOf, Created, Deleted, FetchFailed, FetchRequested,
-    FetchStarted, InputsSet, KeywordDropped, KeywordRestored, KeywordsFetched, KeywordsReused,
-    LookFailed, LookFetched, LookForgotten, LookRequested, LookReused, LookStarted, NarrowedFrom,
-    NicheWordsSet, Renamed, ResultsFailed, ResultsFetched, ResultsRequested, ResultsStarted,
-    SeedAdded, Study, SuggestedSite,
+    ChecksDismissed, ChecksSuggested, ChecksTaken, CountryOf, Created, Deleted, FetchFailed,
+    FetchRequested, FetchStarted, InputsSet, KeywordDropped, KeywordRestored, KeywordsFetched,
+    KeywordsReused, LookFailed, LookFetched, LookForgotten, LookRequested, LookReused, LookStarted,
+    NarrowedFrom, NicheWordsSet, Renamed, ResultsFailed, ResultsFetched, ResultsRequested,
+    ResultsStarted, SeedAdded, Study, SuggestedSite,
 };
 use crate::error::ResearchError;
 use crate::score::{Sale, StudyInputs};

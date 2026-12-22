@@ -10,10 +10,13 @@
 //! it (`look`): what is searched around that keyword, read apart from the
 //! study's own and out of its score. The main keywords no specialist holds
 //! start a narrower study (`narrow`): the page names the study it was
-//! narrowed from, and the studies narrowed from it.
+//! narrowed from, and the studies narrowed from it. The same study is made
+//! again for another country (`country`): the page names the study it was
+//! made from, and the other countries its niche is studied in.
 
 pub mod checks;
 pub mod competition;
+pub mod country;
 pub mod delete;
 pub mod drop;
 pub mod fetch;
@@ -35,7 +38,8 @@ use timada_research::{
     StudyState, Tally, Test, TestState, Thresholds, Tier, VARIANT, Verdict,
     competition as judge_competition, domains_of_study, holder, judge, keywords_by_site,
     keywords_of_outcome, keywords_of_study, last_fetch, main_keywords, normalize_seed,
-    outcome_counts, results_of_study, spend_day, spend_day_ends, studies_narrowed_from, study_row,
+    outcome_counts, results_of_study, spend_day, spend_day_ends, studies_narrowed_from,
+    studies_of_family, study_row,
 };
 use topcoat::{
     Result,
@@ -77,6 +81,9 @@ const PAGE_SIZE: i64 = 100;
 
 /// The page names this many of the studies narrowed from it.
 const NARROWED_LISTED: i64 = 50;
+
+/// The page names this many of the other studies of its niche.
+const COUNTRIES_LISTED: i64 = 50;
 
 /// A main keyword no specialist holds, as the form that starts a narrower
 /// study offers it.
@@ -989,6 +996,29 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let narrowed = studies_narrowed_from(db, &study.id, NARROWED_LISTED)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    // The other countries the niche is studied in: the study this one was
+    // made from, by its name while it exists, and every study made from
+    // one another, this one left out.
+    let countries: Vec<timada_research::StudyRow> =
+        studies_of_family(db, study.origin(), COUNTRIES_LISTED)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+            .into_iter()
+            .filter(|row| row.owner_id == user_id && row.id != study.id)
+            .collect();
+    let made_from = study.country_of.as_ref().map(|made| {
+        let source = countries.iter().find(|row| row.id == made.source);
+        (
+            made.source.clone(),
+            source.map(|row| {
+                (
+                    row.name.clone(),
+                    format!("{} · {}", row.country, row.language),
+                )
+            }),
+        )
+    });
+    let country_form = country::country_url(cx, &study.id, None, None);
     let seeds_description = match config.reuse_days {
         0 => "Each seed is fetched with the keywords that contain its words, up to 1,000 of them. A fetch is one paid call to the keyword source, and replaces what an earlier fetch of the seed gave.".to_owned(),
         days => format!("Each seed is fetched with the keywords that contain its words, up to 1,000 of them. A fetch is one paid call to the keyword source, unless the seed was fetched in the last {days} day{} for the same country and language, by you or anyone: its keywords are then those, at no cost.", if days == 1 { "" } else { "s" }),
@@ -1180,6 +1210,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         "a study deleted since"
                     }
                     ": it started from main keywords of that study."
+                </p>
+            }
+            if let Some((source, named)) = &made_from {
+                <p class="mb-4 text-sm text-muted-foreground" data-country-of=(source)>
+                    "The same niche as "
+                    if let Some((name, place)) = named {
+                        <a class=(LINK) href=(href!(index, study_id: source.clone()))>(name)</a>
+                        " (" (place) ")"
+                    } else {
+                        "a study deleted since"
+                    }
+                    ", studied again for this country."
                 </p>
             }
             if !narrowed.is_empty() {
@@ -1779,6 +1821,25 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     <span class="text-muted-foreground">(&tree_text)</span>
                     " "
                     <a class=(LINK) href=(href!(tree::index, study_id: id.clone())) data-study-tree="">"Build the category tree"</a>
+                </p>
+            )
+
+            section_card(
+                title: Some("Other countries"),
+                description: Some("The same niche studied where else it could sell: each country has its own keywords, its own costs per click and its own first results, and its own verdict."),
+                attrs: attributes! { id="countries" data-study-countries=(countries.len()) },
+                if !countries.is_empty() {
+                    <ul class="grid gap-1 px-6 text-sm">
+                        for row in &countries {
+                            <li data-country-study=(format!("{}:{}", row.country, row.language))>
+                                <a class=(LINK) href=(href!(index, study_id: row.id.clone()))>(&row.name)</a>
+                                <span class="text-muted-foreground">" · " (&row.country) " · " (&row.language) " · " (row_verdict(row).0)</span>
+                            </li>
+                        }
+                    </ul>
+                }
+                <p class="px-6 text-sm">
+                    <a class=(LINK) href=(&country_form) data-study-country="">"The same study for another country"</a>
                 </p>
             )
 

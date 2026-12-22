@@ -891,6 +891,94 @@ test("a keyword no specialist holds starts a narrower study", async ({ page }) =
   }
 });
 
+// A study is made again for another country (#961): its owner picks where,
+// then says what that country searches for each seed, and nothing is paid
+// before the form is sent. The new study is searched there, starts from the
+// source's sale, and the two name each other.
+test("a study is made again for another country", async ({ page }) => {
+  const source = new FakeDataforseo();
+  await source.start();
+  const tag = Date.now().toString(36);
+  const seed = `fontaine a chat ${tag}`;
+  const there = `cat fountain ${tag}`;
+  const french = `Fontaines ${Date.now()}`;
+  try {
+    await registerWithEmail(page, uniqueEmail("abroad"));
+    await page.goto("/research/new");
+    await page.getByLabel("Name").fill(french);
+    await page.getByLabel("Seed keywords, one a line").fill(seed);
+    await page.getByRole("button", { name: "Start the study" }).click();
+    await expect(page.getByRole("status")).toContainText("Study started.");
+    const frenchUrl = page.url().split("?")[0];
+    await page.getByRole("button", { name: "Fetch the keywords of 1 seed" }).click();
+    await seedStands(page, seed, "fetched");
+    await page.getByLabel("Average price, VAT included").fill("60");
+    await page.getByLabel("Supplier's cost").fill("15");
+    await page.getByRole("button", { name: "Save and score again" }).click();
+    await expect(page.getByLabel("Average price, VAT included")).toHaveValue(/^60/);
+    await expect(page.locator("[data-study-countries]")).toHaveAttribute("data-study-countries", "0");
+
+    // Where: every place the source covers but the study's own.
+    await page.locator("[data-study-country]").click();
+    const place = page.locator("[data-country-place]");
+    await expect(place.getByLabel("Searched in").locator("option")).toHaveText(["United States · English"]);
+    await place.getByRole("button", { name: "Continue" }).click();
+
+    // What that country searches, seed by seed: nothing is typed for the
+    // owner in another language, and nothing was paid so far.
+    const form = page.locator("[data-country-seeds]");
+    await expect(form).toHaveAttribute("data-country-seeds", "US · en");
+    await expect(form.getByLabel("Name of the new study")).toHaveValue(`${french} · US`);
+    await expect(form.getByLabel(seed, { exact: true })).toHaveValue("");
+    await expect(form.locator("[data-country-cost]")).toContainText("Nothing is paid until you start the study.");
+    await expect(form.locator("[data-country-taken-over]")).toContainText("starts from what you said of this one");
+    expect(source.calls).toHaveLength(1);
+
+    // A study starts from one seed at least.
+    await form.getByRole("button", { name: "Start the study and fetch its keywords" }).click();
+    await expect(page).toHaveURL(/error=study_without_seed/);
+    await expect(page.getByRole("alert").first()).toContainText("one seed keyword at least");
+    expect(source.calls).toHaveLength(1);
+
+    await form.getByLabel(seed, { exact: true }).fill(there);
+    await form.getByRole("button", { name: "Start the study and fetch its keywords" }).click();
+    await expect(page.getByRole("status")).toContainText("Study started. Its keywords are being fetched.");
+    const thereUrl = page.url().split("?")[0];
+    expect(thereUrl).not.toBe(frenchUrl);
+    await expect(page.locator("[data-study-name]")).toHaveAttribute("data-study-name", `${french} · US`);
+    await seedStands(page, there, "fetched");
+    await keywordsListed(page, 5);
+    // Searched there, and in that country's language.
+    expect(source.calls).toHaveLength(2);
+    expect(source.calls[1]).toMatchObject({ locationCode: 2840, languageCode: "en" });
+    // It starts from the source's sale.
+    await expect(page.getByLabel("Average price, VAT included")).toHaveValue(/^60/);
+    await expect(page.getByLabel("Supplier's cost")).toHaveValue(/^15/);
+
+    // Each names the other.
+    const from = page.locator("[data-country-of]");
+    await expect(from).toContainText(`The same niche as ${french} (FR · fr)`);
+    await expect(page.locator('[data-country-study="FR:fr"]')).toHaveCount(1);
+    await from.getByRole("link", { name: french, exact: true }).click();
+    await expect(page.locator("[data-study-name]")).toHaveAttribute("data-study-name", french);
+    await expect(page.locator("[data-study-countries]")).toHaveAttribute("data-study-countries", "1");
+    await expect(page.locator('[data-country-study="US:en"] a')).toHaveAttribute("href", new URL(thereUrl).pathname);
+    await expect(page.locator("[data-country-of]")).toHaveCount(0);
+
+    // A second study there is said, not refused.
+    await page.locator("[data-study-country]").click();
+    await page.locator("[data-country-place]").getByRole("button", { name: "Continue" }).click();
+    await expect(page.locator("[data-country-already]")).toContainText(`${french} · US`);
+
+    // In the list, the country's study under its source's name.
+    await page.goto("/research");
+    await expect(page.locator(`[data-study="${french} · US"] [data-study-country-of]`)).toHaveText(`the same niche as ${french}`);
+    await expect(page.locator(`[data-study="${french}"] [data-study-country-of]`)).toHaveCount(0);
+  } finally {
+    await source.stop();
+  }
+});
+
 test("a study needs a seed and a place the source covers", async ({ page }) => {
   const source = new FakeDataforseo();
   await source.start();

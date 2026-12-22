@@ -301,12 +301,15 @@ async fn the_studies_of_one_niche_stand_together() {
             .unwrap()
     };
     assert_eq!(made_from(&german.id), ("DE".to_owned(), french.id.clone()));
-    assert_eq!(made_from(&austrian.id), ("AT".to_owned(), german.id.clone()));
+    assert_eq!(
+        made_from(&austrian.id),
+        ("AT".to_owned(), german.id.clone())
+    );
     // A study that is nobody's country stands alone, and no row answers
     // for the empty id.
     assert_eq!(
         ids(studies_of_family(&db, &other.id, 10).await.unwrap()),
-        [other.id.clone()]
+        std::slice::from_ref(&other.id)
     );
     assert!(studies_of_family(&db, "", 10).await.unwrap().is_empty());
     assert_eq!(studies_of_user(&db, ALICE, 10).await.unwrap().len(), 4);
