@@ -150,10 +150,15 @@ mod tests {
                 "{plan:#?}"
             );
         }
-        let of_shop = plan(&db, &super::studies::study_of_shop_statement(), ("shop",)).await;
+        let of_shop = plan(
+            &db,
+            &super::studies::studies_of_shop_statement(),
+            ("shop", 10),
+        )
+        .await;
         assert!(
             of_shop.iter().all(|step| step.starts_with("SEARCH")
-                && step.contains("research_studies_shop")
+                && step.contains("research_studies_shop_linked")
                 && !step.contains("TEMP B-TREE")),
             "{of_shop:#?}"
         );

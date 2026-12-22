@@ -5,7 +5,9 @@
 //! check before anything is paid. The new study takes what was said of
 //! this one's sale, its brands and its count of products at the supplier,
 //! and keeps which of its seeds stands for which of this one's, so the two
-//! countries are read side by side.
+//! countries are read side by side. When this study is linked to a shop,
+//! the new one is linked to it too unless the owner unticks it: the shop
+//! then goes by one study in each country.
 
 use timada_research::{CountrySeed, CountryStudy, MAX_NAME_LEN, MAX_SEEDS, studies_of_family};
 use topcoat::{
@@ -75,6 +77,26 @@ pub fn country_url(cx: &Cx, of_study: &str, place: Option<&str>, error: Option<&
             error,
         })
         .resolve(cx)
+}
+
+/// The shop the study is linked to, when its owner may still manage its
+/// catalog: the one a study made for another country can be linked to as
+/// well.
+async fn own_shop(
+    cx: &Cx,
+    study: &timada_research::StudyState,
+    user_id: &str,
+) -> Result<Option<timada_tenancy::TenantState>> {
+    let Some(tenant_id) = &study.shop else {
+        return Ok(None);
+    };
+    Ok(crate::app::tenants::tenancy(cx)
+        .load_tenant(tenant_id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+        .filter(|tenant| {
+            !tenant.is_offline() && tenant.can(user_id, timada_tenancy::PERMISSION_PRODUCTS_MANAGE)
+        }))
 }
 
 /// The VAT rate in a price in `country`, where the platform knows one: a
@@ -212,6 +234,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         }
         None => None,
     };
+    let shop_name = own_shop(cx, &study, &user_id)
+        .await?
+        .map(|tenant| tenant.name);
     let id = study.id.clone();
     Ok(view! {
         document(
@@ -322,6 +347,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             field_description(attrs: attributes! { id="country-excluded-hint" }, (&excluded_hint))
                         )
                     }
+                    if let Some(shop) = &shop_name {
+                        <label class="flex items-start gap-2 text-sm">
+                            <input type="checkbox" name="link" value="yes" checked="" class="mt-0.5 size-4" data-country-link="">
+                            <span>"Link it to " (shop) ": the shop goes by the new study for " (&there) ", beside this one."</span>
+                        </label>
+                    }
                     <p class="text-sm whitespace-normal text-muted-foreground" data-country-taken-over="">(&taken_over)</p>
                     <p id="country-cost" class="text-sm whitespace-normal text-muted-foreground" data-country-cost="">(&cost)</p>
                     <div>
@@ -348,6 +379,7 @@ pub async fn start(cx: &Cx, Form(form): Form<Vec<(String, String)>>) -> Result<S
     let mut language = String::new();
     let mut excluded: Option<String> = None;
     let mut from: Option<String> = None;
+    let mut link = false;
     let mut seeds: Vec<CountrySeed> = Vec::new();
     for (field, value) in form {
         match field.as_str() {
@@ -356,6 +388,7 @@ pub async fn start(cx: &Cx, Form(form): Form<Vec<(String, String)>>) -> Result<S
             "language" => language = value,
             "excluded" => excluded = Some(value),
             "from" => from = Some(value),
+            "link" => link = true,
             "seed" => seeds.push(CountrySeed {
                 seed: value,
                 from: from.take(),
@@ -404,6 +437,17 @@ pub async fn start(cx: &Cx, Form(form): Form<Vec<(String, String)>>) -> Result<S
         Err(err) if err.is_user_facing() => return back(error_code(&err)),
         Err(err) => return Err(err.into()),
     };
+    // The shop of this study goes by the new one for its country. A link
+    // that cannot be made leaves the study there: its page links it.
+    if link && let Some(tenant) = own_shop(cx, &study, &user_id).await? {
+        match studies.link_own_study(&user_id, &made.id, &tenant.id).await {
+            Ok(()) => {}
+            Err(err) if err.is_user_facing() => {
+                tracing::info!(study = %made.id, error = %err, "the study made for another country was not linked to the shop");
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
     // The study exists whatever becomes of the request: its own page asks
     // again.
     match studies.request_fetch(&user_id, &made.id, None).await {

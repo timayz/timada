@@ -37,6 +37,7 @@ pub use study::*;
 
 use crate::aggregator::{
     CategoryCreated, CategoryNotCreated, CreationFailed, CreationRequested, ShopLinked,
+    ShopUnlinked,
 };
 use crate::aggregator::{
     CategoryParked, CategoryPlaced, CategoryPriced, CategoryRefused, CategoryRemoved,
@@ -188,6 +189,9 @@ pub struct StudyState {
     pub tree: Tree,
     /// The shop its categories are created in, once it has one.
     pub shop: Option<String>,
+    /// Unix milliseconds of the `ShopLinked` that gave it that shop: the last
+    /// linked of a country and language is the one a shop goes by there.
+    pub shop_linked_at: Option<u64>,
     /// The categories of the tree that exist in that shop, in the order
     /// they were created.
     pub created: Vec<CreatedCategory>,
@@ -336,6 +340,7 @@ pub fn study_projection<E: Executor>() -> Projection<E, StudyState> {
         .handler(on_niche_words_set())
         .handler(on_creation_requested())
         .handler(on_shop_linked())
+        .handler(on_shop_unlinked())
         .handler(on_category_created())
         .handler(on_category_not_created())
         .handler(on_creation_failed())
@@ -673,6 +678,20 @@ async fn on_creation_requested(
 #[evento::handler]
 async fn on_shop_linked(event: Event<ShopLinked>, study: &mut StudyState) -> anyhow::Result<()> {
     study.shop = Some(event.data.tenant_id.to_owned());
+    study.shop_linked_at = Some(event.timestamp * 1000 + u64::from(event.timestamp_subsec));
+    study.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_shop_unlinked(
+    event: Event<ShopUnlinked>,
+    study: &mut StudyState,
+) -> anyhow::Result<()> {
+    if study.shop.as_deref() == Some(event.data.tenant_id.as_str()) {
+        study.shop = None;
+        study.shop_linked_at = None;
+    }
     study.updated_at = event.timestamp;
     Ok(())
 }

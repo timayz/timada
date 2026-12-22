@@ -67,6 +67,9 @@ pub struct StudyRow {
     /// from one another names alike; empty for a study that is nobody's
     /// country, the first one included.
     pub family: String,
+    /// Unix milliseconds of the link to its shop; 0 without a shop, and on a row
+    /// written before the time was kept.
+    pub linked_at: i64,
 }
 
 impl StudyRow {
@@ -92,7 +95,7 @@ const STUDY_COLUMNS: &str =
         updated_at, verdict, scored_keywords, main_count, long_tail_count, kept_volume,
         avg_cpc_millis, currency, break_even_roas, price_per_click, needed_price_per_click,
         competition, searched_count, owed_count, tenant_id, created_count, narrowed_from,
-        with_difficulty, with_intent, top_volume, country_of, family
+        with_difficulty, with_intent, top_volume, country_of, family, linked_at
      FROM research_studies";
 
 /// The statement of [`studies_of_user`].
@@ -175,24 +178,64 @@ pub async fn study_row(db: &Db, study_id: &str) -> Result<Option<StudyRow>> {
         .next())
 }
 
-/// The statement of [`study_of_shop`].
-pub(super) fn study_of_shop_statement() -> String {
+/// The statement of [`studies_of_shop`].
+pub(super) fn studies_of_shop_statement() -> String {
     format!(
-        "{STUDY_COLUMNS} INDEXED BY research_studies_shop
-         WHERE tenant_id = ?1 ORDER BY created_at DESC LIMIT 1"
+        "{STUDY_COLUMNS} INDEXED BY research_studies_shop_linked
+         WHERE tenant_id = ?1 ORDER BY linked_at, created_at, id LIMIT ?2"
     )
 }
 
-/// The study a shop's categories were created from: the niche it starts
-/// with. The most recent, should two name the shop; `None` for a shop made
-/// by hand.
-pub async fn study_of_shop(db: &Db, tenant_id: &str) -> Result<Option<StudyRow>> {
+/// How many studies of a shop are read to tell which it goes by: a shop is
+/// linked a study a country, and a few that were replaced.
+const SHOP_STUDIES_READ: i64 = 200;
+
+/// The studies linked to a shop, in the order they were linked, `limit` at
+/// most: every country's, the ones a later link replaced included.
+pub async fn studies_of_shop(db: &Db, tenant_id: &str, limit: i64) -> Result<Vec<StudyRow>> {
     if tenant_id.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    Ok(db
-        .fetch_all(&study_of_shop_statement(), (tenant_id,))
+    db.fetch_all(&studies_of_shop_statement(), (tenant_id, limit))
+        .await
+}
+
+/// The study a shop goes by in each country and language it has one for:
+/// the last linked there, in the order the shop first had a study for the
+/// place. The first is the niche the shop started with.
+pub async fn shop_studies(db: &Db, tenant_id: &str) -> Result<Vec<StudyRow>> {
+    let mut by_place: Vec<StudyRow> = Vec::new();
+    for row in studies_of_shop(db, tenant_id, SHOP_STUDIES_READ).await? {
+        match by_place
+            .iter_mut()
+            .find(|kept| kept.country == row.country && kept.language == row.language)
+        {
+            Some(kept) => *kept = row,
+            None => by_place.push(row),
+        }
+    }
+    Ok(by_place)
+}
+
+/// The study a shop started with: the one it goes by in the country and
+/// language it first had a study for, the last linked there. A study
+/// linked for another country never takes its place. `None` for a shop
+/// made by hand.
+pub async fn study_of_shop(db: &Db, tenant_id: &str) -> Result<Option<StudyRow>> {
+    Ok(shop_studies(db, tenant_id).await?.into_iter().next())
+}
+
+/// The study a shop goes by in `country` and `language`: its keywords are
+/// what the shop's texts and campaigns of that country are written for.
+/// `None` when the shop has none there.
+pub async fn study_of_shop_in(
+    db: &Db,
+    tenant_id: &str,
+    country: &str,
+    language: &str,
+) -> Result<Option<StudyRow>> {
+    Ok(shop_studies(db, tenant_id)
         .await?
         .into_iter()
-        .next())
+        .find(|row| row.country == country && row.language == language))
 }

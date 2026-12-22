@@ -12,7 +12,9 @@
 //! start a narrower study (`narrow`): the page names the study it was
 //! narrowed from, and the studies narrowed from it. The same study is made
 //! again for another country (`country`): the page names the study it was
-//! made from, and the other countries its niche is studied in.
+//! made from, and the other countries its niche is studied in. Its owner
+//! links it to a shop of theirs (`shop`), which then goes by it for its
+//! country and language.
 
 pub mod checks;
 pub mod competition;
@@ -29,6 +31,7 @@ pub mod rename;
 pub mod restore;
 pub mod sale;
 pub mod seeds;
+pub mod shop;
 pub mod tree;
 
 use timada_core::page::{Cursor, PageFrom};
@@ -1020,6 +1023,47 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         )
     });
     let country_form = country::country_url(cx, &study.id, None, None);
+    // The shop that goes by the study, and whether another study took its
+    // place there since; or the shops it could be linked to.
+    let linked_shop = match &study.shop {
+        Some(tenant_id) => crate::app::tenants::tenancy(cx)
+            .load_tenant(tenant_id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+            .map(|tenant| (tenant.slug, tenant.name)),
+        None => None,
+    };
+    let replaced = match &study.shop {
+        Some(tenant_id) => {
+            timada_research::study_of_shop_in(db, tenant_id, &study.country, &study.language)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?
+                .filter(|row| row.id != study.id && row.owner_id == user_id)
+                .map(|row| (row.id, row.name))
+        }
+        None => None,
+    };
+    let unlinkable = study.shop.is_some() && study.created.is_empty();
+    let mut linkable: Vec<(String, String)> = Vec::new();
+    if study.shop.is_none() {
+        for row in timada_tenancy::tenants_of_user(db, &user_id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+        {
+            if !row.is_offline()
+                && tree::manageable_shop(cx, &user_id, &row.slug)
+                    .await?
+                    .is_some()
+            {
+                linkable.push((row.slug, row.name));
+            }
+        }
+    }
+    let shop_action = href!(shop::shop, study_id: study.id.clone()).resolve(cx);
+    let shop_description = format!(
+        "A shop linked to this study goes by it for {} · {}: the texts and the campaigns of that country are written for these keywords. A shop goes by one study a country and language, the last linked.",
+        study.country, study.language
+    );
     let seeds_description = match config.reuse_days {
         0 => "Each seed is fetched with the keywords that contain its words, up to 1,000 of them. A fetch is one paid call to the keyword source, and replaces what an earlier fetch of the seed gave.".to_owned(),
         days => format!("Each seed is fetched with the keywords that contain its words, up to 1,000 of them. A fetch is one paid call to the keyword source, unless the seed was fetched in the last {days} day{} for the same country and language, by you or anyone: its keywords are then those, at no cost.", if days == 1 { "" } else { "s" }),
@@ -1845,6 +1889,52 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     }
                     <a class=(LINK) href=(&country_form) data-study-country="">"The same study for another country"</a>
                 </p>
+            )
+
+            section_card(
+                title: Some("Shop"),
+                description: Some(&shop_description),
+                attrs: attributes! { id="shop" data-study-shop=(linked_shop.as_ref().map_or("", |(slug, _)| slug.as_str())) },
+                if study.shop.is_some() {
+                    <p class="px-6 text-sm" data-shop-linked="">
+                        "Linked to "
+                        if let Some((slug, name)) = &linked_shop {
+                            <a class=(LINK) href=(href!(crate::app::t::slug::index, crate::app::t::slug::slug: slug.clone()))>(name)</a>
+                        } else {
+                            "a shop that is gone"
+                        }
+                        "."
+                    </p>
+                    if let Some((other, name)) = &replaced {
+                        <p class="px-6 text-sm text-muted-foreground" data-shop-replaced=(other)>
+                            "The shop goes by a study linked since for this country: "
+                            <a class=(LINK) href=(href!(index, study_id: other.clone()))>(name)</a>
+                            "."
+                        </p>
+                    }
+                    if unlinkable {
+                        <form method="post" action=(&shop_action) class="px-6">
+                            button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" name="verdict" value="unlink" }, "Take it off this shop")
+                        </form>
+                    } else {
+                        <p class="px-6 text-sm text-muted-foreground">"It created categories there: it stays this shop's."</p>
+                    }
+                } else if linkable.is_empty() {
+                    <p class="px-6 text-sm text-muted-foreground" data-shop-none="">"You manage the catalog of no shop yet. The category tree below creates one from this study."</p>
+                } else {
+                    <form method="post" action=(&shop_action) class="flex flex-wrap items-end gap-2 px-6">
+                        field(
+                            field_label(attrs: attributes! { for="study-shop" }, "Shop")
+                            select(
+                                attrs: attributes! { id="study-shop" name="shop" required="" },
+                                for (slug, name) in &linkable {
+                                    <option value=(slug)>(name)</option>
+                                }
+                            )
+                        )
+                        button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" name="verdict" value="link" }, "Link the study")
+                    </form>
+                }
             )
 
             section_card(

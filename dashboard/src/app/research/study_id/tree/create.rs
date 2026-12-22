@@ -55,6 +55,21 @@ pub async fn create(cx: &Cx, Form(form): Form<CreateForm>) -> Result<SeeOther> {
             None => return back(Some("shop_not_manageable"), None),
         }
     };
+    // A shop's categories are written in its main language: a study of
+    // another language, linked for its country, names none of them.
+    if let Some(tenant) = &tenant {
+        let written_in = timada_pages::Command::new(
+            topcoat::context::context::<crate::cluster::Executor>(cx).clone(),
+            &tenant.id,
+        )
+        .languages()
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+        .map(|languages| languages.main);
+        if written_in.is_some_and(|main| !same_language(&main, &study.language)) {
+            return back(Some("study_language_not_shops"), None);
+        }
+    }
     // What a slug taken in the shop holds back is left out: asked for, it
     // would be refused.
     let plan: Vec<PlanCategory> = left_to_create(cx, &study, &review, tenant.as_ref())
@@ -80,4 +95,16 @@ pub async fn create(cx: &Cx, Form(form): Form<CreateForm>) -> Result<SeeOther> {
         Err(err) if err.is_user_facing() => back(Some(error_code(&err)), None),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Whether a shop written in `main` (`fr`) is written in a study's
+/// `language` (`fr`, `fr-ca`): the same language, whatever its region.
+fn same_language(main: &str, language: &str) -> bool {
+    let primary = |code: &str| {
+        code.split('-')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    primary(main) == primary(language)
 }

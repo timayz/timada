@@ -514,6 +514,7 @@ event timada-research/Study::SaleSuggested { currency: String, price_cents: Opti
 event timada-research/Study::SaleTaken { taken_by: String }
 event timada-research/Study::SeedAdded { seed: String, added_by: String }
 event timada-research/Study::ShopLinked { tenant_id: String, linked_by: String }
+event timada-research/Study::ShopUnlinked { tenant_id: String, unlinked_by: String }
 event timada-reviews/Review::PhotoRemoved { image_id: String, removed_by: String }
 event timada-reviews/Review::Published { published_by: String }
 event timada-reviews/Review::Rejected { reason: String, rejected_by: String }
