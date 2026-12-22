@@ -60,8 +60,39 @@ pub const KIND_PRICING_RULE: &str = "pricing_rule";
 /// What a proposal about the shop itself is about.
 pub const SUBJECT_SHOP: &str = "shop";
 
+/// What a product says in one of the shop's other languages: its subject
+/// is the product and the language ([`translation_subject`]), its fields
+/// the translation's.
+pub const KIND_PRODUCT_TRANSLATION: &str = "product_translation";
+/// The same for a category.
+pub const KIND_CATEGORY_TRANSLATION: &str = "category_translation";
+/// The same for a page.
+pub const KIND_PAGE_TRANSLATION: &str = "page_translation";
+/// The same for an article of the blog.
+pub const KIND_ARTICLE_TRANSLATION: &str = "article_translation";
+/// The kinds that word a thing in another language.
+pub const TRANSLATION_KINDS: [&str; 4] = [
+    KIND_PRODUCT_TRANSLATION,
+    KIND_CATEGORY_TRANSLATION,
+    KIND_PAGE_TRANSLATION,
+    KIND_ARTICLE_TRANSLATION,
+];
+
+/// The subject of a translation's proposal: the thing, and the language
+/// it is worded in.
+pub fn translation_subject(thing_id: &str, language: &str) -> String {
+    format!("{thing_id}:{language}")
+}
+
+/// The thing and the language a translation's proposal is about.
+pub fn translated(subject_id: &str) -> Option<(&str, &str)> {
+    subject_id
+        .rsplit_once(':')
+        .filter(|(thing_id, language)| !thing_id.is_empty() && !language.is_empty())
+}
+
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 19] = [
+pub const KINDS: [&str; 23] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -81,6 +112,10 @@ pub const KINDS: [&str; 19] = [
     KIND_NEW_PAGE,
     KIND_PAGE,
     KIND_PRICING_RULE,
+    KIND_PRODUCT_TRANSLATION,
+    KIND_CATEGORY_TRANSLATION,
+    KIND_PAGE_TRANSLATION,
+    KIND_ARTICLE_TRANSLATION,
 ];
 
 pub const FIELD_NAME: &str = "name";
@@ -110,6 +145,15 @@ pub const FIELD_ADS: &str = "ads";
 /// The questions a category's page answers: blocks an empty line apart,
 /// each a question on its first line, then its answer.
 pub const FIELD_QUESTIONS: &str = "questions";
+/// What a translation's address goes by in its language; empty for the
+/// one its name gives.
+pub const FIELD_SLUG: &str = "slug";
+/// The title of a page or an article, in a translation.
+pub const FIELD_TITLE: &str = "title";
+/// An article's summary, in a translation.
+pub const FIELD_SUMMARY: &str = "summary";
+/// The text of a page or an article, in Markdown, in a translation.
+pub const FIELD_TEXT: &str = "text";
 /// What the field of one variant's place in a product starts with; the
 /// variant's id follows ([`variant_field`]). It holds [`VARIANT_KEPT`]
 /// while the product sells the variant.
@@ -239,6 +283,10 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
         | KIND_NEW_PAGE
         | KIND_PAGE
         | KIND_PRICING_RULE
+        | KIND_PRODUCT_TRANSLATION
+        | KIND_CATEGORY_TRANSLATION
+        | KIND_PAGE_TRANSLATION
+        | KIND_ARTICLE_TRANSLATION
         | KIND_IMPORT => {
             !field.is_empty()
                 && field.len() <= MAX_FIELD_LEN
@@ -438,6 +486,16 @@ mod tests {
         assert!(is_field_of(KIND_PRODUCT, &alt_field("i1")));
         assert_eq!(described_picture("alt:i1"), Some("i1"));
         assert_eq!(placed_variant("price:v1"), None);
+        // A translation's subject is the thing and the language.
+        let subject = translation_subject("01J", "de");
+        assert_eq!(translated(&subject), Some(("01J", "de")));
+        assert_eq!(translated("01J"), None);
+        assert_eq!(translated(":de"), None);
+        for kind in TRANSLATION_KINDS {
+            assert!(KINDS.contains(&kind));
+            assert!(is_field_of(kind, FIELD_SLUG));
+            assert!(is_field_of(kind, &alt_field("i1")));
+        }
         assert!(is_field_of(KIND_NEW_CATEGORY, FIELD_NAME));
         assert!(!is_field_of(KIND_NEW_CATEGORY, FIELD_DESCRIPTION));
         assert!(is_field_of(KIND_ADS_BID, "max_cpc"));

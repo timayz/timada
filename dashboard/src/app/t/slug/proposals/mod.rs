@@ -205,6 +205,31 @@ pub fn subject_url(cx: &Cx, slug: &str, kind: &str, subject_id: &str) -> Option<
     if subject_id.is_empty() {
         return None;
     }
+    // A translation is edited on the thing's translations page.
+    if let Some((thing_id, _)) =
+        timada_proposals::translated(subject_id).filter(|_| crate::translating::is_kind(kind))
+    {
+        let (slug, id) = (slug.to_owned(), thing_id.to_owned());
+        return Some(match kind {
+            timada_proposals::KIND_PRODUCT_TRANSLATION => format!(
+                "{}?tab=translations",
+                href!(product_id::index, slug: slug, product_id::product_id: id).resolve(cx)
+            ),
+            timada_proposals::KIND_CATEGORY_TRANSLATION => {
+                href!(category_id::translations::index, slug: slug, category_id::category_id: id)
+                    .resolve(cx)
+            }
+            timada_proposals::KIND_PAGE_TRANSLATION => {
+                use super::pages::page_id;
+                href!(page_id::translations::index, slug: slug, page_id::page_id: id).resolve(cx)
+            }
+            _ => {
+                use super::articles::article_id;
+                href!(article_id::translations::index, slug: slug, article_id::article_id: id)
+                    .resolve(cx)
+            }
+        });
+    }
     match kind {
         timada_proposals::KIND_ADS_CAMPAIGN => {
             Some(href!(super::ads::campaigns::index, slug: slug.to_owned()).resolve(cx))

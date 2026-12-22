@@ -82,6 +82,8 @@ pub fn permissions_of(kind: &str) -> Option<(&'static str, &'static str)> {
         }
         // What the page that changes each asks.
         kind if crate::shop_setup::is_kind(kind) => crate::shop_setup::permissions(kind),
+        // What the translations pages ask.
+        kind if crate::translating::is_kind(kind) => crate::translating::permissions(kind),
         // What importing an item by hand asks.
         kind if crate::aliexpress::proposed::is_kind(kind) => {
             Some((PERMISSION_PRODUCTS_READ, PERMISSION_ALIEXPRESS_MANAGE))
@@ -137,6 +139,11 @@ pub fn field_label(field: &str) -> String {
                 .unwrap_or_default()
                 .to_owned()
         }
+        _ if crate::translating::field_label(field).is_some() => {
+            crate::translating::field_label(field)
+                .unwrap_or_default()
+                .to_owned()
+        }
         _ if crate::promotions::field_label(field).is_some() => {
             crate::promotions::field_label(field)
                 .unwrap_or_default()
@@ -169,6 +176,9 @@ pub fn kind_label(kind: &str) -> &'static str {
         timada_proposals::KIND_STUDY_LINK => "Niche study",
         kind if crate::shop_setup::is_kind(kind) => {
             crate::shop_setup::kind_label(kind).unwrap_or("Change")
+        }
+        kind if crate::translating::is_kind(kind) => {
+            crate::translating::kind_label(kind).unwrap_or("Change")
         }
         timada_proposals::KIND_NEW_OFFER => "New checkout offer",
         timada_proposals::KIND_NEW_DISCOUNT => "New discount code",
@@ -219,6 +229,10 @@ pub fn normalized(
     }
     if crate::shop_setup::is_kind(kind) {
         return crate::shop_setup::normalized(kind, field, value)
+            .map_err(|why| Refusal::Setup(why.0));
+    }
+    if crate::translating::is_kind(kind) {
+        return crate::translating::normalized(kind, field, value)
             .map_err(|why| Refusal::Setup(why.0));
     }
     if kind == timada_proposals::KIND_STUDY_LINK {
@@ -445,6 +459,9 @@ pub async fn subject(
         }
         kind if crate::shop_setup::is_kind(kind) => {
             crate::shop_setup::subject(store, tenant_id, kind, subject_id, proposal_id).await
+        }
+        kind if crate::translating::is_kind(kind) => {
+            crate::translating::subject(store, tenant_id, kind, subject_id).await
         }
         KIND_ADS_CAMPAIGN => {
             let fields = campaign_fields(subject_id);
@@ -959,6 +976,10 @@ pub async fn prepare_marked(
         crate::shop_setup::whole(&draft.kind, &held, &changes)
             .map_err(|why| Refusal::Setup(why.0))?;
     }
+    if crate::translating::is_kind(&draft.kind) {
+        crate::translating::whole(&draft.kind, &held, &changes)
+            .map_err(|why| Refusal::Setup(why.0))?;
+    }
     placed(store, tenant_id, &draft.kind, &draft.subject_id, &changes).await?;
     if crate::promotions::is_kind(&draft.kind) {
         crate::promotions::check(
@@ -1069,6 +1090,13 @@ pub async fn approve(
         .filter(|_| crate::shop_setup::is_kind(&proposal.kind))
     {
         crate::shop_setup::whole(&proposal.kind, held, &changes)
+            .map_err(|why| Refusal::Setup(why.0))?;
+    }
+    if let Some(held) = held
+        .as_ref()
+        .filter(|_| crate::translating::is_kind(&proposal.kind))
+    {
+        crate::translating::whole(&proposal.kind, held, &changes)
             .map_err(|why| Refusal::Setup(why.0))?;
     }
     if crate::aliexpress::proposed::is_kind(&proposal.kind) {

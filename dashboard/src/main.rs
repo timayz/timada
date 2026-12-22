@@ -75,6 +75,7 @@ mod store_carts;
 mod store_copy;
 mod study_countries;
 mod study_shop;
+mod translating;
 mod tuning;
 mod ui;
 mod vies;

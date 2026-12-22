@@ -13,7 +13,7 @@ proposal means, and how it is applied, in `dashboard/src/proposals/`.
 
 | Field | What it says |
 |---|---|
-| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule` |
+| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule`, and for [what a thing says in another language](#translations) `product_translation`, `category_translation`, `page_translation`, `article_translation` |
 | subject | The product's or the category's id; for a category to create, the category above it (empty for the top level) |
 | changes | The fields it changes (a product's texts and each variant's price at most), each with the value it held when the proposal was prepared (`before`) and the value it would take (`after`) |
 | reason | Why: the rule and the numbers it read, or the note of whoever prepared it |
@@ -42,6 +42,7 @@ The fields a kind may change:
 | `new_page` | `page_title`, `page_body` (Markdown), `page_slug` (empty: from the title). No subject; the page is written as a draft |
 | `page` | `page_title`, `page_body`, `meta_title`, `meta_description`. The subject is the page's id |
 | `pricing_rule` | `pricing_rule`: how the shop prices what it imports, a line a cost band (`up to 10.00: x3.00 +0.00 round 90`), then `above: x1.30 +0.00 round 90` for the costs past them; `round` is `cent`, `90`, `99` or `whole`; empty for a shop that prices by hand. The subject is `shop`; approving asks `aliexpress:manage` |
+| `product_translation`, `category_translation`, `page_translation`, `article_translation` | What the thing says in one of the shop's other languages: see [Translations](#translations). The subject is the thing's id and the language, `{id}:{language}` |
 | `study_link` | `link`: `not linked` to `linked`. The subject is a niche study of whoever prepared it; applied, the shop's launch path reads that study |
 
 A value is kept as a person reads and types it: a text as it is, a price
@@ -152,6 +153,35 @@ category of the item's import on its way or done; an import that failed
 leaves nothing, so the same item can be proposed again into the same
 category.
 
+## Translations
+
+A product, a category, a page or an article holds a translation a
+language, with its own address. A proposal words one of them in one of the
+shop's **other** languages (the main language's texts are the thing's own,
+proposed as `product`, `category` or `page`):
+
+| kind | fields |
+|---|---|
+| `product_translation` | `name`, `slug`, `description`, `meta_title`, `meta_description`, and `alt:{picture id}` for what a picture shows |
+| `category_translation` | `name`, `slug`, `description`, `body`, `meta_title`, `meta_description`, `questions` |
+| `page_translation` | `title`, `text` (Markdown), `meta_title`, `meta_description`; a page's address is the storefront's |
+| `article_translation` | `title`, `slug`, `summary`, `text` (Markdown), `meta_title`, `meta_description` |
+
+A thing that has no translation in the language holds nothing in every
+field, so the first proposal for it has to give its `name` (`title`). A
+`slug` left out, or empty, is the one the name gives; one that is taken is
+refused when the proposal is applied. Only the fields a proposal changes
+are compared with what the translation holds when it is approved, so two
+proposals about different fields of one translation do not put each other
+out of date.
+
+Applied, the translation is written whole through the command the
+translations pages use: what the proposal changes, over what the
+translation held. A proposal for a language the shop is no longer read in,
+or for a thing retired meanwhile, ends out of date. Dropping a translation
+stays a person's. Approving asks `products:manage` for a product or a
+category, `pages:manage` for a page or an article.
+
 ## Batches and marks
 
 A call that prepares many proposals at once (an agent's
@@ -184,7 +214,7 @@ price that leaves something says how much ("What a sale of it leaves at
 Approving also asks for the permission the change itself needs
 (`products:manage` for the three catalog kinds, `ads:manage` for a
 campaign and for what a [tuning round](google.md#tuning-rounds-692)
-prepares, `discounts:manage` for an offer or a discount): a proposal is not a way around it. A member who holds `proposals:approve` alone can read and
+prepares, `discounts:manage` for an offer or a discount, `products:manage` or `pages:manage` for a translation): a proposal is not a way around it. A member who holds `proposals:approve` alone can read and
 refuse. Owners hold everything.
 
 ## Pages
