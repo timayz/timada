@@ -16,6 +16,7 @@
 
 pub mod checks;
 pub mod competition;
+pub mod countries;
 pub mod country;
 pub mod delete;
 pub mod drop;
@@ -1838,7 +1839,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         }
                     </ul>
                 }
-                <p class="px-6 text-sm">
+                <p class="flex flex-wrap gap-x-4 gap-y-1 px-6 text-sm">
+                    if !countries.is_empty() {
+                        <a class=(LINK) href=(href!(countries::index, study_id: id.clone())) data-study-side-by-side="">"Read them side by side"</a>
+                    }
                     <a class=(LINK) href=(&country_form) data-study-country="">"The same study for another country"</a>
                 </p>
             )

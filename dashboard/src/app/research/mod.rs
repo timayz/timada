@@ -70,7 +70,7 @@ fn verdict_label(verdict: &str) -> (&'static str, Tone) {
 
 /// The verdict of a listed study: one whose market is too small for the
 /// volume tests says so, not "incomplete" as if a number were missing.
-fn row_verdict(row: &timada_research::StudyRow) -> (&'static str, Tone) {
+pub(crate) fn row_verdict(row: &timada_research::StudyRow) -> (&'static str, Tone) {
     if row.verdict == "incomplete" && row.tally().too_small() {
         ("Too small to judge", Tone::Warning)
     } else {

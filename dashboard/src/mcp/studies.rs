@@ -250,6 +250,63 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
         }
         None => None,
     };
+    // The countries the niche is studied in, side by side, once there are
+    // two: each as it was last scored, and seed by seed.
+    let read =
+        crate::study_countries::read_countries(caller.store, db, caller.user_id, study.origin())
+            .await?;
+    let countries: Vec<Value> = if read.len() < 2 {
+        Vec::new()
+    } else {
+        read.iter()
+            .map(|country| {
+                let row = &country.row;
+                let sale = country.judgement.sale;
+                json!({
+                    "study_id": row.id,
+                    "name": row.name,
+                    "country": row.country,
+                    "language": row.language,
+                    "verdict": country.judgement.verdict.as_str(),
+                    "main": row.main_count,
+                    "long_tail": row.long_tail_count,
+                    "searches_a_month_kept": row.kept_volume,
+                    "cost_per_click": row.avg_cpc_millis.map(|millis| json!({
+                        "amount": millis as f64 / 100_000.0,
+                        "currency": country.click_currency,
+                    })),
+                    "difficulty_of_main_keywords": country.main_difficulty,
+                    "sale": sale.map(|sale| json!({
+                        "currency": country.currency,
+                        "leaves": sale.margin.margin_cents() as f64 / 100.0,
+                        "break_even_return_on_ad_spend": sale.margin.break_even_roas().map(|even| even as f64 / 100.0),
+                        "price_per_click_needed": sale.needed_price_per_click.map(|needed| needed as f64 / 100.0),
+                    })),
+                    "price_per_click": country.judgement.price_per_click.map(|ratio| ratio as f64 / 100.0),
+                    "first_results": {
+                        "competition": row.competition,
+                        "main_keywords_searched": row.searched_count,
+                        "held_by": country.holders.iter().map(|site| json!({
+                            "domain": site.domain,
+                            "main_keywords": site.keywords,
+                            "marked": match site.specialist {
+                                Some(true) => "specialist",
+                                Some(false) => "generalist",
+                                None => "not_marked",
+                            },
+                        })).collect::<Vec<_>>(),
+                    },
+                    "seeds": country.seeds.iter().map(|seed| json!({
+                        "seed": seed.seed,
+                        "stands_for_in_the_first_study": seed.stands_for,
+                        "searches_a_month": seed.figures.as_ref().and_then(|figures| figures.volume),
+                        "cost_per_click_usd": seed.figures.as_ref().and_then(|figures| figures.cpc_usd_cents).map(|cents| cents as f64 / 100.0),
+                        "difficulty": seed.figures.as_ref().and_then(|figures| figures.difficulty),
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect()
+    };
     Ok(json!({
         "id": study.id,
         "name": study.name,
@@ -262,6 +319,7 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
             "verdict": row.verdict,
         })).collect::<Vec<_>>(),
         "country_of": country_of,
+        "countries": countries,
         "to_other_country": "fetch_keywords with « country_of » set to this study's id, a name, a country and a language starts the same study there: give as « seeds » what that country searches for each seed of this one (the word shoppers type there, which is not always the dictionary's), and as « stand_for » the seed of this study each stands for. It takes this study's sale, brands and count of products at the supplier to start from; first results are searched again there.",
         "seeds": study.seeds.iter().map(|seed| json!({
             "seed": seed.seed,
