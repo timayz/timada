@@ -3033,6 +3033,46 @@ async fn an_agent_makes_a_study_again_for_another_country() {
     );
     assert_eq!(there["seeds"][0]["stands_for"], "gants moto", "{there}");
     assert_eq!(there["seeds"][2]["stands_for"], Value::Null, "{there}");
+
+    // The two countries side by side, the first study first, whichever is
+    // read: each as it was scored, and its seeds with the first study's
+    // seed each stands for.
+    let countries = there["countries"].as_array().unwrap();
+    assert_eq!(countries.len(), 2, "{there}");
+    assert_eq!(
+        (&countries[0]["study_id"], &countries[0]["country"]),
+        (&json!(study_id), &json!("FR"))
+    );
+    assert_eq!(
+        (&countries[1]["study_id"], &countries[1]["country"]),
+        (&json!(german_id), &json!("DE"))
+    );
+    assert_eq!(countries[0]["main"], 1, "{there}");
+    assert_eq!(countries[0]["searches_a_month_kept"], 2_400);
+    assert_eq!(countries[1]["searches_a_month_kept"], 5_400);
+    assert_eq!(countries[1]["difficulty_of_main_keywords"], 30);
+    assert_eq!(countries[0]["difficulty_of_main_keywords"], 20);
+    // The same sale, less VAT in Germany: it leaves more there.
+    let leaves = |country: &Value| country["sale"]["leaves"].as_f64().unwrap();
+    assert!(leaves(&countries[1]) > leaves(&countries[0]), "{there}");
+    assert_eq!(countries[1]["sale"]["currency"], "EUR");
+    assert_eq!(
+        countries[1]["seeds"][0]["stands_for_in_the_first_study"],
+        "gants moto"
+    );
+    assert_eq!(
+        countries[0]["seeds"][0]["stands_for_in_the_first_study"],
+        "gants moto"
+    );
+    assert_eq!(
+        countries[1]["seeds"][2]["stands_for_in_the_first_study"],
+        Value::Null
+    );
+    let (refused, home) = rig
+        .call_with(&token, "get_study", json!({ "study_id": study_id }))
+        .await;
+    assert!(!refused, "{home}");
+    assert_eq!(home["countries"], there["countries"]);
 }
 
 /// The read models run behind the store, as on a node: a study read right

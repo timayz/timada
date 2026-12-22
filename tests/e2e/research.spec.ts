@@ -965,6 +965,26 @@ test("a study is made again for another country", async ({ page }) => {
     await expect(page.locator('[data-country-study="US:en"] a')).toHaveAttribute("href", new URL(thereUrl).pathname);
     await expect(page.locator("[data-country-of]")).toHaveCount(0);
 
+    // The two countries side by side: each as it was scored, with what a
+    // sale leaves there, and the seed beside the one that stands for it.
+    await page.locator("[data-study-side-by-side]").click();
+    await expect(page.locator("[data-countries]")).toHaveAttribute("data-countries", "2");
+    const rows = page.locator("[data-country]");
+    await expect(rows.nth(0)).toHaveAttribute("data-country", "FR:fr");
+    await expect(rows.nth(1)).toHaveAttribute("data-country", "US:en");
+    await expect(rows.nth(0)).toContainText("this study");
+    for (const row of [rows.nth(0), rows.nth(1)]) {
+      await expect(row.locator("[data-country-main]")).toHaveText("2");
+      await expect(row.locator("[data-country-leaves]")).toContainText("€");
+      await expect(row.locator("[data-country-break-even]")).not.toHaveText("–");
+      await expect(row.locator("[data-country-holders]")).toContainText("Not searched yet");
+    }
+    await expect(page.locator("[data-seed-lines]")).toHaveAttribute("data-seed-lines", "1");
+    const line = page.locator(`[data-seed-line="${seed}"]`);
+    await expect(line.locator("[data-seed-there]")).toHaveText([seed, there]);
+    await page.getByRole("link", { name: `Back to ${french}`, exact: true }).click();
+    await expect(page.locator("[data-study-name]")).toHaveAttribute("data-study-name", french);
+
     // A second study there is said, not refused.
     await page.locator("[data-study-country]").click();
     await page.locator("[data-country-place]").getByRole("button", { name: "Continue" }).click();
