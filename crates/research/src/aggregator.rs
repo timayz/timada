@@ -50,6 +50,16 @@ pub struct PlannedCategory {
     pub position: u32,
 }
 
+/// One seed of a study made for another country, with the seed of the
+/// study it was made from that it stands for there.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+pub struct SeedPair {
+    /// The seed of the study it was made from, as that study holds it.
+    pub from: String,
+    /// The seed of this study: what the country searches for it.
+    pub seed: String,
+}
+
 /// A niche study. Its id is a fresh [`new_study_id`](crate::new_study_id),
 /// and it lives in the platform's tenant: it exists before any shop does.
 #[evento::aggregate(name = "timada-research/Study")]
@@ -396,6 +406,22 @@ pub enum Study {
     NarrowedFrom {
         parent: String,
         narrowed_by: String,
+    },
+    /// The study is `source`, another study of its owner's, made again for
+    /// another country or another language: the same niche, searched
+    /// elsewhere. Written with `Created`, its seeds, and an `InputsSet` of
+    /// what `source` said of its sale and of its checks, as a starting
+    /// point.
+    CountryOf {
+        source: String,
+        /// The study the niche was first studied in: `source`'s own origin,
+        /// or `source` when it was started on its own. Every study made
+        /// from one another names the same, so they are read side by side.
+        origin: String,
+        /// The seeds that stand for a seed of `source`, each with it. A
+        /// seed the country has of its own is in none.
+        pairs: Vec<SeedPair>,
+        made_by: String,
     },
 }
 

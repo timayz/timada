@@ -179,6 +179,18 @@ mod tests {
                 && !step.contains("TEMP B-TREE")),
             "{narrowed:#?}"
         );
+        let family = plan(
+            &db,
+            &super::studies::studies_of_family_statement(),
+            ("study", 10),
+        )
+        .await;
+        assert!(
+            family.iter().all(|step| step.starts_with("SEARCH")
+                && step.contains("research_studies_family")
+                && !step.contains("TEMP B-TREE")),
+            "{family:#?}"
+        );
         let plan = plan(
             &db,
             &super::studies::studies_of_user_statement(),

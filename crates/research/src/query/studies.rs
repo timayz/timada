@@ -1,5 +1,6 @@
-//! Queries over `research_studies`, for the list of a user's studies and
-//! the studies narrowed from one.
+//! Queries over `research_studies`, for the list of a user's studies, the
+//! studies narrowed from one and the studies of one niche, country by
+//! country.
 
 use anyhow::Result;
 use timada_core::db::{Db, FromRow};
@@ -59,6 +60,13 @@ pub struct StudyRow {
     pub with_intent: Option<i64>,
     /// The searches a month of its most searched keyword.
     pub top_volume: Option<i64>,
+    /// The study it was made from for another country; empty for a study
+    /// that is nobody's country.
+    pub country_of: String,
+    /// The study its niche was first studied in, which every study made
+    /// from one another names alike; empty for a study that is nobody's
+    /// country, the first one included.
+    pub family: String,
 }
 
 impl StudyRow {
@@ -84,7 +92,7 @@ const STUDY_COLUMNS: &str =
         updated_at, verdict, scored_keywords, main_count, long_tail_count, kept_volume,
         avg_cpc_millis, currency, break_even_roas, price_per_click, needed_price_per_click,
         competition, searched_count, owed_count, tenant_id, created_count, narrowed_from,
-        with_difficulty, with_intent, top_volume
+        with_difficulty, with_intent, top_volume, country_of, family
      FROM research_studies";
 
 /// The statement of [`studies_of_user`].
@@ -118,6 +126,43 @@ pub async fn studies_narrowed_from(db: &Db, study_id: &str, limit: i64) -> Resul
     }
     db.fetch_all(&studies_narrowed_from_statement(), (study_id, limit))
         .await
+}
+
+/// The statement of [`studies_of_family`].
+pub(super) fn studies_of_family_statement() -> String {
+    format!(
+        "{STUDY_COLUMNS} INDEXED BY research_studies_family
+         WHERE family = ?1 ORDER BY created_at, id LIMIT ?2"
+    )
+}
+
+/// The studies of one niche, country by country: the one it was first
+/// studied in (`origin`), then every study made from it or from one
+/// another, the oldest first, `limit` of those at most. They are one
+/// owner's: only they make a study again. One deleted is gone from them,
+/// the first included, and the others still stand together.
+pub async fn studies_of_family(db: &Db, origin: &str, limit: i64) -> Result<Vec<StudyRow>> {
+    if origin.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut studies: Vec<StudyRow> = study_row(db, origin).await?.into_iter().collect();
+    studies.extend(
+        db.fetch_all::<StudyRow>(&studies_of_family_statement(), (origin, limit))
+            .await?,
+    );
+    Ok(studies)
+}
+
+impl StudyRow {
+    /// The study its niche was first studied in: its own id for a study
+    /// that is nobody's country.
+    pub fn origin(&self) -> &str {
+        if self.family.is_empty() {
+            &self.id
+        } else {
+            &self.family
+        }
+    }
 }
 
 /// The row of one study, as the read model last wrote it; `None` before
