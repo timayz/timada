@@ -1127,7 +1127,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_study_link",
-        description: "Prepares linking a niche study of the key's user to a shop, for a person to approve: once approved, the shop's launch path reads that study's verdict for its first step (« A niche study says go »). A study stays its user's; a shop goes by one study at a time, the last linked.",
+        description: "Prepares linking a niche study of the key's user to a shop, for a person to approve: once approved, the shop goes by that study for the study's country and language. A study stays its user's; a shop goes by one study a country and language, the last linked, so a study made again for another country (fetch_keywords with country_of) is linked beside the first one, not in its place. The launch path's first step (« A niche study says go ») reads the study of the country the shop started with.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[

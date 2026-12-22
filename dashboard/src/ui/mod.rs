@@ -691,6 +691,12 @@ pub fn describe_error(code: &str) -> &'static str {
         "unknown_look" => "The study has no look at this keyword.",
         "look_not_fetched" => "The keywords of this look are not there yet.",
         "too_many_looks" => "A study holds at most 100 looks: forget one first.",
+        "study_shop_holds_categories" => {
+            "This study created categories in its shop: it stays that shop's."
+        }
+        "study_language_not_shops" => {
+            "This study is searched in another language than the one the shop is written in: its keywords are for that language's translations, not for new categories."
+        }
         "study_same_place" => {
             "The study is searched there already: pick another country or another language."
         }

@@ -999,6 +999,72 @@ test("a study is made again for another country", async ({ page }) => {
   }
 });
 
+// A shop goes by one study a country (#961): its owner links a study to a
+// shop of theirs, and the same study made for another country is linked
+// beside it, not in its place.
+test("a shop goes by one study a country", async ({ page }) => {
+  const source = new FakeDataforseo();
+  await source.start();
+  const tag = Date.now().toString(36);
+  const seed = `gamelle chat ${tag}`;
+  const french = `Gamelles ${Date.now()}`;
+  try {
+    await registerWithEmail(page, uniqueEmail("countries"));
+    const shop = uniqueTenant("Gamelles");
+    await createTenant(page, shop.name);
+    const slug = new URL(page.url()).pathname.split("/")[2];
+    await page.goto("/research/new");
+    await page.getByLabel("Name").fill(french);
+    await page.getByLabel("Seed keywords, one a line").fill(seed);
+    await page.getByRole("button", { name: "Start the study" }).click();
+    await expect(page.getByRole("status")).toContainText("Study started.");
+    const frenchUrl = page.url().split("?")[0];
+
+    // Linked by its owner to a shop whose catalog they manage.
+    const card = page.locator("#shop");
+    await expect(card).toHaveAttribute("data-study-shop", "");
+    // The shops offered come from a read model, which trails the shop's
+    // creation: the page is read again until it lists the shop.
+    await expect(async () => {
+      await page.reload();
+      await expect(card.getByLabel("Shop").locator("option", { hasText: shop.name })).toHaveCount(1, { timeout: 500 });
+    }).toPass();
+    await card.getByLabel("Shop").selectOption({ label: shop.name });
+    await card.getByRole("button", { name: "Link the study" }).click();
+    await expect(page.getByRole("status")).toContainText(`${shop.name} goes by this study for FR · fr.`);
+    await expect(card).toHaveAttribute("data-study-shop", slug);
+
+    // The same study for another country is linked to the shop too,
+    // unless its owner unticks it.
+    await page.locator("[data-study-country]").click();
+    await page.locator("[data-country-place]").getByRole("button", { name: "Continue" }).click();
+    const form = page.locator("[data-country-seeds]");
+    await expect(form.locator("[data-country-link]")).toBeChecked();
+    await form.getByLabel(seed, { exact: true }).fill(`cat bowl ${tag}`);
+    await form.getByRole("button", { name: "Start the study and fetch its keywords" }).click();
+    await expect(page.getByRole("status")).toContainText("Study started.");
+    const thereUrl = page.url().split("?")[0];
+    expect(thereUrl).not.toBe(frenchUrl);
+    await expect(card).toHaveAttribute("data-study-shop", slug);
+    await expect(card.locator("[data-shop-replaced]")).toHaveCount(0);
+
+    // The first study is still the shop's, for its own country.
+    await page.goto(frenchUrl);
+    await expect(card).toHaveAttribute("data-study-shop", slug);
+    await expect(card.locator("[data-shop-replaced]")).toHaveCount(0);
+
+    // Taken off, the country's study is no shop's; the first one stays.
+    await page.goto(thereUrl);
+    await card.getByRole("button", { name: "Take it off this shop" }).click();
+    await expect(page.getByRole("status")).toContainText("The study is linked to no shop.");
+    await expect(card).toHaveAttribute("data-study-shop", "");
+    await page.goto(frenchUrl);
+    await expect(card).toHaveAttribute("data-study-shop", slug);
+  } finally {
+    await source.stop();
+  }
+});
+
 test("a study needs a seed and a place the source covers", async ({ page }) => {
   const source = new FakeDataforseo();
   await source.start();

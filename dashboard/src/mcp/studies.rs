@@ -318,6 +318,8 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
             "name": row.name,
             "verdict": row.verdict,
         })).collect::<Vec<_>>(),
+        "shop_id": study.shop,
+        "to_link_a_shop": "propose_study_link prepares linking this study to a shop: once a member approves it, the shop goes by it for this study's country and language, beside the studies it has for other countries.",
         "country_of": country_of,
         "countries": countries,
         "to_other_country": "fetch_keywords with « country_of » set to this study's id, a name, a country and a language starts the same study there: give as « seeds » what that country searches for each seed of this one (the word shoppers type there, which is not always the dictionary's), and as « stand_for » the seed of this study each stands for. It takes this study's sale, brands and count of products at the supplier to start from; first results are searched again there.",
