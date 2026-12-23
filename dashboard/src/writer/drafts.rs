@@ -38,7 +38,7 @@ use timada_writer::{
     Call, DRAFT_STALE_SECS, Room, Spend, SpendCap, WRITER_ACTOR, facts::unfounded, writer_source,
 };
 
-use super::{Ask, Limits, Spending, Texts, Writers};
+use super::{Ask, Limits, Piece, Spending, TextWriter, Texts, Translate, Writers};
 use crate::cluster::Executor;
 use crate::db::Db;
 use crate::proposals::{Catalog, Draft, Refusal};
@@ -62,6 +62,26 @@ const NO_SHOP: &str = "The shop is suspended.";
 
 /// What the member reads when what the draft was about is gone.
 const NO_SUBJECT: &str = "What the draft was about is no longer there.";
+
+/// What the proposal of a translation says beside its changes: the label
+/// of the search it was written for.
+pub const WRITTEN_FOR: &str = "Written for the search";
+
+/// What the member reads when every text of a thing is said in the
+/// language already.
+pub const NOTHING_LEFT: &str = "Nothing is left to translate: everything it says is said in this language already. To have a text written again, empty it on the translations page first.";
+
+/// What the member reads when the texts are more than one call takes.
+const TOO_LONG: &str = "Its texts are too long for one draft: translate it by hand, or in parts.";
+
+/// The most characters of texts one translation draft is asked for: what
+/// comes back fits an answer, and each text a proposal.
+const TRANSLATION_MOST_CHARS: usize = 24_000;
+
+/// How many searches of the language's study the writer is given: the
+/// most searched main ones, then the most searched of the long tail.
+const MAIN_SEARCHES: i64 = 40;
+const LONG_TAIL_SEARCHES: i64 = 20;
 
 /// The store, to write with.
 #[derive(Clone)]
@@ -231,6 +251,200 @@ pub async fn gather(
     }))
 }
 
+/// Why the proposal of a translation is made, for whoever reads it: the
+/// language, the search it was written for, and what to check in it.
+pub fn translation_reason(language: &str, keyword: &str, to_check: &[String]) -> String {
+    let named = timada_core::languages::language_name(language).unwrap_or(language);
+    let mut reason = match keyword {
+        "" => format!("Translated by the writer into {named}, for no search in particular."),
+        keyword => format!("Translated by the writer into {named} for the search “{keyword}”."),
+    };
+    if !to_check.is_empty() {
+        reason.push_str(" To check, figures its original does not give: ");
+        reason.push_str(&to_check.join(", "));
+        reason.push('.');
+    }
+    reason
+}
+
+/// What a translation draft is asked from, and the study its searches
+/// were read from, by name.
+pub struct Gathered {
+    pub ask: Translate,
+    pub study: Option<String>,
+}
+
+/// What the translation draft `request` of the shop `tenant_id` is asked
+/// from: the texts the thing says in the main language that its
+/// translation leaves empty, an address when it has none there, and the
+/// searches of the study the shop goes by in that language. `Err` with
+/// what the member reads when there is nothing to ask.
+pub async fn gather_translation(
+    store: &Executor,
+    db: &Db,
+    tenant_id: &str,
+    request: &Requested,
+) -> anyhow::Result<Result<Gathered, &'static str>> {
+    use crate::translating::{fields, limit_of, source, subject, thing_of, untranslated};
+
+    let kind = request.kind.as_str();
+    let Some((thing_id, language)) = timada_proposals::translated(&request.subject_id) else {
+        return Ok(Err(NO_SUBJECT));
+    };
+    let Some(held) = subject(store, tenant_id, kind, &request.subject_id).await? else {
+        return Ok(Err(NO_SUBJECT));
+    };
+    let Some(said) = source(store, tenant_id, kind, thing_id).await? else {
+        return Ok(Err(NO_SUBJECT));
+    };
+    let missing = untranslated(&said, &held);
+    if missing.is_empty() {
+        return Ok(Err(NOTHING_LEFT));
+    }
+    let mut pieces: Vec<Piece> = said
+        .iter()
+        .filter(|(field, _)| missing.contains(&field.as_str()))
+        .map(|(field, text)| Piece {
+            field: field.clone(),
+            text: text.clone(),
+            limit: limit_of(kind, field),
+        })
+        .collect();
+    if pieces
+        .iter()
+        .map(|piece| piece.text.chars().count())
+        .sum::<usize>()
+        > TRANSLATION_MOST_CHARS
+    {
+        return Ok(Err(TOO_LONG));
+    }
+    // An address of its own, where the thing has one and none there yet:
+    // written for the search, not derived from the name.
+    let slug = timada_proposals::FIELD_SLUG;
+    if fields(kind).contains(&slug) && held.value(slug).is_none_or(str::is_empty) {
+        pieces.insert(
+            1.min(pieces.len()),
+            Piece {
+                field: slug.to_owned(),
+                text: String::new(),
+                limit: limit_of(kind, slug),
+            },
+        );
+    }
+    let from = timada_pages::Command::new(store.clone(), tenant_id)
+        .languages()
+        .await?
+        .map(|languages| languages.main)
+        .unwrap_or_default();
+    let brief = timada_writer::Command::new(store.clone(), tenant_id)
+        .load_brief()
+        .await?;
+    // The study the shop goes by in that language: the first it was
+    // linked to there, whichever the country.
+    let study = timada_research::shop_studies(db, tenant_id)
+        .await?
+        .into_iter()
+        .find(|study| study.language.eq_ignore_ascii_case(language));
+    let mut searches = Vec::new();
+    if let Some(study) = &study {
+        for (outcome, most) in [
+            (timada_research::Tier::Main, MAIN_SEARCHES),
+            (timada_research::Tier::LongTail, LONG_TAIL_SEARCHES),
+        ] {
+            let page = timada_research::keywords_of_outcome(
+                db,
+                &study.id,
+                outcome.as_str(),
+                PageFrom::First,
+                most,
+            )
+            .await?;
+            searches.extend(page.rows.into_iter().map(|row| (row.keyword, row.volume)));
+        }
+        // A study not scored yet kept nothing: its most searched keywords,
+        // whatever becomes of them.
+        if searches.is_empty() {
+            let page =
+                timada_research::keywords_of_study(db, &study.id, PageFrom::First, MAIN_SEARCHES)
+                    .await?;
+            searches.extend(page.rows.into_iter().map(|row| (row.keyword, row.volume)));
+        }
+    }
+    Ok(Ok(Gathered {
+        ask: Translate {
+            what: thing_of(kind).to_owned(),
+            from,
+            into: language.to_owned(),
+            keyword: request.keyword.clone(),
+            searches,
+            pieces,
+            tone: brief.tone,
+            never: brief.never,
+        },
+        study: study.map(|study| study.name),
+    }))
+}
+
+/// What one paid call gave, once the day's spending counts it: `Err`
+/// with what the member reads when the call was not made or gave nothing.
+enum Paid<T> {
+    Answered(T),
+    Not(String),
+}
+
+/// Makes one paid call for the draft `draft_id` within the day's caps:
+/// room is held first, then charged with what the call cost, or given
+/// back when it cost nothing.
+async fn paid<T>(
+    store: &Executor,
+    writer: &dyn TextWriter,
+    spending: Spending,
+    tenant_id: &str,
+    draft_id: &str,
+    now: u64,
+    call: impl AsyncFnOnce() -> Result<(T, u64), super::Failed>,
+) -> anyhow::Result<Paid<T>> {
+    // The call is paid by the platform and counted to the shop it is for.
+    let spend = Spend(store.clone());
+    let room = spend
+        .hold_spend(
+            WRITER_ACTOR,
+            Call {
+                tenant_id,
+                draft_id,
+                most_usd_micros: writer.most_usd_micros(),
+            },
+            spending.caps,
+            now,
+        )
+        .await?;
+    let hold = match room {
+        Room::Held(hold) => hold,
+        Room::Refused { cap, frees_at } => return Ok(Paid::Not(cap_reached(cap, frees_at))),
+    };
+    match call().await {
+        Ok((answer, cost_usd_micros)) => {
+            // The charge first: what was paid counts whatever becomes of
+            // the texts.
+            spend
+                .charge_spend(WRITER_ACTOR, &hold, cost_usd_micros)
+                .await?;
+            Ok(Paid::Answered(answer))
+        }
+        Err(failed) => {
+            // A call that gave nothing may have been paid for all the same.
+            if failed.cost_usd_micros > 0 {
+                spend
+                    .charge_spend(WRITER_ACTOR, &hold, failed.cost_usd_micros)
+                    .await?;
+            } else {
+                spend.release_spend(WRITER_ACTOR, &hold).await?;
+            }
+            Ok(Paid::Not(failed.fault.to_string()))
+        }
+    }
+}
+
 /// The fields a draft's proposal would write: the texts the writer gave,
 /// the empty ones left out; a category's name is never among them.
 fn values_of(product: bool, texts: &Texts) -> Vec<(String, String)> {
@@ -308,67 +522,106 @@ pub async fn draft_one(
     if shop.is_none_or(|shop| shop.is_offline()) {
         return fail(NO_SHOP).await;
     }
-    let Some(ask) = gather(store, db, tenant_id, request).await? else {
-        return fail(NO_SUBJECT).await;
-    };
-    // The call is paid by the platform and counted to the shop it is for.
-    let spend = Spend(store.clone());
-    let room = spend
-        .hold_spend(
-            WRITER_ACTOR,
-            Call {
-                tenant_id,
-                draft_id,
-                most_usd_micros: writer.most_usd_micros(),
-            },
-            spending.caps,
+    let (draft, cost_usd_micros, to_check) = if crate::translating::is_kind(&request.kind) {
+        let gathered = match gather_translation(store, db, tenant_id, request).await? {
+            Ok(gathered) => gathered,
+            Err(why) => return fail(why).await,
+        };
+        let ask = &gathered.ask;
+        let call = async || {
+            let answer = writer.translate(ask).await?;
+            let cost = answer.cost_usd_micros;
+            Ok((answer, cost))
+        };
+        let answer = match paid(
+            store,
+            writer.as_ref(),
+            spending,
+            tenant_id,
+            draft_id,
             now,
+            call,
         )
-        .await?;
-    let hold = match room {
-        Room::Held(hold) => hold,
-        Room::Refused { cap, frees_at } => return fail(&cap_reached(cap, frees_at)).await,
-    };
-    let answer = match writer.write(&ask).await {
-        Ok(answer) => answer,
-        Err(failed) => {
-            // A call that gave nothing may have been paid for all the same.
-            if failed.cost_usd_micros > 0 {
-                spend
-                    .charge_spend(WRITER_ACTOR, &hold, failed.cost_usd_micros)
-                    .await?;
-            } else {
-                spend.release_spend(WRITER_ACTOR, &hold).await?;
-            }
-            return fail(&failed.fault.to_string()).await;
+        .await?
+        {
+            Paid::Answered(answer) => answer,
+            Paid::Not(why) => return fail(&why).await,
+        };
+        let to_check = timada_writer::facts::figures_added(&answer.all(), &ask.source());
+        let mut facts = vec![(
+            WRITTEN_FOR.to_owned(),
+            match answer.keyword.as_str() {
+                "" => "None in particular".to_owned(),
+                keyword => keyword.to_owned(),
+            },
+        )];
+        if let Some(study) = gathered.study.filter(|_| ask.keyword.is_empty()) {
+            facts.push(("Searches read from the study".to_owned(), study));
         }
-    };
-    // The charge first: what was paid counts whatever becomes of the texts.
-    spend
-        .charge_spend(WRITER_ACTOR, &hold, answer.cost_usd_micros)
-        .await?;
-    let to_check = unfounded(&answer.texts.all(), &ask.source());
-    let kind = if ask.product {
-        KIND_PRODUCT
+        let draft = Draft {
+            kind: request.kind.clone(),
+            subject_id: request.subject_id.clone(),
+            values: answer
+                .texts
+                .iter()
+                .filter(|(_, text)| !text.trim().is_empty())
+                .cloned()
+                .collect(),
+            reason: translation_reason(&ask.into, &answer.keyword, &to_check),
+            facts,
+            ..Draft::default()
+        };
+        (draft, answer.cost_usd_micros, to_check)
     } else {
-        KIND_CATEGORY
+        let Some(ask) = gather(store, db, tenant_id, request).await? else {
+            return fail(NO_SUBJECT).await;
+        };
+        let call = async || {
+            let answer = writer.write(&ask).await?;
+            let cost = answer.cost_usd_micros;
+            Ok((answer, cost))
+        };
+        let answer = match paid(
+            store,
+            writer.as_ref(),
+            spending,
+            tenant_id,
+            draft_id,
+            now,
+            call,
+        )
+        .await?
+        {
+            Paid::Answered(answer) => answer,
+            Paid::Not(why) => return fail(&why).await,
+        };
+        let to_check = unfounded(&answer.texts.all(), &ask.source());
+        let kind = if ask.product {
+            KIND_PRODUCT
+        } else {
+            KIND_CATEGORY
+        };
+        let draft = Draft {
+            kind: kind.to_owned(),
+            subject_id: request.subject_id.clone(),
+            values: values_of(ask.product, &answer.texts),
+            reason: reason_of(&ask.keyword, &to_check),
+            ..Draft::default()
+        };
+        (draft, answer.cost_usd_micros, to_check)
     };
     let prepared = crate::proposals::prepare(
         store,
         tenant_id,
         &request.requested_by,
         Draft {
-            kind: kind.to_owned(),
-            subject_id: request.subject_id.clone(),
-            values: values_of(ask.product, &answer.texts),
-            reason: reason_of(&ask.keyword, &to_check),
             // The writer, and the agent's key when one asked.
             source: writer_source(&request.through)
                 .chars()
                 .take(timada_proposals::MAX_SOURCE_LEN)
                 .collect(),
             valid_until: None,
-            ..Draft::default()
+            ..draft
         },
         now,
     )
@@ -380,11 +633,11 @@ pub async fn draft_one(
                     WRITER_ACTOR,
                     draft_id,
                     &proposal_id,
-                    answer.cost_usd_micros,
+                    cost_usd_micros,
                     to_check,
                 )
                 .await?;
-            tracing::info!(tenant = %tenant_id, draft = %draft_id, proposal = %proposal_id, cost_usd_micros = answer.cost_usd_micros, "texts drafted");
+            tracing::info!(tenant = %tenant_id, draft = %draft_id, proposal = %proposal_id, cost_usd_micros, "texts drafted");
             Ok(())
         }
         // The store, not the draft: the pass fails and is tried again.
@@ -686,5 +939,126 @@ mod tests {
         let gone = requested(&store, &shop, KIND_PRODUCT, "nope").await;
         pass(&turso, &store, Some(Arc::new(FakeWriter::default())), ROOMY).await;
         assert_eq!(draft(&store, &shop, &gone).await.reason, NO_SUBJECT);
+    }
+
+    #[tokio::test]
+    async fn a_translation_is_drafted_from_what_its_language_still_lacks() {
+        use timada_catalog::{TranslationKind, TranslationText};
+        use timada_proposals::{FIELD_SLUG, KIND_PRODUCT_TRANSLATION, translation_subject};
+
+        let (turso, store, shop) = shop().await;
+        let product_id = product(&store, &shop).await;
+        let asked_for = async |language: &str, keyword: &str| {
+            timada_writer::Command::new(store.clone(), &shop)
+                .request_draft(
+                    ALICE,
+                    RequestDraft {
+                        kind: KIND_PRODUCT_TRANSLATION.to_owned(),
+                        subject_id: translation_subject(&product_id, language),
+                        subject_name: "Gants (German)".to_owned(),
+                        keyword: keyword.to_owned(),
+                        ..RequestDraft::default()
+                    },
+                )
+                .await
+                .unwrap()
+        };
+
+        // A language the shop is not read in is nothing to translate into.
+        let early = asked_for("de", "").await;
+        let writer = Arc::new(FakeWriter::default());
+        pass(&turso, &store, Some(writer.clone()), ROOMY).await;
+        assert_eq!(draft(&store, &shop, &early).await.reason, NO_SUBJECT);
+        assert!(writer.translations.lock().unwrap().is_empty());
+
+        timada_pages::Command::new(store.clone(), &shop)
+            .set_languages(ALICE, "fr", &["de".to_owned()])
+            .await
+            .unwrap();
+        let id = asked_for("de", "lederhandschuhe").await;
+        pass(&turso, &store, Some(writer.clone()), ROOMY).await;
+        let asked = writer.translations.lock().unwrap()[0].clone();
+        assert_eq!(
+            (
+                asked.what.as_str(),
+                asked.from.as_str(),
+                asked.into.as_str()
+            ),
+            ("product", "fr", "de")
+        );
+        assert_eq!(asked.keyword, "lederhandschuhe");
+        // No study is linked for German: nothing is known of its searches.
+        assert!(asked.searches.is_empty());
+        assert_eq!(asked.never, "Jamais « le meilleur ».");
+        // The name, an address of its own, and the description: what the
+        // main language says, with what the shop takes of each.
+        let fields: Vec<(&str, usize)> = asked
+            .pieces
+            .iter()
+            .map(|piece| (piece.field.as_str(), piece.limit))
+            .collect();
+        assert_eq!(fields, [("name", 120), ("slug", 64), ("description", 4000)]);
+        assert_eq!(writer.calls(), 0);
+
+        let drafted = draft(&store, &shop, &id).await;
+        assert_eq!(drafted.status, DraftStatus::Drafted, "{}", drafted.reason);
+        assert_eq!(drafted.cost_usd_micros, COST_USD_MICROS);
+        // The same figure as the original: nothing to check.
+        assert!(drafted.to_check.is_empty());
+        let proposal = Proposals::new(store.clone(), &shop)
+            .load_proposal(&drafted.proposal_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(proposal.kind, KIND_PRODUCT_TRANSLATION);
+        assert_eq!(proposal.subject_id, translation_subject(&product_id, "de"));
+        assert_eq!(proposal.source, WRITER_SOURCE);
+        assert_eq!(proposal.prepared_by, ALICE);
+        assert_eq!(proposal.change(FIELD_NAME).unwrap().after, "Gants [de]");
+        assert_eq!(
+            proposal.change(FIELD_SLUG).unwrap().after,
+            "lederhandschuhe-de"
+        );
+        assert_eq!(
+            proposal.reason,
+            "Translated by the writer into German for the search “lederhandschuhe”."
+        );
+        assert_eq!(proposal.facts[0].label, WRITTEN_FOR);
+        assert_eq!(proposal.facts[0].value, "lederhandschuhe");
+        // Nothing is said in German until someone approves.
+        let catalog = Catalog::new(store.clone(), &shop);
+        assert!(
+            catalog
+                .load_translation(TranslationKind::Product, &product_id, "de")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Once the product says everything in German, nothing is asked of
+        // the writer, and nothing is paid.
+        catalog
+            .translate(
+                ALICE,
+                TranslationKind::Product,
+                &product_id,
+                "de",
+                TranslationText {
+                    name: "Handschuhe".to_owned(),
+                    description: "Aus Leder, 30 cm.".to_owned(),
+                    ..TranslationText::default()
+                },
+            )
+            .await
+            .unwrap();
+        let again = asked_for("de", "").await;
+        pass(&turso, &store, Some(writer.clone()), ROOMY).await;
+        assert_eq!(draft(&store, &shop, &again).await.reason, NOTHING_LEFT);
+        assert_eq!(writer.translations.lock().unwrap().len(), 1);
+        let day = Spend(store.clone())
+            .load_spend_day(&spend_day(crate::auth::now()))
+            .await
+            .unwrap();
+        assert_eq!(day.charged_to(&shop).calls, 1);
     }
 }

@@ -5,7 +5,22 @@
 pub const KIND_PRODUCT: &str = "product";
 /// A draft of a category's texts.
 pub const KIND_CATEGORY: &str = "category";
-pub const KINDS: [&str; 2] = [KIND_PRODUCT, KIND_CATEGORY];
+/// A draft of what a product says in one of the shop's other languages.
+/// The subject of such a draft is the thing and the language,
+/// `{id}:{language}`, as the proposal it becomes names it.
+pub const KIND_PRODUCT_TRANSLATION: &str = "product_translation";
+/// The same for a category, a page and an article of the blog.
+pub const KIND_CATEGORY_TRANSLATION: &str = "category_translation";
+pub const KIND_PAGE_TRANSLATION: &str = "page_translation";
+pub const KIND_ARTICLE_TRANSLATION: &str = "article_translation";
+pub const KINDS: [&str; 6] = [
+    KIND_PRODUCT,
+    KIND_CATEGORY,
+    KIND_PRODUCT_TRANSLATION,
+    KIND_CATEGORY_TRANSLATION,
+    KIND_PAGE_TRANSLATION,
+    KIND_ARTICLE_TRANSLATION,
+];
 
 pub const MAX_KEYWORD_LEN: usize = 120;
 /// The tone, and what never to claim: each at most this long.

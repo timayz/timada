@@ -21,13 +21,17 @@ pub enum Brief {
 #[evento::aggregate(name = "timada-writer/Draft")]
 pub enum Draft {
     Requested {
-        /// `product` or `category`.
+        /// `product` or `category`, or what one of the four says in
+        /// another language ([`KINDS`](crate::KINDS)).
         kind: String,
+        /// The thing's id; for a translation, the thing and the language
+        /// (`{id}:{language}`).
         subject_id: String,
         /// The subject's name when the draft was asked for, for a list.
         subject_name: String,
         /// The search the texts are written for; empty to write for the
-        /// subject's own name.
+        /// subject's own name, or, for a translation, for the search the
+        /// writer picks among those of the study of that language.
         keyword: String,
         requested_by: String,
         /// What asked for it on the member's behalf (`agent Claude`);

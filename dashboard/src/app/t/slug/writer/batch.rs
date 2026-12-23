@@ -1,10 +1,14 @@
 //! Asks for the texts of a category's products to be drafted, one draft
-//! per product, [`BATCH_MOST`] at a time.
+//! per product, [`BATCH_MOST`] at a time: their texts in the shop's main
+//! language, or, with a language, what they say in that one.
 
 use serde::Deserialize;
 use timada_catalog::{ProductFilter, products_of_tenant};
 use timada_core::page::PageFrom;
-use timada_proposals::{KIND_CATEGORY, KIND_PRODUCT};
+use timada_proposals::{
+    KIND_CATEGORY, KIND_CATEGORY_TRANSLATION, KIND_PRODUCT, KIND_PRODUCT_TRANSLATION,
+    translation_subject,
+};
 use timada_writer::latest_draft_of;
 use topcoat::{
     Result,
@@ -38,6 +42,16 @@ pub struct BatchForm {
     category: String,
     #[serde(default)]
     with_category: Option<String>,
+    /// One of the shop's other languages, to draft translations; empty
+    /// for the texts of the main language.
+    #[serde(default)]
+    language: String,
+}
+
+/// The thing a draft's subject names: itself, or what comes before a
+/// translation's language.
+fn id_of(subject: &str) -> &str {
+    timada_proposals::translated(subject).map_or(subject, |(thing_id, _)| thing_id)
 }
 
 #[route(POST)]
@@ -50,9 +64,53 @@ pub async fn batch(cx: &Cx, Form(form): Form<BatchForm>) -> Result<SeeOther> {
     let db = context::<Db>(cx);
     let tenant_id = access.tenant_id().to_owned();
     let since = now().saturating_sub(RECENT_SECS);
-    // Whether a draft was asked for `id`: one drafted lately, or on its
-    // way, is passed over.
+    let language = form.language.trim();
+    let translating = !language.is_empty();
+    if translating
+        && !crate::translating::is_other_language(access.executor()?, &tenant_id, language)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+    {
+        return Ok(see_other(writer_url(
+            cx,
+            &slug,
+            Some("proposal_subject_missing"),
+            None,
+        )));
+    }
+    let (product_kind, category_kind) = if translating {
+        (KIND_PRODUCT_TRANSLATION, KIND_CATEGORY_TRANSLATION)
+    } else {
+        (KIND_PRODUCT, KIND_CATEGORY)
+    };
+    // Whether a draft was asked for the thing `id`: one drafted lately, or
+    // on its way, is passed over, and so is one that says everything in
+    // the language already.
     let request = async |kind: &str, id: &str| -> Result<bool> {
+        let subject = if translating {
+            translation_subject(id, language)
+        } else {
+            id.to_owned()
+        };
+        let id = subject.as_str();
+        if translating {
+            let store = access.executor()?;
+            let said = crate::translating::source(store, &tenant_id, kind, id_of(id))
+                .await
+                .map_err(topcoat::Error::from_anyhow)?;
+            let held = crate::translating::subject(store, &tenant_id, kind, id)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?;
+            let left = match (&said, &held) {
+                (Some(said), Some(held)) => {
+                    !crate::translating::untranslated(said, held).is_empty()
+                }
+                _ => false,
+            };
+            if !left {
+                return Ok(false);
+            }
+        }
         let recent = latest_draft_of(db, &tenant_id, id, since)
             .await
             .map_err(topcoat::Error::from_anyhow)?
@@ -77,7 +135,7 @@ pub async fn batch(cx: &Cx, Form(form): Form<BatchForm>) -> Result<SeeOther> {
     };
     let mut drafted = 0;
     if form.with_category.is_some() {
-        count(request(KIND_CATEGORY, &form.category).await?);
+        count(request(category_kind, &form.category).await?);
     }
     let filter = ProductFilter::default().category(Some(&form.category));
     let mut from = None;
@@ -95,7 +153,7 @@ pub async fn batch(cx: &Cx, Form(form): Form<BatchForm>) -> Result<SeeOther> {
             if drafted >= BATCH_MOST {
                 break 'pages;
             }
-            let was_asked = request(KIND_PRODUCT, &product.id).await?;
+            let was_asked = request(product_kind, &product.id).await?;
             drafted += usize::from(was_asked);
             count(was_asked);
         }
@@ -106,9 +164,14 @@ pub async fn batch(cx: &Cx, Form(form): Form<BatchForm>) -> Result<SeeOther> {
     }
     let message = match (asked, passed) {
         (0, 0) => "Nothing to draft: the category holds no product.".to_owned(),
+        (0, _) if translating => "Nothing to draft: every product says everything in this language already, was drafted in the last day or is on its way."
+            .to_owned(),
         (0, _) => "Nothing to draft: every product was drafted in the last day or is on its way."
             .to_owned(),
         (_, 0) => format!("{asked} asked for: they will wait under Proposals as they are written."),
+        _ if translating => format!(
+            "{asked} asked for: they will wait under Proposals as they are written. {passed} passed over, translated already, drafted in the last day or on their way."
+        ),
         _ => format!(
             "{asked} asked for: they will wait under Proposals as they are written. {passed} passed over, drafted in the last day or on their way."
         ),

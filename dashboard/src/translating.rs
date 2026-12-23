@@ -515,3 +515,34 @@ pub fn untranslated<'a>(said: &'a [(String, String)], held: &Subject) -> Vec<&'a
         .map(|(field, _)| field.as_str())
         .collect()
 }
+
+/// The most characters the shop takes in `field` of a translation of
+/// `kind`; 0 for a field with no limit worth saying.
+pub fn limit_of(kind: &str, field: &str) -> usize {
+    let product = kind == KIND_PRODUCT_TRANSLATION;
+    match field {
+        FIELD_NAME if product => timada_catalog::MAX_NAME_LEN,
+        FIELD_NAME => timada_catalog::MAX_CATEGORY_NAME_LEN,
+        FIELD_DESCRIPTION if product => timada_catalog::MAX_DESCRIPTION_LEN,
+        FIELD_DESCRIPTION => timada_catalog::MAX_CATEGORY_DESCRIPTION_LEN,
+        FIELD_BODY => timada_catalog::MAX_CATEGORY_BODY_LEN,
+        FIELD_SLUG => timada_catalog::MAX_SLUG_LEN,
+        FIELD_TITLE => timada_pages::MAX_TITLE_LEN,
+        FIELD_SUMMARY => timada_pages::MAX_SUMMARY_LEN,
+        FIELD_META_TITLE => timada_core::seo::MAX_META_TITLE_LEN,
+        FIELD_META_DESCRIPTION => timada_core::seo::MAX_META_DESCRIPTION_LEN,
+        _ if described_picture(field).is_some() => timada_catalog::MAX_ALT_LEN,
+        _ => 0,
+    }
+}
+
+/// What a translation of `kind` words, for the writer: `product`,
+/// `category`, `page` or `article`.
+pub fn thing_of(kind: &str) -> &'static str {
+    match kind {
+        KIND_PRODUCT_TRANSLATION => "product",
+        KIND_CATEGORY_TRANSLATION => "category",
+        KIND_PAGE_TRANSLATION => "page",
+        _ => "article",
+    }
+}

@@ -20,7 +20,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Answer, Ask, Failed, TextWriter, Texts, WriterFault};
+use super::{Answer, Ask, Failed, TextWriter, Texts, Translate, Translated, WriterFault};
 
 /// Anthropic's API.
 pub const API_URL: &str = "https://api.anthropic.com";
@@ -80,6 +80,33 @@ Plain text only: no Markdown, no HTML, no emoji. Paragraphs of the description a
 a blank line. Each text stays within the number of characters the request gives for it. A text \
 the request does not ask for is returned empty.";
 
+const TRANSLATION_INSTRUCTIONS: &str = "\
+You word the texts of an online shop in another language, for the shoppers of the country that \
+speaks it: a product, a category, a page or an article of its blog. You do not render word for \
+word. You write what a shop of that country would write, with the words its shoppers type when \
+they search.
+
+The request may list what people there search, the most searched first. Pick the one search that \
+names this very thing, write the name (or the title), the address and the search engines' title \
+for it, as people type it, once, and say which you picked. When none of them names this thing, or \
+none is listed, write for the words a native shopper would use and return an empty search. When \
+the request names the search to write for, write for that one.
+
+Say what the original says and nothing more: every size, weight, material, power, compatibility, \
+certification, warranty and delivery time of the original, with its figures and its units as \
+they are, and none the original does not give. The shop answers for every word. Keep brand names \
+and model names as they are.
+
+Each text is returned under the field the request gives it. Keep the shape of each: a text in \
+Markdown keeps its markup, its links' addresses and its pictures; paragraphs stay separated by a \
+blank line; a list of questions keeps its blocks, a blank line apart, each a question on its \
+first line and its answer below. An address (slug) is lowercase words of the language joined by \
+hyphens, without accents, short: the search itself where one fits. A text stays within the number \
+of characters the request gives for it.
+
+Write as the shop asks when it gives a tone, and never write what it says never to claim. Plain \
+text where the original is plain: no Markdown, no HTML, no emoji added.";
+
 /// What a million tokens cost, in US dollars.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Prices {
@@ -126,29 +153,17 @@ impl Claude {
         FALLBACK_MODELS.contains(&self.model.as_str())
     }
 
-    /// The body of the request for `ask`.
-    fn request(&self, ask: &Ask) -> Value {
+    /// The body of a request: what the model is, what it is asked, and
+    /// the shape its answer takes.
+    fn body(&self, system: &str, content: String, schema: Value) -> Value {
         let mut body = json!({
             "model": self.model,
             "max_tokens": MAX_TOKENS,
-            "system": INSTRUCTIONS,
-            "messages": [{ "role": "user", "content": brief(ask) }],
+            "system": system,
+            "messages": [{ "role": "user", "content": content }],
             "output_config": {
                 "effort": EFFORT,
-                "format": {
-                    "type": "json_schema",
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "name": { "type": "string" },
-                            "description": { "type": "string" },
-                            "meta_title": { "type": "string" },
-                            "meta_description": { "type": "string" },
-                        },
-                        "required": ["name", "description", "meta_title", "meta_description"],
-                        "additionalProperties": false,
-                    },
-                },
+                "format": { "type": "json_schema", "schema": schema },
             },
         });
         if self.falls_back() {
@@ -156,6 +171,164 @@ impl Claude {
         }
         body
     }
+
+    /// The body of the request for `ask`.
+    fn request(&self, ask: &Ask) -> Value {
+        self.body(
+            INSTRUCTIONS,
+            brief(ask),
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "meta_title": { "type": "string" },
+                    "meta_description": { "type": "string" },
+                },
+                "required": ["name", "description", "meta_title", "meta_description"],
+                "additionalProperties": false,
+            }),
+        )
+    }
+
+    /// The body of the request for the translation `ask`.
+    fn translation_request(&self, ask: &Translate) -> Value {
+        self.body(
+            TRANSLATION_INSTRUCTIONS,
+            translation_brief(ask),
+            json!({
+                "type": "object",
+                "properties": {
+                    "search": { "type": "string" },
+                    "texts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "field": { "type": "string" },
+                                "text": { "type": "string" },
+                            },
+                            "required": ["field", "text"],
+                            "additionalProperties": false,
+                        },
+                    },
+                },
+                "required": ["search", "texts"],
+                "additionalProperties": false,
+            }),
+        )
+    }
+
+    /// One paid call: the text the model answered with, and what the call
+    /// cost. A failure carries what it cost all the same.
+    async fn ask(&self, body: &Value) -> Result<(String, u64), Failed> {
+        let mut request = self
+            .client
+            .post(format!("{}/v1/messages", self.url))
+            .header("x-api-key", &self.key)
+            .header("anthropic-version", API_VERSION)
+            .json(body);
+        if self.falls_back() {
+            request = request.header("anthropic-beta", FALLBACK_BETA);
+        }
+        let response = request
+            .send()
+            .await
+            // The error names the address, never the key.
+            .map_err(|err| WriterFault::Unavailable(err.without_url().to_string()))?;
+        let status = response.status().as_u16();
+        let body = response
+            .text()
+            .await
+            .map_err(|err| WriterFault::Unavailable(err.without_url().to_string()))?;
+        if !(200..300).contains(&status) {
+            return Err(failure(status, &body).into());
+        }
+        let message: Message = serde_json::from_str(&body).map_err(|err| {
+            WriterFault::Unavailable(format!("an answer that cannot be read: {err}"))
+        })?;
+        let usage = &message.usage;
+        let cost_usd_micros = self.prices.cost(
+            usage.input_tokens as f64
+                + usage.cache_creation_input_tokens as f64 * 1.25
+                + usage.cache_read_input_tokens as f64 * 0.1,
+            usage.output_tokens as f64,
+        );
+        // What was paid counts even when nothing usable came back.
+        let paid = |fault: fn(String) -> WriterFault, reason: &str| Failed {
+            fault: fault(reason.to_owned()),
+            cost_usd_micros,
+        };
+        match message.stop_reason.as_deref() {
+            Some("refusal") => {
+                return Err(paid(
+                    WriterFault::Refused,
+                    "the model declined to write this",
+                ));
+            }
+            Some("max_tokens") => {
+                return Err(paid(WriterFault::Unavailable, "the answer was cut short"));
+            }
+            _ => {}
+        }
+        match message
+            .content
+            .into_iter()
+            .find(|block| block.kind == "text")
+        {
+            Some(block) => Ok((block.text, cost_usd_micros)),
+            None => Err(paid(WriterFault::Unavailable, "an answer without text")),
+        }
+    }
+}
+
+/// A translation as the model reads its request: what to word, from which
+/// language into which, for which searches, each text under its field.
+fn translation_brief(ask: &Translate) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("Word this {} in another language.", ask.what));
+    if !ask.from.is_empty() {
+        lines.push(format!("From: {}", ask.from));
+    }
+    lines.push(format!("Into: {}", ask.into));
+    if !ask.keyword.is_empty() {
+        lines.push(format!("Search to write for: {}", ask.keyword));
+    } else if ask.searches.is_empty() {
+        lines.push("What people there search: not known".to_owned());
+    } else {
+        lines.push(String::new());
+        lines.push("What people there search, with the searches a month:".to_owned());
+        lines.extend(ask.searches.iter().map(|(search, volume)| match volume {
+            Some(volume) => format!("- {search} ({volume})"),
+            None => format!("- {search}"),
+        }));
+    }
+    if !ask.tone.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("The shop's tone:\n{}", ask.tone));
+    }
+    if !ask.never.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("Never claim or say:\n{}", ask.never));
+    }
+    lines.push(String::new());
+    lines.push("The texts, each under its field:".to_owned());
+    for piece in &ask.pieces {
+        lines.push(String::new());
+        let limit = match piece.limit {
+            0 => String::new(),
+            limit => format!(" (at most {limit} characters)"),
+        };
+        if piece.text.is_empty() {
+            lines.push(format!(
+                "### {}{limit}\nNot written yet: write it for the language.",
+                piece.field
+            ));
+        } else {
+            lines.push(format!("### {}{limit}\n{}", piece.field, piece.text));
+        }
+    }
+    lines.join("\n")
 }
 
 /// The request as the model reads it: what to write, for which search, in
@@ -255,6 +428,20 @@ struct Written {
 }
 
 #[derive(Deserialize)]
+struct Worded {
+    #[serde(default)]
+    search: String,
+    #[serde(default)]
+    texts: Vec<WordedText>,
+}
+
+#[derive(Deserialize)]
+struct WordedText {
+    field: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
 struct Failure {
     error: FailureDetail,
 }
@@ -283,63 +470,10 @@ fn failure(status: u16, body: &str) -> WriterFault {
 #[async_trait::async_trait]
 impl TextWriter for Claude {
     async fn write(&self, ask: &Ask) -> Result<Answer, Failed> {
-        let mut request = self
-            .client
-            .post(format!("{}/v1/messages", self.url))
-            .header("x-api-key", &self.key)
-            .header("anthropic-version", API_VERSION)
-            .json(&self.request(ask));
-        if self.falls_back() {
-            request = request.header("anthropic-beta", FALLBACK_BETA);
-        }
-        let response = request
-            .send()
-            .await
-            // The error names the address, never the key.
-            .map_err(|err| WriterFault::Unavailable(err.without_url().to_string()))?;
-        let status = response.status().as_u16();
-        let body = response
-            .text()
-            .await
-            .map_err(|err| WriterFault::Unavailable(err.without_url().to_string()))?;
-        if !(200..300).contains(&status) {
-            return Err(failure(status, &body).into());
-        }
-        let message: Message = serde_json::from_str(&body).map_err(|err| {
-            WriterFault::Unavailable(format!("an answer that cannot be read: {err}"))
-        })?;
-        let usage = &message.usage;
-        let cost_usd_micros = self.prices.cost(
-            usage.input_tokens as f64
-                + usage.cache_creation_input_tokens as f64 * 1.25
-                + usage.cache_read_input_tokens as f64 * 0.1,
-            usage.output_tokens as f64,
-        );
-        // What was paid counts even when nothing usable came back.
-        let paid = |fault: fn(String) -> WriterFault, reason: &str| Failed {
-            fault: fault(reason.to_owned()),
+        let (text, cost_usd_micros) = self.ask(&self.request(ask)).await?;
+        let written: Written = serde_json::from_str(&text).map_err(|_| Failed {
+            fault: WriterFault::Unavailable("an answer that is not the texts asked for".to_owned()),
             cost_usd_micros,
-        };
-        match message.stop_reason.as_deref() {
-            Some("refusal") => {
-                return Err(paid(
-                    WriterFault::Refused,
-                    "the model declined to write this",
-                ));
-            }
-            Some("max_tokens") => {
-                return Err(paid(WriterFault::Unavailable, "the answer was cut short"));
-            }
-            _ => {}
-        }
-        let Some(text) = message.content.iter().find(|block| block.kind == "text") else {
-            return Err(paid(WriterFault::Unavailable, "an answer without text"));
-        };
-        let written: Written = serde_json::from_str(&text.text).map_err(|_| {
-            paid(
-                WriterFault::Unavailable,
-                "an answer that is not the texts asked for",
-            )
         })?;
         Ok(Answer {
             texts: Texts {
@@ -348,6 +482,28 @@ impl TextWriter for Claude {
                 meta_title: written.meta_title,
                 meta_description: written.meta_description,
             },
+            cost_usd_micros,
+        })
+    }
+
+    async fn translate(&self, ask: &Translate) -> Result<Translated, Failed> {
+        let (text, cost_usd_micros) = self.ask(&self.translation_request(ask)).await?;
+        let worded: Worded = serde_json::from_str(&text).map_err(|_| Failed {
+            fault: WriterFault::Unavailable("an answer that is not the texts asked for".to_owned()),
+            cost_usd_micros,
+        })?;
+        // Only what was asked for, each once, in the order it was asked.
+        let texts = ask
+            .pieces
+            .iter()
+            .filter_map(|piece| {
+                let said = worded.texts.iter().find(|said| said.field == piece.field)?;
+                Some((piece.field.clone(), said.text.clone()))
+            })
+            .collect();
+        Ok(Translated {
+            texts,
+            keyword: worded.search.trim().to_owned(),
             cost_usd_micros,
         })
     }
@@ -426,6 +582,62 @@ mod tests {
         let said = body["messages"][0]["content"].as_str().unwrap();
         assert!(said.contains("- name: not asked for"), "{said}");
         assert!(said.contains("What it holds:\n- Gants été"), "{said}");
+    }
+
+    #[test]
+    fn a_translation_is_asked_for_the_searches_of_its_language() {
+        use super::super::Piece;
+
+        let claude = Claude::new("sk-test", None, "claude-opus-5-5", PRICES);
+        let mut ask = Translate {
+            what: "product".to_owned(),
+            from: "fr".to_owned(),
+            into: "de".to_owned(),
+            searches: vec![
+                ("motorradhandschuhe".to_owned(), Some(12_100)),
+                ("lederhandschuhe motorrad".to_owned(), None),
+            ],
+            pieces: vec![
+                Piece {
+                    field: "name".to_owned(),
+                    text: "Gants moto cuir".to_owned(),
+                    limit: 120,
+                },
+                Piece {
+                    field: "slug".to_owned(),
+                    text: String::new(),
+                    limit: 0,
+                },
+            ],
+            never: "Jamais « le meilleur ».".to_owned(),
+            ..Translate::default()
+        };
+        let body = claude.translation_request(&ask);
+        assert_eq!(body["system"], TRANSLATION_INSTRUCTIONS);
+        assert_eq!(
+            body["output_config"]["format"]["schema"]["required"],
+            json!(["search", "texts"])
+        );
+        let said = body["messages"][0]["content"].as_str().unwrap();
+        for part in [
+            "Word this product in another language.",
+            "From: fr\nInto: de",
+            "- motorradhandschuhe (12100)\n- lederhandschuhe motorrad",
+            "### name (at most 120 characters)\nGants moto cuir",
+            "### slug\nNot written yet",
+            "Never claim or say:\nJamais « le meilleur ».",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        // A search the member typed is the one written for.
+        ask.keyword = "handschuhe sommer".to_owned();
+        let body = claude.translation_request(&ask);
+        let said = body["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            said.contains("Search to write for: handschuhe sommer"),
+            "{said}"
+        );
+        assert!(!said.contains("What people there search"), "{said}");
     }
 
     #[test]

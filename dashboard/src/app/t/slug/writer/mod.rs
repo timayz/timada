@@ -109,7 +109,9 @@ pub enum Asked {
 }
 
 /// Asks, for the member, for the texts of the `kind` at `subject_id` to be
-/// drafted for `keyword` (empty for its own name).
+/// drafted for `keyword` (empty for its own name). For a translation,
+/// `subject_id` is the thing and the language, and an empty `keyword`
+/// leaves the search to the writer.
 pub async fn ask(
     cx: &Cx,
     access: &TenantAccess,
@@ -118,7 +120,7 @@ pub async fn ask(
     keyword: &str,
 ) -> std::result::Result<Asked, WriterError> {
     let store = access.executor().map_err(|_| WriterError::InvalidSubject)?;
-    if kind != KIND_PRODUCT && kind != KIND_CATEGORY {
+    if kind != KIND_PRODUCT && kind != KIND_CATEGORY && !crate::translating::is_kind(kind) {
         return Err(WriterError::UnknownKind);
     }
     let Some(held) = subject(store, access.tenant_id(), kind, subject_id, None).await? else {
@@ -161,6 +163,8 @@ struct Row {
     subject: String,
     subject_href: Option<String>,
     kind: &'static str,
+    /// Whether it words a thing in another language.
+    translation: bool,
     keyword: String,
     status: &'static str,
     status_key: &'static str,
@@ -191,6 +195,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .await
         .map_err(topcoat::Error::from_anyhow)?
         .charged_to(access.tenant_id());
+    let access_store = access.executor()?.clone();
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let categories: Vec<(String, String)> = categories_of_tenant(db, &tenant.id)
@@ -200,6 +205,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .filter(|row| !row.archived)
         .map(|row| (row.id, row.name))
         .collect();
+    // The languages a category's products may be translated into.
+    let other_languages = timada_pages::Command::new(access_store.clone(), &tenant.id)
+        .languages()
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+        .map(|languages| languages.others)
+        .unwrap_or_default();
     let after = query.after.as_deref().and_then(Cursor::parse);
     let before = query.before.as_deref().and_then(Cursor::parse);
     let listed = drafts_of_tenant(
@@ -232,6 +244,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 subject: row.subject_name.clone(),
                 subject_href: subject_url(cx, &slug, &row.kind, &row.subject_id),
                 kind: kind_label(&row.kind),
+                translation: crate::translating::is_kind(&row.kind),
                 keyword: row.keyword.clone(),
                 status: label,
                 status_key: match status {
@@ -341,7 +354,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if enabled {
                 section_card(
                     title: Some("Draft a category's products"),
-                    description: Some("One draft per product, fifty at a time, written for the product's own name. A product drafted in the last day, or whose draft is on its way, is passed over."),
+                    description: Some("One draft per product, fifty at a time, written for the product's own name. A product drafted in the last day, or whose draft is on its way, is passed over; so is one that says everything already in the language its translation is asked in."),
                     if categories.is_empty() {
                         <p class="text-sm text-muted-foreground">"The shop has no category yet. A product's own page drafts its texts too."</p>
                     } else {
@@ -355,6 +368,19 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     }
                                 )
                             )
+                            if !other_languages.is_empty() {
+                                field(
+                                    field_label(attrs: attributes! { for="writer-language" }, "What to draft")
+                                    field_description(attrs: attributes! { id="writer-language-hint" }, "A translation words what a product does not say in that language yet, for the searches of the niche study linked to the shop for it.")
+                                    select(
+                                        attrs: attributes! { id="writer-language" name="language" aria-describedby="writer-language-hint" },
+                                        <option value="">"Their texts, in the shop's main language"</option>
+                                        for language in &other_languages {
+                                            <option value=(language)>"Their translation into " (timada_core::languages::language_name(language).unwrap_or(language))</option>
+                                        }
+                                    )
+                                )
+                            }
                             <label class="flex items-center gap-2 text-sm">
                                 <input type="checkbox" name="with_category" value="1">
                                 "And the category's own texts"
@@ -393,7 +419,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     }
                                     <span class="block text-sm text-muted-foreground">(row.kind)</span>
                                 )
-                                table_cell(attrs: attributes! { class="whitespace-normal align-top text-sm" }, (if row.keyword.is_empty() { "Its own name" } else { row.keyword.as_str() }))
+                                table_cell(attrs: attributes! { class="whitespace-normal align-top text-sm" }, (if !row.keyword.is_empty() { row.keyword.as_str() } else if row.translation { "The search the writer picks" } else { "Its own name" }))
                                 table_cell(
                                     attrs: attributes! { class="whitespace-normal align-top" },
                                     status_badge(tone: row.tone, (row.status))
@@ -419,6 +445,52 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 )
                 cursor_pager(summary: "Latest asked first", newer: newer, older: older)
             )
+        )
+    })
+}
+
+/// Whether the member may ask the writer for a translation of a thing of
+/// the page they are on, which they may read already: a writer is set, and
+/// they prepare proposals.
+pub async fn may_draft_translation(cx: &Cx, access: &TenantAccess) -> Result<bool> {
+    Ok(context::<Writers>(cx).enabled() && access.can(cx, PERMISSION_PROPOSALS_PREPARE).await?)
+}
+
+/// The card that asks the writer for what a thing says in one of
+/// `languages`, the shop's other ones: what a translations page shows
+/// above its cards to members who may prepare proposals, while a writer is
+/// set. `kind` is the kind of the translation's proposal.
+#[topcoat::view::component]
+pub async fn draft_translation_form(
+    cx: &Cx,
+    slug: &str,
+    kind: &str,
+    thing_id: &str,
+    languages: &[String],
+) -> Result<impl View> {
+    Ok(view! {
+        section_card(
+            title: Some("Draft a translation"),
+            description: Some("The writer words what is still empty in a language, with the words people there search: those of the niche study linked to the shop for that language, when there is one. What it writes waits under Proposals: nothing is published until someone approves it."),
+            attrs: attributes! { data-draft-translation="" },
+            <form method="post" action=(href!(draft::draft, slug: slug.to_owned())) class="flex flex-wrap items-end gap-3">
+                <input type="hidden" name="kind" value=(kind)>
+                <input type="hidden" name="subject" value=(thing_id)>
+                <label class="flex flex-col gap-1 text-sm">
+                    <span class="text-muted-foreground">"Language"</span>
+                    select(
+                        attrs: attributes! { name="language" required="" },
+                        for language in languages {
+                            <option value=(language)>(timada_core::languages::language_name(language).unwrap_or(language))</option>
+                        }
+                    )
+                </label>
+                <label class="flex flex-col gap-1 text-sm">
+                    <span class="text-muted-foreground">"Search to write for (optional)"</span>
+                    <input class="h-9 w-64 rounded-lg border border-border bg-transparent px-3 text-sm" type="text" name="keyword" maxlength=(MAX_KEYWORD_LEN)>
+                </label>
+                button(variant: crate::components::button::ButtonVariant::Outline, size: crate::components::button::ButtonSize::Sm, attrs: attributes! { type="submit" }, "Draft the translation")
+            </form>
         )
     })
 }

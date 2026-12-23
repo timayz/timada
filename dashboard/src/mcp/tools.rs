@@ -1310,6 +1310,36 @@ pub const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        name: "draft_translation",
+        description: "Asks the writer for what a product, a category, a page or an article says in one of the shop's other languages: every text its translation leaves empty, and its address there, worded for what people of that language search (the keywords of the study linked to the shop for that language, when there is one) rather than rendered word for word. Costs money: one paid call, made now, only for a key its user let spend, within the shop's cap of the day and the platform's; the answer says what it cost and which search it was written for. The texts wait as a proposal; nothing changes until a person approves it. To word things yourself at no cost, use propose_translations. Needs products:read for a product or a category, pages:read for a page or an article.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "language",
+                "string",
+                true,
+                "One of the shop's other languages, two letters, as de.",
+            ),
+            (
+                "product_id",
+                "string",
+                false,
+                "The product to translate. One of product_id, category_id, page_id, article_id.",
+            ),
+            ("category_id", "string", false, "The category to translate."),
+            ("page_id", "string", false, "The page to translate."),
+            ("article_id", "string", false, "The article to translate."),
+            (
+                "keyword",
+                "string",
+                false,
+                "The search to write for. Left out, the writer picks the one that fits among the study's.",
+            ),
+        ],
+    },
+    Tool {
         name: "propose_import",
         description: "Prepares importing AliExpress products into a category for a person to approve, ten a call at most, by their number or address. Each is read from AliExpress first, so its proposal says its picture, what the supplier charges and for delivery, the price the shop's rule gives it and what a sale would leave. Once approved a product is imported as a draft, priced by that rule: nothing is published until a person publishes it. One the shop sells already, or that cannot be read, is named under left_out. An approved import may still make no product, when AliExpress then refuses the item or does not answer for a day: list_imports says which failed and why, and such an item may be proposed again.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
@@ -1985,6 +2015,10 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         }
         "fetch_first_results" => super::studies::first_results(caller, arguments).await?,
         "draft_text" => super::drafts::draft(caller, tenant_id, arguments).await?,
+        "draft_translation" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            super::drafts::translation(caller, shop, arguments).await?
+        }
         "list_imports" => super::imports::listed(caller, tenant_id, arguments).await?,
         "search_supplier" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");

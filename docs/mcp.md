@@ -157,6 +157,7 @@ with the right to approve does.
 | `propose_ads_exclusion` | A product kept out of ads; it stays in the shop | `proposals:prepare`, `orders:read` |
 | `fetch_keywords` | **Spends.** The keywords of one to five seeds, for a study of the key's user or one started here, on its own or narrowed from another (`narrowed_from`) | a key that may spend |
 | `draft_text` | **Spends.** The writer's texts for a product or a category, as the proposal the writer prepares | a key that may spend, `proposals:prepare`, `products:read` |
+| `draft_translation` | **Spends.** The writer's translation of a product, a category, a page or an article into one of the shop's other languages, as a proposal | a key that may spend, `proposals:prepare`; `products:read` or `pages:read` |
 | `propose_study_checks` | A study's hand checks: brands to drop, products at the supplier, specialists and generalists of the first results | none |
 | `propose_study_sale` | The typical sale a study is scored from: price, supplier cost, delivery, the border, VAT, fixed costs, payment fees | none |
 | `fetch_first_results` | Asks for the paid searches of a study's main keywords that still want theirs (a key that may spend) | none |
@@ -251,7 +252,7 @@ empty value removes it, and the facts not named stay. In
 
 ### What spends
 
-Two tools cost the platform money, and are only for a key its user let
+Three tools cost the platform money, and are only for a key its user let
 spend:
 
 - `fetch_keywords` makes the call a study's page makes
@@ -271,7 +272,15 @@ spend:
   the platform's. Its proposal says `writer, agent {label}` prepared it,
   and is applied as any text the writer drafted.
 
-Both are made while the agent waits, by the code the pages' own requests
+- `draft_translation` asks the writer for what a product, a category, a
+  page or an article says in one of the shop's other languages
+  ([writer](writer.md#translations)): the texts its translation leaves
+  empty, written for the searches of the study linked to the shop for that
+  language. Counted as `draft_text` is. The answer says `written_for`, the
+  search the writer picked or was given. A thing that says everything in
+  the language already costs nothing and is refused saying so.
+
+All three are made while the agent waits, by the code the pages' own requests
 go through, so a cap holds whoever asks. The answer says what the call
 cost, and so does the key's log.
 
@@ -352,7 +361,8 @@ an id made of the proposal's, so an approval seen by two nodes makes one.
 ### Another language
 
 Opening a country is mostly translation. Two tools do it without the
-writer, the agent wording each text itself:
+writer, the agent wording each text itself (`draft_translation`, under
+[What spends](#what-spends), has the writer do it for money):
 
 - `list_untranslated` takes one of the shop's other languages and `what`
   (`products`, `categories`, `pages` or `articles`). It answers the things

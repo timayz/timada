@@ -3847,3 +3847,124 @@ async fn an_agent_lists_what_a_language_lacks_and_proposes_translations() {
     assert!(refused, "{why}");
     assert!(why.as_str().unwrap().contains("pages:read"), "{why}");
 }
+
+#[tokio::test]
+async fn a_key_that_may_spend_asks_the_writer_for_a_translation() {
+    use crate::keywords::fake::{FakeKeywords, keyword};
+    use crate::writer::fake::{COST_USD_MICROS, FakeWriter};
+    use timada_catalog::TranslationKind;
+
+    let mut rig = Rig::new().await;
+    let writer = std::sync::Arc::new(FakeWriter::default());
+    rig.writers = Some(crate::writer::Writers(Some(writer.clone())));
+    let source = FakeKeywords::new();
+    source.give(
+        "motorradhandschuhe",
+        vec![keyword("motorradhandschuhe sommer", 5_400, 80, 30)],
+    );
+    rig.keywords = Some(crate::keywords::Keywords(Some(source)));
+    let (token, key_id) = rig
+        .spender(&[PERMISSION_PRODUCTS_READ, PERMISSION_PROPOSALS_PREPARE])
+        .await;
+    let ask = json!({ "shop": "acme-moto", "language": "de", "product_id": rig.product });
+
+    // A shop read in one language, then a key that may not spend.
+    let (refused, why) = rig
+        .call_with(&token, "draft_translation", ask.clone())
+        .await;
+    assert!(refused, "{why}");
+    assert!(why.as_str().unwrap().contains("one language only"), "{why}");
+    timada_pages::Command::new(rig.store.clone(), &rig.shop)
+        .set_languages(ALICE, "fr", &["de".to_owned()])
+        .await
+        .unwrap();
+    let (refused, why) = rig.call("draft_translation", ask.clone()).await;
+    assert!(refused);
+    assert!(
+        why.as_str().unwrap().starts_with("This key may not spend."),
+        "{why}"
+    );
+
+    // The study the shop goes by in German: its keywords are what the
+    // translation is written for.
+    let (refused, fetched) = rig
+        .call_with(
+            &token,
+            "fetch_keywords",
+            json!({ "name": "Motorradhandschuhe", "country": "DE", "language": "de", "seeds": ["motorradhandschuhe"] }),
+        )
+        .await;
+    assert!(!refused, "{fetched}");
+    let study_id = fetched["study_id"].as_str().unwrap().to_owned();
+    timada_research::Command(rig.store.clone())
+        .link_shop(BOB, &study_id, &rig.shop)
+        .await
+        .unwrap();
+    timada_research::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+
+    let (refused, drafted) = rig
+        .call_with(&token, "draft_translation", ask.clone())
+        .await;
+    assert!(!refused, "{drafted}");
+    assert_eq!(drafted["status"], "waiting");
+    assert_eq!(drafted["language"], "de");
+    assert_eq!(drafted["written_for"], "motorradhandschuhe sommer");
+    assert_eq!(drafted["cost_usd"], COST_USD_MICROS as f64 / 1_000_000.0);
+    let asked = writer.translations.lock().unwrap()[0].clone();
+    assert_eq!(asked.keyword, "");
+    assert_eq!(
+        asked.searches,
+        [("motorradhandschuhe sommer".to_owned(), Some(5_400))]
+    );
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let id = drafted["proposal_id"].as_str().unwrap().to_owned();
+    let proposal = proposals.load_proposal(&id).await.unwrap().unwrap();
+    assert_eq!(proposal.kind, "product_translation");
+    assert_eq!(proposal.source, "writer, agent Spender");
+    assert_eq!(proposal.prepared_by, BOB);
+    assert_eq!(proposal.change("name").unwrap().after, "Gants [de]");
+    assert_eq!(
+        proposal.change("slug").unwrap().after,
+        "motorradhandschuhe-sommer-de"
+    );
+    assert_eq!(
+        proposal.reason,
+        "Translated by the writer into German for the search “motorradhandschuhe sommer”."
+    );
+    assert_eq!(proposal.facts[1].value, "Motorradhandschuhe");
+    let logged = rig.last_call(&key_id).await;
+    assert_eq!(
+        (logged.tool.as_str(), logged.cost_usd_micros),
+        ("draft_translation", COST_USD_MICROS)
+    );
+
+    // Approved, the product is said in German at the address written for
+    // the search; nothing is then left for the writer, and nothing paid.
+    let google = crate::google::Google::new(None, &Default::default());
+    crate::proposals::approve(&rig.store, &rig.shop, ALICE, &proposal, Vec::new(), rig.now)
+        .await
+        .unwrap();
+    crate::proposals::apply::settle(&rig.store, &google, &rig.shop, &id)
+        .await
+        .unwrap();
+    let german = timada_catalog::Command::new(rig.store.clone(), &rig.shop)
+        .load_translation(TranslationKind::Product, &rig.product, "de")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(german.name, "Gants [de]");
+    assert_eq!(german.slug, "motorradhandschuhe-sommer-de");
+    let (refused, why) = rig.call_with(&token, "draft_translation", ask).await;
+    assert!(refused, "{why}");
+    assert!(
+        why.as_str()
+            .unwrap()
+            .contains("Nothing is left to translate"),
+        "{why}"
+    );
+    assert_eq!(writer.translations.lock().unwrap().len(), 1);
+    assert_eq!(rig.last_call(&key_id).await.cost_usd_micros, 0);
+}
