@@ -9,12 +9,12 @@
 <p><strong>{{ item.name }}{% if item.variant %} · {{ item.variant }}{% endif %}</strong> × {{ item.quantity }} non è più disponibile. Al suo posto possiamo inviarti:</p>
 <ul>
 {% for choice in item.choices %}
-  <li>{{ choice.name }}{% if choice.variant %} · {{ choice.variant }}{% endif %}, {{ choice.price }} l'uno{% if choice.back %} ({{ choice.back }} in meno sul tuo ordine){% endif %}</li>
+  <li>{{ choice.name }}{% if choice.variant %} · {{ choice.variant }}{% endif %}, {{ choice.price }} l'uno{% if choice.back %} ({{ choice.back }} {% if paid %}ti vengono rimborsati{% else %}in meno sul tuo ordine{% endif %}){% endif %}</li>
 {% endfor %}
 </ul>
 {% endfor %}
-<p>Oppure lo togliamo dal tuo ordine, e non ti viene addebitato.</p>
-<p>Non è stato addebitato nulla: l'importo è solo bloccato sulla tua carta. Scegli prima del <strong>{{ answer_before }}</strong>. Senza risposta entro quella data, il tuo ordine viene annullato e l'importo bloccato sulla tua carta viene liberato.</p>
+<p>{% if paid %}Oppure lo togliamo dal tuo ordine e te lo rimborsiamo.{% else %}Oppure lo togliamo dal tuo ordine, e non ti viene addebitato.{% endif %}</p>
+<p>{% if paid %}Il pagamento è stato addebitato al momento dell'ordine. Scegli prima del <strong>{{ answer_before }}</strong>. Senza risposta entro quella data, viene tolto dal tuo ordine e rimborsato, e il resto prosegue.{% else %}Non è stato addebitato nulla: l'importo è solo bloccato sulla tua carta. Scegli prima del <strong>{{ answer_before }}</strong>. Senza risposta entro quella data, il tuo ordine viene annullato e l'importo bloccato sulla tua carta viene liberato.{% endif %}</p>
 {% if link %}
 <p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Scegli sulla pagina del tuo ordine</a></p>
 {% endif %}

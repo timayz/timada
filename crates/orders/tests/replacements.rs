@@ -8,6 +8,9 @@ use timada_orders::{
     order_by_id, orders_wanting_replacements, read_model_subscription, replacements_due,
 };
 
+/// The time a shop gives to answer once the money is taken.
+const ANSWER_SECS: u64 = 7 * 24 * 60 * 60;
+
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -85,6 +88,7 @@ async fn a_cheaper_replacement_leaves_the_difference_on_the_card() {
             None,
             vec![cup.clone(), bowl.clone()],
             now(),
+            ANSWER_SECS,
         )
         .await
         .unwrap();
@@ -177,6 +181,7 @@ async fn a_dearer_replacement_is_sent_at_the_price_paid() {
             None,
             vec![choice("bowl", "Bowl", 1500)],
             now(),
+            ANSWER_SECS,
         )
         .await
         .unwrap();
@@ -244,6 +249,7 @@ async fn a_refund_for_some_of_the_goods_drops_them_from_the_order() {
             None,
             vec![choice("cup", "Cup", 1000)],
             now(),
+            ANSWER_SECS,
         )
         .await
         .unwrap();
@@ -333,6 +339,7 @@ async fn a_refund_for_all_the_goods_cancels_the_order() {
             None,
             vec![choice("cup", "Cup", 1000)],
             now(),
+            ANSWER_SECS,
         )
         .await
         .unwrap();
@@ -389,7 +396,7 @@ async fn an_offer_is_refused_when_it_cannot_be_honoured() {
         (vec![choice("free", "Free", 0)], "priced at nothing"),
     ] {
         let refused = orders
-            .offer_replacement(ALICE, &order_id, &mug, None, choices, now())
+            .offer_replacement(ALICE, &order_id, &mug, None, choices, now(), ANSWER_SECS)
             .await;
         assert!(
             matches!(refused, Err(OrderError::InvalidReplacement)),
@@ -397,7 +404,15 @@ async fn an_offer_is_refused_when_it_cannot_be_honoured() {
         );
     }
     let missing = orders
-        .offer_replacement(ALICE, &order_id, "vase", None, vec![cup.clone()], now())
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            "vase",
+            None,
+            vec![cup.clone()],
+            now(),
+            ANSWER_SECS,
+        )
         .await;
     assert!(
         matches!(missing, Err(OrderError::LineNotFound)),
@@ -412,12 +427,21 @@ async fn an_offer_is_refused_when_it_cannot_be_honoured() {
             None,
             vec![cup.clone()],
             now() + HOLD_USUAL_SECS,
+            ANSWER_SECS,
         )
         .await;
     assert!(matches!(late, Err(OrderError::HoldExpiring)), "{late:?}");
 
     let answer_before = orders
-        .offer_replacement(ALICE, &order_id, &mug, None, vec![cup.clone()], now())
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![cup.clone()],
+            now(),
+            ANSWER_SECS,
+        )
         .await
         .unwrap();
     let expired = orders
@@ -463,7 +487,15 @@ async fn an_offer_is_refused_when_it_cannot_be_honoured() {
     let order = orders.load_order(&order_id).await.unwrap().unwrap();
     assert!(order.unfilled.is_empty());
     let bought = orders
-        .offer_replacement(ALICE, &order_id, &plate, None, vec![cup.clone()], now())
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &plate,
+            None,
+            vec![cup.clone()],
+            now(),
+            ANSWER_SECS,
+        )
         .await;
     assert!(
         matches!(bought, Err(OrderError::NotReplaceable)),
@@ -483,7 +515,15 @@ async fn an_offer_is_refused_when_it_cannot_be_honoured() {
         .await
         .unwrap();
     orders
-        .offer_replacement(ALICE, &order_id, &plate, None, vec![cup.clone()], now())
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &plate,
+            None,
+            vec![cup.clone()],
+            now(),
+            ANSWER_SECS,
+        )
         .await
         .unwrap();
     orders
@@ -492,7 +532,15 @@ async fn an_offer_is_refused_when_it_cannot_be_honoured() {
         .unwrap();
     capture(&orders, &order_id).await;
     let paid = orders
-        .offer_replacement(ALICE, &order_id, &plate, None, vec![cup], now())
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &plate,
+            None,
+            vec![cup],
+            now(),
+            ANSWER_SECS,
+        )
         .await;
     assert!(matches!(paid, Err(OrderError::NotReplaceable)), "{paid:?}");
 }
@@ -518,6 +566,7 @@ async fn the_cost_kept_follows_the_product_sent() {
             None,
             vec![choice("cup", "Cup", 900)],
             now(),
+            ANSWER_SECS,
         )
         .await
         .unwrap();
@@ -566,7 +615,15 @@ async fn the_product_taken_in_place_leaves_the_shelf() {
     let choice =
         ReplacementChoice::of(&timada_catalog::Sellable::of(&sold), None, None, None).unwrap();
     orders
-        .offer_replacement(ALICE, &order_id, &mug, None, vec![choice], now())
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![choice],
+            now(),
+            ANSWER_SECS,
+        )
         .await
         .unwrap();
     follow().await;
@@ -630,7 +687,15 @@ async fn a_sales_report_counts_what_the_supplier_could_not_fill() {
     let cup = choice("cup", "Cup", 1000);
     for goods in [&mug, &plate] {
         orders
-            .offer_replacement(ALICE, &order_id, goods, None, vec![cup.clone()], now())
+            .offer_replacement(
+                ALICE,
+                &order_id,
+                goods,
+                None,
+                vec![cup.clone()],
+                now(),
+                ANSWER_SECS,
+            )
             .await
             .unwrap();
     }
@@ -697,13 +762,29 @@ async fn an_order_wants_replacements_until_they_are_offered() {
     // Offered for one of the two: the other still wants its own.
     let cup = choice("cup", "Cup", 1000);
     orders
-        .offer_replacement(ALICE, &order_id, &mug, None, vec![cup.clone()], now())
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![cup.clone()],
+            now(),
+            ANSWER_SECS,
+        )
         .await
         .unwrap();
     assert_eq!(wanted().await, 1);
     assert_eq!(listed().await, vec![order_id.clone()]);
     orders
-        .offer_replacement(ALICE, &order_id, &plate, None, vec![cup], now())
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &plate,
+            None,
+            vec![cup],
+            now(),
+            ANSWER_SECS,
+        )
         .await
         .unwrap();
     assert_eq!(wanted().await, 0);
@@ -738,4 +819,367 @@ async fn an_order_wants_replacements_until_they_are_offered() {
         "{plan:?}"
     );
     assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
+}
+
+/// An order of two mugs and a plate, paid with the code TEN (10 % off:
+/// 30.60 for 34.00 of goods), placed with its supplier and its money taken.
+async fn paid(
+    orders: &Orders,
+    catalog: &Catalog,
+    executor: &evento::Turso,
+) -> (String, String, String) {
+    let discounts = timada_discounts::Command::new(executor.clone(), TENANT);
+    let mug = product(catalog, "Mug", 1250, "EUR").await;
+    let plate = product(catalog, "Plate", 900, "EUR").await;
+    discounts
+        .create_discount(
+            ALICE,
+            CreateDiscount {
+                code: "TEN".into(),
+                value: DiscountValue::Percent(1000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let cart_id = cart_with(orders, &mug, 2).await;
+    orders
+        .add_to_cart(SHOPPER, &cart_id, item(&plate, None, 1))
+        .await
+        .unwrap();
+    orders
+        .apply_discount(SHOPPER, &cart_id, "TEN")
+        .await
+        .unwrap();
+    let request_id = orders
+        .request_checkout(
+            SHOPPER,
+            &cart_id,
+            Checkout {
+                expected_total_cents: Some(3060),
+                ..checkout()
+            },
+        )
+        .await
+        .unwrap();
+    let mut pending = orders
+        .pending_payment(&cart_id, &request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    pending.supplier = Some("aliexpress".into());
+    let payment = timada_orders::Payment {
+        provider: timada_orders::PROVIDER_STRIPE.into(),
+        payment_id: format!("pi_{request_id}"),
+        amount_cents: pending.total_cents,
+        currency: pending.currency.clone(),
+        capture_before: None,
+    };
+    orders
+        .record_payment_request(
+            DASHBOARD,
+            &cart_id,
+            pending,
+            timada_orders::OpenedPayment {
+                provider: timada_orders::PROVIDER_STRIPE.into(),
+                payment_id: payment.payment_id.clone(),
+                client_secret: "secret".into(),
+                publishable_key: "pk_test".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let order_id = orders
+        .place_order(DASHBOARD, &cart_id, payment)
+        .await
+        .unwrap()
+        .order_id;
+    orders
+        .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", 0)
+        .await
+        .unwrap();
+    capture(orders, &order_id).await;
+    (order_id, mug, plate)
+}
+
+/// The supplier took the order, its money was taken, then it closed the
+/// mugs: a cheaper product goes in their place at the price paid, the
+/// order stays worth what was charged, and the difference is asked for as
+/// a refund in the write that records the answer.
+#[tokio::test]
+async fn a_cheaper_replacement_on_a_paid_order_refunds_the_difference() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert!(order.replaces_paid() && order.may_replace());
+
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Closed.")
+        .await
+        .unwrap();
+    // The time the shop gives, not a card's hold.
+    let at = now();
+    let due = orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![choice("cup", "Cup", 1000)],
+            at,
+            3 * 86_400,
+        )
+        .await
+        .unwrap();
+    assert_eq!(due, at + 3 * 86_400);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.replacement_due_at(), Some(due));
+    assert_eq!(
+        order.replacement_back_cents(&mug, None, Some(&choice("cup", "Cup", 1000))),
+        450
+    );
+    assert_eq!(order.replacement_back_cents(&mug, None, None), 2250);
+
+    orders
+        .accept_replacement(SHOPPER, &order_id, &mug, None, "cup", None, at)
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    // Worth what was charged, the cup at the price paid for a mug.
+    assert_eq!(order.total_cents, 3060);
+    assert_eq!(order.paid_cents, 3060);
+    assert_eq!(order.discount.as_ref().unwrap().amount_cents, 340);
+    assert_eq!(order.lines.len(), 2);
+    assert_eq!(order.lines[0].name, "Cup");
+    assert_eq!(
+        (order.lines[0].unit_amount_cents, order.lines[0].quantity),
+        (1250, 2)
+    );
+    assert!(order.unfilled.is_empty() && order.replacement_offers.is_empty());
+    // 5.00 less at full price, 4.50 of what was charged with the code.
+    let pending = order
+        .pending_refund
+        .clone()
+        .expect("the difference is asked for");
+    assert_eq!(pending.amount_cents, 450);
+    let [answer] = order.replacements.as_slice() else {
+        panic!("{:?}", order.replacements);
+    };
+    assert!(answer.paid && answer.by_shopper);
+    assert_eq!(answer.back_cents, 450);
+    assert_eq!(answer.replaced.len(), 1);
+    assert_eq!(answer.replaced[0].name, "Mug");
+    assert_eq!(answer.replaced_discount_cents, 250);
+
+    // Told twice: the answer stands, and no second refund is asked for.
+    orders
+        .accept_replacement(SHOPPER, &order_id, &mug, None, "cup", None, at)
+        .await
+        .unwrap();
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_1", pending.amount_cents)
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 450);
+    assert_eq!(order.outstanding_cents(), 2610);
+    assert!(order.pending_refund.is_none());
+    assert_eq!(order.status, OrderStatus::Paid);
+}
+
+/// A dearer product on a paid order is sent at the price paid: nothing
+/// moves but the goods.
+#[tokio::test]
+async fn a_dearer_replacement_on_a_paid_order_moves_no_money() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![choice("jar", "Jar", 1900)],
+            now(),
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    orders
+        .accept_replacement(ALICE, &order_id, &mug, None, "jar", None, now())
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.total_cents, 3060);
+    assert_eq!(order.lines[0].name, "Jar");
+    assert_eq!(order.lines[0].unit_amount_cents, 1250);
+    assert!(order.pending_refund.is_none());
+    assert_eq!(order.replacements[0].back_cents, 0);
+    assert!(order.replacements[0].paid);
+}
+
+/// The money back for some goods of a paid order: they leave it, what they
+/// were charged is asked for as a refund, and the order settles one refund
+/// at a time.
+#[tokio::test]
+async fn a_refund_for_some_goods_of_a_paid_order_is_asked_for_with_the_answer() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, plate) = paid(&orders, &catalog, &executor).await;
+    for goods in [&mug, &plate] {
+        orders
+            .offer_replacement(
+                ALICE,
+                &order_id,
+                goods,
+                None,
+                vec![choice("cup", "Cup", 800)],
+                now(),
+                ANSWER_SECS,
+            )
+            .await
+            .unwrap();
+    }
+    let declined = orders
+        .decline_replacement(SHOPPER, &order_id, &mug, None, now())
+        .await
+        .unwrap();
+    assert_eq!(declined, Declined::Dropped);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.total_cents, 3060, "what was charged");
+    assert_eq!(order.lines.len(), 1);
+    assert_eq!(order.lines[0].name, "Plate");
+    // 25.00 of mugs, 22.50 charged with the code.
+    assert_eq!(order.pending_refund.as_ref().unwrap().amount_cents, 2250);
+    assert_eq!(order.replacements[0].back_cents, 2250);
+    assert_eq!(order.replacements[0].replaced.len(), 1);
+
+    // The plate's answer waits for that refund: a cheaper cup would ask
+    // for another.
+    let waits = orders
+        .accept_replacement(SHOPPER, &order_id, &plate, None, "cup", None, now())
+        .await;
+    assert!(matches!(waits, Err(OrderError::RefundPending)), "{waits:?}");
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_1", 2250)
+        .await
+        .unwrap();
+    // The plate was all that was left: taking the money back for it too
+    // cancels the order, and the cancellation refunds what is outstanding.
+    let declined = orders
+        .decline_replacement(SHOPPER, &order_id, &plate, None, now())
+        .await
+        .unwrap();
+    assert_eq!(declined, Declined::Cancelling(CancelPath::Refund));
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert!(order.pending_refund.is_none(), "the cancellation's to ask");
+    assert_eq!(
+        order.pending_cancellation.as_ref().unwrap().reason,
+        REPLACEMENT_REFUND_REASON
+    );
+    assert_eq!(order.outstanding_cents(), 810);
+}
+
+/// Nobody answers an offer made on a paid order: past its time the goods
+/// are refunded as if the shopper had taken their money back, and the rest
+/// of the order goes on. An order whose money is only held is not settled
+/// so.
+#[tokio::test]
+async fn an_unanswered_offer_on_a_paid_order_refunds_the_goods_alone() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    let at = now();
+    let due = orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![choice("cup", "Cup", 1000)],
+            at,
+            86_400,
+        )
+        .await
+        .unwrap();
+    let early = orders
+        .expire_replacement(DASHBOARD, &order_id, &mug, None, due - 1)
+        .await
+        .unwrap();
+    assert_eq!(early, None);
+    // Past its time the shopper's own answer is refused, the sweep's taken.
+    let late = orders
+        .accept_replacement(SHOPPER, &order_id, &mug, None, "cup", None, due)
+        .await;
+    assert!(
+        matches!(late, Err(OrderError::ReplacementExpired)),
+        "{late:?}"
+    );
+    let expired = orders
+        .expire_replacement(DASHBOARD, &order_id, &mug, None, due)
+        .await
+        .unwrap();
+    assert_eq!(expired, Some(Declined::Dropped));
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert_eq!(order.lines.len(), 1);
+    assert_eq!(order.pending_refund.as_ref().unwrap().amount_cents, 2250);
+    assert_eq!(order.replacements[0].answered_by, DASHBOARD);
+    assert!(!order.replacements[0].by_shopper);
+    assert!(order.pending_cancellation.is_none());
+    // Nothing left to settle so.
+    let again = orders
+        .expire_replacement(DASHBOARD, &order_id, &mug, None, due)
+        .await
+        .unwrap();
+    assert_eq!(again, None);
+
+    // Held: the host cancels it whole instead.
+    let (held_id, held_mug, _) = held(&orders, &catalog).await;
+    orders
+        .offer_replacement(
+            ALICE,
+            &held_id,
+            &held_mug,
+            None,
+            vec![choice("cup", "Cup", 1000)],
+            now(),
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    let not_so = orders
+        .expire_replacement(DASHBOARD, &held_id, &held_mug, None, u64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(not_so, None);
+}
+
+/// Goods a supplier closed its order for stay missing on a paid order when
+/// something else is ordered from it: only a held order is asked again
+/// whole.
+#[tokio::test]
+async fn goods_missing_from_a_paid_order_stay_so_when_the_supplier_is_asked_again() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Closed.")
+        .await
+        .unwrap();
+    orders
+        .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", now())
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.unfilled.len(), 1);
+    assert_eq!(order.replacements_wanted(), 1);
 }

@@ -1272,10 +1272,28 @@ pub struct ReplacementAnswer {
     /// back.
     pub accepted: Option<ReplacementChoice>,
     /// What the order is worth less for it, in minor units: never taken from
-    /// the card.
+    /// the card, or, for an answer given once the money was taken (`paid`),
+    /// given back to the shopper as a refund.
     pub back_cents: u64,
+    /// The answer was given once the order's money was taken: the order's
+    /// total stays what was charged, and its invoice what it was.
+    #[serde(default)]
+    pub paid: bool,
+    /// For such an answer, the lines as they were sold and invoiced: what
+    /// the documents issued for the exchange take back. The shop's
+    /// business, not a storefront's.
+    #[serde(skip)]
+    pub replaced: Vec<OrderLine>,
+    /// For such an answer, what the order's discount code had taken off
+    /// those lines, in minor units.
+    #[serde(skip)]
+    pub replaced_discount_cents: u64,
     /// The shopper answered, from the shop; a member did otherwise.
     pub by_shopper: bool,
+    /// Who recorded the answer: the shopper's side, a member, or what
+    /// settled an offer nobody answered in time. The shop's business.
+    #[serde(skip)]
+    pub answered_by: String,
     /// Unix seconds.
     pub answered_at: u64,
     /// The version of the order's stream the answer was written at: what
@@ -1448,27 +1466,106 @@ impl OrderState {
             && self.released_at.is_none()
     }
 
-    /// Whether goods of it may still be replaced by others: its money is
-    /// only held, nothing was asked of the provider, and the supplier surely
-    /// has no order for it, so that nothing was bought, nothing taken and
-    /// no invoice issued. What is sent instead is then all the order ever
-    /// says.
+    /// Whether goods of it may still be replaced by others. Either its
+    /// money is only held, nothing was asked of the provider, and the
+    /// supplier surely has no order for it: nothing was bought, nothing
+    /// taken and no invoice issued, and what is sent instead is then all
+    /// the order ever says. Or its money was taken through the provider
+    /// for goods a supplier sends, and it neither left nor is being
+    /// cancelled ([`replaces_paid`](Self::replaces_paid)): what the
+    /// supplier closed its order for is replaced, the difference refunded.
     pub fn may_replace(&self) -> bool {
-        self.status == OrderStatus::Authorized
+        let held = self.status == OrderStatus::Authorized
             && !self.is_paid()
             && self.supplier_order != SupplierOrder::Started
             && self.pending_capture.is_none()
-            && self.pending_cancellation.is_none()
-            && self.released_at.is_none()
+            && self.released_at.is_none();
+        (held || self.replaces_paid()) && self.pending_cancellation.is_none()
     }
 
-    /// Unix seconds the shopper's answer to an offer of replacements is due
-    /// before: [`REPLACEMENT_ANSWER_MARGIN_SECS`](crate::REPLACEMENT_ANSWER_MARGIN_SECS)
+    /// Whether goods of it are replaced as those of a paid order are: its
+    /// money was taken through the provider (one settled outside timada has
+    /// nothing to refund through it), a supplier sends some of its goods,
+    /// and it has not left. The order then stays worth what was charged:
+    /// a replacement is sent at the price paid, and what the shopper is
+    /// owed back goes as a refund.
+    pub fn replaces_paid(&self) -> bool {
+        self.status == OrderStatus::Paid
+            && self.supplier.is_some()
+            && self.settled_outside.is_none()
+    }
+
+    /// Unix seconds the shopper's answer to an offer of replacements made
+    /// at `now` is due before. While the money is only held:
+    /// [`REPLACEMENT_ANSWER_MARGIN_SECS`](crate::REPLACEMENT_ANSWER_MARGIN_SECS)
     /// ahead of the hold lapsing, so that what they choose can still be
-    /// bought and the money taken.
-    pub fn replacement_answer_before(&self) -> u64 {
-        self.hold_lapses_at()
-            .saturating_sub(crate::REPLACEMENT_ANSWER_MARGIN_SECS)
+    /// bought and the money taken. Once it is taken: `answer_secs` from
+    /// now, the time the shop gives.
+    pub fn replacement_answer_before(&self, now: u64, answer_secs: u64) -> u64 {
+        if self.replaces_paid() {
+            now.saturating_add(answer_secs)
+        } else {
+            self.hold_lapses_at()
+                .saturating_sub(crate::REPLACEMENT_ANSWER_MARGIN_SECS)
+        }
+    }
+
+    /// What goes back to the shopper of a paid order for goods worth
+    /// `gross_cents` at full price that are not sent: their share of what
+    /// the goods were charged (the order's total less its shipping, so a
+    /// discount code keeps its share of them), and never more than is
+    /// still outstanding.
+    fn back_of(&self, gross_cents: u64) -> u64 {
+        self.back_of_goods(gross_cents)
+            .min(self.outstanding_cents())
+    }
+
+    /// What goods worth `gross_cents` at full price were charged, of a paid
+    /// order: their share of the order's total less its shipping.
+    fn back_of_goods(&self, gross_cents: u64) -> u64 {
+        let shipping = self
+            .shipping_charge
+            .as_ref()
+            .map_or(0, |shipping| shipping.amount_cents);
+        let charged = self.total_cents.saturating_sub(shipping);
+        let full = charged
+            + self
+                .discount
+                .as_ref()
+                .map_or(0, |discount| discount.amount_cents);
+        share_of(gross_cents, charged, full).min(gross_cents)
+    }
+
+    /// What the shopper of a paid order is owed back when the goods of that
+    /// product and variant are settled with `choice` sent in their place
+    /// (the difference, for a cheaper one) or with none (what they were
+    /// charged for them): what the answer refunds. Nothing for an order
+    /// whose money is only held, and for goods that are all it holds, which
+    /// a cancellation gives back whole.
+    pub fn replacement_back_cents(
+        &self,
+        product_id: &str,
+        variant_id: Option<&str>,
+        choice: Option<&ReplacementChoice>,
+    ) -> u64 {
+        if !self.is_paid() || (choice.is_none() && self.is_only(product_id, variant_id)) {
+            return 0;
+        }
+        let gross: u64 = self
+            .lines
+            .iter()
+            .filter(|line| {
+                line.product_id == product_id && line.variant_id.as_deref() == variant_id
+            })
+            .map(|line| match choice {
+                Some(choice) => {
+                    (line.unit_amount_cents - choice.unit_for(line.unit_amount_cents))
+                        * u64::from(line.quantity)
+                }
+                None => line.amount_cents(),
+            })
+            .sum();
+        self.back_of(gross)
     }
 
     /// The offer standing for the lines of that product and variant.
@@ -1722,7 +1819,11 @@ async fn on_supplier_order_started(
     order.supplier_order = SupplierOrder::Started;
     order.supplier_attempt_open = true;
     // Asked again: what it could not fill before is for it to say again.
-    order.unfilled.clear();
+    // Not once the money is taken: the order was placed, and what the
+    // supplier then closed its order for stays missing until settled.
+    if !order.is_paid() {
+        order.unfilled.clear();
+    }
     order.updated_at = event.timestamp;
     Ok(())
 }
@@ -2032,7 +2133,7 @@ async fn on_replacement_accepted(
         &event.data.product_id,
         event.data.variant_id.as_deref(),
         Some(&event.data.choice),
-        event.data.accepted_by == crate::STOREFRONT_ACTOR,
+        &event.data.accepted_by,
         event.timestamp,
         event.version,
     );
@@ -2048,7 +2149,7 @@ async fn on_replacement_declined(
         &event.data.product_id,
         event.data.variant_id.as_deref(),
         None,
-        event.data.declined_by == crate::STOREFRONT_ACTOR,
+        &event.data.declined_by,
         event.timestamp,
         event.version,
     );
@@ -2070,15 +2171,22 @@ impl OrderState {
     /// then cancelled whole and keeps its lines. The discount keeps its
     /// share of the goods, and the order, and its payment while it is only
     /// held, are worth what is left.
+    ///
+    /// Once the money is taken the order stays worth what was charged, as
+    /// its invoice says: `choice` is sent at the price paid for what it
+    /// replaces, and what the shopper is owed back (the difference for a
+    /// cheaper one, what the goods were charged when they leave) is the
+    /// answer's `back_cents`, refunded like any refund.
     fn answer_replacement(
         &mut self,
         product_id: &str,
         variant_id: Option<&str>,
         choice: Option<&ReplacementChoice>,
-        by_shopper: bool,
+        answered_by: &str,
         at: u64,
         version: u16,
     ) {
+        let by_shopper = answered_by == crate::STOREFRONT_ACTOR;
         let is = |line: &OrderLine| {
             line.product_id == product_id && line.variant_id.as_deref() == variant_id
         };
@@ -2107,14 +2215,27 @@ impl OrderState {
             accepted: choice.cloned(),
             back_cents: 0,
             by_shopper,
+            answered_by: answered_by.to_owned(),
+            paid: false,
+            replaced: Vec::new(),
+            replaced_discount_cents: 0,
             answered_at: at,
             version,
         };
         let whole = choice.is_none() && self.is_only(product_id, variant_id);
+        answer.paid = self.is_paid();
         if whole {
             // Cancelled whole: what goes back is the cancellation's to say.
             self.replacements.push(answer);
             return;
+        }
+        let paid = answer.paid;
+        if paid {
+            // Worked out on the order as it stands, before its lines move.
+            answer.back_cents = self.replacement_back_cents(product_id, variant_id, choice);
+            answer.replaced = self.lines.iter().filter(|line| is(line)).cloned().collect();
+            let gross: u64 = answer.replaced.iter().map(OrderLine::amount_cents).sum();
+            answer.replaced_discount_cents = gross - self.back_of_goods(gross);
         }
         let before = self.subtotal_cents();
         let costed = self
@@ -2130,7 +2251,12 @@ impl OrderState {
             }
             match choice {
                 Some(choice) => {
+                    let paid_cents = self.lines[n].unit_amount_cents;
                     self.lines[n] = choice.in_place_of(&self.lines[n]);
+                    if paid {
+                        // Sent at the price paid: the difference is refunded.
+                        self.lines[n].unit_amount_cents = paid_cents;
+                    }
                     if costed && let Some(costs) = self.costs.as_mut() {
                         costs.unit_costs[n] = choice.unit_cost_cents;
                     }
@@ -2150,6 +2276,11 @@ impl OrderState {
                     }
                 }
             }
+        }
+        if paid {
+            // Worth what was charged, discount and all: only the goods moved.
+            self.replacements.push(answer);
+            return;
         }
         let after = self.subtotal_cents();
         let mut total = after;

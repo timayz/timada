@@ -1,6 +1,9 @@
 //! Issues the invoice of every order once its money is taken (`Paid`), or
 //! the merchant says it came in outside timada (`SettledOutside`), and the
-//! credit note of every refund, in the store. An order whose hold went
+//! credit note of every refund, in the store. Goods of an invoiced order
+//! replaced by others (`ReplacementAccepted` once the money was taken,
+//! #993) get the two documents of an exchange: a credit note that names
+//! what did not go and an invoice for what goes instead, at the price paid. An order whose hold went
 //! back, nothing taken, has neither. What a document says comes from places
 //! only the dashboard sees together: the order and the cart it was paid
 //! from (the tenant's store), the kind of goods of each product (the
@@ -30,10 +33,12 @@ use timada_invoicing::rates::EURO;
 use timada_invoicing::tax::TaxProfile;
 use timada_invoicing::{
     Address, InvoiceDiscount, InvoiceShipping, InvoicingError, IssuedDocument, NewCreditNote,
-    NewInvoice, NewInvoiceLine, PAYMENT_METHOD_CARD, PAYMENT_METHOD_OUTSIDE, Seller,
+    NewExchange, NewInvoice, NewInvoiceLine, PAYMENT_METHOD_CARD, PAYMENT_METHOD_OUTSIDE, Seller,
 };
 use timada_orders::OrderState;
-use timada_orders::aggregator::{InvoicingRequested, Paid, Refunded, SettledOutside};
+use timada_orders::aggregator::{
+    InvoicingRequested, Paid, Refunded, ReplacementAccepted, SettledOutside,
+};
 use timada_tenancy::LegalIdentity;
 
 use crate::cluster::Executor as Store;
@@ -71,6 +76,7 @@ pub fn subscription<E: Executor>(
         .handler(on_settled_outside())
         .handler(on_invoicing_requested())
         .handler(on_refunded())
+        .handler(on_replacement_accepted())
         // A saga: it follows the node's own work group (the executor's default
         // routing key), so a work group's nodes do its work and the other
         // work groups' nodes leave it to them.
@@ -122,6 +128,18 @@ async fn on_settled_outside<E: Executor>(
     issue_owed(context, &event).await
 }
 
+/// The shopper took another product in place of goods the supplier closed
+/// its order for: once the order is invoiced, the documents of the
+/// exchange are issued. An answer given while the money was only held has
+/// none: the invoice, when it comes, names what is sent.
+#[evento::subscription]
+async fn on_replacement_accepted<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<ReplacementAccepted>,
+) -> anyhow::Result<()> {
+    issue_owed(context, &event).await
+}
+
 /// The merchant asks again after an `InvoicingFailed`.
 #[evento::subscription]
 async fn on_invoicing_requested<E: Executor>(
@@ -132,7 +150,8 @@ async fn on_invoicing_requested<E: Executor>(
 }
 
 /// Issues what the order `event` is about is owed and has not got: its
-/// invoice, the credit note of each of its refunds. A fault of the order's
+/// invoice, the documents of each exchange of goods made since, the credit
+/// note of each of its refunds. A fault of the order's
 /// own is recorded on it and the event given up on; the store's fails the
 /// pass.
 async fn issue_owed<E: Executor>(
@@ -151,6 +170,7 @@ async fn issue_owed<E: Executor>(
     }
     let issued = async {
         issue_invoice(context, tenant_id, &order).await?;
+        issue_exchanges(context, tenant_id, &order).await?;
         for refund in &order.refunds {
             issue_credit_note(
                 context,
@@ -222,19 +242,10 @@ async fn issue_invoice<E: Executor>(
     };
     let vies: Arc<dyn Vies> = context.extract();
     // The kind of goods as it was sold, carried on the line: a product
-    // re-filed since (or gone) changes nothing about this invoice.
-    let lines: Vec<NewInvoiceLine> = order
-        .lines
-        .iter()
-        .map(|line| NewInvoiceLine {
-            name: line.name.clone(),
-            variant_label: line.variant_label.clone(),
-            sku: line.sku.clone(),
-            quantity: line.quantity,
-            unit_amount_cents: line.unit_amount_cents,
-            tax_category: line.tax_category().to_owned(),
-        })
-        .collect();
+    // re-filed since (or gone) changes nothing about this invoice. The
+    // goods as they were charged: what was replaced or left the order
+    // since the money was taken is the exchanges' and the refunds' to say.
+    let lines: Vec<NewInvoiceLine> = charged_lines(order).iter().map(invoice_line).collect();
     // A business buyer's number, from the request this payment answered,
     // counts once VIES says it is valid; otherwise the sale is to a consumer
     // (VAT charged: the safe side). VIES is asked once, for a few seconds
@@ -347,6 +358,106 @@ async fn issue_invoice<E: Executor>(
         .await?;
     tracing::info!(tenant = %tenant_id, order = %order_id, invoice = %invoice.label, "invoice issued");
     Ok(Some(invoice))
+}
+
+/// A line of an order as an invoice names it.
+fn invoice_line(line: &timada_orders::OrderLine) -> NewInvoiceLine {
+    NewInvoiceLine {
+        name: line.name.clone(),
+        variant_label: line.variant_label.clone(),
+        sku: line.sku.clone(),
+        quantity: line.quantity,
+        unit_amount_cents: line.unit_amount_cents,
+        tax_category: line.tax_category().to_owned(),
+    }
+}
+
+/// The lines of `order` as its money was taken for them: those it holds
+/// now, with the answers given since the payment undone, newest first
+/// (what was sent in place of goods becomes those goods again, what left
+/// the order comes back), so an invoice issued late still says what was
+/// charged. The order of the lines is not kept: an invoice needs none.
+fn charged_lines(order: &OrderState) -> Vec<timada_orders::OrderLine> {
+    let mut lines = order.lines.clone();
+    for answer in order.replacements.iter().rev().filter(|answer| answer.paid) {
+        if let Some(taken) = &answer.accepted {
+            // Each line it replaced became one of it, as many, at the
+            // price paid.
+            for was in &answer.replaced {
+                let sent = lines.iter().position(|line| {
+                    taken.is(&line.product_id, line.variant_id.as_deref())
+                        && line.unit_amount_cents == was.unit_amount_cents
+                        && line.quantity == was.quantity
+                });
+                if let Some(sent) = sent {
+                    lines.remove(sent);
+                }
+            }
+        }
+        lines.extend(answer.replaced.iter().cloned());
+    }
+    lines
+}
+
+/// Issues the two documents of every exchange of goods the order went
+/// through once its money was taken and has none for: a credit note for
+/// what did not go, an invoice for what was sent in its place, worth the
+/// same (the price paid; a cheaper replacement's difference is a refund,
+/// with its own credit note). An order without an invoice has none.
+async fn issue_exchanges<E: Executor>(
+    context: &Context<'_, E>,
+    tenant_id: &str,
+    order: &OrderState,
+) -> anyhow::Result<()> {
+    let store: TenantStore = context.extract();
+    let invoicing = timada_invoicing::Command::new(store.0, tenant_id);
+    for answer in order.replacements.iter().filter(|answer| answer.paid) {
+        let Some(taken) = &answer.accepted else {
+            continue;
+        };
+        if answer.replaced.is_empty() {
+            continue;
+        }
+        let key = answer.version.to_string();
+        if invoicing.load_exchange(&order.id, &key).await?.is_some() {
+            continue;
+        }
+        let exchange = NewExchange {
+            order_id: order.id.clone(),
+            key,
+            returned: answer.replaced.iter().map(invoice_line).collect(),
+            // Line for line, at the price paid.
+            sent: answer
+                .replaced
+                .iter()
+                .map(|was| NewInvoiceLine {
+                    name: taken.name.clone(),
+                    variant_label: taken.variant_label.clone(),
+                    sku: taken.sku.clone(),
+                    quantity: was.quantity,
+                    unit_amount_cents: was.unit_amount_cents,
+                    tax_category: if taken.tax_category.is_empty() {
+                        "standard".to_owned()
+                    } else {
+                        taken.tax_category.clone()
+                    },
+                })
+                .collect(),
+            discount_cents: answer.replaced_discount_cents,
+            issued_by: ISSUER.to_owned(),
+        };
+        match invoicing.issue_exchange(exchange, now()).await {
+            Ok(issued) => {
+                tracing::info!(tenant = %tenant_id, order = %order.id, credit_note = %issued.credit_note.label, invoice = %issued.invoice.label, "documents of an exchange of goods issued");
+            }
+            Err(InvoicingError::InvoiceNotFound) => {
+                tracing::warn!(tenant = %tenant_id, order = %order.id, "goods replaced in an order without invoice: no documents");
+                return Ok(());
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
 }
 
 /// Issues the credit note of the refund `refund_id` of `amount_cents`

@@ -851,6 +851,12 @@ pub struct Pricing {
 /// The most a shop's price tolerance can be, in hundredths of a percent. Past
 /// that a price says little about what the rule asks.
 pub const MAX_PRICE_TOLERANCE_BPS: u32 = 2_000;
+/// How many days a shopper has to answer an offer of replacements made once
+/// the order's money was taken, in a shop that set none: past them, what
+/// the supplier no longer has is refunded.
+pub const REPLACEMENT_ANSWER_DAYS: u32 = 7;
+/// The most days a shop gives a shopper to answer such an offer.
+pub const MAX_REPLACEMENT_ANSWER_DAYS: u32 = 30;
 
 /// How many cost bands a pricing keeps at most, `above` aside.
 pub const MAX_PRICE_BANDS: usize = 10;

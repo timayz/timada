@@ -5,21 +5,31 @@
 //! A replacement is a change to the order, not another order: its payment
 //! is the one the shopper's card holds, taken once and for what the order
 //! is then worth, so a cheaper product leaves the difference on the card
-//! and a dearer one is sent at the price paid. It is settled while the
-//! money is only held and the supplier has no order
-//! ([`may_replace`](OrderState::may_replace)): nothing was bought, nothing
+//! and a dearer one is sent at the price paid. While the money is only
+//! held and the supplier has no order
+//! ([`may_replace`](OrderState::may_replace)), nothing was bought, nothing
 //! taken, no invoice issued, and the invoice, when it comes, names what was
 //! sent.
+//!
+//! Once the money is taken (the supplier took the order, then closed it),
+//! the order stays worth what was charged and its invoice stands
+//! ([`replaces_paid`](OrderState::replaces_paid)): what the shopper is
+//! owed back, the difference for a cheaper product or what the goods were
+//! charged when they take none, is asked for as a refund in the write that
+//! records their answer (`RefundRequested`, settled like any refund, with
+//! its credit note), and the documents that name what was sent are the
+//! host's to issue from the answer.
 
 use evento::{Executor, ProjectionAggregate, WriteError};
 
 use crate::aggregator::{
-    CancellationRequested, LineUnfilled, ReplacementAccepted, ReplacementDeclined,
+    CancellationRequested, LineUnfilled, RefundRequested, ReplacementAccepted, ReplacementDeclined,
     ReplacementOffered, ReplacementWithdrawn,
 };
 use crate::error::OrderError;
 use crate::value_object::{
-    MAX_REASON_LEN, MAX_REPLACEMENT_CHOICES, REPLACEMENT_REFUND_REASON, ReplacementChoice,
+    MAX_REASON_LEN, MAX_REPLACEMENT_CHOICES, REPLACEMENT_REFUND_REASON,
+    REPLACEMENT_UNANSWERED_REASON, ReplacementChoice,
 };
 
 use super::{CancelPath, OrderState};
@@ -31,8 +41,9 @@ const ORDER_WRITE_ATTEMPTS: usize = 3;
 /// What a shopper taking their money back for goods came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Declined {
-    /// The goods left the order, which goes on with the others, worth that
-    /// much less.
+    /// The goods left the order, which goes on with the others: worth that
+    /// much less while its money is only held, and, once it is taken,
+    /// with what they were charged asked for as a refund.
     Dropped,
     /// They were all of it: the order is being cancelled, and this is what
     /// its cancellation still needs.
@@ -41,13 +52,15 @@ pub enum Declined {
 
 impl OrderState {
     /// Why `choices` cannot be offered in place of the lines of that
-    /// product and variant at `now` (unix seconds), if anything.
+    /// product and variant at `now` (unix seconds), to be answered before
+    /// `answer_before`, if anything.
     fn replacement_refusal(
         &self,
         product_id: &str,
         variant_id: Option<&str>,
         choices: &[ReplacementChoice],
         now: u64,
+        answer_before: u64,
     ) -> Result<(), OrderError> {
         if !self.may_replace() {
             return Err(OrderError::NotReplaceable);
@@ -74,10 +87,38 @@ impl OrderState {
             }
         }
         // Time for the shopper to answer, then for the goods to be bought.
-        if now >= self.replacement_answer_before() {
+        if now >= answer_before {
             return Err(OrderError::HoldExpiring);
         }
         Ok(())
+    }
+
+    /// The refund the answer to the offer for those goods asks for, in the
+    /// write that records it: what a paid order owes the shopper back
+    /// ([`replacement_back_cents`](Self::replacement_back_cents)), under a
+    /// key of its own so that asking the provider twice refunds once.
+    /// `None` when nothing is owed; refused while another refund is on its
+    /// way (`RefundPending`), as an order settles one at a time.
+    fn replacement_refund(
+        &self,
+        actor: &str,
+        product_id: &str,
+        variant_id: Option<&str>,
+        choice: Option<&ReplacementChoice>,
+    ) -> Result<Option<RefundRequested>, OrderError> {
+        let amount_cents = self.replacement_back_cents(product_id, variant_id, choice);
+        if amount_cents == 0 {
+            return Ok(None);
+        }
+        if self.pending_refund.is_some() {
+            return Err(OrderError::RefundPending);
+        }
+        Ok(Some(RefundRequested {
+            payment_id: self.payment.payment_id.clone(),
+            amount_cents,
+            idempotency_key: format!("timada-refund-{}-{}", self.id, self.refund_ids.len() + 1),
+            requested_by: actor.to_owned(),
+        }))
     }
 }
 
@@ -134,12 +175,14 @@ impl<E: Executor> super::Command<E> {
         Err(OrderError::Write(WriteError::InvalidOriginalVersion))
     }
 
-    /// Offers the shopper `choices` (one to three other products, as the
-    /// shop sells them now, in the order's currency) in place of the lines
+    /// Offers the shopper `choices` (one to three other products of the
+    /// shop, as it sells them now, in the order's currency) in place of the lines
     /// of that product and variant, or their money back for them: returns
-    /// the unix seconds their answer is due before. Offered again, the
-    /// latest stands. Refused unless goods may still be replaced
-    /// (`NotReplaceable`), for goods the order does not hold
+    /// the unix seconds their answer is due before. That is a day before
+    /// the hold on their card lapses while the money is only held, and
+    /// `answer_secs` from `now` once it is taken (the time the shop gives).
+    /// Offered again, the latest stands. Refused unless goods may still be
+    /// replaced (`NotReplaceable`), for goods the order does not hold
     /// (`LineNotFound`), for choices that are none, too many, the goods
     /// themselves or twice the same (`InvalidReplacement`), and when the
     /// hold lapses too soon to wait for an answer (`HoldExpiring`).
@@ -152,12 +195,13 @@ impl<E: Executor> super::Command<E> {
         variant_id: Option<&str>,
         choices: Vec<ReplacementChoice>,
         now: u64,
+        answer_secs: u64,
         routing_key: Option<String>,
     ) -> Result<u64, OrderError> {
         for attempt in 1..=ORDER_WRITE_ATTEMPTS {
             let order = self.require_order(order_id).await?;
-            order.replacement_refusal(product_id, variant_id, &choices, now)?;
-            let answer_before = order.replacement_answer_before();
+            let answer_before = order.replacement_answer_before(now, answer_secs);
+            order.replacement_refusal(product_id, variant_id, &choices, now, answer_before)?;
             let written = order
                 .write()?
                 .routing_key_opt(routing_key.clone())
@@ -217,11 +261,15 @@ impl<E: Executor> super::Command<E> {
 
     /// The offer for the lines of that product and variant is answered with
     /// one of its choices (`choice_product_id`, `choice_variant_id`): it is
-    /// sent in their place, and the order is worth what it then holds.
+    /// sent in their place, and the order is worth what it then holds. On
+    /// an order whose money was taken, it is sent at the price paid and
+    /// the difference for a cheaper one is asked for as a refund in the
+    /// same write (settled by [`record_refund`](Self::record_refund)).
     /// Answered already with that choice is a no-op. Refused when no offer
     /// stands or it does not hold that choice (`NoReplacementOffered`),
-    /// past the time to answer (`ReplacementExpired`), and once goods may
-    /// no longer be replaced (`NotReplaceable`).
+    /// past the time to answer (`ReplacementExpired`), once goods may no
+    /// longer be replaced (`NotReplaceable`), and while another refund of
+    /// the order is on its way (`RefundPending`).
     #[allow(clippy::too_many_arguments)]
     pub async fn accept_replacement(
         &self,
@@ -266,18 +314,20 @@ impl<E: Executor> super::Command<E> {
             if now >= offer.answer_before {
                 return Err(OrderError::ReplacementExpired);
             }
-            let written = order
-                .write()?
+            let refund = order.replacement_refund(actor, product_id, variant_id, Some(&choice))?;
+            let mut write = order.write()?;
+            write
                 .routing_key_opt(routing_key.clone())
                 .event(&ReplacementAccepted {
                     product_id: product_id.to_owned(),
                     variant_id: variant_id.map(str::to_owned),
                     choice,
                     accepted_by: actor.to_owned(),
-                })
-                .tenant(&self.tenant)
-                .commit(&self.executor)
-                .await;
+                });
+            if let Some(refund) = &refund {
+                write.event(refund);
+            }
+            let written = write.tenant(&self.tenant).commit(&self.executor).await;
             match written {
                 Ok(_) => return Ok(()),
                 Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
@@ -291,7 +341,9 @@ impl<E: Executor> super::Command<E> {
     /// the money back: they leave the order ([`Declined::Dropped`]), or,
     /// being all of it, the order is to be cancelled
     /// ([`Declined::Cancelling`], with what its cancellation still needs:
-    /// the hold given back). Refused like
+    /// the hold given back, or what was taken refunded). On an order whose
+    /// money was taken, what the goods were charged is asked for as a
+    /// refund in the same write. Refused like
     /// [`accept_replacement`](Self::accept_replacement).
     pub async fn decline_replacement(
         &self,
@@ -332,6 +384,7 @@ impl<E: Executor> super::Command<E> {
             }
             let whole = order.is_only(product_id, variant_id);
             let path = order.cancel_path();
+            let refund = order.replacement_refund(actor, product_id, variant_id, None)?;
             let declined = ReplacementDeclined {
                 product_id: product_id.to_owned(),
                 variant_id: variant_id.map(str::to_owned),
@@ -344,11 +397,70 @@ impl<E: Executor> super::Command<E> {
                     reason: REPLACEMENT_REFUND_REASON.to_owned(),
                     requested_by: actor.to_owned(),
                 });
+            } else if let Some(refund) = &refund {
+                write.event(refund);
             }
             let written = write.tenant(&self.tenant).commit(&self.executor).await;
             match written {
                 Ok(_) if whole => return Ok(Declined::Cancelling(path)),
                 Ok(_) => return Ok(Declined::Dropped),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// The time to answer the offer for the lines of that product and
+    /// variant is over at `now`, on an order whose money was taken: the
+    /// goods are settled as if the shopper had taken their money back for
+    /// them, and the rest of the order goes on. What it came to, or `None`
+    /// when there is nothing to settle so: no offer stands, its time is
+    /// not over, or the order is not one whose money was taken (an order
+    /// whose money is only held is cancelled whole when nobody answers,
+    /// its hold lapsing: the host's to ask for). Refused while another
+    /// refund of the order is on its way (`RefundPending`): asked again
+    /// once that one is settled.
+    pub async fn expire_replacement(
+        &self,
+        actor: &str,
+        order_id: &str,
+        product_id: &str,
+        variant_id: Option<&str>,
+        now: u64,
+        routing_key: Option<String>,
+    ) -> Result<Option<Declined>, OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            let overdue = order
+                .replacement_offer(product_id, variant_id)
+                .is_some_and(|offer| now >= offer.answer_before);
+            if !overdue || !order.replaces_paid() || !order.may_replace() {
+                return Ok(None);
+            }
+            let whole = order.is_only(product_id, variant_id);
+            let path = order.cancel_path();
+            let refund = order.replacement_refund(actor, product_id, variant_id, None)?;
+            let mut write = order.write()?;
+            write
+                .routing_key_opt(routing_key.clone())
+                .event(&ReplacementDeclined {
+                    product_id: product_id.to_owned(),
+                    variant_id: variant_id.map(str::to_owned),
+                    declined_by: actor.to_owned(),
+                });
+            if whole {
+                write.event(&CancellationRequested {
+                    reason: REPLACEMENT_UNANSWERED_REASON.to_owned(),
+                    requested_by: actor.to_owned(),
+                });
+            } else if let Some(refund) = &refund {
+                write.event(refund);
+            }
+            let written = write.tenant(&self.tenant).commit(&self.executor).await;
+            match written {
+                Ok(_) if whole => return Ok(Some(Declined::Cancelling(path))),
+                Ok(_) => return Ok(Some(Declined::Dropped)),
                 Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
                 Err(err) => return Err(err.into()),
             }

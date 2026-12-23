@@ -795,14 +795,25 @@ pub async fn send_order_replacement(
                     .choices
                     .iter()
                     .map(|choice| {
-                        // What every line of the goods is worth less with it.
-                        let back: u64 = lines
-                            .iter()
-                            .map(|line| {
-                                (line.unit_amount_cents - choice.unit_for(line.unit_amount_cents))
-                                    * u64::from(line.quantity)
-                            })
-                            .sum();
+                        // What every line of the goods is worth less with
+                        // it; once the money is taken, what is refunded
+                        // (a discount code keeping its share).
+                        let back: u64 = if order.is_paid() {
+                            order.replacement_back_cents(
+                                &offer.product_id,
+                                offer.variant_id.as_deref(),
+                                Some(choice),
+                            )
+                        } else {
+                            lines
+                                .iter()
+                                .map(|line| {
+                                    (line.unit_amount_cents
+                                        - choice.unit_for(line.unit_amount_cents))
+                                        * u64::from(line.quantity)
+                                })
+                                .sum()
+                        };
                         ReplacementChoiceVars {
                             name: choice.name.clone(),
                             variant: choice.variant_label.clone(),
@@ -825,6 +836,7 @@ pub async fn send_order_replacement(
         link: link.map(str::to_owned),
         replacements,
         answer_before: long_date(answer_before, language),
+        paid: order.is_paid(),
     }));
     send_order_mail(cx, shop, order, &vars).await
 }

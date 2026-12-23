@@ -476,6 +476,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         bps => timada_core::format_amount(u64::from(bps)),
     };
     let duty_paid = tenant.aliexpress_duty_paid;
+    let replacement_days = tenant.replacement_answer_days();
     let country = settings
         .as_ref()
         .map(|settings| settings.ship_to_country.clone())
@@ -608,6 +609,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             field_label(attrs: attributes! { for="aliexpress-order-phone" }, "Phone for orders whose shopper gave none")
                             input(attrs: attributes! { id="aliexpress-order-phone" name="order_phone" type="tel" autocomplete="off" class="max-w-xs" value=(settings.order_phone.as_deref().unwrap_or_default()) placeholder="01 89 76 02 12" })
                             <p class="text-sm text-muted-foreground">"AliExpress takes no order without a phone. The shopper's is used when they gave one."</p>
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            field_label(attrs: attributes! { for="aliexpress-replacement-days" }, "Days to answer an offer of replacements on a paid order")
+                            input(attrs: attributes! { id="aliexpress-replacement-days" name="replacement_days" type="number" min="1" max=(timada_tenancy::MAX_REPLACEMENT_ANSWER_DAYS) step="1" inputmode="numeric" class="max-w-24" value=(replacement_days) aria-describedby="aliexpress-replacement-days-help" })
+                            <p id="aliexpress-replacement-days-help" class="text-sm text-muted-foreground">"When AliExpress closes an order it had taken, the shopper is offered other products of the shop for the goods it will not send. Past these days without an answer, those goods are refunded and the rest of the order goes on."</p>
                         </div>
                         <div>
                             button(size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Save orders settings")

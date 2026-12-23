@@ -87,7 +87,7 @@ pub enum OrderError {
     )]
     NotKeptOpen,
     #[error(
-        "goods are replaced while the payment is only held and the supplier has no order: cancel this one instead"
+        "goods are no longer replaced in this order: it left, is being cancelled, or was settled outside"
     )]
     NotReplaceable,
     #[error("the order has no line of this product")]

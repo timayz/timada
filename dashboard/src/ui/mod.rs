@@ -605,14 +605,12 @@ pub fn describe_error(code: &str) -> &'static str {
             "The hold on the shopper's card ends too soon to buy the goods: take the payment first."
         }
         "not_replaceable" => {
-            "Goods are replaced while the payment is only held and the supplier has no order: cancel this order instead."
+            "Goods are no longer replaced in this order: it left, is being cancelled, or its money was settled outside timada."
         }
         "line_not_found" => "The order holds no such goods.",
         "invalid_replacement" => "Offer one to three other products of the shop, each once.",
         "no_replacement_offered" => "No such replacement is offered for these goods.",
-        "replacement_expired" => {
-            "The time to answer is over: the order is cancelled and the hold given back."
-        }
+        "replacement_expired" => "The time to answer is over.",
         "replacement_pending" => {
             "The shopper is choosing a replacement: wait for their answer, or take the offer back."
         }
@@ -670,6 +668,9 @@ pub fn describe_error(code: &str) -> &'static str {
         }
         "invalid_price_tolerance" => "A price tolerance is a percentage from 0 to 20 (1.5).",
         "invalid_phone" => "A phone number has 6 to 32 characters: digits, spaces, +, -, ( and ).",
+        "invalid_replacement_days" => {
+            "A shopper has 1 to 30 days to answer an offer of replacements."
+        }
         "aliexpress_not_configured" => "Set what the shop buys on AliExpress first.",
         "aliexpress_not_connected" => "Connect the company's AliExpress account first.",
         "aliexpress_no_company" => "Link the shop to its company first, on its Invoicing page.",

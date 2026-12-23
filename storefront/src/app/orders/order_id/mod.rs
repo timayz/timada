@@ -290,18 +290,31 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         variant_id: choice.variant_id.clone().unwrap_or_default(),
                         name: named(&choice.name, choice.variant_label.as_deref()),
                         unit_cents: choice.unit_for(first.unit_amount_cents),
-                        less_cents: lines
-                            .iter()
-                            .map(|line| {
-                                (line.unit_amount_cents - choice.unit_for(line.unit_amount_cents))
-                                    * u64::from(line.quantity)
-                            })
-                            .sum(),
+                        // Once the money is taken: what is refunded, a
+                        // discount code keeping its share.
+                        less_cents: if order.is_paid() {
+                            order.replacement_back_cents(
+                                &offer.product_id,
+                                offer.variant_id.as_deref(),
+                                Some(choice),
+                            )
+                        } else {
+                            lines
+                                .iter()
+                                .map(|line| {
+                                    (line.unit_amount_cents
+                                        - choice.unit_for(line.unit_amount_cents))
+                                        * u64::from(line.quantity)
+                                })
+                                .sum()
+                        },
                     })
                     .collect(),
             })
         })
         .collect();
+    // With the money taken already (the supplier took the order, then
+    // closed it), what they are owed back is refunded, not left uncharged.
     // Back from answering one: what came of it.
     let replaced_notice = query
         .replaced
@@ -309,10 +322,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map(|taken| match query.error.as_deref() {
             Some(code) => (true, say(code)),
             None if taken == "1" => (false, t!(order_replacement_done)),
+            None if paid => (false, t!(order_replacement_refunded_paid)),
             None => (false, t!(order_replacement_refunded)),
         });
-    // What they answered so far.
-    let answered: Vec<(bool, String, String)> = order
+    // What they answered so far: whether they took a product, what went,
+    // what came, and whether the money had been taken by then.
+    let answered: Vec<(bool, String, String, bool)> = order
         .replacements
         .iter()
         .map(|answer| {
@@ -322,8 +337,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     true,
                     gone,
                     named(&taken.name, taken.variant_label.as_deref()),
+                    answer.paid,
                 ),
-                None => (false, gone, String::new()),
+                None => (false, gone, String::new(), answer.paid),
             }
         })
         .collect();
@@ -361,13 +377,19 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     <section class="order-replacement" data-order-replacement=(&offer.gone)>
                         <h2>(t!(order_replacement_title))</h2>
                         <p>(t!(order_replacement_text, name: &offer.gone, quantity: offer.quantity))</p>
-                        <p>(t!(order_replacement_until, date: &offer.until))</p>
+                        if paid {
+                            <p>(t!(order_replacement_until_paid, date: &offer.until))</p>
+                        } else {
+                            <p>(t!(order_replacement_until, date: &offer.until))</p>
+                        }
                         <ul>
                             for choice in &offer.choices {
                                 <li data-replacement-choice=(&choice.name)>
                                     <strong>(&choice.name)</strong> " · "
                                     (t!(order_replacement_price, price: money(choice.unit_cents as i64, &currency).resolve(cx)))
-                                    if choice.less_cents > 0 {
+                                    if choice.less_cents > 0 && paid {
+                                        " · " (t!(order_replacement_less_paid, amount: money(choice.less_cents as i64, &currency).resolve(cx)))
+                                    } else if choice.less_cents > 0 {
                                         " · " (t!(order_replacement_less, amount: money(choice.less_cents as i64, &currency).resolve(cx)))
                                     }
                                     <form method="post" action=(href!(replacement::replacement, order_id: order_key.clone()))>
@@ -383,15 +405,21 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         <form method="post" action=(href!(replacement::replacement, order_id: order_key.clone())) data-replacement-refund="">
                             <input type="hidden" name="product" value=(&offer.product_id)>
                             <input type="hidden" name="variant" value=(&offer.variant_id)>
-                            <p>(t!(order_replacement_refund_text))</p>
+                            if paid {
+                                <p>(t!(order_replacement_refund_text_paid))</p>
+                            } else {
+                                <p>(t!(order_replacement_refund_text))</p>
+                            }
                             <button>(t!(order_replacement_refund))</button>
                         </form>
                     </section>
                 }
-                for (taken, gone, name) in &answered {
+                for (taken, gone, name, was_paid) in &answered {
                     <p data-order-replaced=(if *taken { "accepted" } else { "refunded" })>
                         if *taken {
                             (t!(order_replaced, name: name, gone: gone))
+                        } else if *was_paid {
+                            (t!(order_replacement_removed_paid, gone: gone))
                         } else {
                             (t!(order_replacement_removed, gone: gone))
                         }

@@ -167,7 +167,9 @@ shopper other products in place of goods the supplier no longer has
 and, for each, the products offered (`price` is what one costs the shopper, `back` what
 their order is worth less with it, when it is cheaper), `answer_before` is the day they
 choose before, written out in the mail's language, and `link` is their order's page,
-where they answer. One mail per offer: an offer answered or taken back before its mail
+where they answer. `paid` says the order's money was taken already (AliExpress closed
+an order it had taken): `back` is then what is refunded, and the default wording says
+the goods are refunded without an answer rather than the order cancelled. One mail per offer: an offer answered or taken back before its mail
 left is told to nobody. The shipping mail goes out once the order is fulfilled, by
 the merchant or from AliExpress's parcels: `tracking` is the parcel number when one
 was given, `tracking_url` the carrier's page only when the merchant gave one at

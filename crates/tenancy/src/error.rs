@@ -28,6 +28,8 @@ pub enum TenancyError {
     InvalidPriceTolerance,
     #[error("a phone number has 6 to 32 characters: digits, spaces, +, -, ( and )")]
     InvalidPhone,
+    #[error("a shopper has 1 to 30 days to answer an offer of replacements")]
+    InvalidReplacementDays,
     #[error("set up the AliExpress app first")]
     AliexpressNotConfigured,
     #[error(
@@ -182,6 +184,7 @@ impl TenancyError {
             Self::InvalidPricingRule => "invalid_pricing_rule",
             Self::InvalidPriceTolerance => "invalid_price_tolerance",
             Self::InvalidPhone => "invalid_phone",
+            Self::InvalidReplacementDays => "invalid_replacement_days",
             Self::AliexpressNotConfigured => "aliexpress_not_configured",
             Self::InvalidMailServer => "invalid_mail_server",
             Self::TooManyMailServers => "too_many_mail_servers",
