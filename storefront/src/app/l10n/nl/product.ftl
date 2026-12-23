@@ -27,3 +27,7 @@ product_reviews_newer = Nieuwere reviews
 product_reviews_page = Pagina { $page } van { $pages }
 product_reviews_older = Oudere reviews
 product_related = Vergelijkbare producten
+off_sale_title = Niet meer te koop
+off_sale_text = Dit product is niet meer te koop. Dit zijn de meest vergelijkbare die dat nog wel zijn.
+off_sale_none = Dit product is niet meer te koop, en op dit moment is er niets vergelijkbaars te koop.
+off_sale_all = De hele winkel bekijken

@@ -563,6 +563,7 @@ let hub = category_hub(cx, &category.id).await?;      // guide, questions, produ
 let node = find_category(&menu, &category.slug);      // its node, with children and count
 let hits = search_categories(&menu, "lit", 3);     // names containing it, accents aside
 let also = related_products(cx, &product, 4).await?;  // same category, never itself
+let near = nearest_on_sale(cx, slug, 8).await?;      // for a product off sale: what is near it
 let filed_under = product_categories(cx, &product).await?;
 ```
 
@@ -576,6 +577,17 @@ of `in_category` with no search is read off an index in the order asked for, cos
 its own size however large the store is, and its total is the stored count. `in_categories` is the narrower filter: products filed
 directly under any of the ids, which is what related products use. An archived category
 is in none of this; the products that were in it stay on sale.
+
+`nearest_on_sale(cx, key, limit)` is for a product that is no longer on sale (a draft
+again, or archived, as one its supplier stopped selling is): the published products of
+the pages it was filed on, the nearest in price first, the newest first among those as
+near. `key` is the slug it was asked by, or its id, which a cart line of it still
+holds. `None` means the shop has no such product off sale (unknown, or on sale: its own
+page shows it); an empty list, that nothing near it is on sale. The template sends a
+product address that went off sale to `/p/{slug}/retire`, a page kept out of search
+engines that shows them (a 404 as before when there is nothing near), and a cart line
+that is off sale links there. Whether a product was ever on sale is not kept: the
+address of a draft answers the same way, naming nothing of it.
 
 `ProductSort::BestSelling` (`best_selling`) lists what sells best first: the dashboard
 ranks each shop's hundred best sellers from the units it sold over the last thirty days

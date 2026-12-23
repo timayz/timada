@@ -43,3 +43,4 @@ cart_upsell_options = Opties kiezen
     .label = Opties kiezen voor { $name }
 cart_express_standard = Standaardbezorging
 cart_express_failed = Er is iets misgegaan. Probeer het opnieuw.
+cart_line_nearest = De meest vergelijkbare producten bekijken die nog te koop zijn

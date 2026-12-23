@@ -43,3 +43,4 @@ cart_upsell_options = Scegli le opzioni
     .label = Scegli le opzioni di { $name }
 cart_express_standard = Consegna standard
 cart_express_failed = Si è verificato un errore. Riprova.
+cart_line_nearest = Vedi i prodotti più simili ancora in vendita
