@@ -416,13 +416,6 @@ impl Aliexpress {
                     "The order no longer holds the replacement this was to buy.",
                 ));
             };
-            // The rest of the order is its first forward's: goods still
-            // missing there are settled before more is bought.
-            if !order.unfilled.is_empty() {
-                return Err(Refusal::refused(
-                    "Goods of the order are still missing: settle them first.",
-                ));
-            }
             lines
         };
         let links = order_links(store, tenant_id, &lines)
@@ -1078,10 +1071,21 @@ impl Aliexpress {
         // Nothing will ship of an order AliExpress alone was to fill: it is
         // cancelled, its money given back by the payments sweep. A mixed
         // order, or one only partly closed, is the merchant's to settle.
+        // An order whose money was taken is not cancelled for what
+        // AliExpress closed: the goods it will not send are told to the
+        // order, whose page proposes replacements for them (#993). Told at
+        // every read, so a node that stopped after recording the closure
+        // loses nothing; goods already settled are no longer the order's.
+        let replaced = match order.as_ref() {
+            Some(order) if order.replaces_paid() && order.may_replace() => {
+                tell_lost(store, &tenant.id, order, &after).await?
+            }
+            _ => false,
+        };
         // A forward that bought a replacement alone says nothing of the
         // rest of the order.
         let whole = forward.id == timada_aliexpress::forward_id(&forward.order_id);
-        if whole && after.complete && after.all_closed() {
+        if !replaced && whole && after.complete && after.all_closed() {
             match orders
                 .request_cancellation(
                     ALIEXPRESS_ACTOR,
@@ -1152,6 +1156,118 @@ impl Aliexpress {
             Err(err) => Err(err.into()),
         }
     }
+}
+
+/// Why goods are missing from an order AliExpress closed after taking it.
+pub const CLOSED_AFTER_TAKING: &str =
+    "AliExpress closed its order for these goods without shipping them.";
+
+/// Tells the paid order `order` which of its goods the orders AliExpress
+/// closed in `forward` held (`Order::LineUnfilled`), so its page proposes
+/// replacements. Whether closures are the order's replacements' business
+/// rather than a cancellation's: goods were told missing now or before, or
+/// the shopper answered for some already. `false` when nothing closed, or
+/// when none of what closed can be told from the order's lines (cancelled
+/// whole as before, when all of it closed).
+async fn tell_lost<E: evento::Executor + Clone>(
+    store: &E,
+    tenant_id: &str,
+    order: &OrderState,
+    forward: &ForwardState,
+) -> anyhow::Result<bool> {
+    let lost: Vec<&ForwardItem> = forward
+        .ae_orders
+        .iter()
+        .filter_map(|ae_order| ae_order.lost.as_ref())
+        .flatten()
+        .collect();
+    if lost.is_empty() {
+        return Ok(false);
+    }
+    let links = order_links(store, tenant_id, &order.lines).await?;
+    let plan = forward_items(&order.lines, &links);
+    let orders = timada_orders::Command::new(store.clone(), tenant_id);
+    let mut told = !order.replacements.is_empty() || !order.unfilled.is_empty();
+    for item in plan.items.iter().filter(|item| {
+        lost.iter()
+            .any(|gone| gone.ae_product_id == item.ae_product_id && gone.sku_id == item.sku_id)
+    }) {
+        // What the shopper took in place of goods is being bought by a
+        // forward of its own: not this one's to call missing.
+        let taken = order.replacements.iter().any(|answer| {
+            answer
+                .accepted
+                .as_ref()
+                .is_some_and(|choice| choice.is(&item.product_id, item.variant_id.as_deref()))
+        });
+        if taken && forward.id == timada_aliexpress::forward_id(&order.id) {
+            continue;
+        }
+        order_write(&order.id, || {
+            orders.record_unfilled_line(
+                ALIEXPRESS_ACTOR,
+                &order.id,
+                &item.product_id,
+                item.variant_id.as_deref(),
+                ALIEXPRESS_SUPPLIER,
+                CLOSED_AFTER_TAKING,
+            )
+        })
+        .await?;
+        told = true;
+    }
+    Ok(told)
+}
+
+/// Asks for what the shopper of the paid order `order` took in place of
+/// goods AliExpress closed its order for to be bought there, each by a
+/// forward of its own, once the order itself was placed: how many were
+/// asked for. One already asked for, placed or being placed is left as it
+/// is; one that failed is asked for again. A replacement the shop does not
+/// buy on AliExpress has nothing to place.
+pub async fn request_replacements<E: evento::Executor + Clone>(
+    store: &E,
+    tenant_id: &str,
+    order: &OrderState,
+    actor: &str,
+) -> anyhow::Result<usize> {
+    let forwards = timada_aliexpress::Command::new(store.clone(), tenant_id);
+    let placed = forwards
+        .load_forward(&order.id)
+        .await?
+        .is_some_and(|own| matches!(own.status, ForwardStatus::Placed | ForwardStatus::Done));
+    // While the shopper still chooses for other goods, nothing is placed
+    // (`may_order_from_supplier`): asked for once they answered.
+    if !placed || order.status != OrderStatus::Paid || !order.replacement_offers.is_empty() {
+        return Ok(0);
+    }
+    let mut asked = 0;
+    for answer in order.replacements.iter().filter(|answer| answer.paid) {
+        let id = replacement_forward_id(&order.id, answer.version);
+        let Some(lines) = replacement_lines(order, &id) else {
+            continue;
+        };
+        let links = order_links(store, tenant_id, &lines).await?;
+        if forward_items(&lines, &links).items.is_empty() {
+            continue;
+        }
+        let again = match forwards.load_forward_by_id(&id).await? {
+            None => true,
+            Some(forward) => forward.status == ForwardStatus::Failed,
+        };
+        if !again {
+            continue;
+        }
+        match forwards
+            .request_replacement_forward(actor, &order.id, answer.version, false)
+            .await
+        {
+            Ok(_) => asked += 1,
+            Err(AliexpressError::AlreadyForwarded | AliexpressError::Forwarding) => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(asked)
 }
 
 /// The lines the forward `forward_id` of `order` buys, when it is one for a
@@ -1578,6 +1694,14 @@ async fn request_if_wanted(
         return Ok(());
     };
     if !order.replacement_offers.is_empty() {
+        return Ok(());
+    }
+    // Placed already, its money taken: only what the shopper took in
+    // place of goods AliExpress closed its order for is bought, each by a
+    // forward of its own, once nothing else of it is missing.
+    if order.replaces_paid()
+        && request_replacements(store, tenant_id, &order, ALIEXPRESS_ACTOR).await? > 0
+    {
         return Ok(());
     }
     let links = order_links(store, tenant_id, &order.lines).await?;

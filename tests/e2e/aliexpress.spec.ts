@@ -979,10 +979,14 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
   request,
   browser,
 }) => {
-  test.setTimeout(150_000);
+  test.setTimeout(240_000);
   await fakeStripeJs(page);
   const aliexpress = new FakeAliexpress();
   const stripe = new FakeStripe();
+  // The other colour is in stock, and cheaper than the rose one: what a
+  // shopper is offered when AliExpress closes an order for the rose.
+  aliexpress.sku("12000037002").price = "3.00";
+  aliexpress.sku("12000037002").stock = 40;
   await aliexpress.start();
   await stripe.start();
   try {
@@ -1291,9 +1295,9 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(followed.locator("[data-tracking-expected]")).toHaveCount(0);
     await stranger.close();
 
-    // AliExpress closes a third order without shipping it, and pushes so:
-    // nothing will come, so the shop's order is cancelled and the money it
-    // took goes back to the shopper.
+    // AliExpress closes a third order it had taken, the money taken, and
+    // pushes so: the shop's order is not cancelled. Its goods are told
+    // missing and its page proposes the other colour in their place (#993).
     const third = `/t/${slug}/orders/${await buyRoses(page, request, stripe, webhookUrl, 1)}`;
     const thirdIntent = stripe.lastIntent()!;
     await forwardIs(page, third, "placed");
@@ -1303,10 +1307,54 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     aliexpress.close(closing.id);
     expect((await aliexpress.push(request, pushUrl, closing.id, "OrderClosed")).status()).toBe(200);
     await page.goto(third);
-    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "cancelled", { timeout: 20_000 });
-    await expect(page.locator("[data-order-cancel-reason]")).toHaveText("AliExpress closed the order without shipping it.");
+    const card = page.locator("[data-order-replacements]");
+    await expect(async () => {
+      await page.reload();
+      await expect(card.locator("[data-replacement-missing]")).toHaveAttribute(
+        "data-replacement-missing",
+        "Cat Tunnel Deluxe · Rose × 1",
+      );
+    }).toPass({ timeout: 20_000 });
+    await expect(card.locator("[data-replacement-reason]")).toHaveText(
+      "AliExpress closed its order for these goods without shipping them.",
+    );
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid");
     await expect(page.locator(`[data-order-aliexpress-order="${closing.id}"]`)).toContainText("closed by AliExpress");
-    expect(stripe.refunds.at(-1)).toEqual({ payment_intent: thirdIntent.id, amount: thirdIntent.amount });
+    const refundsBefore = stripe.refunds.length;
+    const placedBefore = aliexpress.orders.length;
+
+    // Offered: the shopper has the shop's days, and without an answer the
+    // goods alone are refunded.
+    await card.getByRole("button", { name: "Offer to the shopper" }).click();
+    await expect(page.getByRole("status")).toContainText("Offered to the shopper.");
+    await expect(card.locator("[data-replacement-offered]")).toContainText(
+      "these goods are refunded and the rest of the order goes on",
+    );
+    expect(stripe.refunds).toHaveLength(refundsBefore);
+
+    // The shopper takes the other colour, cheaper: the order stays worth
+    // what was charged, the difference goes back, and the other colour, and
+    // it alone, is bought on AliExpress.
+    await card.getByRole("button", { name: "The shopper takes this one" }).click();
+    await expect(page.getByRole("status")).toContainText("Replaced");
+    await expect(page.locator('[data-replacement-answer="accepted"]')).toContainText("2.62 € refunded");
+    await expect
+      .poll(() => stripe.refunds.at(-1), { timeout: 20_000 })
+      .toEqual({ payment_intent: thirdIntent.id, amount: 262 });
+    expect(stripe.refunds).toHaveLength(refundsBefore + 1);
+    await expect.poll(() => aliexpress.orders.length, { timeout: 30_000 }).toBe(placedBefore + 1);
+    await expect(async () => {
+      await page.reload();
+      await expect(card.locator("[data-replacement-purchases]")).toContainText("Replacement bought on AliExpress");
+    }).toPass({ timeout: 20_000 });
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid");
+    await expect(page.locator("[data-order-total]")).toContainText("8.62");
+    // The exchange has its documents beside the invoice: a credit note for
+    // what did not go and the refund's, an invoice for what was sent.
+    await expect(async () => {
+      await page.reload();
+      await expect(page.locator("[data-order-documents] [data-document]")).toHaveCount(4);
+    }).toPass({ timeout: 20_000 });
     expect(aliexpress.badSignatures).toBe(0);
   } finally {
     await stripe.stop();

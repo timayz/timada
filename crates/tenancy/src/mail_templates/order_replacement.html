@@ -9,12 +9,12 @@
 <p><strong>{{ item.name }}{% if item.variant %} · {{ item.variant }}{% endif %}</strong> × {{ item.quantity }} is no longer available. In its place, we can send you:</p>
 <ul>
 {% for choice in item.choices %}
-  <li>{{ choice.name }}{% if choice.variant %} · {{ choice.variant }}{% endif %}, {{ choice.price }} each{% if choice.back %} ({{ choice.back }} less on your order){% endif %}</li>
+  <li>{{ choice.name }}{% if choice.variant %} · {{ choice.variant }}{% endif %}, {{ choice.price }} each{% if choice.back %} ({{ choice.back }} {% if paid %}refunded to you{% else %}less on your order{% endif %}){% endif %}</li>
 {% endfor %}
 </ul>
 {% endfor %}
-<p>Or we take it out of your order, and you are not charged for it.</p>
-<p>Nothing has been charged: the amount is only held on your card. Please choose before <strong>{{ answer_before }}</strong>. Without an answer by then, your order is cancelled and the amount held on your card is released.</p>
+<p>{% if paid %}Or we take it out of your order and refund it.{% else %}Or we take it out of your order, and you are not charged for it.{% endif %}</p>
+<p>{% if paid %}Your payment was taken when the order was placed. Please choose before <strong>{{ answer_before }}</strong>. Without an answer by then, it is taken out of your order and refunded, and the rest goes on its way.{% else %}Nothing has been charged: the amount is only held on your card. Please choose before <strong>{{ answer_before }}</strong>. Without an answer by then, your order is cancelled and the amount held on your card is released.{% endif %}</p>
 {% if link %}
 <p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Choose on your order's page</a></p>
 {% endif %}

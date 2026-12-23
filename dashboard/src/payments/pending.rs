@@ -154,13 +154,17 @@ impl PendingPayments {
         now: u64,
     ) -> anyhow::Result<bool> {
         let orders = timada_orders::Command::new(self.store.clone(), tenant_id);
-        let overdue = orders
-            .load_order(order_id)
-            .await?
-            .and_then(|order| order.replacement_due_at())
-            .is_some_and(|due| due <= now);
+        let Some(order) = orders.load_order(order_id).await? else {
+            return Ok(false);
+        };
+        let overdue = order.replacement_due_at().is_some_and(|due| due <= now);
         if !overdue {
             return Ok(false);
+        }
+        // Its money was taken: only the goods nobody answered for are
+        // refunded, and the rest of the order goes on (#993).
+        if order.replaces_paid() {
+            return self.refund_unanswered(&orders, &order, now).await;
         }
         match orders
             .request_cancellation(
@@ -185,6 +189,62 @@ impl PendingPayments {
             settle::settle_cancellation(&self.payments, &account, &orders, order_id).await?;
         }
         Ok(true)
+    }
+
+    /// Settles the offers of the paid order `order` whose time to answer is
+    /// over at `now` as a shopper taking their money back would have: the
+    /// goods leave the order and what they were charged is refunded, or,
+    /// being all it held, the order is cancelled and refunded whole.
+    /// Whether anything was settled. One refund at a time: an order with
+    /// several overdue offers takes a sweep for each.
+    async fn refund_unanswered(
+        &self,
+        orders: &timada_orders::Command<Executor>,
+        order: &timada_orders::OrderState,
+        now: u64,
+    ) -> anyhow::Result<bool> {
+        let tenant_id = orders.tenant();
+        let mut settled = false;
+        for offer in order
+            .replacement_offers
+            .iter()
+            .filter(|offer| offer.answer_before <= now)
+        {
+            let expired = orders
+                .expire_replacement(
+                    DASHBOARD_ACTOR,
+                    &order.id,
+                    &offer.product_id,
+                    offer.variant_id.as_deref(),
+                    now,
+                )
+                .await;
+            let declined = match expired {
+                Ok(Some(declined)) => declined,
+                Ok(None) => continue,
+                // A refund of it is on its way: the next sweep's.
+                Err(OrderError::RefundPending) => break,
+                Err(err) => return Err(err.into()),
+            };
+            tracing::info!(tenant = %tenant_id, order = %order.id, product = %offer.product_id, "the shopper did not answer the replacements offered in time: the goods are refunded");
+            settled = true;
+            let Some(account) = self.account(tenant_id).await? else {
+                break;
+            };
+            match declined {
+                timada_orders::Declined::Cancelling(_) => {
+                    settle::settle_cancellation(&self.payments, &account, orders, &order.id)
+                        .await?;
+                    break;
+                }
+                timada_orders::Declined::Dropped => {
+                    if !settle::settle_refund(&self.payments, &account, orders, &order.id).await? {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(settled)
     }
 
     /// The tenant's provider account, unless it is suspended or took it away.

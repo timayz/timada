@@ -9,12 +9,12 @@
 <p><strong>{{ item.name }}{% if item.variant %} · {{ item.variant }}{% endif %}</strong> × {{ item.quantity }} n'est plus disponible. À la place, nous pouvons vous envoyer :</p>
 <ul>
 {% for choice in item.choices %}
-  <li>{{ choice.name }}{% if choice.variant %} · {{ choice.variant }}{% endif %}, {{ choice.price }} l'unité{% if choice.back %} ({{ choice.back }} de moins sur votre commande){% endif %}</li>
+  <li>{{ choice.name }}{% if choice.variant %} · {{ choice.variant }}{% endif %}, {{ choice.price }} l'unité{% if choice.back %} ({{ choice.back }} {% if paid %}remboursés{% else %}de moins sur votre commande{% endif %}){% endif %}</li>
 {% endfor %}
 </ul>
 {% endfor %}
-<p>Ou nous le retirons de votre commande, et il ne vous est pas débité.</p>
-<p>Rien n'a été débité : le montant est seulement réservé sur votre carte. Merci de choisir avant le <strong>{{ answer_before }}</strong>. Sans réponse d'ici là, votre commande est annulée et le montant réservé sur votre carte est libéré.</p>
+<p>{% if paid %}Ou nous le retirons de votre commande et vous le remboursons.{% else %}Ou nous le retirons de votre commande, et il ne vous est pas débité.{% endif %}</p>
+<p>{% if paid %}Votre paiement a été débité à la commande. Merci de choisir avant le <strong>{{ answer_before }}</strong>. Sans réponse d'ici là, il est retiré de votre commande et remboursé, et le reste suit son cours.{% else %}Rien n'a été débité : le montant est seulement réservé sur votre carte. Merci de choisir avant le <strong>{{ answer_before }}</strong>. Sans réponse d'ici là, votre commande est annulée et le montant réservé sur votre carte est libéré.{% endif %}</p>
 {% if link %}
 <p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Choisir sur la page de votre commande</a></p>
 {% endif %}

@@ -84,6 +84,15 @@ refused), and an order whose shopper did not answer by the day the offer said is
 cancelled by the payments sweep, its hold given back, a day before the hold would
 lapse.
 
+Once the money is taken (AliExpress closed an order it had taken), goods are replaced
+too, and the order stays worth what was charged: what the shopper is owed back, the
+difference for a cheaper product or what the goods were charged when they take none,
+is a refund asked for with their answer (`Order::RefundRequested`, written beside
+`ReplacementAccepted` or `ReplacementDeclined`) and made at once, or by the sweep when
+Stripe does not answer. An offer nobody answers within the shop's days is settled by
+the sweep as the money back for those goods alone (*An order AliExpress closes after
+taking it*).
+
 Cancelling an order settles the money with Stripe first: the order records the
 cancellation (`Order::CancellationRequested`), then a hold is given back (written with
 `Order::Cancelled`), or money taken is refunded in full, the refund recorded first

@@ -3025,8 +3025,9 @@ async fn goods_aliexpress_ran_out_of_are_replaced_and_bought() {
     );
     let now = crate::auth::now();
 
-    // An order whose money was taken already is cancelled or settled as
-    // before: nothing of it is replaced.
+    // An order whose money was taken already (by hand, before it was
+    // placed) is told what is missing too: its goods are replaced as a paid
+    // order's are, what the shopper is owed back refunded (#993).
     shop.stand_in.stock.store(0, Ordering::SeqCst);
     let paid = shop.order_to_place_as("paid-order", true).await;
     assert!(matches!(
@@ -3039,7 +3040,8 @@ async fn goods_aliexpress_ran_out_of_are_replaced_and_bought() {
         .await
         .unwrap()
         .unwrap();
-    assert!(order.unfilled.is_empty());
+    assert_eq!(order.unfilled.len(), 1);
+    assert!(order.replaces_paid() && order.may_replace());
 
     let forward_id = shop.order_to_place_with(false).await;
     let failed = shop.forward_on(&shop.store, &forward_id).await;
@@ -3739,6 +3741,135 @@ async fn a_closing_push_closes_the_order_through_the_subscription() {
         .pending_cancellation
         .expect("its cancellation is asked");
     assert_eq!(asked.reason, super::forward::CLOSED_BY_ALIEXPRESS);
+}
+
+/// AliExpress closes an order it had taken, the shop's money taken: the
+/// order is not cancelled, its goods are told missing, and what the shopper
+/// takes in their place is bought by a forward of its own, alone (#993).
+#[tokio::test]
+async fn goods_aliexpress_closed_after_taking_the_order_are_replaced() {
+    let shop = Shop::new().await;
+    let forward_id = shop.order_to_place().await;
+    assert!(matches!(
+        shop.forward_on(&shop.store, &forward_id).await,
+        super::forward::ForwardResult::Placed(_)
+    ));
+    let bought = shop.forward(&forward_id).await.items;
+    assert_eq!(bought.len(), 1);
+
+    shop.stand_in.down.store(true, Ordering::SeqCst);
+    shop.push(PLACED_AE_ORDER, timada_aliexpress::ORDER_CLOSED)
+        .await;
+    shop.follow_pushes().await;
+    shop.stand_in.down.store(false, Ordering::SeqCst);
+
+    // Its only order closed: what it bought is lost, and the order knows
+    // which of its goods that is instead of being cancelled.
+    let own = shop.forward(&forward_id).await;
+    assert!(own.all_closed());
+    assert_eq!(own.ae_orders[0].lost, Some(bought.clone()));
+    assert!(own.coming().is_empty());
+    let order = shop.order().await;
+    assert!(order.pending_cancellation.is_none());
+    let [missing] = order.unfilled.as_slice() else {
+        panic!("{:?}", order.unfilled);
+    };
+    assert_eq!(missing.product_id, shop.product_id);
+    assert_eq!(missing.reason, super::forward::CLOSED_AFTER_TAKING);
+    let line = order.lines[0].clone();
+    // Nothing to buy while nothing is answered.
+    assert_eq!(
+        super::forward::request_replacements(&shop.store, &shop.tenant.id, &order, ALICE)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // The shopper takes the product's other combination.
+    let product = timada_catalog::Command::new(shop.store.clone(), &shop.tenant.id)
+        .load_product(&shop.product_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let other = product.variants[1].id.clone();
+    assert_ne!(Some(&other), line.variant_id.as_ref());
+    let now = crate::auth::now();
+    shop.orders()
+        .offer_replacement(
+            ALICE,
+            "an-order",
+            &line.product_id,
+            line.variant_id.as_deref(),
+            vec![timada_orders::ReplacementChoice {
+                product_id: shop.product_id.clone(),
+                variant_id: Some(other.clone()),
+                name: product.name.clone(),
+                unit_amount_cents: 862,
+                ..Default::default()
+            }],
+            now,
+            7 * 86_400,
+        )
+        .await
+        .unwrap();
+    shop.orders()
+        .accept_replacement(
+            ALICE,
+            "an-order",
+            &line.product_id,
+            line.variant_id.as_deref(),
+            &shop.product_id,
+            Some(&other),
+            now,
+        )
+        .await
+        .unwrap();
+    let order = shop.order().await;
+    assert!(order.unfilled.is_empty());
+    assert_eq!(order.total_cents, 862);
+    let answer = order.replacements[0].clone();
+    assert!(answer.paid);
+
+    // Read again, the closed order's goods are no longer the order's: it
+    // is neither told missing again nor cancelled.
+    shop.push(PLACED_AE_ORDER, timada_aliexpress::ORDER_CLOSED)
+        .await;
+    shop.follow_pushes().await;
+    let order = shop.order().await;
+    assert!(order.unfilled.is_empty());
+    assert!(order.pending_cancellation.is_none());
+
+    // The replacement, and it alone, is asked of AliExpress.
+    let placed = shop.placed();
+    assert_eq!(
+        super::forward::request_replacements(&shop.store, &shop.tenant.id, &order, ALICE)
+            .await
+            .unwrap(),
+        1
+    );
+    let more = timada_aliexpress::replacement_forward_id("an-order", answer.version);
+    assert!(matches!(
+        shop.forward_on(&shop.store, &more).await,
+        super::forward::ForwardResult::Placed(_)
+    ));
+    assert_eq!(shop.placed(), placed + 1);
+    let replacement = shop.forward(&more).await;
+    assert_eq!(replacement.status, timada_aliexpress::ForwardStatus::Placed);
+    assert_eq!(replacement.items.len(), 1);
+    assert_eq!(replacement.items[0].quantity, 1);
+    assert_ne!(replacement.items[0].sku_id, bought[0].sku_id);
+    // Nothing was written on the order for it, and the order's own
+    // forward is as it was.
+    let after = shop.order().await;
+    assert!(!after.supplier_uncertain);
+    assert_eq!(shop.forward(&forward_id).await, own);
+    // Asked once.
+    assert_eq!(
+        super::forward::request_replacements(&shop.store, &shop.tenant.id, &after, ALICE)
+            .await
+            .unwrap(),
+        0
+    );
 }
 
 /// An order forged in the shop's store names no payment

@@ -195,7 +195,7 @@ const REFUNDED: MailVariable = MailVariable {
                   charged. Check it with {% if refunded %}.",
 };
 
-const REPLACEMENT_VARIABLES: [MailVariable; 2] = [
+const REPLACEMENT_VARIABLES: [MailVariable; 3] = [
     MailVariable {
         name: "replacements",
         description: "The goods the supplier no longer has, a list: \
@@ -208,7 +208,13 @@ const REPLACEMENT_VARIABLES: [MailVariable; 2] = [
     MailVariable {
         name: "answer_before",
         description: "The day the shopper chooses before, written out: past it, the order is \
-                      cancelled and nothing charged.",
+                      cancelled and nothing charged, or, once its money was taken, the goods \
+                      are refunded and the rest of the order goes on.",
+    },
+    MailVariable {
+        name: "paid",
+        description: "Whether the order's money was taken already: what the shopper is owed \
+                      back is then refunded. Check it with {% if paid %}.",
     },
 ];
 
@@ -1051,6 +1057,7 @@ impl ShopMailKind {
                     ],
                 }],
                 answer_before: "12 November 2026".to_owned(),
+                paid: false,
             })),
             Self::OrderShipped => MailVars::OrderShipped(Box::new(OrderShippedVars {
                 shop,
@@ -1319,6 +1326,8 @@ pub struct OrderReplacementVars {
     /// The day the shopper answers before, written out in the mail's
     /// language.
     pub answer_before: String,
+    /// The order's money was taken already.
+    pub paid: bool,
 }
 
 /// Goods the supplier no longer has, as the mail's template sees them.

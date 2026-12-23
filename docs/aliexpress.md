@@ -632,12 +632,62 @@ order count once, however many units, and whether or not the order was cancelled
 since), those replacements were offered for, and how the shoppers answered: taken, or
 refunded. The line shows once a period has any.
 
-Goods are replaced only while the payment is held and AliExpress surely has no
-order: once it took one (or may have), or the money is taken, the order goes on as
-before (a mixed or partly closed order is the merchant's to settle; one AliExpress
-closed whole is cancelled and refunded). The merchant can also say that goods are
-missing when the forwarder could not tell which (AliExpress refusing the whole
-order): *The supplier no longer has another of these goods* on the card.
+While the payment is only held, goods are replaced as above as long as AliExpress
+surely has no order: once it took one (or may have) with the money still held, the
+order goes on as before. The merchant can also say that goods are missing when the
+forwarder could not tell which (AliExpress refusing the whole order): *The supplier
+no longer has another of these goods* on the card.
+
+### An order AliExpress closes after taking it
+
+The frequent case: a seller takes the order, the shop takes the shopper's money and
+issues the invoice, and days later the seller says the model is gone and AliExpress
+closes its order. The shop's order is then not cancelled (#993). The goods the closed
+order held (*Orders*, below: `Forward::Dropped`) are told to the order
+(`Order::LineUnfilled`), and its *Replacements* card works as above, with what a paid
+order changes:
+
+- **The time to answer** is not a card's hold any more: the shopper has the days the
+  shop sets on the AliExpress page (*Days to answer an offer of replacements on a paid
+  order*, `AliexpressReplacementDaysSet`, 7 unless set, 30 at most), counted from the
+  offer.
+- **The order stays worth what was charged**, and its invoice stands. A replacement
+  is sent at the price paid for what it replaces: its line says so.
+- **A cheaper product refunds the difference.** The refund is asked for in the write
+  that records the answer (`RefundRequested` beside `ReplacementAccepted`), made with
+  Stripe at once by `timada-dashboard/order-payments` (the payments sweep otherwise),
+  and gets the credit note every refund gets. A discount code keeps its share: of
+  5.00 less at full price on an order paid 10 % off, 4.50 goes back. A dearer
+  product moves no money.
+- **The money back for the goods** (`ReplacementDeclined`) takes them out of the
+  order and refunds what they were charged, the same way; when they were all it
+  held, the order is cancelled and refunded whole.
+- **No answer.** Past the day, the payments sweep settles the offer as if the
+  shopper had taken their money back (`expire_replacement`): those goods are
+  refunded and the rest of the order goes on. Only an order they were all of is
+  cancelled. An order settles one refund at a time, so an answer that asks for one
+  while another is on its way is refused for that moment (`refund_pending`).
+- **The documents.** A replacement taken gets a credit note that names what did not
+  go and an invoice for what was sent, at the price paid
+  ([invoicing.md](invoicing.md#goods-sent-in-place-of-others)), issued by
+  `timada-dashboard/invoicing` from the answer; the shopper finds them on their
+  order's page with the others. Goods refunded get the refund's credit note alone.
+- **What is bought.** Only the replacement: a forward of its own, one per answer,
+  asked for when the shop places its orders as they come and otherwise by *Place
+  the replacements on AliExpress* on the card, which lists what each came to. What
+  the order's other AliExpress orders ship is not bought again, and the order is
+  fulfilled once every parcel is known, the replacement's with the others. A
+  replacement that AliExpress closes in turn is told missing like the first.
+- **The mail and the shop's page** word it for a paid order (`paid` in the
+  *Replacement offered* template): the payment was taken, what is owed back is
+  refunded, and without an answer the goods are refunded and the rest goes on. A
+  template a shop rewrote keeps its own wording.
+
+An order whose money the merchant collected outside timada has nothing to refund
+through Stripe: its goods are not replaced here. One whose every AliExpress order
+closed with none of it told from the order's lines is still cancelled and refunded
+whole, as before; a closed order nobody could tell the goods of is the merchant's to
+settle with *The supplier no longer has another of these goods*.
 
 AliExpress pushes each status change of an order to `/aliexpress/webhook` (message type
 53, the body signed with the app's key and secret in `Authorization`). The push is
@@ -755,8 +805,10 @@ AliExpress may close an order without shipping it: its push says `OrderClosed`, 
 stands even when the order cannot be read, and a read showing `FINISH` with no parcel
 ever known says the same (that read-side rule awaits the real-app test, #253). Once
 every AliExpress order of a shop's order AliExpress alone was to fill is closed, the
-shop's order is cancelled: its hold is given back, or the money it took refunded, by
-the dashboard's payments (`timada-dashboard/order-payments`). A mixed order, or one
+shop's order is cancelled when its money is only held: its hold is given back by
+the dashboard's payments (`timada-dashboard/order-payments`). Once the money is
+taken, the goods it held are told missing instead and the shopper is offered
+replacements (*An order AliExpress closes after taking it*). A mixed order, or one
 only partly closed, is shown on the card for the merchant to settle. A
 mixed order only shows them, for the merchant to fulfil.
 

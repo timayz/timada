@@ -264,8 +264,24 @@ pub async fn offer(
         }
         choices.push(choice);
     }
+    // The time the shop gives to answer, once the order's money is taken.
+    let answer_days = aliexpress
+        .active_tenant(store, tenant_id)
+        .await?
+        .map_or(timada_tenancy::REPLACEMENT_ANSWER_DAYS, |tenant| {
+            tenant.replacement_answer_days()
+        });
+    let answer_secs = u64::from(answer_days) * 24 * 60 * 60;
     match orders
-        .offer_replacement(actor, order_id, product_id, variant_id, choices, now)
+        .offer_replacement(
+            actor,
+            order_id,
+            product_id,
+            variant_id,
+            choices,
+            now,
+            answer_secs,
+        )
         .await
     {
         Ok(answer_before) => Ok(Ok(answer_before)),

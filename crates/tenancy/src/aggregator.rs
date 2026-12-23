@@ -255,6 +255,14 @@ pub enum Tenant {
         duty_paid: bool,
         set_by: String,
     },
+    /// How many days a shopper has to answer an offer of replacements for
+    /// goods AliExpress closed its order for once the order's money was
+    /// taken (#993): past them, those goods are refunded. A tenant starts
+    /// at [`REPLACEMENT_ANSWER_DAYS`](crate::REPLACEMENT_ANSWER_DAYS).
+    AliexpressReplacementDaysSet {
+        days: u32,
+        set_by: String,
+    },
     /// The tenant moved to another address (#922). The one it left keeps
     /// leading to it for [`FORMER_SLUG_KEEP_SECS`](crate::FORMER_SLUG_KEEP_SECS).
     SlugChanged {

@@ -4,6 +4,7 @@ use crate::aggregator::company::{AliexpressAuthorized, AliexpressDisconnected, A
 use crate::aggregator::{
     AliexpressConfigured, AliexpressDutyPaidSet, AliexpressForwardingSet, AliexpressOrderPhoneSet,
     AliexpressPriceToleranceSet, AliexpressPricingSet, AliexpressRemoved,
+    AliexpressReplacementDaysSet,
 };
 use crate::command::CompanyState;
 use crate::error::TenancyError;
@@ -348,6 +349,40 @@ impl<E: Executor> super::Command<E> {
             .routing_key_opt(routing_key)
             .event(&AliexpressOrderPhoneSet {
                 phone,
+                set_by: actor_user_id.to_owned(),
+            })
+            .commit(&self.0)
+            .await?;
+        Ok(())
+    }
+
+    /// How many days a shopper has to answer an offer of replacements made
+    /// once the order's money was taken, 1 to
+    /// [`MAX_REPLACEMENT_ANSWER_DAYS`](crate::MAX_REPLACEMENT_ANSWER_DAYS)
+    /// (`InvalidReplacementDays`); the same again is a no-op. Needs
+    /// `aliexpress:manage`.
+    pub async fn set_aliexpress_replacement_days(
+        &self,
+        actor_user_id: &str,
+        tenant_id: &str,
+        days: u32,
+        routing_key: Option<String>,
+    ) -> Result<(), TenancyError> {
+        let tenant = self.require_active(tenant_id).await?;
+        if !tenant.can(actor_user_id, PERMISSION_ALIEXPRESS_MANAGE) {
+            return Err(TenancyError::Forbidden);
+        }
+        if !(1..=crate::value_object::MAX_REPLACEMENT_ANSWER_DAYS).contains(&days) {
+            return Err(TenancyError::InvalidReplacementDays);
+        }
+        if tenant.replacement_answer_days() == days {
+            return Ok(());
+        }
+        tenant
+            .write()?
+            .routing_key_opt(routing_key)
+            .event(&AliexpressReplacementDaysSet {
+                days,
                 set_by: actor_user_id.to_owned(),
             })
             .commit(&self.0)

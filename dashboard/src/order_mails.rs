@@ -127,6 +127,11 @@ async fn on_invoice_issued<E: Executor>(
     context: &Context<'_, E>,
     event: Event<InvoiceIssued>,
 ) -> anyhow::Result<()> {
+    // The order's own invoice, not one issued later for goods sent in
+    // place of others: the payment is confirmed once.
+    if event.data.document_id != timada_invoicing::invoice_id(&event.data.order_id) {
+        return Ok(());
+    }
     owe(
         context,
         &event.tenant,

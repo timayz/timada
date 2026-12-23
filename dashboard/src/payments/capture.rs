@@ -180,6 +180,19 @@ async fn take_if_own_goods(
     let Some(order) = orders.load_order(order_id).await? else {
         return Ok(());
     };
+    // Answered once the money was taken: what the shopper is owed back was
+    // asked for with their answer, and is made now rather than a sweep
+    // later. A provider that does not answer leaves it to the sweep.
+    if order.is_paid() {
+        if order.pending_refund.is_some()
+            && order.pending_cancellation.is_none()
+            && let Some(tenant) = payments.active_tenant(store, tenant_id).await?
+            && let Some(account) = payments.account_of(&tenant)?
+        {
+            settle::settle_refund(payments, &account, &orders, order_id).await?;
+        }
+        return Ok(());
+    }
     if !order.replacement_offers.is_empty() || !order.may_capture() {
         return Ok(());
     }

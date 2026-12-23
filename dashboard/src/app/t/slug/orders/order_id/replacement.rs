@@ -158,7 +158,7 @@ pub async fn replacement(cx: &Cx, Form(form): Form<ReplacementForm>) -> Result<S
                 return Ok(back(
                     None,
                     Some(
-                        "Taken out of the order: it is worth that much less, and nothing of it is taken from the card.",
+                        "Taken out of the order: nothing of it is taken from the card, or, the money being taken already, what it was charged is refunded.",
                     ),
                 ));
             }
@@ -222,6 +222,14 @@ pub struct ReplacementCard {
     others: Vec<(String, String)>,
     /// Goods may still be replaced.
     open: bool,
+    /// The order's money was taken: what the shopper is owed back is
+    /// refunded, and an offer nobody answers refunds the goods alone.
+    paid: bool,
+    /// What was asked of AliExpress for the replacements taken since the
+    /// order was placed there, one wording each.
+    purchases: Vec<String>,
+    /// A replacement taken waits to be placed on AliExpress.
+    to_place: bool,
     can_manage: bool,
 }
 
@@ -365,6 +373,16 @@ impl ReplacementCard {
                 } else {
                     "a member, for the shopper"
                 };
+                let worth = |cents: u64| {
+                    if answer.paid {
+                        format!("{} refunded", format_money(cents, currency))
+                    } else {
+                        format!("the order is worth {} less", format_money(cents, currency))
+                    }
+                };
+                // Settled by the dashboard once the time to answer was over.
+                let unanswered = answer.accepted.is_none()
+                    && answer.answered_by == crate::payments::DASHBOARD_ACTOR;
                 let said = match &answer.accepted {
                     Some(taken) => {
                         let mut said = format!(
@@ -372,16 +390,20 @@ impl ReplacementCard {
                             named(&taken.name, taken.variant_label.as_deref())
                         );
                         if answer.back_cents > 0 {
-                            said.push_str(&format!(
-                                "; the order is worth {} less",
-                                format_money(answer.back_cents, currency)
-                            ));
+                            said.push_str(&format!("; {}", worth(answer.back_cents)));
                         }
                         said
                     }
+                    None if unanswered && answer.back_cents > 0 => format!(
+                        "{goods}: nobody answered in time; {}",
+                        worth(answer.back_cents)
+                    ),
+                    None if unanswered => {
+                        format!("{goods}: nobody answered in time, and the order was cancelled")
+                    }
                     None if answer.back_cents > 0 => format!(
-                        "{goods}: {who} took the money back; the order is worth {} less",
-                        format_money(answer.back_cents, currency)
+                        "{goods}: {who} took the money back; {}",
+                        worth(answer.back_cents)
                     ),
                     None => {
                         format!("{goods}: {who} took the money back, and the order was cancelled")
@@ -406,11 +428,51 @@ impl ReplacementCard {
         if missing.is_empty() && order.replacements.is_empty() && !can_manage {
             return Ok(None);
         }
+        // What the replacements taken once the order was placed came to on
+        // AliExpress, each bought by a forward of its own.
+        let bought =
+            timada_aliexpress::replacement_forwards_of_order(db, tenant_id, &order.id).await?;
+        let purchases: Vec<String> = bought
+            .iter()
+            .map(|forward| {
+                let numbers = forward
+                    .ae_orders
+                    .iter()
+                    .map(|ae_order| ae_order.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                match forward.status {
+                    timada_aliexpress::ForwardStatus::Placed
+                    | timada_aliexpress::ForwardStatus::Done => {
+                        format!("Replacement bought on AliExpress: order {numbers}.")
+                    }
+                    timada_aliexpress::ForwardStatus::Failed => format!(
+                        "Replacement not placed on AliExpress: {}",
+                        forward.last_error.as_deref().unwrap_or("it failed.")
+                    ),
+                    _ => "Replacement being placed on AliExpress.".to_owned(),
+                }
+            })
+            .collect();
+        let taken = order
+            .replacements
+            .iter()
+            .filter(|answer| answer.paid && answer.accepted.is_some())
+            .count();
+        let placed = bought
+            .iter()
+            .filter(|forward| forward.status != timada_aliexpress::ForwardStatus::Failed)
+            .count();
         Ok(Some(Self {
             missing,
             answers,
             others,
             open,
+            paid: order.is_paid(),
+            purchases,
+            to_place: order.replaces_paid()
+                && order.replacement_offers.is_empty()
+                && taken > placed,
             can_manage,
         }))
     }
@@ -429,9 +491,14 @@ pub async fn replacement_card(
         href!(replacement, slug: slug.to_owned(), order_id: order_id.to_owned()).resolve(cx);
     let describe = if card.missing.is_empty() && card.answers.is_empty() {
         "When a supplier no longer has one of the order's goods, the shopper is offered up to three other products of the shop in its place, or their money back for it."
+    } else if card.paid {
+        "Goods the supplier will not send: the shopper is offered up to three other products of the shop in their place, or their money back for them. The money is taken already: a cheaper product has its difference refunded, a dearer one is sent at the price they paid, and the documents issued say what was sent."
     } else {
         "Goods the supplier no longer has: the shopper is offered up to three other products of the shop in their place, or their money back for them. A cheaper product leaves the difference on their card, a dearer one is sent at the price they paid."
     };
+    let place =
+        href!(super::aliexpress::forward, slug: slug.to_owned(), order_id: order_id.to_owned())
+            .resolve(cx);
     Ok(view! {
         section_card(
             title: Some("Replacements"),
@@ -448,7 +515,11 @@ pub async fn replacement_card(
                             <p class="text-sm" data-replacement-offered="">
                                 "Offered to the shopper " <time datetime=(offer.offered_at)>(format_time(offer.offered_at))</time>
                                 ", who answers before " <time datetime=(offer.answer_before)>(format_time(offer.answer_before))</time>
-                                ": past that, the order is cancelled and the hold on their card given back, as nothing could be bought in time. Nothing is placed with the supplier and nothing taken meanwhile."
+                                if card.paid {
+                                    ": past that, these goods are refunded and the rest of the order goes on. Nothing is bought in their place meanwhile."
+                                } else {
+                                    ": past that, the order is cancelled and the hold on their card given back, as nothing could be bought in time. Nothing is placed with the supplier and nothing taken meanwhile."
+                                }
                             </p>
                             <p class="text-sm text-muted-foreground" data-replacement-mail=(if offer.mailed_at.is_some() { "sent" } else { "waiting" })>
                                 "The mail that tells them: "
@@ -489,7 +560,7 @@ pub async fn replacement_card(
                                 </div>
                             }
                         } else if !card.open {
-                            <p class="text-sm text-muted-foreground">"Nothing more is offered for it: goods are replaced while the payment is only held and the supplier has no order."</p>
+                            <p class="text-sm text-muted-foreground">"Nothing more is offered for it: the order left, is being cancelled, or the supplier may still hold it with the money only held."</p>
                         } else if row.candidates.is_empty() {
                             <p class="text-sm text-muted-foreground" data-replacement-none="">"Nothing else on sale in its categories is in stock and priced in the order's currency: nothing to offer in its place."</p>
                         } else if card.can_manage {
@@ -536,6 +607,19 @@ pub async fn replacement_card(
                             </li>
                         }
                     </ul>
+                }
+                if !card.purchases.is_empty() {
+                    <ul class="flex flex-col gap-1 text-sm text-muted-foreground" data-replacement-purchases="">
+                        for purchase in &card.purchases {
+                            <li>(purchase)</li>
+                        }
+                    </ul>
+                }
+                if card.can_manage && card.to_place {
+                    <form method="post" action=(place.clone()) data-replacement-place="">
+                        <input type="hidden" name="replacements" value="1">
+                        button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Place the replacements on AliExpress")
+                    </form>
                 }
                 if card.can_manage && !card.others.is_empty() {
                     <details class="text-sm" data-replacement-mark="">

@@ -19,6 +19,9 @@ pub struct ForwardingForm {
     auto_forward: Option<String>,
     try_to_pay: Option<String>,
     order_phone: Option<String>,
+    /// Days a shopper has to answer an offer of replacements on a paid
+    /// order; left out by a form that does not show it.
+    replacement_days: Option<String>,
 }
 
 /// What happens to the shop's paid orders with AliExpress items: placed
@@ -50,6 +53,19 @@ pub async fn forwarding(cx: &Cx, Form(form): Form<ForwardingForm>) -> Result<See
                 .await
         }
         Err(err) => Err(err),
+    };
+    let saved = match (saved, form.replacement_days.as_deref().map(str::trim)) {
+        (Ok(()), Some(days)) if !days.is_empty() => {
+            // Not a number reads as none: refused like one out of range.
+            tenancy
+                .set_aliexpress_replacement_days(
+                    &access.user_id,
+                    &access.tenant.id,
+                    days.parse().unwrap_or(0),
+                )
+                .await
+        }
+        (saved, _) => saved,
     };
     match saved {
         Ok(()) => Ok(see_other(aliexpress_tab_url(

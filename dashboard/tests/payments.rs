@@ -3811,7 +3811,15 @@ async fn a_replaced_order_is_charged_what_it_is_worth_and_invoiced_as_sent() {
     let (order_id, mug, payment_id) = held().await;
     let at = now() as u64;
     orders
-        .offer_replacement("alice", &order_id, &mug, None, vec![choice.clone()], at)
+        .offer_replacement(
+            "alice",
+            &order_id,
+            &mug,
+            None,
+            vec![choice.clone()],
+            at,
+            7 * 86_400,
+        )
         .await
         .unwrap();
     // Nothing is taken while the shopper chooses.
@@ -3845,7 +3853,7 @@ async fn a_replaced_order_is_charged_what_it_is_worth_and_invoiced_as_sent() {
     // answer is due, and the order is cancelled once it is.
     let (order_id, mug, payment_id) = held().await;
     let due = orders
-        .offer_replacement("alice", &order_id, &mug, None, vec![choice], at)
+        .offer_replacement("alice", &order_id, &mug, None, vec![choice], at, 7 * 86_400)
         .await
         .unwrap();
     eventually(async || {
@@ -3871,6 +3879,191 @@ async fn a_replaced_order_is_charged_what_it_is_worth_and_invoiced_as_sent() {
     );
     assert!(order.replacement_offers.is_empty());
     assert!(h.stripe.cancelled.lock().unwrap().contains(&payment_id));
+    h.finish().await;
+}
+
+/// AliExpress took the order, the money was taken and the invoice issued,
+/// then it closed the mugs (#993): a cheaper cup goes in their place at the
+/// price paid, the difference is refunded at once with its credit note, and
+/// a credit note for the mugs and an invoice for the cups say what was
+/// sent. An offer nobody answers refunds the goods; being all the order
+/// held, it is cancelled and refunded whole.
+#[tokio::test]
+async fn goods_replaced_on_a_paid_order_are_refunded_the_difference_and_documented() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let store = h.store(&acme);
+    let orders = timada_orders::Command::new(store.clone(), &acme.id);
+    let catalog = timada_catalog::Command::new(store.clone(), &acme.id);
+    let invoicing = timada_invoicing::Command::new(store.clone(), &acme.id);
+    let sweep = PendingPayments::new(h.db.clone(), store, h.payments.clone());
+    let account = h.account(&acme).await;
+    *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
+    let cup = catalog
+        .create_product(
+            "alice",
+            CreateProduct {
+                name: "Cup".into(),
+                slug: None,
+            },
+        )
+        .await
+        .unwrap();
+    catalog
+        .price_product("alice", &cup.id, 1000, "EUR")
+        .await
+        .unwrap();
+    catalog.publish_product("alice", &cup.id).await.unwrap();
+    let cup = catalog.load_product(&cup.id).await.unwrap().unwrap();
+    let choice =
+        timada_orders::ReplacementChoice::of(&timada_catalog::Sellable::of(&cup), None, None, None)
+            .unwrap();
+    // An order placed with the supplier, its money taken, its invoice issued.
+    let paid = async || {
+        let (cart_id, mug) = h.cart(&acme).await;
+        let PaymentAnswer::Requested(payment) = h.ask(&acme, &cart_id, Some(2500)).await else {
+            panic!("a payment is opened");
+        };
+        h.stripe.authorize(&payment.payment_id);
+        let body = authorized(&payment.payment_id);
+        let Outcome::Placed { order_id } = h.webhook(&acme, &body, signed(&body)).await else {
+            panic!("the order is placed");
+        };
+        orders
+            .begin_supplier_order("timada-aliexpress", &order_id, "aliexpress", now() as u64)
+            .await
+            .unwrap();
+        orders
+            .request_capture("timada-aliexpress", &order_id)
+            .await
+            .unwrap();
+        payments::settle::capture(&h.payments, &account, &orders, &order_id)
+            .await
+            .unwrap();
+        h.paid(&acme, &order_id).await;
+        eventually(async || invoicing.load_invoice_of_order(&order_id).await.unwrap()).await;
+        (order_id, mug, payment.payment_id)
+    };
+
+    let (order_id, mug, payment_id) = paid().await;
+    let at = now() as u64;
+    orders
+        .record_unfilled_line(
+            "timada-aliexpress",
+            &order_id,
+            &mug,
+            None,
+            "aliexpress",
+            "Closed.",
+        )
+        .await
+        .unwrap();
+    orders
+        .offer_replacement(
+            "alice",
+            &order_id,
+            &mug,
+            None,
+            vec![choice.clone()],
+            at,
+            7 * 86_400,
+        )
+        .await
+        .unwrap();
+    orders
+        .accept_replacement(STOREFRONT_ACTOR, &order_id, &mug, None, &cup.id, None, at)
+        .await
+        .unwrap();
+    // The difference goes back without waiting for a sweep.
+    let order = eventually(async || {
+        orders
+            .load_order(&order_id)
+            .await
+            .unwrap()
+            .filter(|order| order.refunded_cents > 0)
+    })
+    .await;
+    assert_eq!(order.total_cents, 2500, "worth what was charged");
+    assert_eq!(order.refunded_cents, 500);
+    assert!(order.pending_refund.is_none());
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert_eq!(order.lines[0].name, "Cup");
+    assert_eq!(order.lines[0].unit_amount_cents, 1250, "at the price paid");
+    assert_eq!(
+        h.stripe.refunds.lock().unwrap().as_slice(),
+        [(payment_id.clone(), 500)]
+    );
+    // The order's invoice stands; the exchange has its two documents, and
+    // the refund its credit note.
+    let invoice = invoicing
+        .load_invoice_of_order(&order_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(invoice.lines[0].name, "Mug");
+    assert_eq!(invoice.total_cents, 2500);
+    let key = order.replacements[0].version.to_string();
+    let exchange =
+        eventually(async || invoicing.load_exchange(&order_id, &key).await.unwrap()).await;
+    assert_eq!(exchange.credit_note.lines[0].name, "Mug");
+    assert_eq!(exchange.credit_note.total_cents, 2500);
+    assert_eq!(exchange.credit_note.refund_id, None);
+    assert_eq!(exchange.invoice.lines[0].name, "Cup");
+    assert_eq!(exchange.invoice.total_cents, 2500);
+    assert_eq!(
+        exchange.invoice.invoice_label.as_deref(),
+        Some(invoice.label.as_str())
+    );
+    let refund_id = order.refund_ids[0].clone();
+    let credit = eventually(async || {
+        invoicing
+            .load_credit_note_of_refund(&refund_id)
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(credit.total_cents, 500);
+
+    // Another paid order, its offer left unanswered: past its day the mugs
+    // are refunded; they were all it held, so it is cancelled and refunded
+    // whole.
+    let (order_id, mug, payment_id) = paid().await;
+    let due = orders
+        .offer_replacement("alice", &order_id, &mug, None, vec![choice], at, 86_400)
+        .await
+        .unwrap();
+    assert_eq!(due, at + 86_400);
+    eventually(async || {
+        timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
+            .run_once(&h.platform.0)
+            .await
+            .unwrap();
+        let waiting = timada_orders::replacements_due(&h.db, i64::MAX, 10)
+            .await
+            .unwrap();
+        waiting.iter().any(|row| row.id == order_id).then_some(())
+    })
+    .await;
+    sweep.sweep(due - 1).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert_eq!(order.refunded_cents, 0);
+    sweep.sweep(due).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Cancelled);
+    assert_eq!(
+        order.cancel_reason.as_deref(),
+        Some(timada_orders::REPLACEMENT_UNANSWERED_REASON)
+    );
+    assert_eq!(order.refunded_cents, 2500);
+    assert!(
+        h.stripe
+            .refunds
+            .lock()
+            .unwrap()
+            .contains(&(payment_id, 2500))
+    );
     h.finish().await;
 }
 

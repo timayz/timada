@@ -145,6 +145,10 @@ pub struct TenantState {
     /// AliExpress charges the shop's orders duty paid: nothing more at the
     /// border on what it imports.
     pub aliexpress_duty_paid: bool,
+    /// The days a shopper has to answer an offer of replacements once the
+    /// order's money was taken; `0` while the shop set none. Read it
+    /// through [`TenantState::replacement_answer_days`].
+    pub aliexpress_replacement_days: u32,
     /// Where the shop lives, once set. Read it through
     /// [`TenantState::shop_time_zone`].
     pub time_zone: Option<String>,
@@ -487,6 +491,7 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
         .handler(on_aliexpress_order_phone_set())
         .handler(on_aliexpress_price_tolerance_set())
         .handler(on_aliexpress_duty_paid_set())
+        .handler(on_aliexpress_replacement_days_set())
         .handler(on_mail_languages_set())
         .handler(on_mail_template_saved())
         .handler(on_mail_template_text_saved())
@@ -499,8 +504,8 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
         .handler(on_deleted())
         // The state gained `parcel_mails`, then kept the ones off instead,
         // then `aliexpress_duty_paid`, then `former_slugs`, then `deletion`
-        // and `deleted_at`.
-        .revision(5)
+        // and `deleted_at`, then `aliexpress_replacement_days`.
+        .revision(6)
         .strict()
 }
 
@@ -824,6 +829,15 @@ async fn on_aliexpress_price_tolerance_set(
 }
 
 #[evento::handler]
+async fn on_aliexpress_replacement_days_set(
+    event: Event<crate::aggregator::AliexpressReplacementDaysSet>,
+    tenant: &mut TenantState,
+) -> anyhow::Result<()> {
+    tenant.aliexpress_replacement_days = event.data.days;
+    Ok(())
+}
+
+#[evento::handler]
 async fn on_aliexpress_duty_paid_set(
     event: Event<crate::aggregator::AliexpressDutyPaidSet>,
     tenant: &mut TenantState,
@@ -865,6 +879,16 @@ async fn on_aliexpress_order_phone_set(
 }
 
 impl TenantState {
+    /// How many days a shopper has to answer an offer of replacements made
+    /// once the order's money was taken: what the shop set, else
+    /// [`REPLACEMENT_ANSWER_DAYS`](crate::REPLACEMENT_ANSWER_DAYS).
+    pub fn replacement_answer_days(&self) -> u32 {
+        match self.aliexpress_replacement_days {
+            0 => crate::value_object::REPLACEMENT_ANSWER_DAYS,
+            days => days,
+        }
+    }
+
     /// One of the shop's mail servers.
     pub fn mail_server(&self, id: &str) -> Option<&MailServerSettings> {
         self.mail_servers.iter().find(|server| server.id == id)

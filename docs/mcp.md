@@ -480,9 +480,11 @@ rule gives it, and what a sale would then leave. So:
 
 ### An order's missing goods
 
-When AliExpress can no longer fill goods of an order whose money is only
-held, the order waits for a member to offer the shopper something else
-(see *Goods AliExpress no longer has* in [AliExpress](aliexpress.md)). An
+When AliExpress can no longer fill goods of an order, whether its money is
+only held or it closed an order it had taken once the money was taken
+(`paid` in the list), the order waits for a member to offer the shopper
+something else (see *Goods AliExpress no longer has* and *An order
+AliExpress closes after taking it* in [AliExpress](aliexpress.md)). An
 agent prepares that offer; a person approves it; only then is the shopper
 told.
 

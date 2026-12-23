@@ -9,12 +9,12 @@
 <p><strong>{{ item.name }}{% if item.variant %} · {{ item.variant }}{% endif %}</strong> × {{ item.quantity }} ya no está disponible. En su lugar podemos enviarte:</p>
 <ul>
 {% for choice in item.choices %}
-  <li>{{ choice.name }}{% if choice.variant %} · {{ choice.variant }}{% endif %}, {{ choice.price }} la unidad{% if choice.back %} ({{ choice.back }} menos en tu pedido){% endif %}</li>
+  <li>{{ choice.name }}{% if choice.variant %} · {{ choice.variant }}{% endif %}, {{ choice.price }} la unidad{% if choice.back %} ({{ choice.back }} {% if paid %}que se te reembolsan{% else %}menos en tu pedido{% endif %}){% endif %}</li>
 {% endfor %}
 </ul>
 {% endfor %}
-<p>O lo quitamos de tu pedido, y no se te cobra.</p>
-<p>No se ha cobrado nada: el importe solo está retenido en tu tarjeta. Elige antes del <strong>{{ answer_before }}</strong>. Sin respuesta para entonces, tu pedido se cancela y el importe retenido en tu tarjeta se libera.</p>
+<p>{% if paid %}O lo quitamos de tu pedido y te lo reembolsamos.{% else %}O lo quitamos de tu pedido, y no se te cobra.{% endif %}</p>
+<p>{% if paid %}Tu pago se cobró al hacer el pedido. Elige antes del <strong>{{ answer_before }}</strong>. Sin respuesta para entonces, se quita de tu pedido y se te reembolsa, y el resto sigue su curso.{% else %}No se ha cobrado nada: el importe solo está retenido en tu tarjeta. Elige antes del <strong>{{ answer_before }}</strong>. Sin respuesta para entonces, tu pedido se cancela y el importe retenido en tu tarjeta se libera.{% endif %}</p>
 {% if link %}
 <p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Elegir en la página de tu pedido</a></p>
 {% endif %}

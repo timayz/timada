@@ -4439,6 +4439,7 @@ async fn an_agent_reads_the_orders_whose_goods_the_supplier_cannot_fill() {
             None,
             vec![cup],
             rig.now,
+            7 * 86_400,
         )
         .await
         .unwrap();
