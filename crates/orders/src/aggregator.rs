@@ -5,7 +5,8 @@
 //! account to name.
 
 use crate::value_object::{
-    Browser, Checkpoint, OrderCosts, OrderLine, OrderSource, ParcelStep, Payment, ShippingAddress,
+    Browser, Checkpoint, OrderCosts, OrderLine, OrderSource, ParcelStep, Payment,
+    ReplacementChoice, ShippingAddress,
 };
 
 /// What a shopper means to buy. Its id is a ULID the storefront keeps (a
@@ -485,6 +486,57 @@ pub enum Order {
     /// invoice if it has none, the credit note of every refund that has
     /// none. Clears `InvoicingFailed`.
     InvoicingRequested { requested_by: String },
+    /// The supplier cannot fill the lines of this product and variant (it
+    /// stopped selling it, ran out, or does not deliver it there); `reason`
+    /// says which, for the merchant. Nothing was bought. Stands until the
+    /// supplier is asked again, or the shopper answers an offer of
+    /// replacements.
+    LineUnfilled {
+        product_id: String,
+        variant_id: Option<String>,
+        supplier: String,
+        reason: String,
+        found_by: String,
+    },
+    /// The shopper is offered `choices` in place of the lines of this
+    /// product and variant, or their money back for them, and answers
+    /// before `answer_before` (unix seconds): a member approved it, and the
+    /// shopper is mailed. Offered again, the latest stands. The supplier is
+    /// not asked for the order while an offer waits.
+    ReplacementOffered {
+        product_id: String,
+        variant_id: Option<String>,
+        choices: Vec<ReplacementChoice>,
+        answer_before: u64,
+        offered_by: String,
+    },
+    /// The offer is taken back before the shopper answered (the supplier has
+    /// the goods again, or the merchant settles it otherwise).
+    ReplacementWithdrawn {
+        product_id: String,
+        variant_id: Option<String>,
+        withdrawn_by: String,
+    },
+    /// `choice` is sent in place of the lines of this product and variant:
+    /// each becomes a line of it, as many, at its price and never more than
+    /// the line cost. The order's discount keeps its share of the goods,
+    /// and what the order is worth less is never taken from the card.
+    ReplacementAccepted {
+        product_id: String,
+        variant_id: Option<String>,
+        choice: ReplacementChoice,
+        accepted_by: String,
+    },
+    /// The shopper chose their money back for the lines of this product and
+    /// variant: they leave the order, which is worth that much less, its
+    /// discount keeping its share of the goods left. An order they were all
+    /// of keeps them and is cancelled whole (`CancellationRequested`,
+    /// written with it).
+    ReplacementDeclined {
+        product_id: String,
+        variant_id: Option<String>,
+        declined_by: String,
+    },
 }
 
 /// Where an order's parcels are, as their carrier last said: one stream per

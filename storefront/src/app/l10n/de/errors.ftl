@@ -66,3 +66,6 @@ error_store_unavailable = Diese Funktion ist kurzzeitig nicht verfügbar. Versuc
 error_writes_paused = Dieser Shop nimmt kurzzeitig keine Änderungen an. Versuchen Sie es in ein paar Minuten erneut.
 error_write_not_taken = Ihre Anfrage wurde nicht verarbeitet und nichts wurde gespeichert. Bitte versuchen Sie es erneut.
 error_unknown = Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.
+error_no_replacement_offered = Für diesen Artikel wird kein Ersatz mehr angeboten.
+error_replacement_expired = Die Frist für Ihre Wahl ist abgelaufen: Ihre Bestellung ist storniert, und es wird nichts abgebucht.
+error_not_replaceable = Diese Bestellung kann hier nicht mehr geändert werden. Wenden Sie sich an den Shop.

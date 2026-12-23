@@ -351,6 +351,111 @@ pub struct OrderLine {
     pub delivery_days: Option<timada_catalog::DeliveryDays>,
 }
 
+/// A product of the shop offered in place of one its supplier no longer
+/// has, as the shop sells it when it is offered: what the order's line
+/// becomes when the shopper takes it. Frozen in `events.lock`: the fields
+/// never change.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    bitcode::Encode,
+    bitcode::Decode,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct ReplacementChoice {
+    pub product_id: String,
+    pub variant_id: Option<String>,
+    /// The product's name when it was offered.
+    pub name: String,
+    /// The variant's values, as the shop shows them (`Sable / Large`).
+    pub variant_label: Option<String>,
+    /// The merchant's code for it, if it has one.
+    pub sku: Option<String>,
+    /// The shop's price of one when it was offered, in minor units of the
+    /// order's currency. The shopper never pays more than the line they
+    /// paid for: a dearer choice is sent at the line's price
+    /// ([`unit_for`](Self::unit_for)).
+    pub unit_amount_cents: u64,
+    /// What kind of goods it is for VAT, as the product says.
+    pub tax_category: String,
+    /// How long its delivery takes, as the shop says.
+    pub delivery_days: Option<timada_catalog::DeliveryDays>,
+    /// What the shop pays for one, when it said: what the order's profit is
+    /// told from once the choice is taken. Told to no shopper.
+    #[serde(skip_serializing, default)]
+    pub unit_cost_cents: Option<u64>,
+}
+
+impl ReplacementChoice {
+    /// `product`, or its combination `variant_id`, as the shop sells it
+    /// now: `None` when it is not on sale as asked (unpublished, a
+    /// combination it does not sell, a product that sells through its
+    /// combinations named without one). `shop_delivery` is the shop's
+    /// delivery time, for a product that gives none; `unit_cost_cents` what
+    /// the shop pays for one.
+    pub fn of(
+        product: &timada_catalog::Sellable,
+        variant_id: Option<&str>,
+        shop_delivery: Option<timada_catalog::DeliveryDays>,
+        unit_cost_cents: Option<u64>,
+    ) -> Option<Self> {
+        if !product.published {
+            return None;
+        }
+        let variant = match variant_id {
+            Some(id) => Some(product.variant(id)?),
+            None if product.has_variants() => return None,
+            None => None,
+        };
+        let price = match variant {
+            Some(variant) => &variant.price,
+            None => product.price.as_ref()?,
+        };
+        Some(Self {
+            product_id: product.id.clone(),
+            variant_id: variant_id.map(str::to_owned),
+            name: product.name.clone(),
+            variant_label: variant.and_then(|variant| variant.label.clone()),
+            sku: variant.and_then(|variant| variant.sku.clone()),
+            unit_amount_cents: price.amount_cents,
+            tax_category: product.tax_category.clone(),
+            delivery_days: product.delivery_days.or(shop_delivery),
+            unit_cost_cents,
+        })
+    }
+
+    /// Whether it is this product and variant.
+    pub fn is(&self, product_id: &str, variant_id: Option<&str>) -> bool {
+        self.product_id == product_id && self.variant_id.as_deref() == variant_id
+    }
+
+    /// What one costs the shopper in place of a line they paid
+    /// `paid_cents` a unit for: its price, and never more than they paid.
+    pub fn unit_for(&self, paid_cents: u64) -> u64 {
+        self.unit_amount_cents.min(paid_cents)
+    }
+
+    /// The line it makes in place of `line`: as many, at what one costs the
+    /// shopper.
+    pub fn in_place_of(&self, line: &OrderLine) -> OrderLine {
+        OrderLine {
+            product_id: self.product_id.clone(),
+            variant_id: self.variant_id.clone(),
+            name: self.name.clone(),
+            variant_label: self.variant_label.clone(),
+            sku: self.sku.clone(),
+            unit_amount_cents: self.unit_for(line.unit_amount_cents),
+            quantity: line.quantity,
+            tax_category: self.tax_category.clone(),
+            delivery_days: self.delivery_days,
+        }
+    }
+}
+
 /// What a sale cost the shop, as it stood when the payment was asked for:
 /// what the order keeps, so that what it left can be told later whatever
 /// the products cost by then. Nothing a shopper or a storefront is ever
@@ -566,6 +671,28 @@ pub const HOLD_REMINDER_BEFORE_SECS: u64 = 2 * 24 * 60 * 60;
 /// before the money was taken.
 pub const HOLD_EXPIRED_REASON: &str =
     "The hold on the shopper's card expired before the payment was taken.";
+/// What names, in the catalog's stock, what the product taken in place of
+/// goods of the order `order_id` took off the shelf, by the answer written
+/// at `version` of the order's stream: a take of its own, beside the one of
+/// the order as it was placed.
+pub fn replacement_take_id(order_id: &str, version: u16) -> String {
+    format!("{order_id}@{version}")
+}
+
+/// The most products one offer of replacements holds.
+pub const MAX_REPLACEMENT_CHOICES: usize = 3;
+/// How long before the hold on the shopper's card lapses their answer to an
+/// offer of replacements is due: time left to buy what they chose and take
+/// the money ([`HOLD_MARGIN_SECS`] is what buying needs).
+pub const REPLACEMENT_ANSWER_MARGIN_SECS: u64 = 24 * 60 * 60;
+/// Why an order is cancelled when its shopper chose their money back over a
+/// replacement and nothing else was left in it.
+pub const REPLACEMENT_REFUND_REASON: &str =
+    "The shopper chose a refund over a replacement for goods the supplier no longer has.";
+/// Why an order is cancelled when its shopper did not answer an offer of
+/// replacements in time.
+pub const REPLACEMENT_UNANSWERED_REASON: &str =
+    "The shopper did not answer the replacements offered for goods the supplier no longer has.";
 /// Why an order is cancelled when the shopper cancelled it.
 pub const SHOPPER_CANCEL_REASON: &str = "Cancelled by the shopper.";
 /// Why an order is cancelled when its hold was cancelled in the provider's

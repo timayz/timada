@@ -809,11 +809,15 @@ async fn an_order_buys_the_combinations_its_lines_were_imported_from() {
                 ae_product_id: "1005000000000001".into(),
                 sku_id: "A1".into(),
                 quantity: 3,
+                product_id: "product-1".into(),
+                variant_id: Some("variant-red".into()),
             },
             PlannedItem {
                 ae_product_id: "1005000000000002".into(),
                 sku_id: "B1".into(),
                 quantity: 1,
+                product_id: "product-2".into(),
+                variant_id: None,
             },
         ]
     );

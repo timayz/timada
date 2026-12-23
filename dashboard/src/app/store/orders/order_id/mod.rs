@@ -2,12 +2,15 @@
 //! `{"error": "order_not_found"}` for an id the tenant has no order under,
 //! another tenant's included. `documents` answers its invoice and credit
 //! notes, `parcels` where its parcels are, `tracking` what the holder of a
-//! mailed link may see of it; `cancel` is the shopper cancelling it.
+//! mailed link may see of it; `cancel` is the shopper cancelling it, and
+//! `replacement` their answer to an offer made for goods the supplier no
+//! longer has.
 
 pub mod cancel;
 pub mod documents;
 pub mod live;
 pub mod parcels;
+pub mod replacement;
 pub mod tracking;
 
 use topcoat::{

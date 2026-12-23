@@ -24,9 +24,9 @@ use evento::{
 };
 use timada_aliexpress::aggregator::forward::{Billed, Checked, Done, ForwardItem, Requested};
 use timada_aliexpress::{
-    ALIEXPRESS_SUPPLIER, AeError, AliexpressError, Client, ForwardStatus, LinkState, PlaceItem,
-    PlaceOrder, PlacedRecord, Placement, TRACKING_ENGLISH, choose_service, delivery_country,
-    describe_options, forward_items, logistics_address, nothing_told_yet, tracking_language,
+    ALIEXPRESS_SUPPLIER, AeError, AliexpressError, Client, ForwardStatus, PlaceItem, PlaceOrder,
+    PlacedRecord, Placement, TRACKING_ENGLISH, choose_service, delivery_country, describe_options,
+    forward_items, logistics_address, nothing_told_yet, tracking_language,
 };
 use timada_orders::{OrderError, OrderLine, OrderStatus, ParcelNews, ParcelStatus};
 use timada_tenancy::{CompanyState, TenantState};
@@ -156,6 +156,9 @@ fn read_in(ordered: Option<&str>, shop: Option<&timada_pages::ShopLanguages>) ->
 struct Refusal {
     reason: String,
     retry: bool,
+    /// The shop's product and variant AliExpress cannot fill, when that is
+    /// why: the order is told, so its page proposes replacements (#973).
+    unfilled: Option<(String, Option<String>)>,
 }
 
 impl Refusal {
@@ -164,6 +167,7 @@ impl Refusal {
         Self {
             reason: reason.into(),
             retry: false,
+            unfilled: None,
         }
     }
 
@@ -172,6 +176,18 @@ impl Refusal {
         Self {
             reason: reason.into(),
             retry: true,
+            unfilled: None,
+        }
+    }
+
+    /// AliExpress cannot fill `item` (it stopped selling it, ran out, or
+    /// does not deliver it there): for the merchant to decide, with the
+    /// order knowing which of its goods are missing.
+    fn unfilled(item: &timada_aliexpress::PlannedItem, reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            retry: false,
+            unfilled: Some((item.product_id.clone(), item.variant_id.clone())),
         }
     }
 }
@@ -295,8 +311,30 @@ impl Aliexpress {
                     }
                 }
             }
-            Err(Refusal { reason, retry }) => {
+            Err(Refusal {
+                reason,
+                retry,
+                unfilled,
+            }) => {
                 tracing::warn!(tenant = %tenant_id, order = %forward.order_id, %reason, retry, "order not placed on AliExpress");
+                // The order is told which of its goods are missing before
+                // the forward fails, so the card that shows the failure
+                // already proposes replacements. An order that takes none
+                // (cancelled meanwhile) is left as it is.
+                if let Some((product_id, variant_id)) = unfilled {
+                    let orders = timada_orders::Command::new(store.clone(), tenant_id);
+                    order_write(&forward.order_id, || {
+                        orders.record_unfilled_line(
+                            ALIEXPRESS_ACTOR,
+                            &forward.order_id,
+                            &product_id,
+                            variant_id.as_deref(),
+                            ALIEXPRESS_SUPPLIER,
+                            &reason,
+                        )
+                    })
+                    .await?;
+                }
                 forwards
                     .record_forward_failure(ALIEXPRESS_ACTOR, forward_id, &reason, retry)
                     .await?;
@@ -389,102 +427,15 @@ impl Aliexpress {
         let province = places
             .filter(|places| places.names_province(&address.province))
             .map(|_| address.province.clone());
-        let mut products = BTreeMap::new();
-        let mut items = Vec::new();
-        let mut bought = Vec::new();
-        for item in &plan.items {
-            if !products.contains_key(&item.ae_product_id) {
-                let product =
-                    client
-                        .product(&item.ae_product_id, &market)
-                        .await
-                        .map_err(|err| {
-                            if err.gone {
-                                Refusal::refused(format!(
-                                    "AliExpress no longer sells product {}.",
-                                    item.ae_product_id
-                                ))
-                            } else {
-                                err.into()
-                            }
-                        })?;
-                products.insert(item.ae_product_id.clone(), product);
-            }
-            let product = &products[&item.ae_product_id];
-            if !product.on_sale() {
-                return Err(Refusal::refused(format!(
-                    "AliExpress no longer sells “{}”.",
-                    product.subject
-                )));
-            }
-            let Some(sku) = product.sku(&item.sku_id) else {
-                return Err(Refusal::refused(format!(
-                    "AliExpress no longer sells this combination of “{}”.",
-                    product.subject
-                )));
-            };
-            let attr = match &sku.attr {
-                Some(attr) => attr.clone(),
-                None if product.skus.len() == 1 => String::new(),
-                None => {
-                    return Err(Refusal::refused(format!(
-                        "AliExpress did not say how to order this combination of “{}”.",
-                        product.subject
-                    )));
-                }
-            };
-            if sku.available < item.quantity {
-                return Err(Refusal::refused(format!(
-                    "AliExpress has {} of this combination of “{}” left, the order needs {}.",
-                    sku.available, product.subject, item.quantity
-                )));
-            }
-            let options = client
-                .freight(
-                    &item.ae_product_id,
-                    &item.sku_id,
-                    item.quantity,
-                    &country,
-                    province.as_deref(),
-                    &market,
-                )
-                .await?;
-            let Some(service) = choose_service(&options) else {
-                return Err(Refusal::refused(if options.is_empty() {
-                    format!(
-                        "AliExpress offers no delivery to {country} for “{}”.",
-                        product.subject
-                    )
-                } else {
-                    format!(
-                        "No delivery of “{}” to {country} on AliExpress can be followed; offered: {}.",
-                        product.subject,
-                        describe_options(&options, &market.currency)
-                    )
-                }));
-            };
-            tracing::info!(
-                tenant = %tenant_id,
-                order = %order_id,
-                ae_product_id = %item.ae_product_id,
-                service = %service.service_name,
-                fee_cents = service.cents,
-                "AliExpress delivery chosen"
-            );
-            items.push(PlaceItem {
-                product_id: item.ae_product_id.clone(),
-                sku_attr: attr,
-                product_count: item.quantity,
-                logistics_service_name: service.service_name.clone(),
-                order_memo: order.reference.clone(),
-            });
-            bought.push(ForwardItem {
-                ae_product_id: item.ae_product_id.clone(),
-                sku_id: item.sku_id.clone(),
-                quantity: item.quantity,
-                service_name: service.service_name.clone(),
-            });
-        }
+        let (items, bought) = fill(
+            &client,
+            &market,
+            &country,
+            province.as_deref(),
+            &plan.items,
+            &order.reference,
+        )
+        .await?;
         if address.mobile_no.is_empty() {
             return Err(Refusal::refused(
                 "AliExpress needs a phone number: the shopper gave none and the shop has none set for its orders on the AliExpress page."
@@ -503,6 +454,64 @@ impl Aliexpress {
             bought,
             complete: plan.complete,
         })
+    }
+
+    /// Why `lines` could not be bought on AliExpress for `order` now, if
+    /// anything: what a shopper is about to be offered in place of goods
+    /// AliExpress no longer has is checked as an order is before it is
+    /// placed (still sold, enough of it, a delivery to the order's country
+    /// that can be followed), so nothing is offered that could not be
+    /// sent. Lines the shop does not buy there, or a shop not connected to
+    /// it, have nothing to check.
+    pub async fn replacement_refusal<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        tenant_id: &str,
+        order: &timada_orders::OrderState,
+        lines: &[OrderLine],
+    ) -> anyhow::Result<Option<String>> {
+        let Some(tenant) = self.active_tenant(store, tenant_id).await? else {
+            return Ok(None);
+        };
+        let Some(settings) = tenant.aliexpress.as_ref() else {
+            return Ok(None);
+        };
+        let Some(company) = self.company_of(store, &tenant).await? else {
+            return Ok(None);
+        };
+        let Some(client) = self.client_of(store, &company)? else {
+            return Ok(None);
+        };
+        let links = order_links(store, tenant_id, lines).await?;
+        let plan = forward_items(lines, &links);
+        if plan.items.is_empty() {
+            return Ok(None);
+        }
+        let country = delivery_country(&order.shipping.country, &order.shipping.postal_code);
+        let mut market = Aliexpress::market_of(settings);
+        market.ship_to_country = country.clone();
+        let mut address = logistics_address(
+            &order.shipping,
+            order.language.as_deref(),
+            settings.order_phone.as_deref(),
+        );
+        let places = timada_aliexpress::places_of(&country);
+        if let Some(places) = places {
+            places.apply(&mut address);
+        }
+        let province = places
+            .filter(|places| places.names_province(&address.province))
+            .map(|_| address.province.clone());
+        let filled = fill(
+            &client,
+            &market,
+            &country,
+            province.as_deref(),
+            &plan.items,
+            &order.reference,
+        )
+        .await;
+        Ok(filled.err().map(|refusal| refusal.reason))
     }
 
     /// Asks AliExpress for a prepared order: what it took, or why nothing
@@ -1039,6 +1048,125 @@ impl Aliexpress {
     }
 }
 
+/// Checks that AliExpress can fill each of `items` for a delivery to
+/// `country` now (still sold, that combination too, enough of it left, a
+/// delivery that can be followed), and reads what ordering them takes: what
+/// to ask for, and what is bought. The refusal names the shop's product
+/// AliExpress cannot fill, when that is why.
+async fn fill(
+    client: &timada_aliexpress::Client,
+    market: &timada_aliexpress::Market,
+    country: &str,
+    province: Option<&str>,
+    plan: &[timada_aliexpress::PlannedItem],
+    reference: &str,
+) -> Result<(Vec<PlaceItem>, Vec<ForwardItem>), Refusal> {
+    let mut products = BTreeMap::new();
+    let mut items = Vec::new();
+    let mut bought = Vec::new();
+    for item in plan {
+        if !products.contains_key(&item.ae_product_id) {
+            let product = client
+                .product(&item.ae_product_id, market)
+                .await
+                .map_err(|err| {
+                    if err.gone {
+                        Refusal::unfilled(
+                            item,
+                            format!("AliExpress no longer sells product {}.", item.ae_product_id),
+                        )
+                    } else {
+                        err.into()
+                    }
+                })?;
+            products.insert(item.ae_product_id.clone(), product);
+        }
+        let product = &products[&item.ae_product_id];
+        if !product.on_sale() {
+            return Err(Refusal::unfilled(
+                item,
+                format!("AliExpress no longer sells “{}”.", product.subject),
+            ));
+        }
+        let Some(sku) = product.sku(&item.sku_id) else {
+            return Err(Refusal::unfilled(
+                item,
+                format!(
+                    "AliExpress no longer sells this combination of “{}”.",
+                    product.subject
+                ),
+            ));
+        };
+        let attr = match &sku.attr {
+            Some(attr) => attr.clone(),
+            None if product.skus.len() == 1 => String::new(),
+            None => {
+                return Err(Refusal::refused(format!(
+                    "AliExpress did not say how to order this combination of “{}”.",
+                    product.subject
+                )));
+            }
+        };
+        if sku.available < item.quantity {
+            return Err(Refusal::unfilled(
+                item,
+                format!(
+                    "AliExpress has {} of this combination of “{}” left, the order needs {}.",
+                    sku.available, product.subject, item.quantity
+                ),
+            ));
+        }
+        let options = client
+            .freight(
+                &item.ae_product_id,
+                &item.sku_id,
+                item.quantity,
+                country,
+                province,
+                market,
+            )
+            .await?;
+        let Some(service) = choose_service(&options) else {
+            return Err(Refusal::unfilled(
+                item,
+                if options.is_empty() {
+                    format!(
+                        "AliExpress offers no delivery to {country} for “{}”.",
+                        product.subject
+                    )
+                } else {
+                    format!(
+                        "No delivery of “{}” to {country} on AliExpress can be followed; offered: {}.",
+                        product.subject,
+                        describe_options(&options, &market.currency)
+                    )
+                },
+            ));
+        };
+        tracing::info!(
+            order = %reference,
+            ae_product_id = %item.ae_product_id,
+            service = %service.service_name,
+            fee_cents = service.cents,
+            "AliExpress delivery chosen"
+        );
+        items.push(PlaceItem {
+            product_id: item.ae_product_id.clone(),
+            sku_attr: attr,
+            product_count: item.quantity,
+            logistics_service_name: service.service_name.clone(),
+            order_memo: reference.to_owned(),
+        });
+        bought.push(ForwardItem {
+            ae_product_id: item.ae_product_id.clone(),
+            sku_id: item.sku_id.clone(),
+            quantity: item.quantity,
+            service_name: service.service_name.clone(),
+        });
+    }
+    Ok((items, bought))
+}
+
 /// The status AliExpress gives an order it is done with: delivered, or
 /// closed.
 const AE_FINISHED: &str = "FINISH";
@@ -1058,6 +1186,9 @@ fn not_placeable(err: OrderError) -> Result<Refusal, OrderError> {
                 "The hold on the shopper's card ends too soon to buy the goods: take the payment first, then place it again."
             }
             OrderError::OrderNotFound => "The order does not exist.",
+            OrderError::ReplacementPending => {
+                "The shopper is choosing a replacement for goods AliExpress no longer has: it is placed once they answered, or once the offer is taken back."
+            }
             err => return Err(err),
         }
         .to_owned(),
@@ -1162,31 +1293,7 @@ fn fit_tracking(numbers: &[String]) -> String {
     tracking
 }
 
-/// The linked AliExpress items the products of an order's lines were
-/// imported from, read from the store (the product's index stream, then the
-/// item's): what is bought, and whether a payment waits for the purchase,
-/// is decided here, so a read model a moment behind never buys the wrong
-/// thing or takes the money early.
-pub async fn order_links<E: evento::Executor + Clone>(
-    store: &E,
-    tenant_id: &str,
-    lines: &[OrderLine],
-) -> anyhow::Result<Vec<LinkState>> {
-    let links = timada_aliexpress::Command::new(store.clone(), tenant_id);
-    let mut found: Vec<LinkState> = Vec::new();
-    for line in lines {
-        if found
-            .iter()
-            .any(|link| link.product_id.as_deref() == Some(line.product_id.as_str()))
-        {
-            continue;
-        }
-        if let Some(link) = links.load_link_of_product(&line.product_id).await? {
-            found.push(link);
-        }
-    }
-    Ok(found)
-}
+pub use timada_aliexpress::order_links;
 
 /// The store, to write with.
 #[derive(Clone)]
@@ -1206,6 +1313,8 @@ pub fn subscription<E: Executor>(
         .handler(on_order_placed())
         .handler(on_forward_requested())
         .handler(on_settled_outside())
+        .handler(on_replacement_accepted())
+        .handler(on_replacement_declined())
         // A saga: it follows the node's own work group (the executor's default
         // routing key), so a work group's nodes do its work and the other
         // work groups' nodes leave it to them.
@@ -1224,32 +1333,89 @@ async fn on_order_placed<E: Executor>(
     }
     let aliexpress: Arc<Aliexpress> = context.extract();
     let store: Store = context.extract();
-    let Some(merchant) = aliexpress.active_tenant(&store.0, &event.tenant).await? else {
+    request_if_wanted(&aliexpress, &store.0, &event.tenant, &event.aggregate_id).await
+}
+
+/// Asks for the order to be placed on AliExpress when its shop places its
+/// orders as they come and it has an item from there. One whose shopper is
+/// still choosing a replacement waits for their answer.
+async fn request_if_wanted(
+    aliexpress: &Aliexpress,
+    store: &Evento,
+    tenant_id: &str,
+    order_id: &str,
+) -> anyhow::Result<()> {
+    let Some(merchant) = aliexpress.active_tenant(store, tenant_id).await? else {
         return Ok(());
     };
     let wanted = merchant
         .aliexpress
         .as_ref()
         .is_some_and(|settings| settings.auto_forward)
-        && aliexpress.connected(&store.0, &merchant).await?;
+        && aliexpress.connected(store, &merchant).await?;
     if !wanted {
         return Ok(());
     }
-    let orders = timada_orders::Command::new(store.0.clone(), &event.tenant);
-    let Some(order) = orders.load_order(&event.aggregate_id).await? else {
+    let orders = timada_orders::Command::new(store.clone(), tenant_id);
+    let Some(order) = orders.load_order(order_id).await? else {
         return Ok(());
     };
-    let links = order_links(&store.0, &event.tenant, &order.lines).await?;
+    if !order.replacement_offers.is_empty() {
+        return Ok(());
+    }
+    let links = order_links(store, tenant_id, &order.lines).await?;
     if forward_items(&order.lines, &links).items.is_empty() {
         return Ok(());
     }
-    match timada_aliexpress::Command::new(store.0.clone(), &event.tenant)
+    match timada_aliexpress::Command::new(store.clone(), tenant_id)
         .request_forward(ALIEXPRESS_ACTOR, &order.id, false)
         .await
     {
         Ok(_) | Err(AliexpressError::AlreadyForwarded | AliexpressError::Forwarding) => Ok(()),
         Err(err) => Err(err.into()),
     }
+}
+
+/// The shopper took another product in place of goods AliExpress no longer
+/// has: the order is placed there again, as it now stands, when the shop
+/// places its orders as they come. Otherwise the merchant places it.
+#[evento::subscription]
+async fn on_replacement_accepted<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<timada_orders::aggregator::ReplacementAccepted>,
+) -> anyhow::Result<()> {
+    if crate::auth::now().saturating_sub(event.timestamp) > ORDER_WINDOW_SECS {
+        return Ok(());
+    }
+    let aliexpress: Arc<Aliexpress> = context.extract();
+    let store: Store = context.extract();
+    request_if_wanted(&aliexpress, &store.0, &event.tenant, &event.aggregate_id).await
+}
+
+/// The shopper took their money back for goods AliExpress no longer has:
+/// what the order still holds from there is placed, as above. An order
+/// being cancelled whole refuses it, and nothing is bought.
+#[evento::subscription]
+async fn on_replacement_declined<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<timada_orders::aggregator::ReplacementDeclined>,
+) -> anyhow::Result<()> {
+    if crate::auth::now().saturating_sub(event.timestamp) > ORDER_WINDOW_SECS {
+        return Ok(());
+    }
+    let aliexpress: Arc<Aliexpress> = context.extract();
+    let store: Store = context.extract();
+    let orders = timada_orders::Command::new(store.0.clone(), &event.tenant);
+    let cancelling = orders
+        .load_order(&event.aggregate_id)
+        .await?
+        .is_none_or(|order| {
+            order.pending_cancellation.is_some() || order.status == OrderStatus::Cancelled
+        });
+    if cancelling {
+        return Ok(());
+    }
+    request_if_wanted(&aliexpress, &store.0, &event.tenant, &event.aggregate_id).await
 }
 
 /// An order kept open whose money the merchant collected outside timada is

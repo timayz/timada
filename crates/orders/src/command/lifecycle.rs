@@ -114,7 +114,8 @@ impl<E: Executor> super::Command<E> {
     /// is: whoever writes the request is the one to speak to it
     /// ([`CaptureClaim::Claimed`]). A request already standing, or the money
     /// taken, is told rather than asked again; a cancelled order, or one
-    /// being cancelled, refuses.
+    /// being cancelled, refuses, and so does one whose shopper is choosing a
+    /// replacement (`ReplacementPending`).
     pub async fn request_capture(
         &self,
         actor: &str,
@@ -134,6 +135,10 @@ impl<E: Executor> super::Command<E> {
             }
             if order.pending_cancellation.is_some() {
                 return Err(OrderError::CancellationPending);
+            }
+            // What is taken is what the order is worth once they answered.
+            if !order.replacement_offers.is_empty() {
+                return Err(OrderError::ReplacementPending);
             }
             let requested = CaptureRequested {
                 payment_id: order.payment.payment_id.clone(),

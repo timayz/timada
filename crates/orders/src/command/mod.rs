@@ -12,6 +12,7 @@ mod export_schedule;
 mod lifecycle;
 mod order_mail;
 mod payment_method;
+mod replacement;
 mod return_policy;
 mod shipment;
 mod shipping;
@@ -26,6 +27,7 @@ pub use checkout::*;
 pub use export_schedule::*;
 pub use lifecycle::*;
 pub use payment_method::*;
+pub use replacement::*;
 pub use return_policy::*;
 pub use shipment::*;
 pub use shipping_names::*;
@@ -39,18 +41,20 @@ use crate::aggregator::{
     CaptureRequested, CheckedOut, CheckoutClaimed, CheckoutRequested, Claimed, CostsKept,
     CostsReckoned, Created, DiscountApplied, DiscountGranted, DiscountRemoved, Discounted, Expired,
     Fulfilled, HoldLapseReminded, InvoicingFailed, InvoicingRequested, ItemAdded, ItemRemoved,
-    LanguageGiven, LanguageSet, MailClaimed, MailDeferred, MailFailed, MailSent, MailUndeliverable,
-    MethodAdded, MethodChanged, MethodRemoved, NewsletterOptInSet, NewsletterOptedIn,
-    OffersGranted, OffersTaken, Owed as MailOwed, Paid, PaymentCancelled, PaymentRefused,
-    PaymentReleased, PaymentRequested, PaymentReturnRefused, PaymentReturnRequested,
-    PaymentReturned, PaymentsDisabled, PaymentsEnabled, Placed, QuantitySet, RefundRequested,
-    Refunded, Released as ReferenceReleased, SettledOutside, ShippingCharged, ShippingGranted,
-    ShippingMethodChosen, SourceGiven, SourceSet, StorefrontAddressCleared, StorefrontAddressSet,
-    SupplierOrderRefused, SupplierOrderRuledOut, SupplierOrderStarted, SupplierOrderUncertain,
-    TimeZoneGiven, TimeZoneSet,
+    LanguageGiven, LanguageSet, LineUnfilled, MailClaimed, MailDeferred, MailFailed, MailSent,
+    MailUndeliverable, MethodAdded, MethodChanged, MethodRemoved, NewsletterOptInSet,
+    NewsletterOptedIn, OffersGranted, OffersTaken, Owed as MailOwed, Paid, PaymentCancelled,
+    PaymentRefused, PaymentReleased, PaymentRequested, PaymentReturnRefused,
+    PaymentReturnRequested, PaymentReturned, PaymentsDisabled, PaymentsEnabled, Placed,
+    QuantitySet, RefundRequested, Refunded, Released as ReferenceReleased, ReplacementAccepted,
+    ReplacementDeclined, ReplacementOffered, ReplacementWithdrawn, SettledOutside, ShippingCharged,
+    ShippingGranted, ShippingMethodChosen, SourceGiven, SourceSet, StorefrontAddressCleared,
+    StorefrontAddressSet, SupplierOrderRefused, SupplierOrderRuledOut, SupplierOrderStarted,
+    SupplierOrderUncertain, TimeZoneGiven, TimeZoneSet,
 };
 use crate::value_object::{
-    Browser, OrderCosts, OrderLine, OrderSource, Payment, ShippingAddress, order_id,
+    Browser, OrderCosts, OrderLine, OrderSource, Payment, ReplacementChoice, ShippingAddress,
+    order_id,
 };
 
 /// The command gateway. Cheap to clone when `E` is.
@@ -1140,6 +1144,18 @@ pub struct OrderState {
     /// A refund asked for and not recorded yet: the provider may hold it
     /// already. Nothing else happens to the order until it is settled.
     pub pending_refund: Option<PendingRefund>,
+    /// The goods its supplier cannot fill, nothing settled about them yet.
+    /// The shop's business, not a storefront's: why names the supplier.
+    #[serde(skip)]
+    pub unfilled: Vec<UnfilledLine>,
+    /// The replacements the shopper is offered for goods the supplier no
+    /// longer has, and has not answered yet.
+    #[serde(default)]
+    pub replacement_offers: Vec<ReplacementOffer>,
+    /// What was answered to such offers, in the order it was: the product
+    /// taken in place, or the money back.
+    #[serde(default)]
+    pub replacements: Vec<ReplacementAnswer>,
     pub status: OrderStatus,
     /// The parcel number(s), as `Fulfilled` gave them.
     pub tracking: Option<String>,
@@ -1169,6 +1185,59 @@ pub struct OutsideSettlement {
     pub settled_by: String,
     /// Unix seconds.
     pub settled_at: u64,
+}
+
+/// Goods of an order its supplier cannot fill: every line of that product
+/// and variant.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnfilledLine {
+    pub product_id: String,
+    pub variant_id: Option<String>,
+    /// Why, as the supplier's side told it; empty when a member said so.
+    pub reason: String,
+    /// Unix seconds.
+    pub found_at: u64,
+}
+
+/// What a shopper is offered in place of goods the supplier no longer has.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReplacementOffer {
+    /// The lines it is about: those of this product and variant.
+    pub product_id: String,
+    pub variant_id: Option<String>,
+    pub choices: Vec<ReplacementChoice>,
+    /// Unix seconds the answer is due before: past it, the order is
+    /// cancelled and the hold given back.
+    pub answer_before: u64,
+    /// Unix seconds.
+    pub offered_at: u64,
+}
+
+/// How an offer of replacements was answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReplacementAnswer {
+    /// What the supplier no longer had, as it was sold.
+    pub product_id: String,
+    pub variant_id: Option<String>,
+    pub name: String,
+    pub variant_label: Option<String>,
+    /// How many of it, all its lines together.
+    pub quantity: u32,
+    /// What is sent in its place; `None` when the shopper chose their money
+    /// back.
+    pub accepted: Option<ReplacementChoice>,
+    /// What the order is worth less for it, in minor units: never taken from
+    /// the card.
+    pub back_cents: u64,
+    /// The shopper answered, from the shop; a member did otherwise.
+    pub by_shopper: bool,
+    /// Unix seconds.
+    pub answered_at: u64,
+    /// The version of the order's stream the answer was written at: what
+    /// names the stock the product taken in place took off the shelf
+    /// ([`replacement_take_id`](crate::replacement_take_id)).
+    #[serde(default)]
+    pub version: u16,
 }
 
 /// A refund the provider made, as `Refunded` recorded it.
@@ -1334,9 +1403,56 @@ impl OrderState {
             && self.released_at.is_none()
     }
 
+    /// Whether goods of it may still be replaced by others: its money is
+    /// only held, nothing was asked of the provider, and the supplier surely
+    /// has no order for it, so that nothing was bought, nothing taken and
+    /// no invoice issued. What is sent instead is then all the order ever
+    /// says.
+    pub fn may_replace(&self) -> bool {
+        self.status == OrderStatus::Authorized
+            && !self.is_paid()
+            && self.supplier_order != SupplierOrder::Started
+            && self.pending_capture.is_none()
+            && self.pending_cancellation.is_none()
+            && self.released_at.is_none()
+    }
+
+    /// Unix seconds the shopper's answer to an offer of replacements is due
+    /// before: [`REPLACEMENT_ANSWER_MARGIN_SECS`](crate::REPLACEMENT_ANSWER_MARGIN_SECS)
+    /// ahead of the hold lapsing, so that what they choose can still be
+    /// bought and the money taken.
+    pub fn replacement_answer_before(&self) -> u64 {
+        self.hold_lapses_at()
+            .saturating_sub(crate::REPLACEMENT_ANSWER_MARGIN_SECS)
+    }
+
+    /// The offer standing for the lines of that product and variant.
+    pub fn replacement_offer(
+        &self,
+        product_id: &str,
+        variant_id: Option<&str>,
+    ) -> Option<&ReplacementOffer> {
+        self.replacement_offers.iter().find(|offer| {
+            offer.product_id == product_id && offer.variant_id.as_deref() == variant_id
+        })
+    }
+
+    /// Unix seconds the first answer still awaited is due before; `None`
+    /// when no offer waits, or the order is no longer one to answer for.
+    pub fn replacement_due_at(&self) -> Option<u64> {
+        if !self.may_replace() {
+            return None;
+        }
+        self.replacement_offers
+            .iter()
+            .map(|offer| offer.answer_before)
+            .min()
+    }
+
     /// Whether its goods may be ordered from the supplier at `now` (unix
-    /// seconds): the order neither left, nor is cancelled or being so, and
-    /// a payment only held still holds for long enough
+    /// seconds): the order neither left, nor is cancelled or being so, no
+    /// offer of replacements waits for the shopper, and a payment only held
+    /// still holds for long enough
     /// ([`HOLD_MARGIN_SECS`](crate::HOLD_MARGIN_SECS)) to be taken after.
     pub fn may_order_from_supplier(&self, now: u64) -> Result<(), crate::OrderError> {
         use crate::OrderError;
@@ -1350,6 +1466,9 @@ impl OrderState {
         }
         if self.pending_cancellation.is_some() {
             return Err(OrderError::CancellationPending);
+        }
+        if !self.replacement_offers.is_empty() {
+            return Err(OrderError::ReplacementPending);
         }
         let lapsing = self
             .payment
@@ -1426,6 +1545,11 @@ pub fn order_projection<E: Executor>() -> Projection<E, OrderState> {
         .handler(on_settled_outside())
         .handler(on_invoicing_failed())
         .handler(on_invoicing_requested())
+        .handler(on_line_unfilled())
+        .handler(on_replacement_offered())
+        .handler(on_replacement_withdrawn())
+        .handler(on_replacement_accepted())
+        .handler(on_replacement_declined())
         .strict()
 }
 
@@ -1471,6 +1595,9 @@ async fn on_paid(event: Event<Paid>, order: &mut OrderState) -> anyhow::Result<(
     }
     order.paid_cents = event.data.amount_cents;
     order.paid_at = Some(event.timestamp);
+    // Taken (through the provider's own pages, an offer standing): what is
+    // sent is what was paid for, and nothing is left to choose.
+    order.replacement_offers.clear();
     order.pending_capture = None;
     order.capture_failure = None;
     order.updated_at = event.timestamp;
@@ -1498,6 +1625,8 @@ async fn on_cancellation_requested(
         requested_by: event.data.requested_by.to_owned(),
         requested_at: event.timestamp,
     });
+    // Nothing is left to choose in an order being cancelled.
+    order.replacement_offers.clear();
     order.updated_at = event.timestamp;
     Ok(())
 }
@@ -1514,6 +1643,8 @@ async fn on_supplier_order_started(
     }
     order.supplier_order = SupplierOrder::Started;
     order.supplier_attempt_open = true;
+    // Asked again: what it could not fill before is for it to say again.
+    order.unfilled.clear();
     order.updated_at = event.timestamp;
     Ok(())
 }
@@ -1741,10 +1872,234 @@ async fn on_fulfilled(event: Event<Fulfilled>, order: &mut OrderState) -> anyhow
 async fn on_cancelled(event: Event<Cancelled>, order: &mut OrderState) -> anyhow::Result<()> {
     order.status = OrderStatus::Cancelled;
     order.pending_cancellation = None;
+    order.replacement_offers.clear();
     order.cancel_reason = Some(event.data.reason.to_owned());
     order.cancelled_at = Some(event.timestamp);
     order.updated_at = event.timestamp;
     Ok(())
+}
+
+#[evento::handler]
+async fn on_line_unfilled(
+    event: Event<LineUnfilled>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    let variant_id = event.data.variant_id.as_deref();
+    order.unfilled.retain(|line| {
+        !(line.product_id == event.data.product_id && line.variant_id.as_deref() == variant_id)
+    });
+    order.unfilled.push(UnfilledLine {
+        product_id: event.data.product_id.to_owned(),
+        variant_id: event.data.variant_id.to_owned(),
+        reason: event.data.reason.to_owned(),
+        found_at: event.timestamp,
+    });
+    order.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_replacement_offered(
+    event: Event<ReplacementOffered>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    let variant_id = event.data.variant_id.as_deref();
+    order.replacement_offers.retain(|offer| {
+        !(offer.product_id == event.data.product_id && offer.variant_id.as_deref() == variant_id)
+    });
+    order.replacement_offers.push(ReplacementOffer {
+        product_id: event.data.product_id.to_owned(),
+        variant_id: event.data.variant_id.to_owned(),
+        choices: event.data.choices.to_owned(),
+        answer_before: event.data.answer_before,
+        offered_at: event.timestamp,
+    });
+    // Offered by a member for goods nobody had said were missing: they are.
+    if !order.unfilled.iter().any(|line| {
+        line.product_id == event.data.product_id && line.variant_id.as_deref() == variant_id
+    }) {
+        order.unfilled.push(UnfilledLine {
+            product_id: event.data.product_id.to_owned(),
+            variant_id: event.data.variant_id.to_owned(),
+            reason: String::new(),
+            found_at: event.timestamp,
+        });
+    }
+    order.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_replacement_withdrawn(
+    event: Event<ReplacementWithdrawn>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    let variant_id = event.data.variant_id.as_deref();
+    order.replacement_offers.retain(|offer| {
+        !(offer.product_id == event.data.product_id && offer.variant_id.as_deref() == variant_id)
+    });
+    order.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_replacement_accepted(
+    event: Event<ReplacementAccepted>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    order.answer_replacement(
+        &event.data.product_id,
+        event.data.variant_id.as_deref(),
+        Some(&event.data.choice),
+        event.data.accepted_by == crate::STOREFRONT_ACTOR,
+        event.timestamp,
+        event.version,
+    );
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_replacement_declined(
+    event: Event<ReplacementDeclined>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    order.answer_replacement(
+        &event.data.product_id,
+        event.data.variant_id.as_deref(),
+        None,
+        event.data.declined_by == crate::STOREFRONT_ACTOR,
+        event.timestamp,
+        event.version,
+    );
+    Ok(())
+}
+
+impl OrderState {
+    /// Whether every line of the order is of that product and variant: the
+    /// shopper who takes their money back for them leaves nothing in it.
+    pub fn is_only(&self, product_id: &str, variant_id: Option<&str>) -> bool {
+        self.lines
+            .iter()
+            .all(|line| line.product_id == product_id && line.variant_id.as_deref() == variant_id)
+    }
+
+    /// Settles the goods of that product and variant the supplier no longer
+    /// has, at `at`: `choice` is sent in their place, line for line, or
+    /// they leave the order (`None`), unless they are all of it, which is
+    /// then cancelled whole and keeps its lines. The discount keeps its
+    /// share of the goods, and the order, and its payment while it is only
+    /// held, are worth what is left.
+    fn answer_replacement(
+        &mut self,
+        product_id: &str,
+        variant_id: Option<&str>,
+        choice: Option<&ReplacementChoice>,
+        by_shopper: bool,
+        at: u64,
+        version: u16,
+    ) {
+        let is = |line: &OrderLine| {
+            line.product_id == product_id && line.variant_id.as_deref() == variant_id
+        };
+        self.replacement_offers.retain(|offer| {
+            !(offer.product_id == product_id && offer.variant_id.as_deref() == variant_id)
+        });
+        self.unfilled.retain(|line| {
+            !(line.product_id == product_id && line.variant_id.as_deref() == variant_id)
+        });
+        self.updated_at = at;
+        let Some(first) = self.lines.iter().find(|line| is(line)).cloned() else {
+            return;
+        };
+        let quantity = self
+            .lines
+            .iter()
+            .filter(|line| is(line))
+            .map(|line| line.quantity)
+            .sum();
+        let mut answer = ReplacementAnswer {
+            product_id: first.product_id,
+            variant_id: first.variant_id,
+            name: first.name,
+            variant_label: first.variant_label,
+            quantity,
+            accepted: choice.cloned(),
+            back_cents: 0,
+            by_shopper,
+            answered_at: at,
+            version,
+        };
+        let whole = choice.is_none() && self.is_only(product_id, variant_id);
+        if whole {
+            // Cancelled whole: what goes back is the cancellation's to say.
+            self.replacements.push(answer);
+            return;
+        }
+        let before = self.subtotal_cents();
+        let costed = self
+            .costs
+            .as_ref()
+            .is_some_and(|costs| costs.unit_costs.len() == self.lines.len());
+        let offered = self.line_offers.len() == self.lines.len();
+        let mut n = 0;
+        while n < self.lines.len() {
+            if !is(&self.lines[n]) {
+                n += 1;
+                continue;
+            }
+            match choice {
+                Some(choice) => {
+                    self.lines[n] = choice.in_place_of(&self.lines[n]);
+                    if costed && let Some(costs) = self.costs.as_mut() {
+                        costs.unit_costs[n] = choice.unit_cost_cents;
+                    }
+                    // Priced as the choice is, by no checkout offer.
+                    if offered {
+                        self.line_offers[n] = None;
+                    }
+                    n += 1;
+                }
+                None => {
+                    self.lines.remove(n);
+                    if costed && let Some(costs) = self.costs.as_mut() {
+                        costs.unit_costs.remove(n);
+                    }
+                    if offered {
+                        self.line_offers.remove(n);
+                    }
+                }
+            }
+        }
+        let after = self.subtotal_cents();
+        let mut total = after;
+        if let Some(discount) = self.discount.as_mut() {
+            discount.amount_cents = share_of(discount.amount_cents, after, before).min(after);
+            discount.subtotal_cents = after;
+            total -= discount.amount_cents;
+        }
+        total += self
+            .shipping_charge
+            .as_ref()
+            .map_or(0, |shipping| shipping.amount_cents);
+        // Never worth more than it was: nothing more is held on the card.
+        let total = total.min(self.total_cents);
+        answer.back_cents = self.total_cents - total;
+        self.total_cents = total;
+        if !self.is_paid() {
+            self.payment.amount_cents = total;
+        }
+        self.replacements.push(answer);
+    }
+}
+
+/// `amount × part / whole`, to the nearest unit; `amount` when `whole` is
+/// nothing.
+fn share_of(amount: u64, part: u64, whole: u64) -> u64 {
+    if whole == 0 {
+        return amount;
+    }
+    let share = (u128::from(amount) * u128::from(part) + u128::from(whole) / 2) / u128::from(whole);
+    share as u64
 }
 
 // =============================================================================

@@ -1009,6 +1009,19 @@ into the tenant's store whenever the merchant changes the Stripe settings.
   nothing is charged, a discount code's use returns. Once the shop is buying the goods
   the dashboard refuses (`order_in_preparation`). Offer it only on an order the shopper
   holds, as for reviews.
+- `answer_replacement(cx, order_id, &ReplacementReply)` is the shopper answering the
+  offer the shop made for goods its supplier no longer has (`OrderState::replacement_offers`,
+  each with the goods it is about, up to three `choices` and `answer_before`; show them
+  while `OrderState::may_replace()` holds). The reply names the goods and the choice
+  taken, or no choice for the money back. A product taken replaces the goods' lines,
+  as many, at its price and never more than they cost
+  (`ReplacementChoice::unit_for`); the money back takes them out of the order, which
+  is cancelled when they were all it held. Nothing was charged yet either way, and the
+  card is asked later for what the order is then worth. `OrderState::replacements`
+  keeps what was answered. Refusals: `no_replacement_offered`, `replacement_expired`
+  past `answer_before` (the order is then cancelled, nothing charged),
+  `not_replaceable`. The template's order page shows the offer and both answers; like
+  cancelling, offer it only on an order the shopper holds.
 - Shipping: when the merchant set up shipping methods (`/t/{slug}/shipping`),
   `CartView::shipping_options` lists them, priced for the cart (`amount_cents` is 0
   once the goods, less any discount, reach a method's free-above threshold), and

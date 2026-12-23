@@ -2811,6 +2811,8 @@ impl Shop {
                 lines: vec![timada_orders::OrderLine {
                     product_id: self.product_id.clone(),
                     variant_id: Some(product.variants[0].id.clone()),
+                    name: product.name.clone(),
+                    unit_amount_cents: 862,
                     quantity: 1,
                     ..Default::default()
                 }],
@@ -3000,6 +3002,142 @@ async fn an_order_refused_for_good_waits_for_the_merchant() {
     let later = crate::auth::now() + 2 * 86_400;
     assert_eq!(sweep.retry_failed(later).await.unwrap(), 0);
     assert_eq!(shop.placed(), 0);
+}
+
+/// AliExpress ran out of what a held order needs: the order is told which
+/// of its goods are missing, the shopper is offered another product once it
+/// is checked where it is sold and where it is bought, nothing is placed
+/// while they choose, and what they take is bought in its place (#973).
+#[tokio::test]
+async fn goods_aliexpress_ran_out_of_are_replaced_and_bought() {
+    use crate::replacements::{Pick, Refused, offer};
+
+    let shop = Shop::new().await;
+    let catalog = timada_catalog::Command::new(shop.store.clone(), &shop.tenant.id);
+    let product = catalog
+        .load_product(&shop.product_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let (rose, blue) = (
+        product.variants[0].id.clone(),
+        product.variants[1].id.clone(),
+    );
+    let now = crate::auth::now();
+
+    // An order whose money was taken already is cancelled or settled as
+    // before: nothing of it is replaced.
+    shop.stand_in.stock.store(0, Ordering::SeqCst);
+    let paid = shop.order_to_place_as("paid-order", true).await;
+    assert!(matches!(
+        shop.forward_on(&shop.store, &paid).await,
+        super::forward::ForwardResult::Failed(_)
+    ));
+    let order = shop
+        .orders()
+        .load_order("paid-order")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(order.unfilled.is_empty());
+
+    let forward_id = shop.order_to_place_with(false).await;
+    let failed = shop.forward_on(&shop.store, &forward_id).await;
+    let super::forward::ForwardResult::Failed(reason) = failed else {
+        panic!("{failed:?}");
+    };
+    let order = shop.order().await;
+    let [missing] = order.unfilled.as_slice() else {
+        panic!("{:?}", order.unfilled);
+    };
+    assert_eq!(missing.product_id, shop.product_id);
+    assert_eq!(missing.variant_id.as_deref(), Some(rose.as_str()));
+    assert_eq!(missing.reason, reason);
+    assert!(reason.contains("the order needs 1"), "{reason}");
+
+    let offering = async |variant: &str| {
+        offer(
+            &shop.aliexpress,
+            &shop.store,
+            &shop.tenant.id,
+            ALICE,
+            "an-order",
+            &shop.product_id,
+            Some(&rose),
+            &[Pick {
+                product_id: shop.product_id.clone(),
+                variant_id: Some(variant.to_owned()),
+            }],
+            now,
+        )
+        .await
+        .unwrap()
+    };
+    // The import left the product a draft: not on sale, not offered.
+    let draft = offering(&blue).await;
+    assert!(matches!(draft, Err(Refused::NotSold(1))), "{draft:?}");
+    catalog
+        .publish_product(ALICE, &shop.product_id)
+        .await
+        .unwrap();
+    // AliExpress delivers the other colour nowhere near: not offered.
+    shop.stand_in.nowhere.store(true, Ordering::SeqCst);
+    let undeliverable = offering(&blue).await;
+    assert!(
+        matches!(undeliverable, Err(Refused::Supplier(1))),
+        "{undeliverable:?}"
+    );
+    shop.stand_in.nowhere.store(false, Ordering::SeqCst);
+    // Nor the goods that went themselves, which AliExpress still lacks.
+    let itself = offering(&rose).await;
+    assert!(matches!(itself, Err(Refused::Supplier(1))), "{itself:?}");
+    offering(&blue).await.unwrap();
+
+    // While the shopper chooses, nothing is placed.
+    let again = shop
+        .links()
+        .request_forward(ALIEXPRESS_ACTOR, "an-order", false)
+        .await
+        .unwrap();
+    let waiting = shop.forward_on(&shop.store, &again).await;
+    let super::forward::ForwardResult::Failed(reason) = waiting else {
+        panic!("{waiting:?}");
+    };
+    assert!(reason.contains("choosing a replacement"), "{reason}");
+    assert_eq!(shop.placed(), 0);
+
+    shop.orders()
+        .accept_replacement(
+            timada_orders::STOREFRONT_ACTOR,
+            "an-order",
+            &shop.product_id,
+            Some(&rose),
+            &shop.product_id,
+            Some(&blue),
+            now,
+        )
+        .await
+        .unwrap();
+    let order = shop.order().await;
+    assert!(order.unfilled.is_empty());
+    assert_eq!(order.lines[0].variant_id.as_deref(), Some(blue.as_str()));
+    // Dearer in the shop: sent at the price paid.
+    assert_eq!(order.lines[0].unit_amount_cents, 862);
+    assert_eq!(order.total_cents, 862);
+
+    // What they took is what is bought.
+    let again = shop
+        .links()
+        .request_forward(ALIEXPRESS_ACTOR, "an-order", false)
+        .await
+        .unwrap();
+    assert!(matches!(
+        shop.forward_on(&shop.store, &again).await,
+        super::forward::ForwardResult::Placed(_)
+    ));
+    assert_eq!(shop.placed(), 1);
+    let placed = shop.forward(&again).await;
+    assert_eq!(placed.items[0].sku_id, "12000037002");
 }
 
 /// An order asked for and taken on by no node is placed by the sweep once it

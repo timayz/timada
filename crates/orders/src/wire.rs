@@ -195,6 +195,28 @@ pub struct RequestAnswer {
     pub answer: Option<PaymentAnswer>,
 }
 
+/// A shopper's answer to an offer of replacements, as it travels
+/// (`POST /store/orders/{order_id}/replacement`): the goods the supplier no
+/// longer has, and the product taken in their place, or none for the money
+/// back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementReply {
+    pub product_id: String,
+    #[serde(default)]
+    pub variant_id: Option<String>,
+    /// The choice taken, one of the offer's: `None` for the money back.
+    #[serde(default)]
+    pub choice: Option<ReplacementPick>,
+}
+
+/// One of an offer's choices, named.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementPick {
+    pub product_id: String,
+    #[serde(default)]
+    pub variant_id: Option<String>,
+}
+
 /// A refusal to show the shopper, as it travels: the code of
 /// [`OrderError::code`] and what some refusals carry beside it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +315,12 @@ impl Refusal {
             "order_cancelled" => OrderError::OrderCancelled,
             "not_cancellable" => OrderError::NotCancellable,
             "order_in_preparation" => OrderError::OrderInPreparation,
+            "not_replaceable" => OrderError::NotReplaceable,
+            "line_not_found" => OrderError::LineNotFound,
+            "invalid_replacement" => OrderError::InvalidReplacement,
+            "no_replacement_offered" => OrderError::NoReplacementOffered,
+            "replacement_expired" => OrderError::ReplacementExpired,
+            "replacement_pending" => OrderError::ReplacementPending,
             "cancellation_pending" => OrderError::CancellationPending,
             "shipping_method_not_found" => OrderError::ShippingMethodNotFound,
             "shipping_unavailable" => OrderError::ShippingUnavailable,

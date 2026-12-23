@@ -66,3 +66,6 @@ error_store_unavailable = Cette fonctionnalité est momentanément indisponible.
 error_writes_paused = Cette boutique n'accepte temporairement aucune modification. Réessayez dans quelques minutes.
 error_write_not_taken = Votre demande n'a pas abouti et rien n'a été enregistré. Veuillez réessayer.
 error_unknown = Une erreur s'est produite. Veuillez réessayer.
+error_no_replacement_offered = Plus rien n'est proposé à la place de ce produit.
+error_replacement_expired = Le délai pour choisir est passé : votre commande est annulée et rien n'est débité.
+error_not_replaceable = Cette commande ne peut plus être modifiée ici. Contactez la boutique.

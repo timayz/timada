@@ -148,6 +148,7 @@ Each mail has its own variables, all listed in the editor:
 | Order confirmation | `shop.*`, `order.reference`, `order.email`, `order.lines` (`name`, `variant`, `quantity`, `amount`), `order.subtotal`, `order.discount` (`code`, `amount`), `order.shipping_method` (`name`, `amount`, `free`), `order.total`, `order.delivery` (`min_days`, `max_days`), `order.shipping_address` and `order.billing_address` (`name`, `line1`, `line2`, `postal_code`, `city`, `country`), `order.note`, `link`, `payment_held` |
 | Payment taken | the order confirmation's, without `payment_held` |
 | Order cancelled | the order confirmation's, with `refunded` instead of `payment_held` |
+| Replacement offered | the order confirmation's, with `replacements` (`name`, `variant`, `quantity`, `choices`: `name`, `variant`, `price`, `back`) and `answer_before` instead of `payment_held` |
 | Order shipped | the order confirmation's, with `tracking` and `tracking_url` instead of `payment_held` |
 | Parcel out for delivery, ready to collect, delivered, in trouble, on its way | the order confirmation's, with `parcel.number`, `parcel.news` and `parcel.steps` (`date`, `text`) instead of `payment_held` |
 | Review request | `shop.*`, `order.reference`, `products`, `link`, `valid_days` |
@@ -160,7 +161,14 @@ order's page it links to shows the invoice. An order from the shop's own stock i
 charged at once and gets both within seconds. The cancellation goes out once the order
 is cancelled, by the merchant, the shopper or AliExpress, with its money settled:
 `refunded` is true when the money had been taken and goes back, false when the hold on
-the card was given back. The shipping mail goes out once the order is fulfilled, by
+the card was given back. The replacement mail goes out when a member offers the
+shopper other products in place of goods the supplier no longer has
+(`docs/aliexpress.md`, *Goods AliExpress no longer has*): `replacements` lists the goods
+and, for each, the products offered (`price` is what one costs the shopper, `back` what
+their order is worth less with it, when it is cheaper), `answer_before` is the day they
+choose before, written out in the mail's language, and `link` is their order's page,
+where they answer. One mail per offer: an offer answered or taken back before its mail
+left is told to nobody. The shipping mail goes out once the order is fulfilled, by
 the merchant or from AliExpress's parcels: `tracking` is the parcel number when one
 was given, `tracking_url` the carrier's page only when the merchant gave one at
 fulfilment (the shop links to no tracking site of its own choosing; the order's page

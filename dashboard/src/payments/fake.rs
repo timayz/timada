@@ -129,6 +129,7 @@ impl PaymentGateway for FakeGateway {
         &self,
         _secret_key: &str,
         _payment_id: &str,
+        _amount_cents: u64,
     ) -> anyhow::Result<CaptureAnswer> {
         anyhow::bail!("the fake provider takes nothing")
     }

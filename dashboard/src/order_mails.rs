@@ -2,8 +2,9 @@
 //! the order on the shop's storefront when the merchant said where it
 //! lives: its confirmation once placed, the payment taken once its invoice
 //! is issued (so the page it links to shows it), its shipment with the
-//! parcel number and where to follow it, and its cancellation, saying
-//! whether money goes back. Then, unless the shop turned them off, the news
+//! parcel number and where to follow it, its cancellation, saying
+//! whether money goes back, and the products offered in place of goods the
+//! supplier no longer has, with until when to choose. Then, unless the shop turned them off, the news
 //! of each parcel as its carrier tells it: out for delivery, waiting at a
 //! pick-up point, delivered, in trouble, each once per parcel, and while it
 //! is on its way its latest steps, at most once a day.
@@ -36,7 +37,9 @@ use evento::{
 };
 use timada_core::Sending;
 use timada_invoicing::aggregator::book::InvoiceIssued;
-use timada_orders::aggregator::{Cancelled, Fulfilled, OrderMail, ParcelFollowed, Placed};
+use timada_orders::aggregator::{
+    Cancelled, Fulfilled, OrderMail, ParcelFollowed, Placed, ReplacementOffered,
+};
 use timada_orders::{
     ORDER_MAIL_WINDOW_SECS, PARCEL_UPDATE_EVERY_SECS, ParcelStatus, daily_parcel_mail,
     order_mail_id, parcel_mail, parcel_of_mail,
@@ -46,8 +49,8 @@ use topcoat::context::{Cx, context};
 
 use crate::code_mails::claimant;
 use crate::mail::{
-    send_order_cancelled, send_order_confirmation, send_order_paid, send_order_shipped,
-    send_parcel_news,
+    send_order_cancelled, send_order_confirmation, send_order_paid, send_order_replacement,
+    send_order_shipped, send_parcel_news,
 };
 use crate::mail_fault::{Attempt, attempt};
 use crate::mailroom::{Change, Kind, Mailroom, Outcome, OwedMail};
@@ -70,6 +73,7 @@ pub fn subscription<E: Executor>(room: Arc<Mailroom>) -> SubscriptionBuilder<E> 
         .handler(on_invoice_issued())
         .handler(on_fulfilled())
         .handler(on_cancelled())
+        .handler(on_replacement_offered())
         .handler(on_parcel_followed())
         .handler(on_order_mail_event())
         // A saga: it follows the node's own work group (the executor's default
@@ -166,6 +170,30 @@ async fn on_cancelled<E: Executor>(
     .await
 }
 
+/// An offer of replacements owes its shopper the mail that tells them, one
+/// per offer (the row is keyed by the order and the moment it was made, so
+/// goods offered in one go share a mail), worth sending until their answer
+/// is due. Whether the offer still stands is asked when the mail is about
+/// to go: one answered or taken back meanwhile is told to nobody.
+#[evento::subscription]
+async fn on_replacement_offered<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<ReplacementOffered>,
+) -> anyhow::Result<()> {
+    let room: Arc<Mailroom> = context.extract();
+    room.record(
+        Kind::OrderMail(ShopMailKind::OrderReplacement),
+        &event.tenant,
+        &parcel_row(&event.aggregate_id, &event.timestamp.to_string()),
+        Change::Owed {
+            version: event.version,
+            expires_at: (event.timestamp + ORDER_MAIL_WINDOW_SECS).min(event.data.answer_before),
+        },
+        crate::auth::now(),
+    )
+    .await
+}
+
 /// The mail a parcel that far along is worth, if any: nothing is mailed of
 /// a parcel only announced, which the shipping mail said already, and one on
 /// its way is worth its news, at most once a day.
@@ -180,7 +208,8 @@ pub(crate) fn parcel_mail_kind(status: ParcelStatus) -> Option<ShopMailKind> {
     }
 }
 
-/// The table's key for a mail about the parcel `number` of `order_id`.
+/// The table's key for a mail about the parcel `number` of `order_id`, or
+/// about its offer of replacements made at `number` (unix seconds).
 fn parcel_row(order_id: &str, number: &str) -> String {
     format!("{order_id}/{number}")
 }
@@ -325,13 +354,15 @@ pub(crate) async fn send(
     now: u64,
 ) -> anyhow::Result<Outcome> {
     let tenant_id = owed.tenant_id.as_str();
-    // A parcel's mail is keyed by its order and its number.
+    // A parcel's mail is keyed by its order and its number, and an offer
+    // of replacements by its order and the moment it was made.
+    let numbered = kind.is_parcel_mail() || kind == ShopMailKind::OrderReplacement;
     let (order_id, number) = match owed.stream_id.split_once('/') {
-        Some((order_id, number)) if kind.is_parcel_mail() => (order_id, Some(number)),
+        Some((order_id, number)) if numbered => (order_id, Some(number)),
         _ => (owed.stream_id.as_str(), None),
     };
-    if kind.is_parcel_mail() && number.is_none() {
-        tracing::error!(tenant = %tenant_id, row = %owed.stream_id, mail = kind.key(), "a parcel's mail that names no parcel; dropped");
+    if numbered && number.is_none() {
+        tracing::error!(tenant = %tenant_id, row = %owed.stream_id, mail = kind.key(), "a mail keyed by a parcel or an offer that names none; dropped");
         return Ok(Outcome::Dropped);
     }
     let orders = timada_orders::Command::new(room.store.clone(), tenant_id);
@@ -355,7 +386,7 @@ pub(crate) async fn send(
     // A parcel's mail goes out only from a shop that turned it on, and only
     // while the parcel is still that far: one delivered meanwhile is not
     // told it is out for delivery.
-    let parcel = match number {
+    let parcel = match number.filter(|_| kind.is_parcel_mail()) {
         Some(number) => {
             if !shop.sends_parcel_mail(kind) {
                 return Ok(Outcome::Dropped);
@@ -377,6 +408,19 @@ pub(crate) async fn send(
         }
         None => None,
     };
+    // The offers this mail tells of: those made at that moment and still
+    // standing. Answered or taken back since, nobody is told.
+    let made_at = number
+        .filter(|_| kind == ShopMailKind::OrderReplacement)
+        .and_then(|at| at.parse::<u64>().ok());
+    let offers: Vec<&timada_orders::ReplacementOffer> = order
+        .replacement_offers
+        .iter()
+        .filter(|offer| Some(offer.offered_at) == made_at)
+        .collect();
+    if kind == ShopMailKind::OrderReplacement && (offers.is_empty() || !order.may_replace()) {
+        return Ok(Outcome::Dropped);
+    }
     // The mail's name on the order's mail streams. The news of a parcel on
     // its way is named by the day it goes out, and goes out once the last
     // one (today's or yesterday's) is a day old, if the carrier said
@@ -454,6 +498,9 @@ pub(crate) async fn send(
             ShopMailKind::OrderPaid => send_order_paid(&cx, &shop, &order, link).await,
             ShopMailKind::OrderShipped => send_order_shipped(&cx, &shop, &order, link).await,
             ShopMailKind::OrderCancelled => send_order_cancelled(&cx, &shop, &order, link).await,
+            ShopMailKind::OrderReplacement => {
+                send_order_replacement(&cx, &shop, &order, &offers, link).await
+            }
             _ => send_order_confirmation(&cx, &shop, &order, link).await,
         }
     })

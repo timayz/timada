@@ -497,11 +497,15 @@ async fn a_page_tells_an_aliexpress_line_from_the_rows() {
                 ae_product_id: "1001".to_owned(),
                 sku_id: "A1".to_owned(),
                 quantity: 3,
+                product_id: "product-1".to_owned(),
+                variant_id: Some("red".to_owned()),
             },
             PlannedItem {
                 ae_product_id: "1003".to_owned(),
                 sku_id: "C1".to_owned(),
                 quantity: 1,
+                product_id: "product-2".to_owned(),
+                variant_id: None,
             },
         ]
     );

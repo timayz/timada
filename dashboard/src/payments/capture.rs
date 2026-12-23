@@ -2,7 +2,9 @@
 //! held money once it may be, at once for goods the shop holds itself
 //! (`Order::Placed` naming no supplier) and once AliExpress took the order of
 //! goods bought there (`Forward::Placed`), the goods the shop holds of a
-//! mixed order with them; and gives it back when AliExpress closed the order
+//! mixed order with them, and once goods AliExpress no longer had left the
+//! order or were replaced, should nothing it holds come from there any more;
+//! and gives it back when AliExpress closed the order
 //! (its `Order::CancellationRequested`). Every node runs it; the node whose
 //! request lands on the order is the one that asks for a capture, a
 //! cancellation is settled by whichever node gets to it (the provider makes
@@ -25,7 +27,9 @@ use evento::{
 };
 use timada_aliexpress::ALIEXPRESS_ACTOR;
 use timada_aliexpress::aggregator::forward::Placed as PlacedOnAliexpress;
-use timada_orders::aggregator::{CancellationRequested, Placed};
+use timada_orders::aggregator::{
+    CancellationRequested, Placed, ReplacementAccepted, ReplacementDeclined,
+};
 use timada_orders::{CaptureClaim, OrderError};
 
 use super::{DASHBOARD_ACTOR, Payments, settle};
@@ -48,6 +52,8 @@ pub fn order_payments_subscription<E: Executor>(
         .handler(on_placed())
         .handler(on_placed_on_aliexpress())
         .handler(on_cancellation_requested())
+        .handler(on_replacement_accepted())
+        .handler(on_replacement_declined())
         // A saga: it follows the node's own work group (the executor's default
         // routing key), so a work group's nodes do its work and the other
         // work groups' nodes leave it to them.
@@ -157,6 +163,56 @@ async fn on_placed_on_aliexpress<E: Executor>(
     )
     .await;
     settle_fault(context, &event, Some(&forward.order_id), taken).await
+}
+
+/// Takes the money of an order whose shopper answered an offer of
+/// replacements when nothing it now holds is bought on AliExpress: no
+/// order placed there will ever ask for it. One with goods from there
+/// waits for them, as it did; one still waiting for an answer, cancelled
+/// or being so, is left alone.
+async fn take_if_own_goods(
+    payments: &Payments,
+    store: &Evento,
+    tenant_id: &str,
+    order_id: &str,
+) -> anyhow::Result<()> {
+    let orders = timada_orders::Command::new(store.clone(), tenant_id);
+    let Some(order) = orders.load_order(order_id).await? else {
+        return Ok(());
+    };
+    if !order.replacement_offers.is_empty() || !order.may_capture() {
+        return Ok(());
+    }
+    let links = timada_aliexpress::order_links(store, tenant_id, &order.lines).await?;
+    if !timada_aliexpress::forward_items(&order.lines, &links)
+        .items
+        .is_empty()
+    {
+        return Ok(());
+    }
+    take_payment(payments, store, tenant_id, order_id, DASHBOARD_ACTOR).await
+}
+
+#[evento::subscription]
+async fn on_replacement_accepted<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<ReplacementAccepted>,
+) -> anyhow::Result<()> {
+    let payments: Arc<Payments> = context.extract();
+    let store: Store = context.extract();
+    let taken = take_if_own_goods(&payments, &store.0, &event.tenant, &event.aggregate_id).await;
+    settle_fault(context, &event, Some(&event.aggregate_id), taken).await
+}
+
+#[evento::subscription]
+async fn on_replacement_declined<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<ReplacementDeclined>,
+) -> anyhow::Result<()> {
+    let payments: Arc<Payments> = context.extract();
+    let store: Store = context.extract();
+    let taken = take_if_own_goods(&payments, &store.0, &event.tenant, &event.aggregate_id).await;
+    settle_fault(context, &event, Some(&event.aggregate_id), taken).await
 }
 
 /// A cancellation AliExpress asked for (it closed the order): settled here,

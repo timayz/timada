@@ -23,6 +23,9 @@ type Intent = {
   authorized: boolean;
   /// The money was taken.
   captured: boolean;
+  /// What was taken of it: less than `amount` when the shop asked for less
+  /// (`amount_to_capture`), the rest of the hold going back.
+  taken?: number;
   /// The hold was given back, or the form closed.
   cancelled: boolean;
   /// `manual`: held when the shopper pays, taken by the shop.
@@ -130,6 +133,8 @@ export class FakeStripe {
           };
         }
         acted.captured = true;
+        const asked = Number(new URLSearchParams(body).get("amount_to_capture"));
+        acted.taken = asked > 0 ? Math.min(asked, acted.amount) : acted.amount;
       } else if (acted.captured) {
         return {
           status: 400,
@@ -156,7 +161,7 @@ export class FakeStripe {
       client_secret: `${id}_secret_e2e`,
       amount: intent.amount,
       amount_capturable: intent.authorized && !intent.captured && !intent.cancelled ? intent.amount : 0,
-      amount_received: intent.captured ? intent.amount : 0,
+      amount_received: intent.captured ? (intent.taken ?? intent.amount) : 0,
       currency: intent.currency,
       metadata: intent.metadata,
       capture_method: "manual",

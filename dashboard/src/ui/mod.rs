@@ -604,6 +604,45 @@ pub fn describe_error(code: &str) -> &'static str {
         "hold_expiring" => {
             "The hold on the shopper's card ends too soon to buy the goods: take the payment first."
         }
+        "not_replaceable" => {
+            "Goods are replaced while the payment is only held and the supplier has no order: cancel this order instead."
+        }
+        "line_not_found" => "The order holds no such goods.",
+        "invalid_replacement" => "Offer one to three other products of the shop, each once.",
+        "no_replacement_offered" => "No such replacement is offered for these goods.",
+        "replacement_expired" => {
+            "The time to answer is over: the order is cancelled and the hold given back."
+        }
+        "replacement_pending" => {
+            "The shopper is choosing a replacement: wait for their answer, or take the offer back."
+        }
+        "replacement_1_not_sold" => {
+            "The first choice is no longer on sale in the shop, or not in the order's currency: pick another."
+        }
+        "replacement_1_out_of_stock" => {
+            "The shop has not enough of the first choice left: pick another."
+        }
+        "replacement_1_not_at_supplier" => {
+            "AliExpress cannot send the first choice to this shopper now (no longer sold, not enough left, or no delivery to their country that can be followed): pick another."
+        }
+        "replacement_2_not_sold" => {
+            "The second choice is no longer on sale in the shop, or not in the order's currency: pick another."
+        }
+        "replacement_2_out_of_stock" => {
+            "The shop has not enough of the second choice left: pick another."
+        }
+        "replacement_2_not_at_supplier" => {
+            "AliExpress cannot send the second choice to this shopper now (no longer sold, not enough left, or no delivery to their country that can be followed): pick another."
+        }
+        "replacement_3_not_sold" => {
+            "The third choice is no longer on sale in the shop, or not in the order's currency: pick another."
+        }
+        "replacement_3_out_of_stock" => {
+            "The shop has not enough of the third choice left: pick another."
+        }
+        "replacement_3_not_at_supplier" => {
+            "AliExpress cannot send the third choice to this shopper now (no longer sold, not enough left, or no delivery to their country that can be followed): pick another."
+        }
         "supplier_ordered" => {
             "AliExpress may already have this order: tick that you cancel it there too."
         }

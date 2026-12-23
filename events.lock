@@ -367,6 +367,7 @@ event timada-orders/Order::HoldLapseReminded { payment_id: String, reminded_by: 
 event timada-orders/Order::InvoicingFailed { reason: String, failed_by: String }
 event timada-orders/Order::InvoicingRequested { requested_by: String }
 event timada-orders/Order::LanguageSet { language: String, set_by: String }
+event timada-orders/Order::LineUnfilled { product_id: String, variant_id: Option<String>, supplier: String, reason: String, found_by: String }
 event timada-orders/Order::NewsletterOptInSet { set_by: String }
 event timada-orders/Order::OffersTaken { offers: Vec<Option<String>>, taken_by: String }
 event timada-orders/Order::Paid { payment_id: String, amount_cents: u64, paid_by: String }
@@ -374,6 +375,10 @@ event timada-orders/Order::PaymentReleased { payment_id: String, released_by: St
 event timada-orders/Order::Placed { reference: String, cart_id: String, email: String, shipping: ShippingAddress, note: Option<String>, lines: Vec<OrderLine>, currency: String, total_cents: u64, payment: Payment, supplier: Option<String>, placed_by: String }
 event timada-orders/Order::RefundRequested { payment_id: String, amount_cents: u64, idempotency_key: String, requested_by: String }
 event timada-orders/Order::Refunded { payment_id: String, refund_id: String, amount_cents: u64, refunded_by: String }
+event timada-orders/Order::ReplacementAccepted { product_id: String, variant_id: Option<String>, choice: ReplacementChoice, accepted_by: String }
+event timada-orders/Order::ReplacementDeclined { product_id: String, variant_id: Option<String>, declined_by: String }
+event timada-orders/Order::ReplacementOffered { product_id: String, variant_id: Option<String>, choices: Vec<ReplacementChoice>, answer_before: u64, offered_by: String }
+event timada-orders/Order::ReplacementWithdrawn { product_id: String, variant_id: Option<String>, withdrawn_by: String }
 event timada-orders/Order::SettledOutside { note: Option<String>, settled_by: String }
 event timada-orders/Order::ShippingCharged { method_id: String, name: String, amount_cents: u64, charged_by: String }
 event timada-orders/Order::SourceSet { source: OrderSource, set_by: String }
@@ -679,6 +684,7 @@ type timada_orders::value_object::OrderLine { product_id: String, variant_id: Op
 type timada_orders::value_object::OrderSource { first: Click, last: Click }
 type timada_orders::value_object::ParcelStep { at: u64, name: String, description: String, local_name: String, local_description: String }
 type timada_orders::value_object::Payment { provider: String, payment_id: String, amount_cents: u64, currency: String, capture_before: Option<u64> }
+type timada_orders::value_object::ReplacementChoice { product_id: String, variant_id: Option<String>, name: String, variant_label: Option<String>, sku: Option<String>, unit_amount_cents: u64, tax_category: String, delivery_days: Option<timada_catalog::DeliveryDays>, unit_cost_cents: Option<u64> }
 type timada_orders::value_object::ShippingAddress { name: String, line1: String, line2: Option<String>, postal_code: String, city: String, region: Option<String>, country: String, phone: Option<String> }
 type timada_proposals::aggregator::Change { field: String, before: String, after: String }
 type timada_proposals::aggregator::Fact { label: String, value: String }

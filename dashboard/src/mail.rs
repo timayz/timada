@@ -26,9 +26,10 @@ use timada_shoppers::CODE_TTL_SECS;
 use timada_tenancy::{
     AddressVars, AutomationCustomerVars, AutomationDiscountVars, AutomationOrderVars, DeliveryVars,
     DiscountVars, LineVars, MailVars, NewProductVars, NewsletterConfirmationVars, NewsletterVars,
-    OrderCancelledVars, OrderConfirmationVars, OrderPaidVars, OrderShippedVars, OrderVars,
-    ParcelNewsVars, ParcelStepVars, ParcelVars, RenderedMail, ReviewOrderVars, ReviewRequestVars,
-    ShippingMethodVars, ShopMailKind, ShopVars, ShopperCodeVars, TenantState, render, render_text,
+    OrderCancelledVars, OrderConfirmationVars, OrderPaidVars, OrderReplacementVars,
+    OrderShippedVars, OrderVars, ParcelNewsVars, ParcelStepVars, ParcelVars, RenderedMail,
+    ReplacementChoiceVars, ReplacementVars, ReviewOrderVars, ReviewRequestVars, ShippingMethodVars,
+    ShopMailKind, ShopVars, ShopperCodeVars, TenantState, render, render_text,
 };
 
 use timada_identity::ChallengePurpose;
@@ -754,6 +755,76 @@ pub async fn send_order_cancelled(
         order: order_vars(order),
         link: link.map(str::to_owned),
         refunded: order.refunded_cents > 0,
+    }));
+    send_order_mail(cx, shop, order, &vars).await
+}
+
+/// Mails the shopper that the supplier no longer has goods of their order,
+/// with what the shop offers in their place (`offers`, the ones this mail
+/// is about) and until when they choose, the day written out in the
+/// language the mail goes out in.
+pub async fn send_order_replacement(
+    cx: &Cx,
+    shop: &TenantState,
+    order: &OrderState,
+    offers: &[&timada_orders::ReplacementOffer],
+    link: Option<&str>,
+) -> Result<()> {
+    let language = order
+        .language
+        .as_deref()
+        .filter(|language| shop.mails_in(language))
+        .unwrap_or_else(|| shop.mail_default_language());
+    let currency = &order.currency;
+    let replacements = offers
+        .iter()
+        .filter_map(|offer| {
+            let lines: Vec<_> = order
+                .lines
+                .iter()
+                .filter(|line| {
+                    line.product_id == offer.product_id && line.variant_id == offer.variant_id
+                })
+                .collect();
+            let first = lines.first()?;
+            Some(ReplacementVars {
+                name: first.name.clone(),
+                variant: first.variant_label.clone(),
+                quantity: lines.iter().map(|line| line.quantity).sum(),
+                choices: offer
+                    .choices
+                    .iter()
+                    .map(|choice| {
+                        // What every line of the goods is worth less with it.
+                        let back: u64 = lines
+                            .iter()
+                            .map(|line| {
+                                (line.unit_amount_cents - choice.unit_for(line.unit_amount_cents))
+                                    * u64::from(line.quantity)
+                            })
+                            .sum();
+                        ReplacementChoiceVars {
+                            name: choice.name.clone(),
+                            variant: choice.variant_label.clone(),
+                            price: format_money(choice.unit_for(first.unit_amount_cents), currency),
+                            back: (back > 0).then(|| format_money(back, currency)),
+                        }
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
+    let answer_before = offers
+        .iter()
+        .map(|offer| offer.answer_before)
+        .min()
+        .unwrap_or_default();
+    let vars = MailVars::OrderReplacement(Box::new(OrderReplacementVars {
+        shop: shop_vars(cx, shop),
+        order: order_vars(order),
+        link: link.map(str::to_owned),
+        replacements,
+        answer_before: long_date(answer_before, language),
     }));
     send_order_mail(cx, shop, order, &vars).await
 }
