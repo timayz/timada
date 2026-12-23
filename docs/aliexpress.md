@@ -617,6 +617,15 @@ bought and the shopper's money is still only held. The order page then has a
   AliExpress*. An order that holds nothing bought on AliExpress any more has its
   payment taken at once.
 
+An agent may prepare the offer in a member's place ([the MCP server](mcp.md)):
+`list_unfilled_orders` names the orders with goods missing and nothing offered for
+them yet (the read model keeps how many in `orders_orders.replacements_wanted`), with
+the same candidates the card proposes, and `propose_order_replacement` prepares one to
+three of them as a [proposal](proposals.md#replacements-for-an-orders-goods). A member
+who holds `orders:manage` approves it; the offer is then checked and made as the card
+makes it, under that member's name. Nothing is sent to the shopper before the
+approval.
+
 The sales report (`/t/{slug}/sales`, *Totals*) counts, for the orders placed over
 its period, the products a supplier could not fill (a product and variant of an
 order count once, however many units, and whether or not the order was cancelled

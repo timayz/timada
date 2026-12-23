@@ -494,6 +494,29 @@ pub async fn replacements_due(
     .await
 }
 
+/// The orders of a tenant that hold goods their supplier cannot fill with
+/// nothing offered for them, while goods may still be replaced
+/// ([`replacements_wanted`](crate::OrderState::replacements_wanted)): their
+/// ids, the oldest placed first, whose hold lapses first, `limit` at most.
+/// The write model decides.
+pub async fn orders_wanting_replacements(
+    db: &Db,
+    tenant_id: &str,
+    limit: i64,
+) -> anyhow::Result<Vec<String>> {
+    let rows: Vec<(String,)> = db
+        .fetch_all(ORDERS_WANTING_REPLACEMENTS, (tenant_id, limit))
+        .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+/// See [`orders_wanting_replacements`]. The partial index is read only when
+/// named, its condition repeated.
+pub const ORDERS_WANTING_REPLACEMENTS: &str = "SELECT id
+     FROM orders_orders INDEXED BY orders_orders_replacements_wanted
+     WHERE tenant_id = ?1 AND replacements_wanted > 0
+     ORDER BY placed_at, id LIMIT ?2";
+
 /// How many payments the tenant still holds or owes, each needing its
 /// provider account to settle:
 /// - orders whose money is held on the shopper's card (an authorized order

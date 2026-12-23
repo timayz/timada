@@ -247,6 +247,13 @@ pub fn subject_url(cx: &Cx, slug: &str, kind: &str, subject_id: &str) -> Option<
         timada_proposals::KIND_IMPORT => Some(format!(
             "https://www.aliexpress.com/item/{subject_id}.html"
         )),
+        // The order's own page, where its replacements are offered.
+        timada_proposals::KIND_ORDER_REPLACEMENT => {
+            let (order_id, _) = crate::replacements::proposed::goods_of(subject_id)?;
+            Some(super::orders::order_id::order_url(
+                cx, slug, order_id, None, None,
+            ))
+        }
         timada_proposals::KIND_NEW_OFFER | timada_proposals::KIND_OFFER => {
             Some(href!(super::offers::index, slug: slug.to_owned()).resolve(cx))
         }

@@ -35,6 +35,12 @@ pub const KIND_DISCOUNT: &str = "discount";
 /// number at the supplier, its one field the category the draft goes in.
 pub const KIND_IMPORT: &str = "import";
 
+/// The products a shopper is offered in place of goods of an order its
+/// supplier cannot fill: its subject is the order and the goods
+/// (`{order id}:{product id}`, with `:{variant id}` for one combination),
+/// its fields the up to three choices, in the order they are offered.
+pub const KIND_ORDER_REPLACEMENT: &str = "order_replacement";
+
 /// A niche study to link to the shop, so the shop's launch path reads its
 /// verdict: its subject is the study's id, its one field [`FIELD_LINK`].
 pub const KIND_STUDY_LINK: &str = "study_link";
@@ -135,7 +141,7 @@ pub fn translated(subject_id: &str) -> Option<(&str, &str)> {
 }
 
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 25] = [
+pub const KINDS: [&str; 26] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -161,6 +167,7 @@ pub const KINDS: [&str; 25] = [
     KIND_ARTICLE_TRANSLATION,
     KIND_WORDS,
     KIND_SHIPPING_NAMES,
+    KIND_ORDER_REPLACEMENT,
 ];
 
 pub const FIELD_NAME: &str = "name";
@@ -334,6 +341,7 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
         | KIND_CATEGORY_TRANSLATION
         | KIND_PAGE_TRANSLATION
         | KIND_ARTICLE_TRANSLATION
+        | KIND_ORDER_REPLACEMENT
         | KIND_IMPORT => {
             !field.is_empty()
                 && field.len() <= MAX_FIELD_LEN

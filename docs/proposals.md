@@ -13,7 +13,7 @@ proposal means, and how it is applied, in `dashboard/src/proposals/`.
 
 | Field | What it says |
 |---|---|
-| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule`, and for [what a thing says in another language](#translations) `product_translation`, `category_translation`, `page_translation`, `article_translation`, `words` and `shipping_names` |
+| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule`, and for [what a thing says in another language](#translations) `product_translation`, `category_translation`, `page_translation`, `article_translation`, `words` and `shipping_names`, and `order_replacement` for [what replaces goods of an order](#replacements-for-an-orders-goods) |
 | subject | The product's or the category's id; for a category to create, the category above it (empty for the top level) |
 | changes | The fields it changes (a product's texts and each variant's price at most), each with the value it held when the proposal was prepared (`before`) and the value it would take (`after`) |
 | reason | Why: the rule and the numbers it read, or the note of whoever prepared it |
@@ -43,6 +43,7 @@ The fields a kind may change:
 | `page` | `page_title`, `page_body`, `meta_title`, `meta_description`. The subject is the page's id |
 | `pricing_rule` | `pricing_rule`: how the shop prices what it imports, a line a cost band (`up to 10.00: x3.00 +0.00 round 90`), then `above: x1.30 +0.00 round 90` for the costs past them; `round` is `cent`, `90`, `99` or `whole`; empty for a shop that prices by hand. The subject is `shop`; approving asks `aliexpress:manage` |
 | `product_translation`, `category_translation`, `page_translation`, `article_translation` | What the thing says in one of the shop's other languages: see [Translations](#translations). The subject is the thing's id and the language, `{id}:{language}` |
+| `order_replacement` | `choice_1`, `choice_2`, `choice_3`: the products the shopper is offered, in the order they read them, each as `{product id}` or `{product id}:{variant id}`, empty for none at that place. The subject is the order and the goods its supplier cannot fill, `{order id}:{product id}` or `{order id}:{product id}:{variant id}`; approving asks `orders:manage` |
 | `study_link` | `link`: `not linked` to `linked`. The subject is a niche study of whoever prepared it; applied, the shop's launch path reads that study |
 
 A value is kept as a person reads and types it: a text as it is, a price
@@ -153,6 +154,35 @@ category of the item's import on its way or done; an import that failed
 leaves nothing, so the same item can be proposed again into the same
 category.
 
+## Replacements for an order's goods
+
+The kind `order_replacement` is about goods of an order its supplier can
+no longer fill (see *Goods AliExpress no longer has* in
+[AliExpress](aliexpress.md)): its three fields are the products the
+shopper is offered in their place (`dashboard/src/replacements/proposed.rs`).
+What a field holds is the pick at that place of the offer standing for
+those goods, nothing while none stands, so a proposal prepared against an
+offer a member changed since ends out of date.
+
+It is refused when it is prepared, and again when it is approved, when
+the order does not hold the goods, when goods may no longer be replaced
+(the payment is no longer only held, or the supplier has an order), when
+a choice is the goods themselves or picked twice, and when a choice is not
+a published product priced in the order's currency. Beside its changes it
+says the goods, how many and at what price, and each choice by its name
+and its price.
+
+Approved, the offer is made as the order's page makes it
+(`crate::replacements::offer`), under the name of the member who
+approved: each choice is checked again where it is sold and where it is
+bought, `Order::ReplacementOffered` is written, and the shopper is mailed.
+Nothing reaches the shopper while the proposal waits. An offer that can no
+longer be made fails the proposal with which choice and why: no longer on
+sale, not enough left, AliExpress cannot send it there now, the order can
+no longer take a replacement, or the hold ends too soon. Seen twice, an
+approval offers once: the second pass finds the offer standing.
+Preparing asks `orders:read`, approving `orders:manage`.
+
 ## Translations
 
 A product, a category, a page or an article holds a translation a
@@ -230,7 +260,7 @@ price that leaves something says how much ("What a sale of it leaves at
 Approving also asks for the permission the change itself needs
 (`products:manage` for the three catalog kinds, `ads:manage` for a
 campaign and for what a [tuning round](google.md#tuning-rounds-692)
-prepares, `discounts:manage` for an offer or a discount, `products:manage` or `pages:manage` for a translation): a proposal is not a way around it. A member who holds `proposals:approve` alone can read and
+prepares, `discounts:manage` for an offer or a discount, `products:manage` or `pages:manage` for a translation, `orders:manage` for what replaces goods of an order): a proposal is not a way around it. A member who holds `proposals:approve` alone can read and
 refuse. Owners hold everything.
 
 ## Pages

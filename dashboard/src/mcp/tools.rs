@@ -289,6 +289,18 @@ impl Tool {
                     ),
                 ],
             )],
+            "propose_order_replacement" => &[(
+                "choices",
+                &[
+                    ("product_id", "string", true, "The product offered."),
+                    (
+                        "variant_id",
+                        "string",
+                        false,
+                        "The variant offered, for a product that sells variants.",
+                    ),
+                ],
+            )],
             "fetch_keywords" => &[("seeds", &[])],
             "fetch_first_results" => &[("keywords", &[])],
             "propose_study_checks" => {
@@ -555,6 +567,13 @@ pub const TOOLS: &[Tool] = &[
                 "Only the imports that stand so: failed, importing, linked or unlinked. All of them when left out.",
             ),
         ],
+    },
+    Tool {
+        name: "list_unfilled_orders",
+        description: "The orders of a shop that hold goods their supplier can no longer fill, nothing offered to the shopper for them yet, while the payment is only held and the supplier has no order: the oldest placed first, 25 at most. Each with its id and reference, the country it ships to, its currency, the time an offer must be made before, and for each of the goods missing what it is, how many, what one was sold for, why the supplier cannot fill it, and the candidates: the shop's products that could go in its place (another combination of the same product, then what its categories hold), the nearest in price first, with what is on hand. propose_order_replacement takes one to three of them.",
+        permissions: &[PERMISSION_ORDERS_READ],
+        writes: false,
+        arguments: &[SHOP],
     },
     Tool {
         name: "search_supplier",
@@ -1557,6 +1576,40 @@ pub const TOOLS: &[Tool] = &[
             REASON,
         ],
     },
+    Tool {
+        name: "propose_order_replacement",
+        description: "Prepares what the shopper of an order is offered in place of goods its supplier can no longer fill, for a person who may manage the orders to approve: one to three other products of the shop, in the order the shopper reads them, as list_unfilled_orders gives the goods and their candidates. The shopper is told nothing while it waits. Once approved, each choice is checked where it is sold and where it is bought, the offer is made and the shopper is mailed it; they take one of the choices or their money back for the goods. A cheaper choice costs them less, a dearer one is sent at the price they paid. An offer that cannot be made any more (a choice no longer on sale or out of stock, the hold on the card about to end) fails the proposal, with why. A second call about the same goods stands in place of the first.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "order_id",
+                "string",
+                true,
+                "The order's id, as list_unfilled_orders gives it.",
+            ),
+            (
+                "product_id",
+                "string",
+                true,
+                "The product of the goods missing.",
+            ),
+            (
+                "variant_id",
+                "string",
+                false,
+                "Their variant, for goods sold as one.",
+            ),
+            (
+                "choices",
+                "array",
+                true,
+                "One to three products to offer, the first the shopper reads first: each with its « product_id », and its « variant_id » for a product that sells variants.",
+            ),
+            REASON,
+        ],
+    },
 ];
 
 /// The text argument `name`, when it was given.
@@ -2088,6 +2141,11 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             super::drafts::translation(caller, shop, arguments).await?
         }
         "list_imports" => super::imports::listed(caller, tenant_id, arguments).await?,
+        "list_unfilled_orders" => super::orders::unfilled(caller, tenant_id).await?,
+        "propose_order_replacement" => {
+            let draft = super::orders::replacement_draft(arguments)?;
+            proposed(caller, tenant_id, draft).await?
+        }
         "search_supplier" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
             super::supplier::search(caller, shop, arguments).await?

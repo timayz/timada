@@ -28,6 +28,7 @@ mod bulk;
 mod catalog;
 mod drafts;
 mod imports;
+mod orders;
 mod products;
 mod promotions;
 mod proposals;
@@ -355,7 +356,9 @@ pub async fn handle(
                 now,
                 spent: Default::default(),
             };
-            let outcome = tools::call(&caller, name, arguments).await;
+            // Kept off the stack: one future holds the answer of every
+            // tool, and grows with each.
+            let outcome = Box::pin(tools::call(&caller, name, arguments)).await;
             // Which shop it was about, for the log, when it named one the
             // key covers.
             let about = match arguments["shop"].as_str() {
