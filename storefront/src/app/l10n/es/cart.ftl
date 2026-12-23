@@ -1,0 +1,45 @@
+# The cart: its page (`/cart`), a line of it beside the checkout, and the
+# drawer that slides in on every page.
+
+cart_title = Tu carrito
+cart_column_product = Producto
+cart_column_price = Precio
+cart_column_quantity = Cantidad
+cart_column_amount = Importe
+cart_line_unnamed = Un producto que ya no se vende
+cart_line_offer = Oferta: 1 a { $price }
+cart_line_delivery = Entrega en { $days }
+cart_line_off_sale = Ya no está a la venta: quítalo para pedir el resto.
+cart_quantity_of = Cantidad de { $name }
+cart_update = Actualizar
+cart_remove = Quitar
+    .label = Quitar { $name }
+cart_one_less = Uno menos: { $name }
+cart_one_more = Uno más: { $name }
+cart_subtotal_label = Subtotal:
+cart_delivery_estimate = Entrega estimada: { $days } después del pedido
+cart_promo_code = Código promocional
+cart_promo_amount_after = :
+cart_promo_applied = Código
+cart_promo_remove = Quitar el código
+cart_promo_apply = Aplicar
+cart_total_label = Total:
+cart_order = Tramitar pedido
+cart_empty = Tu carrito está vacío.
+cart_continue = Seguir comprando
+cart_drawer_title = Tu carrito ({ $count })
+cart_drawer_close = Cerrar el carrito
+cart_drawer_promo_question = ¿Tienes un código promocional?
+cart_drawer_subtotal = Subtotal
+cart_drawer_delivery = Plazo de entrega
+cart_drawer_total = Total
+cart_drawer_taxes_hint = Impuestos y gastos de envío calculados al tramitar el pedido.
+cart_drawer_order = Tramitar pedido · { $total }
+cart_drawer_unavailable = El carrito no está disponible en este momento. Inténtalo de nuevo en unos minutos.
+cart_upsell_title = También te puede gustar
+cart_upsell_add = Añadir
+    .label = Añadir { $name }
+cart_upsell_options = Elegir opciones
+    .label = Elegir las opciones de { $name }
+cart_express_standard = Envío estándar
+cart_express_failed = Se ha producido un error. Inténtalo de nuevo.

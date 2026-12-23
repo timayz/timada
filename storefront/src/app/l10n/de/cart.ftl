@@ -1,0 +1,45 @@
+# The cart: its page (`/cart`), a line of it beside the checkout, and the
+# drawer that slides in on every page.
+
+cart_title = Ihr Warenkorb
+cart_column_product = Produkt
+cart_column_price = Preis
+cart_column_quantity = Menge
+cart_column_amount = Betrag
+cart_line_unnamed = Ein Produkt, das nicht mehr verkauft wird
+cart_line_offer = Angebot: 1 für { $price }
+cart_line_delivery = Lieferzeit: { $days }
+cart_line_off_sale = Nicht mehr erhältlich: Entfernen Sie es, um den Rest zu bestellen.
+cart_quantity_of = Menge von { $name }
+cart_update = Aktualisieren
+cart_remove = Entfernen
+    .label = { $name } entfernen
+cart_one_less = Eins weniger: { $name }
+cart_one_more = Eins mehr: { $name }
+cart_subtotal_label = Zwischensumme:
+cart_delivery_estimate = Voraussichtliche Lieferung: { $days } nach der Bestellung
+cart_promo_code = Rabattcode
+cart_promo_amount_after = :
+cart_promo_applied = Code
+cart_promo_remove = Code entfernen
+cart_promo_apply = Einlösen
+cart_total_label = Gesamt:
+cart_order = Zur Kasse
+cart_empty = Ihr Warenkorb ist leer.
+cart_continue = Weiter einkaufen
+cart_drawer_title = Ihr Warenkorb ({ $count })
+cart_drawer_close = Warenkorb schließen
+cart_drawer_promo_question = Haben Sie einen Rabattcode?
+cart_drawer_subtotal = Zwischensumme
+cart_drawer_delivery = Lieferzeit
+cart_drawer_total = Gesamt
+cart_drawer_taxes_hint = Steuern und Versandkosten werden an der Kasse berechnet.
+cart_drawer_order = Zur Kasse · { $total }
+cart_drawer_unavailable = Der Warenkorb ist im Moment nicht verfügbar. Versuchen Sie es in ein paar Minuten erneut.
+cart_upsell_title = Das könnte Ihnen auch gefallen
+cart_upsell_add = Hinzufügen
+    .label = { $name } hinzufügen
+cart_upsell_options = Optionen wählen
+    .label = Optionen für { $name } wählen
+cart_express_standard = Standardversand
+cart_express_failed = Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.

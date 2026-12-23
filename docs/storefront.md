@@ -1324,7 +1324,7 @@ ignores and `make storefront` reads.
 ## The storefront
 
 `storefront/` is a complete shop on the library, to start your own from: it has every
-page a shop needs in French and in English, and no brand and no colours. A top bar with the merchant's
+page a shop needs in French, English, German, Dutch, Italian and Spanish, and no brand and no colours. A top bar with the merchant's
 announcements, a masthead with the search, the category bar, a home with the newest products,
 the category tiles, the latest reviews and the four promises, listings with sort labels
 and, on a category's first page, its longer text below the products, a product page
@@ -1374,12 +1374,13 @@ keys page) in `config/storefront.prod.local.env`. It keeps its own copy of the c
   colours from `appearance` where the pages create them (`checkout/mod.rs`,
   `cart/drawer.rs`).
 - **What you say:** every sentence of the pages is in `storefront/src/app/l10n`, in
-  French and in English (see "What the pages say"): the home's sections in `home.ftl`,
+  French, English, German, Dutch, Italian and Spanish (see "What the pages say"): the home's sections in `home.ftl`,
   the questions in `support.ftl`, the promises and the frame in `shell.ftl`, the
   refusals in `errors.ftl`. Your legal pages are written in the back office;
   `storefront/pages` holds placeholders to seed them with.
 - **Your language:** the pages are routed at French addresses (`/boutique`,
-  `/support-client`, …) and named in English under `/en`; an amount is written as
+  `/support-client`, …) and named in each other language under its prefix (`/en/shop`,
+  `/de/kundenservice`); an amount is written as
   the language of the address writes it (`amounts` in `lang.rs`).
 
 ### What the pages say
@@ -1416,9 +1417,20 @@ let title = t!(cart_title).resolve(cx);
   script reads; no script holds a sentence.
 - **The countries' names** are apart, in `checkout/countries/fr.ftl` and `en.ftl`, keyed
   by country code and read with `country_name(cx, code)`.
-- **Another language:** add its directory beside `fr` and `en` with the same files, its
-  countries file, its name in `SPOKEN` and its page names in `routes` (see "An address
-  per language").
+- **The languages:** French, English, German (`de`), Dutch (`nl`), Italian (`it`) and
+  Spanish (`es`). German says « Sie »; Dutch, Italian and Spanish say « je », « tu »
+  and « tú », as the large shops of those countries do. Reword what does not suit you:
+  the files are yours.
+- **Another language:** add its directory beside the others with the same files, its
+  countries file (`checkout/countries.rs` lists them), its name in `SPOKEN` and
+  `native_name`, and its page names in `routes` (see "An address per language"), each
+  of them a slug no category may take (`RESERVED_SLUGS` in `timada-catalog`). How it
+  writes an amount is `write_money`'s to know, and the mails' wording the back
+  office's (`docs/mail.md`). The tests of `lang.rs` and `countries.rs` fail for a
+  language that is named but lacks its sentences, a country's name or a page's name.
+- **A language the merchant chose that the storefront has no words for** has no
+  address here: the shop is served in the others, and the storefront's log says so
+  once.
 - **`topcoat l10n check`**, run in `storefront/`, tells a key a language lacks, a
   sentence a page no longer uses and an argument a page does not give. A key with no
   sentence shows as the key itself.
@@ -1442,12 +1454,26 @@ A shop read in more than one language (see "Languages") has each at addresses of
 own: the main one without a prefix, the others under theirs, and a language that is not
 French names the pages its own way.
 
-| French (main) | English |
-| --- | --- |
-| `/` | `/en` |
-| `/boutique` | `/en/shop` |
-| `/chats/arbre-a-chat` | `/en/cats/cat-tree` |
-| `/mentions-legales` | `/en/legal-notice` |
+| French (main) | English | German |
+| --- | --- | --- |
+| `/` | `/en` | `/de` |
+| `/boutique` | `/en/shop` | `/de/shop` |
+| `/chats/arbre-a-chat` | `/en/cats/cat-tree` | `/de/katzen/kratzbaum` |
+| `/mentions-legales` | `/en/legal-notice` | `/de/impressum` |
+
+What each language calls the pages:
+
+| French | English | German | Dutch | Italian | Spanish |
+| --- | --- | --- | --- | --- | --- |
+| `boutique` | `shop` | `shop` | `winkel` | `negozio` | `tienda` |
+| `conditions-generales-de-vente` | `terms-of-sale` | `agb` | `algemene-voorwaarden` | `condizioni-generali-di-vendita` | `condiciones-generales-de-venta` |
+| `mentions-legales` | `legal-notice` | `impressum` | `juridische-informatie` | `note-legali` | `aviso-legal` |
+| `politique-de-confidentialite` | `privacy-policy` | `datenschutz` | `privacybeleid` | `informativa-sulla-privacy` | `politica-de-privacidad` |
+| `politique-de-livraison` | `shipping-policy` | `versand` | `verzendbeleid` | `spedizioni` | `politica-de-envios` |
+| `politique-de-remboursement` | `refund-policy` | `rueckerstattung` | `terugbetalingsbeleid` | `rimborsi` | `politica-de-reembolso` |
+| `qui-sommes-nous` | `about-us` | `ueber-uns` | `over-ons` | `chi-siamo` | `quienes-somos` |
+| `support-client` | `support` | `kundenservice` | `klantenservice` | `assistenza-clienti` | `atencion-al-cliente` |
+| `indisponible` | `unavailable` | `nicht-verfuegbar` | `niet-beschikbaar` | `non-disponibile` | `no-disponible` |
 
 `storefront/src/app/lang.rs` says what the storefront speaks (`SPEAKS`: its languages,
 what each calls the pages, how each writes an amount), and the library does the rest
@@ -1462,8 +1488,9 @@ answer a script follows (`speaking.path(path)`).
 
 - `SPOKEN` lists the languages the storefront has words for (see "What the pages
   say"); a language the merchant chose that is not there has no address.
-- `ENGLISH_ROUTES` names the pages in English; add a table like it for another
-  language, in `routes`.
+- `ENGLISH_ROUTES`, `GERMAN_ROUTES` and the like name the pages in each language; add
+  a table like them for another language, in `routes`. No category may go by one of
+  these names (`RESERVED_SLUGS`), which a test of `lang.rs` checks.
 - A page has one address a language: `/en/boutique` answers with a permanent redirect
   to `/en/shop`. What has one address for all (`/robots.txt`, the sitemaps,
   `/store/…`) keeps it.

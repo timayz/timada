@@ -1,0 +1,45 @@
+# The cart: its page (`/cart`), a line of it beside the checkout, and the
+# drawer that slides in on every page.
+
+cart_title = Je winkelwagen
+cart_column_product = Product
+cart_column_price = Prijs
+cart_column_quantity = Aantal
+cart_column_amount = Bedrag
+cart_line_unnamed = Een product dat niet meer wordt verkocht
+cart_line_offer = Aanbieding: 1 voor { $price }
+cart_line_delivery = Bezorging binnen { $days }
+cart_line_off_sale = Niet meer te koop: verwijder het om de rest te bestellen.
+cart_quantity_of = Aantal van { $name }
+cart_update = Bijwerken
+cart_remove = Verwijderen
+    .label = { $name } verwijderen
+cart_one_less = Eén minder: { $name }
+cart_one_more = Eén meer: { $name }
+cart_subtotal_label = Subtotaal:
+cart_delivery_estimate = Verwachte bezorging: { $days } na je bestelling
+cart_promo_code = Kortingscode
+cart_promo_amount_after = :
+cart_promo_applied = Code
+cart_promo_remove = Code verwijderen
+cart_promo_apply = Toepassen
+cart_total_label = Totaal:
+cart_order = Afrekenen
+cart_empty = Je winkelwagen is leeg.
+cart_continue = Verder winkelen
+cart_drawer_title = Je winkelwagen ({ $count })
+cart_drawer_close = Winkelwagen sluiten
+cart_drawer_promo_question = Heb je een kortingscode?
+cart_drawer_subtotal = Subtotaal
+cart_drawer_delivery = Levertijd
+cart_drawer_total = Totaal
+cart_drawer_taxes_hint = Belastingen en verzendkosten worden bij het afrekenen berekend.
+cart_drawer_order = Afrekenen · { $total }
+cart_drawer_unavailable = De winkelwagen is op dit moment niet beschikbaar. Probeer het over een paar minuten opnieuw.
+cart_upsell_title = Dit vind je misschien ook leuk
+cart_upsell_add = Toevoegen
+    .label = { $name } toevoegen
+cart_upsell_options = Opties kiezen
+    .label = Opties kiezen voor { $name }
+cart_express_standard = Standaardbezorging
+cart_express_failed = Er is iets misgegaan. Probeer het opnieuw.

@@ -14,6 +14,10 @@ static NAMES: LazyLock<Catalog> = LazyLock::new(|| {
     Catalog::new([
         (locale!("fr"), &[include_str!("countries/fr.ftl")][..]),
         (locale!("en"), &[include_str!("countries/en.ftl")][..]),
+        (locale!("de"), &[include_str!("countries/de.ftl")][..]),
+        (locale!("nl"), &[include_str!("countries/nl.ftl")][..]),
+        (locale!("it"), &[include_str!("countries/it.ftl")][..]),
+        (locale!("es"), &[include_str!("countries/es.ftl")][..]),
     ])
 });
 

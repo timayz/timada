@@ -101,8 +101,8 @@ Each is a flag too (`cargo run -- serve --help`).
 
 - `src/app/theme.css` is the one stylesheet, inlined in every page: layout only, so the
   colours and the type are yours to add.
-- `src/app/l10n/` holds every sentence the shop says, in French and English, a file per
-  area. `topcoat l10n check` (from [`topcoat-cli`](https://crates.io/crates/topcoat-cli),
+- `src/app/l10n/` holds every sentence the shop says, in French, English, German, Dutch,
+  Italian and Spanish, a file per area. `topcoat l10n check` (from [`topcoat-cli`](https://crates.io/crates/topcoat-cli),
   at the version of `topcoat` in `Cargo.toml`) names a key a language lacks.
 - `src/app/` is the pages, a directory per address: `p/` is a product, `c/` a category,
   `cart/`, `checkout/`, `account/`, and so on. The markup is all here; the data comes

@@ -1881,12 +1881,13 @@ test("the shop is read under an address of its own in each of its languages", as
   const { name, slug } = uniqueTenant("Polyglot Shop");
   await createTenant(page, name);
   await publishProduct(page, slug, "Arbre à chat", "49.90");
-  // French, English, and a language this storefront has no words for.
+  // French, English, German, and a language this storefront has no words for.
   await page.goto(`/t/${slug}/languages`);
   const languages = page.locator("form[data-shop-languages]");
   await languages.getByLabel("Main language").selectOption("fr");
   await languages.getByRole("checkbox", { name: "English" }).check();
   await languages.getByRole("checkbox", { name: "German" }).check();
+  await languages.getByRole("checkbox", { name: "Portuguese" }).check();
   await languages.getByRole("button", { name: "Save the languages" }).click();
   await expect(page.getByRole("status")).toContainText("Languages saved");
   const key = await mintKey(page, slug, true);
@@ -1903,7 +1904,8 @@ test("the shop is read under an address of its own in each of its languages", as
   await expect(page.locator('link[rel="alternate"][hreflang="fr"]')).toHaveAttribute("href", `${SHOP}/`);
   await expect(page.locator('link[rel="alternate"][hreflang="en"]')).toHaveAttribute("href", `${SHOP}/en`);
   await expect(page.locator('link[rel="alternate"][hreflang="x-default"]')).toHaveAttribute("href", `${SHOP}/`);
-  await expect(page.locator('link[rel="alternate"][hreflang="de"]')).toHaveCount(0);
+  await expect(page.locator('link[rel="alternate"][hreflang="de"]')).toHaveAttribute("href", `${SHOP}/de`);
+  await expect(page.locator('link[rel="alternate"][hreflang="pt"]')).toHaveCount(0);
   // Every link stays in the language, the pages named as it names them.
   const footer = page.locator("footer.sitefooter");
   await expect(footer.locator('a[href="/en/shop"]')).toHaveCount(1);
@@ -1961,6 +1963,22 @@ test("the shop is read under an address of its own in each of its languages", as
   await expect(page.locator("[data-checkout-total]")).toHaveText("49,90€");
   await expect(page.locator("[data-checkout-vat]")).toHaveText("(dont 8,32€ TVA FR 20 %)");
 
+  // German has its own sentences, its own names for the pages and its own
+  // way of writing an amount.
+  await page.goto(`${SHOP}/de`);
+  await expect(page.locator("html")).toHaveAttribute("lang", "de");
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", `${SHOP}/de`);
+  const german = page.locator("footer.sitefooter");
+  await expect(german.locator('a[href="/de/shop"]')).toHaveCount(1);
+  await expect(german.locator('a[href="/de/impressum"]')).toHaveCount(1);
+  await expect(german.locator('a[href="/de/kundenservice"]')).toHaveCount(1);
+  await expect(german.getByRole("link", { name: "Datenschutzerklärung" })).toHaveAttribute("href", "/de/datenschutz");
+  await expect(german.locator("[data-languages]").getByRole("link", { name: "Deutsch" })).toHaveAttribute("aria-current", "true");
+  expect((await request.get(`${SHOP}/de/boutique`, { maxRedirects: 0 })).headers()["location"]).toBe("/de/shop");
+  await page.goto(`${SHOP}/de/p/arbre-a-chat`);
+  await expect(page.getByRole("button", { name: "In den Warenkorb" }).first()).toBeVisible();
+  await expect(page.locator("main")).toContainText("49,90\u00a0€");
+
   // The footer switches to the same page in French, which has no prefix.
   await page.goto(`${SHOP}/en/p/arbre-a-chat`);
   const switcher = page.locator("[data-languages]");
@@ -1997,8 +2015,9 @@ test("the shop is read under an address of its own in each of its languages", as
 
   // No address for a language the storefront has no words for, nor for an
   // English name outside English.
-  expect((await request.get(`${SHOP}/de`)).status()).toBe(404);
+  expect((await request.get(`${SHOP}/pt`)).status()).toBe(404);
   expect((await request.get(`${SHOP}/shop`)).status()).toBe(404);
+  expect((await request.get(`${SHOP}/en/impressum`)).status()).toBe(404);
   expect((await request.get(`${SHOP}/en/p/nothing-here`)).status()).toBe(404);
   // What has one address keeps it.
   expect((await request.get(`${SHOP}/robots.txt`)).status()).toBe(200);

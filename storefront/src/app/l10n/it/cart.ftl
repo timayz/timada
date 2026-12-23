@@ -1,0 +1,45 @@
+# The cart: its page (`/cart`), a line of it beside the checkout, and the
+# drawer that slides in on every page.
+
+cart_title = Il tuo carrello
+cart_column_product = Prodotto
+cart_column_price = Prezzo
+cart_column_quantity = Quantità
+cart_column_amount = Importo
+cart_line_unnamed = Un prodotto non più in vendita
+cart_line_offer = Offerta: 1 a { $price }
+cart_line_delivery = Consegna in { $days }
+cart_line_off_sale = Non più in vendita: rimuovilo per ordinare il resto.
+cart_quantity_of = Quantità di { $name }
+cart_update = Aggiorna
+cart_remove = Rimuovi
+    .label = Rimuovi { $name }
+cart_one_less = Uno in meno: { $name }
+cart_one_more = Uno in più: { $name }
+cart_subtotal_label = Subtotale:
+cart_delivery_estimate = Consegna stimata: { $days } dall'ordine
+cart_promo_code = Codice sconto
+cart_promo_amount_after = :
+cart_promo_applied = Codice
+cart_promo_remove = Rimuovi il codice
+cart_promo_apply = Applica
+cart_total_label = Totale:
+cart_order = Vai alla cassa
+cart_empty = Il tuo carrello è vuoto.
+cart_continue = Continua lo shopping
+cart_drawer_title = Il tuo carrello ({ $count })
+cart_drawer_close = Chiudi il carrello
+cart_drawer_promo_question = Hai un codice sconto?
+cart_drawer_subtotal = Subtotale
+cart_drawer_delivery = Tempi di consegna
+cart_drawer_total = Totale
+cart_drawer_taxes_hint = Imposte e spese di spedizione calcolate alla cassa.
+cart_drawer_order = Vai alla cassa · { $total }
+cart_drawer_unavailable = Il carrello non è disponibile al momento. Riprova tra qualche minuto.
+cart_upsell_title = Potrebbe piacerti anche
+cart_upsell_add = Aggiungi
+    .label = Aggiungi { $name }
+cart_upsell_options = Scegli le opzioni
+    .label = Scegli le opzioni di { $name }
+cart_express_standard = Consegna standard
+cart_express_failed = Si è verificato un errore. Riprova.
