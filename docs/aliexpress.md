@@ -617,6 +617,12 @@ bought and the shopper's money is still only held. The order page then has a
   AliExpress*. An order that holds nothing bought on AliExpress any more has its
   payment taken at once.
 
+The sales report (`/t/{slug}/sales`, *Totals*) counts, for the orders placed over
+its period, the products a supplier could not fill (a product and variant of an
+order count once, however many units, and whether or not the order was cancelled
+since), those replacements were offered for, and how the shoppers answered: taken, or
+refunded. The line shows once a period has any.
+
 Goods are replaced only while the payment is held and AliExpress surely has no
 order: once it took one (or may have), or the money is taken, the order goes on as
 before (a mixed or partly closed order is the merchant's to settle; one AliExpress

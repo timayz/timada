@@ -582,3 +582,71 @@ async fn the_product_taken_in_place_leaves_the_shelf() {
     follow().await;
     assert_eq!(left().await, 5);
 }
+
+/// A sales report counts what a supplier could not fill, cancelled orders
+/// included, and what the replacements offered kept of it.
+#[tokio::test]
+async fn a_sales_report_counts_what_the_supplier_could_not_fill() {
+    use timada_orders::{Period, sales_totals};
+
+    let (executor, pool) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, plate) = held(&orders, &catalog).await;
+    let totals = async || {
+        for _ in 0..2 {
+            read_model_subscription::<evento::Turso>(pool.clone())
+                .run_once(&executor)
+                .await
+                .unwrap();
+        }
+        let ever = Period {
+            from: 0,
+            to: i64::MAX,
+        };
+        let total = sales_totals(&pool, TENANT, ever).await.unwrap().remove(0);
+        (
+            total.unfilled,
+            total.replacements_offered,
+            total.replacements_accepted,
+            total.replacements_refunded,
+        )
+    };
+    assert_eq!(totals().await, (0, 0, 0, 0));
+
+    // Found missing twice, the same goods count once.
+    for reason in ["gone", "still gone"] {
+        orders
+            .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", reason)
+            .await
+            .unwrap();
+    }
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &plate, None, "aliexpress", "gone")
+        .await
+        .unwrap();
+    assert_eq!(totals().await, (2, 0, 0, 0));
+
+    let cup = choice("cup", "Cup", 1000);
+    for goods in [&mug, &plate] {
+        orders
+            .offer_replacement(ALICE, &order_id, goods, None, vec![cup.clone()], now())
+            .await
+            .unwrap();
+    }
+    assert_eq!(totals().await, (2, 2, 0, 0));
+    orders
+        .accept_replacement(SHOPPER, &order_id, &mug, None, "cup", None, now())
+        .await
+        .unwrap();
+    orders
+        .decline_replacement(SHOPPER, &order_id, &plate, None, now())
+        .await
+        .unwrap();
+    assert_eq!(totals().await, (2, 2, 1, 1));
+
+    // Cancelled, the order counts for no revenue, and still for what its
+    // supplier could not fill.
+    cancel(&orders, &order_id, "Changed their mind").await;
+    assert_eq!(totals().await, (2, 2, 1, 1));
+}

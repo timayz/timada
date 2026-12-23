@@ -210,6 +210,14 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         CREATE INDEX orders_orders_replacement_due ON orders_orders (replacement_due_at)
                 WHERE replacement_due_at IS NOT NULL;",
         ),
+        // What each sale counts for of what its supplier could not fill.
+        Migration::up(
+            "0006_sale_replacements",
+            "ALTER TABLE orders_sales ADD COLUMN unfilled INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE orders_sales ADD COLUMN replacements_offered INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE orders_sales ADD COLUMN replacements_accepted INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE orders_sales ADD COLUMN replacements_refunded INTEGER NOT NULL DEFAULT 0;",
+        ),
     ],
 );
 
