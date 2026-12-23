@@ -2043,6 +2043,68 @@ mod tests {
         assert!(!mail.html.contains("none"));
     }
 
+    /// One day is « 1 day », in each language: several days, a span that
+    /// ends at several, keep the plural.
+    #[test]
+    fn the_order_mails_say_one_day_in_the_singular() {
+        let said = |kind: ShopMailKind, language: &str, min_days: u16, max_days: u16| {
+            let mut vars = kind.sample(ShopVars::named("Chez Léa"));
+            let order = match &mut vars {
+                MailVars::OrderConfirmation(vars) => &mut vars.order,
+                MailVars::OrderPaid(vars) => &mut vars.order,
+                _ => unreachable!("{kind:?} says no delivery time"),
+            };
+            order.delivery = Some(DeliveryVars { min_days, max_days });
+            render(
+                kind.default_subject_in(language),
+                kind.default_html_in(language),
+                None,
+                &vars,
+            )
+            .unwrap()
+            .html
+        };
+        for kind in [ShopMailKind::OrderConfirmation, ShopMailKind::OrderPaid] {
+            for (language, one, three, span) in [
+                (
+                    "en",
+                    ": 1 day after",
+                    ": 3 days after",
+                    ": 1 to 3 days after",
+                ),
+                (
+                    "fr",
+                    ": 1 jour après",
+                    ": 3 jours après",
+                    ": 1 à 3 jours après",
+                ),
+                ("de", ": 1 Tag nach", ": 3 Tage nach", ": 1 bis 3 Tage nach"),
+                ("nl", ": 1 dag na", ": 3 dagen na", ": 1 tot 3 dagen na"),
+                (
+                    "it",
+                    ": 1 giorno dall",
+                    ": 3 giorni dall",
+                    ": 1-3 giorni dall",
+                ),
+                (
+                    "es",
+                    ": 1 día después",
+                    ": 3 días después",
+                    ": 1 a 3 días después",
+                ),
+            ] {
+                for ((min_days, max_days), text) in [((1, 1), one), ((3, 3), three), ((1, 3), span)]
+                {
+                    let html = said(kind, language, min_days, max_days);
+                    assert!(
+                        html.contains(text),
+                        "{language} {kind:?} {min_days}-{max_days}: no {text:?} in {html}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_order_mails_say_where_the_money_stands() {
         let shop = || ShopVars::named("Chez Léa");

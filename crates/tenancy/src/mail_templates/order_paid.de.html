@@ -32,7 +32,7 @@
   </tr>
 </table>
 {% if order.delivery %}
-<p>Voraussichtliche Lieferung: {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} bis {{ order.delivery.max_days }}{% endif %} Tage nach Ihrer Bestellung.</p>
+<p>Voraussichtliche Lieferung: {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} bis {{ order.delivery.max_days }}{% endif %} {% if order.delivery.max_days == 1 %}Tag{% else %}Tage{% endif %} nach Ihrer Bestellung.</p>
 {% endif %}
 {% if link %}
 <p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Bestellung und Rechnung ansehen</a></p>
