@@ -1311,6 +1311,32 @@ Indiquez ici les pays que vous desservez…
 (`meta_title` is the other optional key.) `storefront/pages` holds placeholder text for
 the storefront's six pages, which `make seed` passes.
 
+A directory in it named after a language (`storefront/pages/de/`) holds the same pages
+worded in that language, under the same file names: the command writes each as the
+page's translation (see "Languages"), whether or not the shop is read in that language
+yet, so the texts are there the day the merchant opens it. `storefront/pages` has them
+in English, German, Dutch, Italian and Spanish. A page the shop does not have, and one
+already worded in the language, are left alone.
+
+### Before a language is shown
+
+Six pages are the merchant's own text, and a language shows the French one (the main
+language's) wherever its translation is missing. Before opening a language, write, in
+the back office under each page's "Translations", or in the seed files:
+
+| Page | Its key | What it must hold in that language |
+| --- | --- | --- |
+| Legal notice | `mentions-legales` | who sells and who hosts, as that country's law asks (an *Impressum* in Germany) |
+| Terms of sale | `conditions-generales-de-vente` | the contract of the sale; the consumer's rights of the country sold to |
+| Privacy policy | `politique-de-confidentialite` | what is kept, why, how long, and whom to ask |
+| Refund policy | `politique-de-remboursement` | the 14 days to change one's mind, how to send back, when the money returns |
+| Shipping policy | `politique-de-livraison` | the countries served, the delays and the prices |
+| About us | `qui-sommes-nous` | who the shop is |
+
+The seeded texts are placeholders that say what to write, not legal texts: none names a
+country's law. The shop's mails to shoppers are worded in the six languages already
+(`docs/mail.md`), and so are the storefront's own sentences.
+
 A second run skips what is already there (by slug), so a run that stopped halfway can
 be started again. The command ends by bringing the back office's catalogue and pages
 lists up to date, which takes a while for a large catalogue; `--no-catch-up` skips that

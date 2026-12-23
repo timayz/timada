@@ -111,7 +111,9 @@ Each is a flag too (`cargo run -- serve --help`).
   of yours to it, with the states worth a look.
 - `pages/` holds starting texts for the shop's own pages (legal notice, terms of sale,
   privacy, delivery, refunds, about), in Markdown. They are not read by the shop: the
-  pages are written in the dashboard, where these can be pasted and completed.
+  pages are written in the dashboard, where these can be pasted and completed. Each
+  directory named after a language (`pages/de/`) holds the same texts in that language,
+  to paste under a page's translations before the shop is shown in it.
 
 ## In a container
 
