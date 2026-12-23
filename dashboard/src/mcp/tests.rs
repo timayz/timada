@@ -3968,3 +3968,208 @@ async fn a_key_that_may_spend_asks_the_writer_for_a_translation() {
     assert_eq!(writer.translations.lock().unwrap().len(), 1);
     assert_eq!(rig.last_call(&key_id).await.cost_usd_micros, 0);
 }
+
+#[tokio::test]
+async fn an_agent_words_what_products_share_and_names_the_shipping_methods() {
+    use timada_orders::NewShippingMethod;
+    use timada_tenancy::PERMISSION_SHIPPING_MANAGE;
+
+    let rig = Rig::new().await;
+    let tenancy = timada_tenancy::Command(rig.store.clone());
+    let held = [
+        PERMISSION_PRODUCTS_READ,
+        PERMISSION_PROPOSALS_PREPARE,
+        PERMISSION_SHIPPING_MANAGE,
+    ];
+    tenancy
+        .define_role(
+            ALICE,
+            &rig.shop,
+            DefineRole {
+                role: "translator".to_owned(),
+                label: "Translator".to_owned(),
+                permissions: held.iter().map(|held| (*held).to_owned()).collect(),
+            },
+        )
+        .await
+        .unwrap();
+    tenancy
+        .change_member_role(ALICE, &rig.shop, BOB, "translator")
+        .await
+        .unwrap();
+    let token = rig.key(&held).await;
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let google = crate::google::Google::new(None, &Default::default());
+    catalog
+        .set_attribute(ALICE, &rig.product, "Matière", "Cuir")
+        .await
+        .unwrap();
+    let method_id = orders
+        .add_shipping_method(
+            ALICE,
+            NewShippingMethod {
+                name: "Livraison standard".to_owned(),
+                price_cents: 490,
+                currency: "EUR".to_owned(),
+                countries: Vec::new(),
+                free_above_cents: None,
+            },
+        )
+        .await
+        .unwrap();
+    timada_pages::Command::new(rig.store.clone(), &rig.shop)
+        .set_languages(ALICE, "fr", &["de".to_owned()])
+        .await
+        .unwrap();
+    timada_catalog::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let call = async |name: &str, mut arguments: Value| {
+        arguments["shop"] = json!("acme-moto");
+        rig.call_with(&token, name, arguments).await
+    };
+    let approve = async |prepared: &Value| {
+        let id = prepared["proposal_id"].as_str().unwrap().to_owned();
+        let waiting = proposals.load_proposal(&id).await.unwrap().unwrap();
+        let answered =
+            crate::proposals::approve(&rig.store, &rig.shop, ALICE, &waiting, Vec::new(), rig.now)
+                .await;
+        if answered.is_ok() {
+            // Twice, as two nodes would.
+            for _ in 0..2 {
+                crate::proposals::apply::settle(&rig.store, &google, &rig.shop, &id)
+                    .await
+                    .unwrap();
+            }
+            let settled = proposals.load_proposal(&id).await.unwrap().unwrap();
+            assert_eq!(settled.status, ProposalStatus::Applied, "{}", settled.note);
+        }
+        (waiting, answered)
+    };
+
+    // The words of the product's facts, which German does not read yet.
+    let words = json!({ "language": "de", "what": "words" });
+    let (refused, listed) = call("list_untranslated", words.clone()).await;
+    assert!(!refused, "{listed}");
+    assert_eq!(
+        listed["words"],
+        json!([{ "word": "Matière", "on": "Gants" }, { "word": "Cuir", "on": "Gants" }])
+    );
+    // A word is named as the main language writes it, whatever its case.
+    let (refused, prepared) = call(
+        "propose_words",
+        json!({
+            "language": "de", "reason": "What German shops call them.",
+            "words": [
+                { "word": "matière", "wording": "Material" },
+                { "word": "Cuir", "wording": " Leder " },
+            ],
+        }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    let german = async || {
+        catalog
+            .load_words("de", &["Matière".to_owned(), "Cuir".to_owned()])
+            .await
+            .unwrap()
+    };
+    assert!(german().await.is_empty());
+    let (waiting, answered) = approve(&prepared).await;
+    answered.unwrap();
+    assert_eq!(waiting.kind, "words");
+    assert_eq!(waiting.subject_id, "de");
+    assert_eq!(waiting.subject_name, "Words of options and facts (German)");
+    assert_eq!(waiting.change("word:Cuir").unwrap().after, "Leder");
+    let read = german().await;
+    assert_eq!(read["matière"], "Material");
+    assert_eq!(read["cuir"], "Leder");
+    let (_, listed) = call("list_untranslated", words).await;
+    assert_eq!(listed["words"], json!([]), "{listed}");
+
+    // A word a person worded meanwhile puts the proposal out of date.
+    let (refused, prepared) = call(
+        "propose_words",
+        json!({
+            "language": "de", "reason": "Closer to what is searched.",
+            "words": [{ "word": "Cuir", "wording": "Echtleder" }],
+        }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    catalog
+        .word(ALICE, "de", "Cuir", "Rindsleder")
+        .await
+        .unwrap();
+    let (waiting, answered) = approve(&prepared).await;
+    assert_eq!(waiting.change("word:Cuir").unwrap().before, "Leder");
+    assert!(
+        matches!(answered, Err(crate::proposals::Refusal::OutOfDate)),
+        "{answered:?}"
+    );
+    assert_eq!(german().await["cuir"], "Rindsleder");
+
+    // The shipping method German has no name for.
+    let (refused, listed) = call(
+        "list_untranslated",
+        json!({ "language": "de", "what": "shipping_methods" }),
+    )
+    .await;
+    assert!(!refused, "{listed}");
+    assert_eq!(
+        listed["shipping_methods"],
+        json!([{ "method_id": method_id, "name": "Livraison standard" }])
+    );
+    let (refused, prepared) = call(
+        "propose_shipping_names",
+        json!({
+            "language": "de", "reason": "The carrier's own word there.",
+            "names": [{ "method_id": method_id, "name": "Standardversand" }],
+        }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    let (waiting, answered) = approve(&prepared).await;
+    answered.unwrap();
+    assert_eq!(waiting.kind, "shipping_names");
+    assert_eq!(
+        (
+            waiting.facts[0].label.as_str(),
+            waiting.facts[0].value.as_str()
+        ),
+        ("Livraison standard", "Standardversand")
+    );
+    assert_eq!(
+        orders.shipping_names("de").await.unwrap()[&method_id],
+        "Standardversand"
+    );
+    let (_, listed) = call(
+        "list_untranslated",
+        json!({ "language": "de", "what": "shipping_methods" }),
+    )
+    .await;
+    assert_eq!(listed["shipping_methods"], json!([]), "{listed}");
+    // A method the shop does not offer is not named.
+    let (refused, why) = call(
+        "propose_shipping_names",
+        json!({
+            "language": "de", "reason": "x",
+            "names": [{ "method_id": "nope", "name": "Nichts" }],
+        }),
+    )
+    .await;
+    assert!(refused, "{why}");
+
+    // A key without the shipping settings names no method.
+    let (refused, why) = rig
+        .call(
+            "list_untranslated",
+            json!({ "shop": "acme-moto", "language": "de", "what": "shipping_methods" }),
+        )
+        .await;
+    assert!(refused, "{why}");
+    assert!(why.as_str().unwrap().contains("shipping:manage"), "{why}");
+}

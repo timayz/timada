@@ -19,7 +19,8 @@ use timada_core::languages::language_name;
 use timada_core::page::{Cursor, PageFrom};
 use timada_proposals::{
     FIELD_QUESTIONS, KIND_ARTICLE_TRANSLATION, KIND_CATEGORY_TRANSLATION, KIND_PAGE_TRANSLATION,
-    KIND_PRODUCT_TRANSLATION, MAX_BATCH, described_picture, new_batch_id, translation_subject,
+    KIND_PRODUCT_TRANSLATION, KIND_SHIPPING_NAMES, KIND_WORDS, MAX_BATCH, described_picture,
+    method_field, new_batch_id, translation_subject, word_field,
 };
 use timada_tenancy::TenantState;
 
@@ -110,9 +111,16 @@ pub async fn untranslated_list(
 ) -> Result<Value, Refused> {
     let tenant_id = shop.id.as_str();
     let what = text(arguments, "what").unwrap_or("products");
+    if what == "words" {
+        return unworded(caller, shop, arguments).await;
+    }
+    if what == "shipping_methods" {
+        return unnamed_methods(caller, shop, arguments).await;
+    }
     let Some((_, id_name, kind)) = THINGS.iter().find(|(named, _, _)| *named == what) else {
         return Err(Refused::Arguments(
-            "« what » is products, categories, pages or articles.".to_owned(),
+            "« what » is products, categories, pages, articles, words or shipping_methods."
+                .to_owned(),
         ));
     };
     if let Some((reads, _)) = permissions(kind) {
@@ -254,6 +262,219 @@ pub async fn untranslated_list(
         read,
         next.as_ref().map(Cursor::param),
     ))
+}
+
+/// The words the shop's products share that `language` does not read
+/// yet: the names of their options, the values these take, the labels and
+/// the values of their facts, each once, with a product that carries it.
+async fn unworded(
+    caller: &Caller<'_>,
+    shop: &TenantState,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.id.as_str();
+    let language = other_language(caller, tenant_id, arguments).await?;
+    let mut cursor = match text(arguments, "cursor") {
+        None => None,
+        Some(given) => Some(Cursor::parse(given).ok_or_else(|| {
+            Refused::Arguments("« cursor » is what an earlier answer gave.".to_owned())
+        })?),
+    };
+    let catalog = timada_catalog::Command::new(caller.store.clone(), tenant_id);
+    let mut seen: std::collections::BTreeSet<String> = Default::default();
+    let mut words: Vec<Value> = Vec::new();
+    let mut read = 0;
+    let mut next: Option<Cursor>;
+    'pages: loop {
+        let from = cursor.as_ref().map_or(PageFrom::First, PageFrom::Older);
+        let page = timada_catalog::products_of_tenant(
+            caller.db,
+            tenant_id,
+            &ProductFilter::default(),
+            from,
+            LISTED as i64,
+        )
+        .await?;
+        next = page.older.clone();
+        let count = page.rows.len();
+        for (at, row) in page.rows.into_iter().enumerate() {
+            if row.status == ProductStatus::Archived.as_str() {
+                continue;
+            }
+            read += 1;
+            if let Some(product) = catalog.load_product(&row.id).await? {
+                // The ones this call has not looked up yet.
+                let terms: Vec<String> = product
+                    .words()
+                    .into_iter()
+                    .filter(|term| seen.insert(timada_catalog::word_key(term)))
+                    .collect();
+                let held = catalog.load_words(&language, &terms).await?;
+                for term in terms {
+                    if !held.contains_key(&timada_catalog::word_key(&term)) {
+                        words.push(json!({ "word": term, "on": product.name }));
+                    }
+                }
+            }
+            let stops = words.len() >= LISTED || read >= SCANNED;
+            if stops && (at + 1 < count || next.is_some()) {
+                next = Some(Cursor {
+                    at: row.updated_at,
+                    id: row.id,
+                });
+                break 'pages;
+            }
+        }
+        match &next {
+            Some(older) if read < SCANNED => cursor = Some(older.clone()),
+            _ => break,
+        }
+    }
+    let mut answer = answered(
+        "words",
+        &language,
+        words,
+        read,
+        next.as_ref().map(Cursor::param),
+    );
+    answer["note"] = json!(format!(
+        "The words of options and facts {} does not read yet, on the {read} products read; a word is worded once for every product that carries it (propose_words). {}",
+        language_name(&language).unwrap_or(&language),
+        if next.is_some() {
+            "There are more products to read: call again with the cursor."
+        } else {
+            "That is every product."
+        }
+    ));
+    Ok(answer)
+}
+
+/// The shop's shipping methods `language` has no name for.
+async fn unnamed_methods(
+    caller: &Caller<'_>,
+    shop: &TenantState,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.id.as_str();
+    if let Some((reads, _)) = crate::wording::permissions(KIND_SHIPPING_NAMES) {
+        caller.holds(shop, reads)?;
+    }
+    let language = other_language(caller, tenant_id, arguments).await?;
+    let orders = timada_orders::Command::new(caller.store.clone(), tenant_id);
+    let names = orders.shipping_names(&language).await?;
+    let methods = orders.shipping_methods().await?;
+    let read = methods.len();
+    let unnamed: Vec<Value> = methods
+        .into_iter()
+        .filter(|method| names.get(&method.id).is_none_or(String::is_empty))
+        .map(|method| json!({ "method_id": method.id, "name": method.name }))
+        .collect();
+    Ok(answered("shipping_methods", &language, unnamed, read, None))
+}
+
+/// The entries of the list `name` of a call, each read by `entry`.
+fn entries<T>(
+    arguments: &Value,
+    name: &str,
+    shape: &str,
+    entry: impl Fn(&Value) -> Option<T>,
+) -> Result<Vec<T>, Refused> {
+    arguments[name]
+        .as_array()
+        .filter(|list| !list.is_empty() && list.len() <= MAX_BATCH)
+        .and_then(|list| list.iter().map(&entry).collect::<Option<Vec<T>>>())
+        .ok_or_else(|| {
+            Refused::Arguments(format!(
+                "Give « {name} »: a list of {MAX_BATCH} entries at most, {shape}."
+            ))
+        })
+}
+
+/// Prepares one proposal of `kind` for the language a call names, with
+/// the fields it gives.
+async fn worded_proposal(
+    caller: &Caller<'_>,
+    shop: &TenantState,
+    arguments: &Value,
+    kind: &str,
+    values: Vec<(String, String)>,
+    facts: Vec<(String, String)>,
+) -> Result<Draft, Refused> {
+    if let Some((reads, _)) = crate::wording::permissions(kind) {
+        caller.holds(shop, reads)?;
+    }
+    let language = other_language(caller, &shop.id, arguments).await?;
+    let mut fields = std::collections::BTreeSet::new();
+    if !values
+        .iter()
+        .all(|(field, _)| fields.insert(field.as_str()))
+    {
+        return Err(Refused::Arguments("One entry is given twice.".to_owned()));
+    }
+    Ok(Draft {
+        kind: kind.to_owned(),
+        subject_id: language,
+        values,
+        facts,
+        reason: needed(arguments, "reason")?.to_owned(),
+        ..Draft::default()
+    })
+}
+
+/// The proposal that words what the shop's products share in a language:
+/// one field a word.
+pub async fn words_draft(
+    caller: &Caller<'_>,
+    shop: &TenantState,
+    arguments: &Value,
+) -> Result<Draft, Refused> {
+    let values = entries(
+        arguments,
+        "words",
+        "each with a « word » as the main language writes it and its « wording » (empty to read it as the main language does)",
+        |entry| {
+            let word = text(entry, "word")?.trim();
+            let wording = text(entry, "wording")?;
+            (!word.is_empty()).then(|| (word_field(word), wording.to_owned()))
+        },
+    )?;
+    worded_proposal(caller, shop, arguments, KIND_WORDS, values, Vec::new()).await
+}
+
+/// The proposal that names the shop's shipping methods in a language: one
+/// field a method, with what the main language calls it said beside.
+pub async fn shipping_names_draft(
+    caller: &Caller<'_>,
+    shop: &TenantState,
+    arguments: &Value,
+) -> Result<Draft, Refused> {
+    let named: Vec<(String, String)> = entries(
+        arguments,
+        "names",
+        "each with a « method_id » as list_shipping gives it and its « name » (empty to call it as the main language does)",
+        |entry| {
+            let id = text(entry, "method_id")?.trim();
+            let name = text(entry, "name")?;
+            (!id.is_empty()).then(|| (id.to_owned(), name.to_owned()))
+        },
+    )?;
+    let methods = timada_orders::Command::new(caller.store.clone(), &shop.id)
+        .shipping_methods()
+        .await?;
+    // What the main language calls each, for the person who answers.
+    let facts = named
+        .iter()
+        .filter_map(|(id, name)| {
+            let method = methods.iter().find(|method| &method.id == id)?;
+            Some((method.name.clone(), name.trim().to_owned()))
+        })
+        .take(timada_proposals::MAX_FACTS)
+        .collect();
+    let values = named
+        .into_iter()
+        .map(|(id, name)| (method_field(&id), name))
+        .collect();
+    worded_proposal(caller, shop, arguments, KIND_SHIPPING_NAMES, values, facts).await
 }
 
 fn answered(

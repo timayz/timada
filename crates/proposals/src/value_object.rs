@@ -78,6 +78,49 @@ pub const TRANSLATION_KINDS: [&str; 4] = [
     KIND_ARTICLE_TRANSLATION,
 ];
 
+/// What one of the shop's other languages reads for the words its
+/// products share (the names of their options, the values these take, the
+/// labels and the values of their facts): its subject is the language, its
+/// fields the words ([`word_field`]).
+pub const KIND_WORDS: &str = "words";
+/// What one of the shop's other languages calls its shipping methods: its
+/// subject is the language, its fields the methods ([`method_field`]).
+pub const KIND_SHIPPING_NAMES: &str = "shipping_names";
+
+/// What the field of one shared word starts with; the word as the main
+/// language writes it follows ([`word_field`]). It holds what the language
+/// reads for it, empty while the shop has not worded it there.
+pub const WORD_PREFIX: &str = "word:";
+/// The longest word a field names: a fact's value at its longest.
+pub const MAX_WORD_LEN: usize = 400;
+/// What the field of one shipping method's name starts with; the method's
+/// id follows ([`method_field`]).
+pub const METHOD_PREFIX: &str = "method:";
+
+/// The field of what a language reads for the word `term`.
+pub fn word_field(term: &str) -> String {
+    format!("{WORD_PREFIX}{}", term.trim())
+}
+
+/// The word a field words, when it is one's.
+pub fn worded(field: &str) -> Option<&str> {
+    field
+        .strip_prefix(WORD_PREFIX)
+        .filter(|term| !term.is_empty() && term.trim() == *term)
+}
+
+/// The field of what a language calls the shipping method `method_id`.
+pub fn method_field(method_id: &str) -> String {
+    format!("{METHOD_PREFIX}{method_id}")
+}
+
+/// The shipping method a field names, when it is one's name.
+pub fn named_method(field: &str) -> Option<&str> {
+    field
+        .strip_prefix(METHOD_PREFIX)
+        .filter(|id| !id.is_empty() && !id.contains(char::is_whitespace))
+}
+
 /// The subject of a translation's proposal: the thing, and the language
 /// it is worded in.
 pub fn translation_subject(thing_id: &str, language: &str) -> String {
@@ -92,7 +135,7 @@ pub fn translated(subject_id: &str) -> Option<(&str, &str)> {
 }
 
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 23] = [
+pub const KINDS: [&str; 25] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -116,6 +159,8 @@ pub const KINDS: [&str; 23] = [
     KIND_CATEGORY_TRANSLATION,
     KIND_PAGE_TRANSLATION,
     KIND_ARTICLE_TRANSLATION,
+    KIND_WORDS,
+    KIND_SHIPPING_NAMES,
 ];
 
 pub const FIELD_NAME: &str = "name";
@@ -269,6 +314,8 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
         }
         KIND_NEW_CATEGORY => NEW_CATEGORY_FIELDS.contains(&field),
         KIND_STUDY_LINK => field == FIELD_LINK,
+        KIND_WORDS => worded(field).is_some_and(|term| term.chars().count() <= MAX_WORD_LEN),
+        KIND_SHIPPING_NAMES => named_method(field).is_some_and(|id| id.len() <= MAX_FIELD_LEN),
         KIND_ADS_BID
         | KIND_ADS_EXCLUSION
         | KIND_ADS_NEGATIVE_TERM
@@ -491,6 +538,16 @@ mod tests {
         assert_eq!(translated(&subject), Some(("01J", "de")));
         assert_eq!(translated("01J"), None);
         assert_eq!(translated(":de"), None);
+        // A shared word is a field by its own text, spaces and capitals
+        // and all; a shipping method by its id.
+        assert_eq!(worded(&word_field(" Rose foncé ")), Some("Rose foncé"));
+        assert!(is_field_of(KIND_WORDS, "word:Rose foncé"));
+        assert!(!is_field_of(KIND_WORDS, "word:"));
+        assert!(!is_field_of(KIND_WORDS, "name"));
+        assert!(!is_field_of(KIND_WORDS, &word_field(&"x".repeat(401))));
+        assert_eq!(named_method(&method_field("01JABC")), Some("01JABC"));
+        assert!(is_field_of(KIND_SHIPPING_NAMES, "method:01JABC"));
+        assert!(!is_field_of(KIND_SHIPPING_NAMES, "method:a b"));
         for kind in TRANSLATION_KINDS {
             assert!(KINDS.contains(&kind));
             assert!(is_field_of(kind, FIELD_SLUG));

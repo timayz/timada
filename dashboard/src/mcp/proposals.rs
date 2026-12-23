@@ -158,6 +158,7 @@ pub async fn earlier(
     if draft.kind != KIND_PRODUCT
         && draft.kind != KIND_CATEGORY
         && !crate::translating::is_kind(&draft.kind)
+        && !crate::wording::is_kind(&draft.kind)
     {
         return Ok(found);
     }

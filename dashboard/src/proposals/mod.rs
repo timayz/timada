@@ -84,6 +84,7 @@ pub fn permissions_of(kind: &str) -> Option<(&'static str, &'static str)> {
         kind if crate::shop_setup::is_kind(kind) => crate::shop_setup::permissions(kind),
         // What the translations pages ask.
         kind if crate::translating::is_kind(kind) => crate::translating::permissions(kind),
+        kind if crate::wording::is_kind(kind) => crate::wording::permissions(kind),
         // What importing an item by hand asks.
         kind if crate::aliexpress::proposed::is_kind(kind) => {
             Some((PERMISSION_PRODUCTS_READ, PERMISSION_ALIEXPRESS_MANAGE))
@@ -139,6 +140,9 @@ pub fn field_label(field: &str) -> String {
                 .unwrap_or_default()
                 .to_owned()
         }
+        _ if crate::wording::field_label(field).is_some() => {
+            crate::wording::field_label(field).unwrap_or_default()
+        }
         _ if crate::translating::field_label(field).is_some() => {
             crate::translating::field_label(field)
                 .unwrap_or_default()
@@ -179,6 +183,9 @@ pub fn kind_label(kind: &str) -> &'static str {
         }
         kind if crate::translating::is_kind(kind) => {
             crate::translating::kind_label(kind).unwrap_or("Change")
+        }
+        kind if crate::wording::is_kind(kind) => {
+            crate::wording::kind_label(kind).unwrap_or("Change")
         }
         timada_proposals::KIND_NEW_OFFER => "New checkout offer",
         timada_proposals::KIND_NEW_DISCOUNT => "New discount code",
@@ -234,6 +241,9 @@ pub fn normalized(
     if crate::translating::is_kind(kind) {
         return crate::translating::normalized(kind, field, value)
             .map_err(|why| Refusal::Setup(why.0));
+    }
+    if crate::wording::is_kind(kind) {
+        return crate::wording::normalized(kind, value).map_err(|why| Refusal::Setup(why.0));
     }
     if kind == timada_proposals::KIND_STUDY_LINK {
         return one_of(
@@ -462,6 +472,9 @@ pub async fn subject(
         }
         kind if crate::translating::is_kind(kind) => {
             crate::translating::subject(store, tenant_id, kind, subject_id).await
+        }
+        kind if crate::wording::is_kind(kind) => {
+            crate::wording::subject(store, tenant_id, kind, subject_id, proposal_id).await
         }
         KIND_ADS_CAMPAIGN => {
             let fields = campaign_fields(subject_id);
@@ -955,9 +968,14 @@ pub async fn prepare_marked(
     if permissions_of(&draft.kind).is_none() {
         return Err(Refusal::NoApplier);
     }
-    let held = subject(store, tenant_id, &draft.kind, &draft.subject_id, None)
-        .await?
-        .ok_or(Refusal::SubjectMissing)?;
+    let held = if draft.kind == timada_proposals::KIND_WORDS {
+        // The words it is about are the ones it names.
+        let terms = crate::wording::terms_of(draft.values.iter().map(|(field, _)| field.as_str()));
+        crate::wording::words_subject(store, tenant_id, &draft.subject_id, &terms).await?
+    } else {
+        subject(store, tenant_id, &draft.kind, &draft.subject_id, None).await?
+    }
+    .ok_or(Refusal::SubjectMissing)?;
     let mut changes = Vec::with_capacity(draft.values.len());
     for (field, after) in draft.values {
         let before = held
