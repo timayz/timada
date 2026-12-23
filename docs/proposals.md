@@ -13,7 +13,7 @@ proposal means, and how it is applied, in `dashboard/src/proposals/`.
 
 | Field | What it says |
 |---|---|
-| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule`, and for [what a thing says in another language](#translations) `product_translation`, `category_translation`, `page_translation`, `article_translation` |
+| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule`, and for [what a thing says in another language](#translations) `product_translation`, `category_translation`, `page_translation`, `article_translation`, `words` and `shipping_names` |
 | subject | The product's or the category's id; for a category to create, the category above it (empty for the top level) |
 | changes | The fields it changes (a product's texts and each variant's price at most), each with the value it held when the proposal was prepared (`before`) and the value it would take (`after`) |
 | reason | Why: the rule and the numbers it read, or the note of whoever prepared it |
@@ -181,6 +181,22 @@ translation held. A proposal for a language the shop is no longer read in,
 or for a thing retired meanwhile, ends out of date. Dropping a translation
 stays a person's. Approving asks `products:manage` for a product or a
 category, `pages:manage` for a page or an article.
+
+### Words and shipping method names
+
+Two more kinds word, for a whole language, the short texts no thing
+holds by itself. Their subject is the language.
+
+| kind | fields |
+|---|---|
+| `words` | `word:{the word as the main language writes it}` for each word the shop's products share: the name of an option, a value it takes, the label or the value of a fact. It holds what the language reads for it; empty reads it as the main language does |
+| `shipping_names` | `method:{shipping method id}`: what the language calls the method; empty calls it as the main language does |
+
+A word is worded once for the whole shop, on every product that carries it
+and in the filters of the listings, so a proposal of words is about the
+words it names and nothing else: it is read against those words when it is
+prepared, approved and applied. Approving asks `products:manage` for
+words, `shipping:manage` for shipping method names.
 
 ## Batches and marks
 

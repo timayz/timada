@@ -116,6 +116,40 @@ impl Tool {
                     ),
                 ],
             )],
+            "propose_words" => &[(
+                "words",
+                &[
+                    (
+                        "word",
+                        "string",
+                        true,
+                        "The word as the main language writes it, as list_untranslated gives it.",
+                    ),
+                    (
+                        "wording",
+                        "string",
+                        true,
+                        "What the language reads for it. Empty to read it as the main language does.",
+                    ),
+                ],
+            )],
+            "propose_shipping_names" => &[(
+                "names",
+                &[
+                    (
+                        "method_id",
+                        "string",
+                        true,
+                        "The shipping method's id, as list_shipping gives it.",
+                    ),
+                    (
+                        "name",
+                        "string",
+                        true,
+                        "What the language calls it. Empty to call it as the main language does.",
+                    ),
+                ],
+            )],
             "propose_translations" => &[(
                 "translations",
                 &[
@@ -1261,7 +1295,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_untranslated",
-        description: "What a shop does not say whole yet in one of its other languages: its products, its categories, its pages or its articles, each with the fields its translation leaves empty where the main language says something (« untranslated » when nothing of it is said there yet). With texts, each comes with what the main language says in those fields, 25 a call, to translate from. Read from each thing's own texts, 100 a call: « cursor » goes on. Pages and articles need pages:read too.",
+        description: "What a shop does not say whole yet in one of its other languages: its products, its categories, its pages or its articles, each with the fields its translation leaves empty where the main language says something (« untranslated » when nothing of it is said there yet); or, with what « words », the words its products share that the language does not read yet (option names and values, facts), and with « shipping_methods » the shipping methods it has no name for. With texts, each comes with what the main language says in those fields, 25 a call, to translate from. Read from each thing's own texts, 100 a call: « cursor » goes on. Pages and articles need pages:read too, shipping methods shipping:manage.",
         permissions: &[PERMISSION_PRODUCTS_READ],
         writes: false,
         arguments: &[
@@ -1276,7 +1310,7 @@ pub const TOOLS: &[Tool] = &[
                 "what",
                 "string",
                 false,
-                "products, categories, pages or articles. products when left out.",
+                "products, categories, pages, articles, words (of options and facts, shared by the products) or shipping_methods. products when left out.",
             ),
             (
                 "texts",
@@ -1290,6 +1324,40 @@ pub const TOOLS: &[Tool] = &[
                 false,
                 "Where to go on from, as the answer before gave it.",
             ),
+        ],
+    },
+    Tool {
+        name: "propose_words",
+        description: "Prepares what one of the shop's other languages reads for the words its products share, for a person to approve: the names of their options (« Couleur »), the values these take (« Rose foncé »), the labels and the values of the facts of their tables. A word is worded once for the whole shop, on every product that carries it and in the filters of the listings; a hundred words a call, one proposal. list_untranslated with what « words » says which the language does not read yet.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "language",
+                "string",
+                true,
+                "One of the shop's other languages, two letters, as de.",
+            ),
+            ("words", "array", true, "One entry a word."),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_shipping_names",
+        description: "Prepares what one of the shop's other languages calls its shipping methods, for a person to approve: one proposal for the methods named. A method not named there is called as the main language calls it.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_SHIPPING_MANAGE],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "language",
+                "string",
+                true,
+                "One of the shop's other languages, two letters, as de.",
+            ),
+            ("names", "array", true, "One entry a shipping method."),
+            REASON,
         ],
     },
     Tool {
@@ -2035,6 +2103,16 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "list_untranslated" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
             super::translations::untranslated_list(caller, shop, arguments).await?
+        }
+        "propose_words" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            let draft = super::translations::words_draft(caller, shop, arguments).await?;
+            proposed(caller, tenant_id, draft).await?
+        }
+        "propose_shipping_names" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            let draft = super::translations::shipping_names_draft(caller, shop, arguments).await?;
+            proposed(caller, tenant_id, draft).await?
         }
         "propose_translations" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");

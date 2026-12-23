@@ -231,6 +231,11 @@ pub fn subject_url(cx: &Cx, slug: &str, kind: &str, subject_id: &str) -> Option<
         });
     }
     match kind {
+        // Named on the shipping page, a language at a time.
+        timada_proposals::KIND_SHIPPING_NAMES => {
+            Some(href!(super::shipping::index, slug: slug.to_owned()).resolve(cx))
+        }
+        timada_proposals::KIND_WORDS => None,
         timada_proposals::KIND_ADS_CAMPAIGN => {
             Some(href!(super::ads::campaigns::index, slug: slug.to_owned()).resolve(cx))
         }

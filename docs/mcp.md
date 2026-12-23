@@ -93,7 +93,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `list_categories` | A shop's categories, their tree and product counts | `products:read` |
 | `list_products` | A shop's products, 100 a page, by search, category or status; with `details` what each holds and lacks, with `missing` only those that lack one thing | `products:read` |
 | `get_product` | One product whole: texts, categories, facts (attributes), options and each variant's values, code, cost and stock, pictures, the supplier's item, kept out of ads, margin and break-even | `products:read` |
-| `list_untranslated` | What a shop does not say whole yet in one of its other languages: products, categories, pages or articles, each with the fields its translation leaves empty | `products:read`; `pages:read` too for pages and articles |
+| `list_untranslated` | What a shop does not say whole yet in one of its other languages: products, categories, pages or articles, each with the fields its translation leaves empty; the shared words and the shipping methods it does not word yet | `products:read`; `pages:read` too for pages and articles, `shipping:manage` for shipping methods |
 | `supplier_settings` | The market the shop buys for on AliExpress and the rule that prices what it imports | `aliexpress:manage` |
 | `sales_report` | Orders, revenue, refunds, profit and Google Ads cost over the last days | `orders:read` |
 | `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches; then the first campaign's ad groups (ids, what a click is paid), devices and excluded searches | `orders:read` |
@@ -168,6 +168,8 @@ with the right to approve does.
 | `propose_shop_name` | The shop's name (its address stays) | `proposals:prepare` |
 | `propose_pricing_rule` | The rule that prices what the shop imports, whole: its cost bands and the rule above them | `proposals:prepare`, `aliexpress:manage` |
 | `propose_translations` | What products, categories, pages or articles say in one of the shop's other languages, a hundred things a call at most | `proposals:prepare`; `products:read` for products and categories, `pages:read` for pages and articles |
+| `propose_words` | What one of the shop's other languages reads for the words its products share (option names and values, facts), a hundred a call | `proposals:prepare`, `products:read` |
+| `propose_shipping_names` | What one of the shop's other languages calls its shipping methods | `proposals:prepare`, `shipping:manage` |
 | `propose_import` | AliExpress products, by number or address, imported as drafts into a category; ten a call at most | `proposals:prepare`, `products:read` |
 | `propose_offer` | A checkout offer to create (a product, a price, a last day), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_discount` | A discount code to create (a percentage or an amount, dates, limits), or one to stop | `proposals:prepare`, `discounts:read` |
@@ -381,6 +383,16 @@ writer, the agent wording each text itself (`draft_translation`, under
   `image_alts`. One proposal a thing, all in one batch. A field left out
   keeps what the translation holds. The first translation of a thing
   gives its name. A thing the shop would refuse is named under `left_out`.
+
+- The short texts a language words once for the whole shop have their
+  own two tools. `list_untranslated` with `what` set to `words` answers
+  the words the products share that the language does not read yet (an
+  option's name, a value it takes, a fact's label or value), each once
+  with a product that carries it; `propose_words` words up to a hundred of
+  them in one proposal, each `word` given as the main language writes it.
+  With `what` set to `shipping_methods` it answers the shipping methods the
+  language has no name for (`shipping:manage`), and
+  `propose_shipping_names` names them.
 
 The words are the ones the country searches, not a word-for-word
 rendering, and the address (`slug`) is one of them: the keywords of the
