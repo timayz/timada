@@ -35,7 +35,7 @@
   </tr>
 </table>
 {% if order.delivery %}
-<p>Verwachte bezorging: {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} tot {{ order.delivery.max_days }}{% endif %} dagen na je bestelling.</p>
+<p>Verwachte bezorging: {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} tot {{ order.delivery.max_days }}{% endif %} {% if order.delivery.max_days == 1 %}dag{% else %}dagen{% endif %} na je bestelling.</p>
 {% endif %}
 <p>
   Bezorgadres:<br>

@@ -35,7 +35,7 @@
   </tr>
 </table>
 {% if order.delivery %}
-<p>Livraison prévue : {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} à {{ order.delivery.max_days }}{% endif %} jours après votre commande.</p>
+<p>Livraison prévue : {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} à {{ order.delivery.max_days }}{% endif %} {% if order.delivery.max_days == 1 %}jour{% else %}jours{% endif %} après votre commande.</p>
 {% endif %}
 <p>
   Livraison à :<br>
