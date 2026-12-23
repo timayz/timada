@@ -34,6 +34,18 @@ pub fn credit_note_id(refund_id: &str) -> String {
     evento::hash_ids(vec!["credit-note", refund_id])
 }
 
+/// The index stream of the credit note that takes back goods of an order
+/// replaced by others: one per order and `key` (what names the exchange
+/// among the order's).
+pub fn exchange_credit_note_id(order_id: &str, key: &str) -> String {
+    evento::hash_ids(vec!["exchange-credit-note", order_id, key])
+}
+
+/// The index stream of the invoice for the goods sent in place of those.
+pub fn exchange_invoice_id(order_id: &str, key: &str) -> String {
+    evento::hash_ids(vec!["exchange-invoice", order_id, key])
+}
+
 /// The stream of one chunk of a series (`F2026`, chunk 0, 1…).
 pub fn book_id(series: &str, chunk: u32) -> String {
     evento::hash_ids(vec![
@@ -320,7 +332,10 @@ pub struct IssuedDocument {
     /// Invoice: when and how it was paid.
     pub paid_at: Option<u64>,
     pub payment_method: Option<String>,
-    /// Credit note: the invoice it corrects and the refund it records.
+    /// Credit note: the invoice it corrects and the refund it records
+    /// (`refund_id` is `None` for one that takes back goods replaced by
+    /// others, no money given back). An invoice for goods sent in place of
+    /// others names the order's first invoice here too.
     pub invoice_document_id: Option<String>,
     pub invoice_label: Option<String>,
     pub refund_id: Option<String>,
@@ -330,7 +345,8 @@ pub struct IssuedDocument {
     /// Invoice: where the goods go.
     pub delivery: Option<Address>,
     pub currency: String,
-    /// Invoice: what was sold, at full price.
+    /// Invoice: what was sold, at full price. Credit note: the goods it
+    /// takes back, when it names any (empty for a refund).
     pub lines: Vec<InvoiceLine>,
     /// Invoice: the discount code taken off the lines, if any; `vat` and
     /// the totals are of what was paid.
