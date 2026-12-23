@@ -64,7 +64,9 @@ use topcoat_router::request::client_ip;
 use timada_catalog::DeliveryDays;
 use timada_invoicing::tax;
 use timada_orders::wire::{CartAnswer, DiscountCode, Refusal, RequestAnswer, Started};
-pub use timada_orders::wire::{ParcelAnswer, StepAnswer, TrackingAnswer};
+pub use timada_orders::wire::{
+    ParcelAnswer, ReplacementPick, ReplacementReply, StepAnswer, TrackingAnswer,
+};
 use timada_orders::{CartItem, CartLine, Command, PAYMENT_EXPIRED, PaymentAnswer};
 pub use timada_orders::{
     Checkout, OrderDiscount, OrderError, OrderLine, OrderShipping, OrderState, OrderStatus,
@@ -1051,6 +1053,26 @@ impl Store {
         }
     }
 
+    /// See [`answer_replacement`].
+    pub async fn answer_replacement(
+        &self,
+        order_id: &str,
+        reply: &ReplacementReply,
+    ) -> anyhow::Result<Refusable<OrderState>> {
+        match self
+            .cart_call(
+                reqwest::Method::POST,
+                &format!("orders/{order_id}/replacement"),
+                Some(reply),
+            )
+            .await?
+            .parsed::<OrderState>()?
+        {
+            Some(answer) => refusable(answer),
+            None => Ok(Err(OrderError::OrderNotFound)),
+        }
+    }
+
     async fn fetch_order(&self, path: &str) -> anyhow::Result<Option<OrderState>> {
         match self
             .cart_call(reqwest::Method::GET, path, NO_BODY)
@@ -1228,6 +1250,25 @@ pub fn returned_code(code: &str) -> String {
 /// it, or the signed-in shopper it went to).
 pub async fn cancel_order(cx: &Cx, order_id: &str) -> Result<Refusable<OrderState>> {
     store(cx).cancel_order(order_id).await.map_err(into_error)
+}
+
+/// The shopper answers the offer made for goods of their order the
+/// supplier no longer has: one of the products offered in their place
+/// (`reply.choice`), or their money back for them (no choice). The order as
+/// it then stands (the goods replaced, or gone from it, or the order
+/// cancelled when they were all it held), or the refusal
+/// (`no_replacement_offered`, `replacement_expired` past the time to
+/// answer, `not_replaceable`). Like the order itself, anyone holding the id
+/// may: the host decides who.
+pub async fn answer_replacement(
+    cx: &Cx,
+    order_id: &str,
+    reply: &ReplacementReply,
+) -> Result<Refusable<OrderState>> {
+    store(cx)
+        .answer_replacement(order_id, reply)
+        .await
+        .map_err(into_error)
 }
 
 /// An order, as the dashboard answers for its id. Anyone holding the id can

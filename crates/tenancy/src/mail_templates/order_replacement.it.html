@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Ci dispiace: il nostro fornitore non ha più una parte del tuo ordine <strong>{{ order.reference }}</strong> su <strong>{{ shop.name }}</strong>.</p>
+{% for item in replacements %}
+<p><strong>{{ item.name }}{% if item.variant %} · {{ item.variant }}{% endif %}</strong> × {{ item.quantity }} non è più disponibile. Al suo posto possiamo inviarti:</p>
+<ul>
+{% for choice in item.choices %}
+  <li>{{ choice.name }}{% if choice.variant %} · {{ choice.variant }}{% endif %}, {{ choice.price }} l'uno{% if choice.back %} ({{ choice.back }} in meno sul tuo ordine){% endif %}</li>
+{% endfor %}
+</ul>
+{% endfor %}
+<p>Oppure lo togliamo dal tuo ordine, e non ti viene addebitato.</p>
+<p>Non è stato addebitato nulla: l'importo è solo bloccato sulla tua carta. Scegli prima del <strong>{{ answer_before }}</strong>. Senza risposta entro quella data, il tuo ordine viene annullato e l'importo bloccato sulla tua carta viene liberato.</p>
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Scegli sulla pagina del tuo ordine</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

@@ -203,6 +203,13 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         CREATE INDEX orders_sales_country
                 ON orders_sales (country, tenant_id, placed_at);",
         ),
+        // When the shopper's answer to an offer of replacements is due.
+        Migration::up(
+            "0005_replacement_due",
+            "ALTER TABLE orders_orders ADD COLUMN replacement_due_at INTEGER;
+        CREATE INDEX orders_orders_replacement_due ON orders_orders (replacement_due_at)
+                WHERE replacement_due_at IS NOT NULL;",
+        ),
     ],
 );
 

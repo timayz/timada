@@ -4,7 +4,7 @@ use timada_core::MailStatus;
 use timada_core::db::{Db, FromRow, Tally, tenant_fts_query};
 use timada_core::page::{Cursor, Page, PageFrom, Side, read_page};
 
-use crate::command::{OrderRefund, OrderState, OrderStatus, OutsideSettlement};
+use crate::command::{OrderRefund, OrderState, OrderStatus, OutsideSettlement, UnfilledLine};
 use crate::query::Period;
 use crate::value_object::OrderCosts;
 use timada_catalog::format_money;
@@ -29,6 +29,8 @@ pub struct OrderRecord {
     pub refunds: Vec<OrderRefund>,
     #[serde(default)]
     pub costs: Option<OrderCosts>,
+    #[serde(default)]
+    pub unfilled: Vec<UnfilledLine>,
 }
 
 impl OrderRecord {
@@ -44,6 +46,7 @@ impl OrderRecord {
             invoicing_failure: order.invoicing_failure.clone(),
             refunds: order.refunds.clone(),
             costs: order.costs.clone(),
+            unfilled: order.unfilled.clone(),
         }
     }
 
@@ -63,6 +66,7 @@ impl OrderRecord {
             invoicing_failure: self.invoicing_failure,
             refunds: self.refunds,
             costs: self.costs,
+            unfilled: self.unfilled,
             ..self.order
         }
     }
@@ -450,6 +454,31 @@ pub async fn hold_reminders_due(
         "SELECT tenant_id, id FROM orders_orders
          WHERE hold_reminder_at IS NOT NULL AND hold_reminder_at <= ?1
          ORDER BY tenant_id, hold_reminder_at, id LIMIT ?2",
+        (now, limit),
+    )
+    .await
+}
+
+/// An order whose shopper's answer to an offer of replacements is overdue.
+#[derive(Debug, Clone, FromRow, PartialEq, Eq)]
+pub struct ReplacementDue {
+    pub tenant_id: String,
+    pub id: String,
+}
+
+/// The orders of every tenant whose shopper did not answer an offer of
+/// replacements by `now` (unix seconds)
+/// ([`replacement_due_at`](crate::OrderState::replacement_due_at)): grouped
+/// by tenant, the longest overdue first; the write model decides.
+pub async fn replacements_due(
+    db: &Db,
+    now: i64,
+    limit: i64,
+) -> anyhow::Result<Vec<ReplacementDue>> {
+    db.fetch_all(
+        "SELECT tenant_id, id FROM orders_orders
+         WHERE replacement_due_at IS NOT NULL AND replacement_due_at <= ?1
+         ORDER BY tenant_id, replacement_due_at, id LIMIT ?2",
         (now, limit),
     )
     .await

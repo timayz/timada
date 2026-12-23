@@ -66,3 +66,6 @@ error_store_unavailable = Deze functie is even niet beschikbaar. Probeer het ove
 error_writes_paused = Deze winkel neemt even geen wijzigingen aan. Probeer het over een paar minuten opnieuw.
 error_write_not_taken = Je verzoek is niet gelukt en er is niets opgeslagen. Probeer het opnieuw.
 error_unknown = Er is iets misgegaan. Probeer het opnieuw.
+error_no_replacement_offered = Voor dit product wordt niets meer in de plaats aangeboden.
+error_replacement_expired = De tijd om te kiezen is voorbij: je bestelling is geannuleerd en er wordt niets afgeschreven.
+error_not_replaceable = Deze bestelling kan hier niet meer worden gewijzigd. Neem contact op met de winkel.

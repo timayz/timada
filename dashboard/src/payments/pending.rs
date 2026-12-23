@@ -7,7 +7,10 @@
 //! the order waiting: a capture, a cancellation or a refund asked and not
 //! settled, a hold that lapsed with nobody told, an order of goods the shop
 //! holds whose money nobody asked for. A payment a cart asked to give back
-//! (`Cart::PaymentReturnRequested`) waits the same way. So every node
+//! (`Cart::PaymentReturnRequested`) waits the same way. And an order whose
+//! shopper did not answer an offer of replacements in time is cancelled
+//! here, its hold given back, a day before the hold would lapse on its own
+//! (#973). So every node
 //! sweeps, on a timer, the orders and carts the read model says are in one
 //! of those states for more than [`ASKED_SECS`], and settles each with the
 //! provider. Two nodes doing it at once ask the provider twice, under the
@@ -24,7 +27,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use timada_orders::{OrderStatus, payments_due, returns_due};
+use timada_orders::{
+    OrderError, OrderStatus, REPLACEMENT_UNANSWERED_REASON, payments_due, replacements_due,
+    returns_due,
+};
 use tokio::task::JoinHandle;
 
 use super::settle::{self, CancelOutcome, CaptureOutcome};
@@ -96,8 +102,20 @@ impl PendingPayments {
     /// that fails is logged and the others go on.
     pub async fn sweep(&self, now: u64) -> anyhow::Result<usize> {
         let asked_before = now.saturating_sub(ASKED_SECS) as i64;
-        let due = payments_due(&self.db, now as i64, asked_before, ORDERS_PER_SWEEP).await?;
         let mut settled = 0;
+        // Offers of replacements nobody answered in time, first: what they
+        // cancel is settled with the provider right away, or by the pass
+        // below a sweep later.
+        for row in replacements_due(&self.db, now as i64, ORDERS_PER_SWEEP).await? {
+            match self.cancel_unanswered(&row.tenant_id, &row.id, now).await {
+                Ok(true) => settled += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::error!(tenant = %row.tenant_id, order = %row.id, error = %err, "an order whose shopper did not answer the replacements offered is not cancelled yet");
+                }
+            }
+        }
+        let due = payments_due(&self.db, now as i64, asked_before, ORDERS_PER_SWEEP).await?;
         for orders in due.chunk_by(|a, b| a.tenant_id == b.tenant_id) {
             let tenant_id = orders[0].tenant_id.as_str();
             let ids: Vec<&str> = orders.iter().map(|row| row.id.as_str()).collect();
@@ -121,6 +139,52 @@ impl PendingPayments {
         }
         lock(&self.recheck_at).retain(|_, at| *at > now);
         Ok(settled)
+    }
+
+    /// Cancels the order `order_id` when its shopper's answer to an offer of
+    /// replacements is overdue at `now`, and gives its hold back: whether it
+    /// did. The read model named it; the order's own stream decides (an
+    /// answer, or the offer taken back, a moment ago leaves it alone). A
+    /// provider that does not answer leaves the cancellation standing for
+    /// the sweep.
+    async fn cancel_unanswered(
+        &self,
+        tenant_id: &str,
+        order_id: &str,
+        now: u64,
+    ) -> anyhow::Result<bool> {
+        let orders = timada_orders::Command::new(self.store.clone(), tenant_id);
+        let overdue = orders
+            .load_order(order_id)
+            .await?
+            .and_then(|order| order.replacement_due_at())
+            .is_some_and(|due| due <= now);
+        if !overdue {
+            return Ok(false);
+        }
+        match orders
+            .request_cancellation(
+                DASHBOARD_ACTOR,
+                order_id,
+                REPLACEMENT_UNANSWERED_REASON.to_owned(),
+                false,
+            )
+            .await
+        {
+            Ok(_) => {}
+            // Something else moved it on meanwhile: no longer this pass's.
+            Err(
+                OrderError::CapturePending
+                | OrderError::SupplierOrdered
+                | OrderError::NotCancellable,
+            ) => return Ok(false),
+            Err(err) => return Err(err.into()),
+        }
+        tracing::info!(tenant = %tenant_id, order = %order_id, "the shopper did not answer the replacements offered in time: the order is cancelled");
+        if let Some(account) = self.account(tenant_id).await? {
+            settle::settle_cancellation(&self.payments, &account, &orders, order_id).await?;
+        }
+        Ok(true)
     }
 
     /// The tenant's provider account, unless it is suspended or took it away.

@@ -1,0 +1,358 @@
+//! Goods the supplier no longer has: the shopper is offered other products
+//! of the shop in their place, or their money back for them, and the order
+//! follows their answer.
+//!
+//! A replacement is a change to the order, not another order: its payment
+//! is the one the shopper's card holds, taken once and for what the order
+//! is then worth, so a cheaper product leaves the difference on the card
+//! and a dearer one is sent at the price paid. It is settled while the
+//! money is only held and the supplier has no order
+//! ([`may_replace`](OrderState::may_replace)): nothing was bought, nothing
+//! taken, no invoice issued, and the invoice, when it comes, names what was
+//! sent.
+
+use evento::{Executor, ProjectionAggregate, WriteError};
+
+use crate::aggregator::{
+    CancellationRequested, LineUnfilled, ReplacementAccepted, ReplacementDeclined,
+    ReplacementOffered, ReplacementWithdrawn,
+};
+use crate::error::OrderError;
+use crate::value_object::{
+    MAX_REASON_LEN, MAX_REPLACEMENT_CHOICES, REPLACEMENT_REFUND_REASON, ReplacementChoice,
+};
+
+use super::{CancelPath, OrderState};
+
+/// How many times a write to an order is tried again when another one
+/// landed at the same moment.
+const ORDER_WRITE_ATTEMPTS: usize = 3;
+
+/// What a shopper taking their money back for goods came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Declined {
+    /// The goods left the order, which goes on with the others, worth that
+    /// much less.
+    Dropped,
+    /// They were all of it: the order is being cancelled, and this is what
+    /// its cancellation still needs.
+    Cancelling(CancelPath),
+}
+
+impl OrderState {
+    /// Why `choices` cannot be offered in place of the lines of that
+    /// product and variant at `now` (unix seconds), if anything.
+    fn replacement_refusal(
+        &self,
+        product_id: &str,
+        variant_id: Option<&str>,
+        choices: &[ReplacementChoice],
+        now: u64,
+    ) -> Result<(), OrderError> {
+        if !self.may_replace() {
+            return Err(OrderError::NotReplaceable);
+        }
+        if !self
+            .lines
+            .iter()
+            .any(|line| line.product_id == product_id && line.variant_id.as_deref() == variant_id)
+        {
+            return Err(OrderError::LineNotFound);
+        }
+        if choices.is_empty() || choices.len() > MAX_REPLACEMENT_CHOICES {
+            return Err(OrderError::InvalidReplacement);
+        }
+        for (n, choice) in choices.iter().enumerate() {
+            let named = !choice.product_id.is_empty() && !choice.name.trim().is_empty();
+            // Not what went, and not twice.
+            let other = !choice.is(product_id, variant_id)
+                && !choices[..n]
+                    .iter()
+                    .any(|earlier| earlier.is(&choice.product_id, choice.variant_id.as_deref()));
+            if !named || !other || choice.unit_amount_cents == 0 {
+                return Err(OrderError::InvalidReplacement);
+            }
+        }
+        // Time for the shopper to answer, then for the goods to be bought.
+        if now >= self.replacement_answer_before() {
+            return Err(OrderError::HoldExpiring);
+        }
+        Ok(())
+    }
+}
+
+#[evento::command]
+impl<E: Executor> super::Command<E> {
+    /// Records that `supplier` cannot fill the lines of that product and
+    /// variant, and why. A no-op for an order that is not one to replace
+    /// goods in, for goods it does not hold, and when the same is recorded
+    /// already.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_unfilled_line(
+        &self,
+        actor: &str,
+        order_id: &str,
+        product_id: &str,
+        variant_id: Option<&str>,
+        supplier: &str,
+        reason: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), OrderError> {
+        let reason: String = reason.trim().chars().take(MAX_REASON_LEN).collect();
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            let held = order.lines.iter().any(|line| {
+                line.product_id == product_id && line.variant_id.as_deref() == variant_id
+            });
+            let known = order.unfilled.iter().any(|line| {
+                line.product_id == product_id
+                    && line.variant_id.as_deref() == variant_id
+                    && line.reason == reason
+            });
+            if !order.may_replace() || !held || known {
+                return Ok(());
+            }
+            let written = order
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&LineUnfilled {
+                    product_id: product_id.to_owned(),
+                    variant_id: variant_id.map(str::to_owned),
+                    supplier: supplier.to_owned(),
+                    reason: reason.clone(),
+                    found_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(()),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// Offers the shopper `choices` (one to three other products, as the
+    /// shop sells them now, in the order's currency) in place of the lines
+    /// of that product and variant, or their money back for them: returns
+    /// the unix seconds their answer is due before. Offered again, the
+    /// latest stands. Refused unless goods may still be replaced
+    /// (`NotReplaceable`), for goods the order does not hold
+    /// (`LineNotFound`), for choices that are none, too many, the goods
+    /// themselves or twice the same (`InvalidReplacement`), and when the
+    /// hold lapses too soon to wait for an answer (`HoldExpiring`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn offer_replacement(
+        &self,
+        actor: &str,
+        order_id: &str,
+        product_id: &str,
+        variant_id: Option<&str>,
+        choices: Vec<ReplacementChoice>,
+        now: u64,
+        routing_key: Option<String>,
+    ) -> Result<u64, OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            order.replacement_refusal(product_id, variant_id, &choices, now)?;
+            let answer_before = order.replacement_answer_before();
+            let written = order
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&ReplacementOffered {
+                    product_id: product_id.to_owned(),
+                    variant_id: variant_id.map(str::to_owned),
+                    choices: choices.clone(),
+                    answer_before,
+                    offered_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(answer_before),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// Takes back the offer standing for the lines of that product and
+    /// variant, before the shopper answered; none standing is a no-op.
+    pub async fn withdraw_replacement(
+        &self,
+        actor: &str,
+        order_id: &str,
+        product_id: &str,
+        variant_id: Option<&str>,
+        routing_key: Option<String>,
+    ) -> Result<(), OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            if order.replacement_offer(product_id, variant_id).is_none() {
+                return Ok(());
+            }
+            let written = order
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&ReplacementWithdrawn {
+                    product_id: product_id.to_owned(),
+                    variant_id: variant_id.map(str::to_owned),
+                    withdrawn_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(()),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// The offer for the lines of that product and variant is answered with
+    /// one of its choices (`choice_product_id`, `choice_variant_id`): it is
+    /// sent in their place, and the order is worth what it then holds.
+    /// Answered already with that choice is a no-op. Refused when no offer
+    /// stands or it does not hold that choice (`NoReplacementOffered`),
+    /// past the time to answer (`ReplacementExpired`), and once goods may
+    /// no longer be replaced (`NotReplaceable`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn accept_replacement(
+        &self,
+        actor: &str,
+        order_id: &str,
+        product_id: &str,
+        variant_id: Option<&str>,
+        choice_product_id: &str,
+        choice_variant_id: Option<&str>,
+        now: u64,
+        routing_key: Option<String>,
+    ) -> Result<(), OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            let Some(offer) = order.replacement_offer(product_id, variant_id) else {
+                // Told twice: the answer stands.
+                let answered = order.replacements.iter().any(|answer| {
+                    answer.product_id == product_id
+                        && answer.variant_id.as_deref() == variant_id
+                        && answer
+                            .accepted
+                            .as_ref()
+                            .is_some_and(|taken| taken.is(choice_product_id, choice_variant_id))
+                });
+                return if answered {
+                    Ok(())
+                } else {
+                    Err(OrderError::NoReplacementOffered)
+                };
+            };
+            let Some(choice) = offer
+                .choices
+                .iter()
+                .find(|choice| choice.is(choice_product_id, choice_variant_id))
+                .cloned()
+            else {
+                return Err(OrderError::NoReplacementOffered);
+            };
+            if !order.may_replace() {
+                return Err(OrderError::NotReplaceable);
+            }
+            if now >= offer.answer_before {
+                return Err(OrderError::ReplacementExpired);
+            }
+            let written = order
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&ReplacementAccepted {
+                    product_id: product_id.to_owned(),
+                    variant_id: variant_id.map(str::to_owned),
+                    choice,
+                    accepted_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(()),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// The offer for the lines of that product and variant is answered with
+    /// the money back: they leave the order ([`Declined::Dropped`]), or,
+    /// being all of it, the order is to be cancelled
+    /// ([`Declined::Cancelling`], with what its cancellation still needs:
+    /// the hold given back). Refused like
+    /// [`accept_replacement`](Self::accept_replacement).
+    pub async fn decline_replacement(
+        &self,
+        actor: &str,
+        order_id: &str,
+        product_id: &str,
+        variant_id: Option<&str>,
+        now: u64,
+        routing_key: Option<String>,
+    ) -> Result<Declined, OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            let Some(offer) = order.replacement_offer(product_id, variant_id) else {
+                // Told twice: the answer stands, and so does what it began.
+                let answered = order.replacements.iter().any(|answer| {
+                    answer.product_id == product_id
+                        && answer.variant_id.as_deref() == variant_id
+                        && answer.accepted.is_none()
+                });
+                if !answered {
+                    return Err(OrderError::NoReplacementOffered);
+                }
+                return Ok(
+                    if order.pending_cancellation.is_some()
+                        || order.status == super::OrderStatus::Cancelled
+                    {
+                        Declined::Cancelling(order.cancel_path())
+                    } else {
+                        Declined::Dropped
+                    },
+                );
+            };
+            if !order.may_replace() {
+                return Err(OrderError::NotReplaceable);
+            }
+            if now >= offer.answer_before {
+                return Err(OrderError::ReplacementExpired);
+            }
+            let whole = order.is_only(product_id, variant_id);
+            let path = order.cancel_path();
+            let declined = ReplacementDeclined {
+                product_id: product_id.to_owned(),
+                variant_id: variant_id.map(str::to_owned),
+                declined_by: actor.to_owned(),
+            };
+            let mut write = order.write()?;
+            write.routing_key_opt(routing_key.clone()).event(&declined);
+            if whole {
+                write.event(&CancellationRequested {
+                    reason: REPLACEMENT_REFUND_REASON.to_owned(),
+                    requested_by: actor.to_owned(),
+                });
+            }
+            let written = write.tenant(&self.tenant).commit(&self.executor).await;
+            match written {
+                Ok(_) if whole => return Ok(Declined::Cancelling(path)),
+                Ok(_) => return Ok(Declined::Dropped),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+}

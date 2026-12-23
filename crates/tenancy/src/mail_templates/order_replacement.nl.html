@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Het spijt ons: onze leverancier heeft een deel van je bestelling <strong>{{ order.reference }}</strong> bij <strong>{{ shop.name }}</strong> niet meer.</p>
+{% for item in replacements %}
+<p><strong>{{ item.name }}{% if item.variant %} · {{ item.variant }}{% endif %}</strong> × {{ item.quantity }} is niet meer beschikbaar. In de plaats daarvan kunnen we je sturen:</p>
+<ul>
+{% for choice in item.choices %}
+  <li>{{ choice.name }}{% if choice.variant %} · {{ choice.variant }}{% endif %}, {{ choice.price }} per stuk{% if choice.back %} ({{ choice.back }} minder op je bestelling){% endif %}</li>
+{% endfor %}
+</ul>
+{% endfor %}
+<p>Of we halen het uit je bestelling, en het wordt je niet aangerekend.</p>
+<p>Er is niets afgeschreven: het bedrag is alleen gereserveerd op je kaart. Kies vóór <strong>{{ answer_before }}</strong>. Zonder antwoord tegen dan wordt je bestelling geannuleerd en het op je kaart gereserveerde bedrag vrijgegeven.</p>
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Kiezen op de pagina van je bestelling</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

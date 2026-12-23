@@ -66,3 +66,6 @@ error_store_unavailable = This feature is unavailable for a moment. Try again in
 error_writes_paused = This shop takes no change for a moment. Try again in a few minutes.
 error_write_not_taken = Your request did not go through and nothing was saved. Please try again.
 error_unknown = Something went wrong. Please try again.
+error_no_replacement_offered = Nothing is offered in place of this product any more.
+error_replacement_expired = The time to choose is over: your order is cancelled and nothing is charged.
+error_not_replaceable = This order can no longer be changed here. Contact the shop.

@@ -70,6 +70,9 @@ struct FakeStripe {
     authorized: Mutex<Vec<String>>,
     /// Payments whose money was taken.
     captured: Mutex<Vec<String>>,
+    /// What was taken of each: less than was held, when the order was worth
+    /// less by then.
+    taken: Mutex<std::collections::HashMap<String, u64>>,
     /// Payments confirmed that Stripe is settling (a bank debit).
     confirming: Mutex<Vec<String>>,
     /// Payments cancelled, by this server or in Stripe's own dashboard.
@@ -324,9 +327,13 @@ impl PaymentGateway for FakeStripe {
         &self,
         _secret_key: &str,
         payment_id: &str,
+        asked_cents: u64,
     ) -> anyhow::Result<CaptureAnswer> {
         self.reachable()?;
-        let amount_cents = self.amount_of(payment_id);
+        // Taken already: what was taken then; else what is asked for now,
+        // never more than is held.
+        let taken = self.taken.lock().unwrap().get(payment_id).copied();
+        let amount_cents = taken.unwrap_or(asked_cents.min(self.amount_of(payment_id)));
         Ok(match self.state_of(payment_id) {
             PaymentState::Captured => CaptureAnswer::Captured { amount_cents },
             PaymentState::Cancelled => CaptureAnswer::Cancelled {
@@ -338,6 +345,10 @@ impl PaymentGateway for FakeStripe {
                     .load(std::sync::atomic::Ordering::SeqCst) =>
             {
                 self.captured.lock().unwrap().push(payment_id.to_owned());
+                self.taken
+                    .lock()
+                    .unwrap()
+                    .insert(payment_id.to_owned(), amount_cents);
                 CaptureAnswer::Captured { amount_cents }
             }
             PaymentState::Authorized => CaptureAnswer::Refused("Your card was declined.".into()),
@@ -3143,7 +3154,7 @@ async fn the_stripe_client_speaks_stripe() {
     // stripe-mock keeps no state: what matters is that each call is sent
     // and its answer read.
     stripe
-        .capture_payment("sk_test_123", &opened.payment_id)
+        .capture_payment("sk_test_123", &opened.payment_id, 2500)
         .await
         .unwrap();
     stripe
@@ -3746,6 +3757,120 @@ async fn a_held_order_is_cancelled_by_giving_its_hold_back() {
         h.webhook(&acme, &body, signed(&body)).await,
         Outcome::Ignored
     );
+    h.finish().await;
+}
+
+/// Goods the supplier no longer has, replaced by a cheaper product (#973):
+/// the card is asked for what the order is then worth and the rest of the
+/// hold goes back, and the invoice names what is sent. An offer nobody
+/// answers in time cancels the order, its hold given back whole.
+#[tokio::test]
+async fn a_replaced_order_is_charged_what_it_is_worth_and_invoiced_as_sent() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let store = h.store(&acme);
+    let orders = timada_orders::Command::new(store.clone(), &acme.id);
+    let catalog = timada_catalog::Command::new(store.clone(), &acme.id);
+    let invoicing = timada_invoicing::Command::new(store.clone(), &acme.id);
+    let sweep = PendingPayments::new(h.db.clone(), store, h.payments.clone());
+    *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
+    // A cup the shop sells at 10.00 €, as it would be offered.
+    let cup = catalog
+        .create_product(
+            "alice",
+            CreateProduct {
+                name: "Cup".into(),
+                slug: None,
+            },
+        )
+        .await
+        .unwrap();
+    catalog
+        .price_product("alice", &cup.id, 1000, "EUR")
+        .await
+        .unwrap();
+    catalog.publish_product("alice", &cup.id).await.unwrap();
+    let cup = catalog.load_product(&cup.id).await.unwrap().unwrap();
+    let choice =
+        timada_orders::ReplacementChoice::of(&timada_catalog::Sellable::of(&cup), None, None, None)
+            .unwrap();
+    let held = async || {
+        let (cart_id, mug) = h.cart(&acme).await;
+        let PaymentAnswer::Requested(payment) = h.ask(&acme, &cart_id, Some(2500)).await else {
+            panic!("a payment is opened");
+        };
+        h.stripe.authorize(&payment.payment_id);
+        let body = authorized(&payment.payment_id);
+        let Outcome::Placed { order_id } = h.webhook(&acme, &body, signed(&body)).await else {
+            panic!("the order is placed");
+        };
+        (order_id, mug, payment.payment_id)
+    };
+
+    let (order_id, mug, payment_id) = held().await;
+    let at = now() as u64;
+    orders
+        .offer_replacement("alice", &order_id, &mug, None, vec![choice.clone()], at)
+        .await
+        .unwrap();
+    // Nothing is taken while the shopper chooses.
+    let taking = orders.request_capture("alice", &order_id).await;
+    assert!(
+        matches!(taking, Err(timada_orders::OrderError::ReplacementPending)),
+        "{taking:?}"
+    );
+    orders
+        .accept_replacement(STOREFRONT_ACTOR, &order_id, &mug, None, &cup.id, None, at)
+        .await
+        .unwrap();
+    // Nothing the order holds is bought from the supplier any more: taken
+    // at once, for what it is now worth.
+    let order = h.paid(&acme, &order_id).await;
+    assert_eq!(order.total_cents, 2000);
+    assert_eq!(order.paid_cents, 2000);
+    assert_eq!(
+        h.stripe.taken.lock().unwrap().get(&payment_id).copied(),
+        Some(2000),
+        "the card holds 25.00 € and is asked for 20.00 €"
+    );
+    assert!(h.stripe.refunds.lock().unwrap().is_empty());
+    let invoice =
+        eventually(async || invoicing.load_invoice_of_order(&order_id).await.unwrap()).await;
+    assert_eq!(invoice.lines[0].name, "Cup");
+    assert_eq!(invoice.lines[0].total_cents(), 2000);
+    assert_eq!(invoice.total_cents, 2000);
+
+    // Another order, its offer left unanswered: nothing happens before the
+    // answer is due, and the order is cancelled once it is.
+    let (order_id, mug, payment_id) = held().await;
+    let due = orders
+        .offer_replacement("alice", &order_id, &mug, None, vec![choice], at)
+        .await
+        .unwrap();
+    eventually(async || {
+        timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
+            .run_once(&h.platform.0)
+            .await
+            .unwrap();
+        let waiting = timada_orders::replacements_due(&h.db, i64::MAX, 10)
+            .await
+            .unwrap();
+        waiting.iter().any(|row| row.id == order_id).then_some(())
+    })
+    .await;
+    sweep.sweep(due - 1).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Authorized);
+    sweep.sweep(due).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Cancelled);
+    assert_eq!(
+        order.cancel_reason.as_deref(),
+        Some(timada_orders::REPLACEMENT_UNANSWERED_REASON)
+    );
+    assert!(order.replacement_offers.is_empty());
+    assert!(h.stripe.cancelled.lock().unwrap().contains(&payment_id));
     h.finish().await;
 }
 

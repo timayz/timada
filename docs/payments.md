@@ -74,6 +74,16 @@ shop asks the supplier for them (`/store/orders/{order_id}/cancel`): its hold go
 nothing is charged, and a discount code's use returns. An own-stock order is paid at once
 and is the merchant's to cancel.
 
+Goods the supplier no longer has may be replaced by other products of the shop while
+the money is only held (`docs/aliexpress.md`, *Goods AliExpress no longer has*). The
+payment stays the one the card holds: once the shopper answered, it is taken for what
+the order is then worth (`amount_to_capture`), and Stripe drops the rest of the hold,
+so a cheaper product or goods that left the order are never charged and never
+refunded. Nothing is taken while an offer waits for its answer (*Take the payment* is
+refused), and an order whose shopper did not answer by the day the offer said is
+cancelled by the payments sweep, its hold given back, a day before the hold would
+lapse.
+
 Cancelling an order settles the money with Stripe first: the order records the
 cancellation (`Order::CancellationRequested`), then a hold is given back (written with
 `Order::Cancelled`), or money taken is refunded in full, the refund recorded first

@@ -27,8 +27,9 @@ pub struct Period {
 }
 
 /// Writes what an order counts for, and what each of its lines does, inside
-/// the transaction that writes its row. The lines never change once placed:
-/// they are written once, and only stop counting with their order.
+/// the transaction that writes its row. The lines follow the order: goods
+/// replaced by others count as what was sent in their place, and goods the
+/// shopper took their money back for count no more.
 pub(crate) async fn settle_sale(
     tx: &Connection,
     tenant_id: &str,
@@ -43,6 +44,8 @@ pub(crate) async fn settle_sale(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (tenant_id, order_id) DO UPDATE SET
             counted = excluded.counted, refunded_cents = excluded.refunded_cents,
+            total_cents = excluded.total_cents, item_count = excluded.item_count,
+            profit_cents = excluded.profit_cents,
             country = excluded.country, region = excluded.region",
         (
             tenant_id,
@@ -69,10 +72,18 @@ pub(crate) async fn settle_sale(
     for (n, line) in order.lines.iter().enumerate() {
         execute(
             tx,
-            "INSERT OR IGNORE INTO orders_sale_lines (tenant_id, order_id, line, placed_at,
+            "INSERT INTO orders_sale_lines (tenant_id, order_id, line, placed_at,
                 currency, counted, product_id, name, quantity, amount_cents, profit_cents,
                 offer_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT (tenant_id, order_id, line) DO UPDATE SET
+                product_id = excluded.product_id, name = excluded.name,
+                quantity = excluded.quantity, amount_cents = excluded.amount_cents,
+                profit_cents = excluded.profit_cents, offer_id = excluded.offer_id
+             WHERE product_id <> excluded.product_id OR name <> excluded.name
+                OR quantity <> excluded.quantity OR amount_cents <> excluded.amount_cents
+                OR profit_cents IS NOT excluded.profit_cents
+                OR offer_id IS NOT excluded.offer_id",
             (
                 tenant_id,
                 order.id.as_str(),
@@ -90,6 +101,13 @@ pub(crate) async fn settle_sale(
         )
         .await?;
     }
+    // Lines that left the order.
+    execute(
+        tx,
+        "DELETE FROM orders_sale_lines WHERE tenant_id = ?1 AND order_id = ?2 AND line >= ?3",
+        (tenant_id, order.id.as_str(), order.lines.len() as i64),
+    )
+    .await?;
     execute(
         tx,
         "UPDATE orders_sale_lines SET counted = ?3

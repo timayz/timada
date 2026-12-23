@@ -1,7 +1,8 @@
 //! `/t/{slug}/orders/{order_id}`: one order, with where its money stands and
 //! what the merchant does next: take the payment, mark it fulfilled, cancel
-//! it, or say the money came in outside timada once the hold lapsed, and how
-//! its AliExpress items were placed there.
+//! it, or say the money came in outside timada once the hold lapsed, how
+//! its AliExpress items were placed there, and what the shopper is offered
+//! in place of goods the supplier no longer has.
 //!
 //! The page reads the order from its own stream ([`shown_order`]), as the
 //! actions do and every command does. What is around it comes from the read
@@ -18,11 +19,13 @@ pub mod fulfil;
 pub mod invoice;
 pub mod not_on_aliexpress;
 pub mod parcels;
+pub mod replacement;
 pub mod settle_outside;
 
 use std::sync::Arc;
 
 use costs::order_costs;
+use replacement::{ReplacementCard, replacement_card};
 use timada_aliexpress::forward_of_order;
 use timada_aliexpress::{ForwardState, ForwardStatus};
 use timada_catalog::format_money;
@@ -326,6 +329,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             "The shop's order is cancelled: cancel the AliExpress order there if you have not.",
         );
     }
+    // Goods the supplier no longer has, what could go in their place, and
+    // what the shopper answered.
+    let replacements = ReplacementCard::of(db, access.tenant_id(), &order, can_manage, &sent)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let lines: Vec<LineRow> = order
@@ -605,6 +613,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     }
                 </ul>
             )
+
+            if let Some(card) = &replacements {
+                replacement_card(card: card, slug: &slug, order_id: &order_id)
+            }
 
             section_card(
                 title: Some("Items"),

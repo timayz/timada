@@ -750,6 +750,114 @@ test("a shopper cancels their order until the shop places it on AliExpress", asy
   }
 });
 
+test("a shopper is offered another product for goods AliExpress no longer has", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  await fakeStripeJs(page);
+  const aliexpress = new FakeAliexpress();
+  const stripe = new FakeStripe();
+  // The other colour is in stock, and cheaper than the rose one.
+  aliexpress.sku("12000037002").price = "3.00";
+  aliexpress.sku("12000037002").stock = 40;
+  await aliexpress.start();
+  await stripe.start();
+  try {
+    const productUrl = await importedShop(page, aliexpress);
+    const slug = new URL(productUrl).pathname.split("/")[2];
+    await page.getByRole("button", { name: "Publish" }).click();
+    await expect(page.locator("[data-product-status]")).toHaveAttribute("data-product-status", "published");
+    await page.goto(`/t/${slug}/payments`);
+    const webhookUrl = (await page.locator("[data-webhook-url]").textContent())?.trim() ?? "";
+    await page.getByLabel("Publishable key").fill("pk_test_e2e");
+    await page.getByLabel("Secret key").fill("sk_test_e2e");
+    await page.getByLabel("Webhook signing secret").fill("whsec_e2e");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("status")).toContainText("Stripe connected.");
+    await app.start(request, await mintKey(page, slug, true), 1);
+
+    // A rose tunnel at 8.62 €, its money held.
+    const order = await buyRoses(page, request, stripe, webhookUrl, 1);
+    const shopOrder = page.url();
+    const intent = stripe.lastIntent()!;
+    const reference = ((await page.locator("[data-order-reference]").textContent()) ?? "").trim();
+    await expect(page.locator("[data-order-total]")).toContainText("8,62");
+    await expect(page.locator("[data-order-replacement]")).toHaveCount(0);
+
+    // AliExpress runs out of it before the merchant places the order: the
+    // order is told which of its goods are missing, and its page proposes
+    // the other colour in their place.
+    aliexpress.sku("12000037001").stock = 0;
+    await page.goto(`/t/${slug}/orders/${order}`);
+    await expect(page.getByRole("button", { name: "Place on AliExpress" })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Place on AliExpress" }).click();
+    await forwardIs(page, `/t/${slug}/orders/${order}`, "failed");
+    const card = page.locator("[data-order-replacements]");
+    await expect(card.locator("[data-replacement-missing]")).toHaveAttribute(
+      "data-replacement-missing",
+      "Cat Tunnel Deluxe · Rose × 1",
+    );
+    await expect(card.locator("[data-replacement-reason]")).toContainText("the order needs 1");
+    await expect(card.getByLabel("First choice").locator("option:checked")).toContainText(
+      "Cat Tunnel Deluxe · Blue, 6.00 € (2.62 € less each)",
+    );
+    await expect(card.getByLabel("Second choice")).toHaveValue("");
+    expect(aliexpress.orders).toHaveLength(0);
+
+    // Offered: the shopper is mailed what they may have instead, and until
+    // when they choose.
+    const offers = await mailCountOf(request, shopper, "Your choice is needed: your ");
+    await card.getByRole("button", { name: "Offer to the shopper" }).click();
+    await expect(page.getByRole("status")).toContainText("Offered to the shopper.");
+    await expect(card.locator("[data-replacement-offered]")).toBeVisible();
+    await expect(card.locator("[data-replacement-choice]")).toContainText("Cat Tunnel Deluxe · Blue");
+    const offer = await mailTo(request, shopper, "Your choice is needed: your ", offers);
+    expect(offer.subject).toContain(reference);
+    expect(offer.html).toContain("Cat Tunnel Deluxe · Rose");
+    expect(offer.html).toContain("Cat Tunnel Deluxe · Blue");
+    expect(offer.html).toContain("2.62 € less on your order");
+    await expect(async () => {
+      await page.reload();
+      await expect(card.locator("[data-replacement-mail]")).toHaveAttribute("data-replacement-mail", "sent");
+    }).toPass({ timeout: 20_000 });
+    // While they choose, nothing is placed and nothing taken.
+    await page.getByRole("button", { name: "Take the payment" }).click();
+    await expect(page.getByRole("alert")).toContainText("The shopper is choosing a replacement");
+    expect(intent.captured).toBe(false);
+
+    // The shopper takes the other colour on their order's page: the order
+    // holds it, and is worth what it costs.
+    await page.goto(shopOrder);
+    const offered = page.locator("[data-order-replacement]");
+    await expect(offered).toContainText("Cat Tunnel Deluxe · Rose");
+    await expect(offered.locator("[data-replacement-choice]")).toContainText("Cat Tunnel Deluxe · Blue");
+    await offered.getByRole("button", { name: "Envoyez-moi celui-ci" }).click();
+    await expect(page.locator("[data-order-replacement-notice]")).toHaveText(
+      "Merci : votre commande contient maintenant ce que vous avez choisi.",
+    );
+    await expect(page.locator("[data-order-replacement]")).toHaveCount(0);
+    await expect(page.locator("[data-order-replaced]")).toHaveAttribute("data-order-replaced", "accepted");
+    await expect(page.locator("[data-order]")).toContainText("Cat Tunnel Deluxe · Blue");
+    await expect(page.locator("[data-order-total]")).toContainText("6,00");
+
+    // The merchant places it: the other colour is bought, and the card is
+    // asked for 6.00 € of the 8.62 € it held, the rest never charged.
+    await page.goto(`/t/${slug}/orders/${order}`);
+    await expect(page.locator('[data-replacement-answer="accepted"]')).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Place again" }).click();
+    await forwardIs(page, `/t/${slug}/orders/${order}`, "placed");
+    expect(aliexpress.orders).toHaveLength(1);
+    await expect(page.locator("[data-order-payment]")).toHaveAttribute("data-order-payment", "paid", {
+      timeout: 15_000,
+    });
+    expect(intent.captured).toBe(true);
+    expect(intent.taken).toBe(600);
+    expect(stripe.refunds).toEqual([]);
+    await expect(page.locator("[data-order-line]")).toHaveAttribute("data-order-line", "Cat Tunnel Deluxe");
+  } finally {
+    await stripe.stop();
+    await aliexpress.stop();
+  }
+});
+
 test("an order AliExpress may have stays out of the shopper's hands", async ({ page, request }) => {
   test.setTimeout(150_000);
   await fakeStripeJs(page);

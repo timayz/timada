@@ -561,6 +561,69 @@ Stripe keys away. Once every parcel of such an order is known, its forward close
 is no longer read, so a later change on AliExpress (the delivery, a refund to the
 account) does not show on its card.
 
+### Goods AliExpress no longer has
+
+When an order cannot be placed because AliExpress stopped selling one of its items,
+has not enough of it left, or offers no delivery of it to the order's country that
+can be followed, the forward fails as before and the order is told which of its goods
+are missing (`Order::LineUnfilled`, with the reason the card shows). Nothing was
+bought and the shopper's money is still only held. The order page then has a
+*Replacements* card (#973):
+
+- **What it proposes.** Up to three other products of the shop for each of the
+  missing goods: on sale, priced in the order's currency, among the other
+  combinations of the missing product (another colour, another size) and what the
+  categories it is filed under hold, the nearest in price first, with enough in
+  stock as the last read counted it. One product is proposed once; a combination that
+  reads as the one that went (the same size and colour) comes before another of the
+  same price. The merchant changes any of the three among the twelve nearest, or
+  leaves a place empty. A product sold as one thing and filed in no category has
+  nothing proposed.
+- **What is checked before it is offered.** Each pick again, where it is sold (the
+  product's own stream: published, that combination on sale, enough left) and
+  where it is bought: a pick imported from AliExpress is read there as an order is
+  before it is placed (still sold, enough of it, a delivery to the order's country
+  that can be followed). A pick that fails is named, and nothing is offered.
+- **The offer** (`Order::ReplacementOffered`). The shopper is mailed, in the
+  language they ordered in, the products offered, what each costs them, and the day
+  they answer before (the *Replacement offered* mail, `docs/mail.md`): a day before
+  the hold on their card lapses, so that what they choose can still be bought and
+  the money taken. They answer on their order's page in the shop
+  (`POST /store/orders/{order_id}/replacement`). While they choose, the order is
+  not placed on AliExpress (*Place again* fails saying so) and its payment is not
+  taken. The merchant may take the offer back (`ReplacementWithdrawn`), and
+  offering again replaces what stood and mails again.
+- **No answer.** Past that day the payments sweep cancels the order, as an order
+  nobody could fill is cancelled today: the hold is given back, nothing charged,
+  and the shopper gets the cancellation mail.
+- **The answer.** One of the products (`ReplacementAccepted`): every line of the
+  missing goods becomes a line of it, as many, at its price and never more than the
+  line cost. Or the money back (`ReplacementDeclined`): the lines leave the order;
+  when they were all it held, the order is cancelled and its hold given back, as
+  any cancellation. A member records the answer from the card when the shopper
+  gave it to them.
+- **The money.** A replacement is a change to the order, not another order: the
+  payment is the one the card already holds, and it is taken once, for what the
+  order is then worth. A cheaper product, or goods that left, leave the difference
+  on the shopper's card (Stripe takes the new total and drops the rest of the
+  hold); a dearer product is sent at the price paid, the difference being the
+  shop's. A discount code keeps its share of the goods. The invoice, issued when
+  the money is taken, names what is sent, and the cost kept for the order's profit
+  is the cost of what is sent. The product taken leaves the shop's shelf, as many
+  as it replaces, when it is chosen, and comes back if the order is cancelled; what
+  it replaces stays counted as the supplier's reads have it.
+- **After the answer.** A shop that places its orders as they come has the order
+  placed again, as it now stands; otherwise the merchant presses *Place on
+  AliExpress*. An order that holds nothing bought on AliExpress any more has its
+  payment taken at once.
+
+Goods are replaced only while the payment is held and AliExpress surely has no
+order: once it took one (or may have), or the money is taken, the order goes on as
+before (a mixed or partly closed order is the merchant's to settle; one AliExpress
+closed whole is cancelled and refunded). The merchant can also say that goods are
+missing when the forwarder could not tell which (AliExpress refusing the whole
+order): *The supplier no longer has another of these goods* on the card.
+
 AliExpress pushes each status change of an order to `/aliexpress/webhook` (message type
 53, the body signed with the app's key and secret in `Authorization`). The push is
 recorded in the platform's stream of that AliExpress order (`timada-aliexpress/AeOrder`)

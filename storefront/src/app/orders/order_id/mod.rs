@@ -8,6 +8,7 @@ pub mod cancel;
 pub mod documents;
 pub mod live;
 pub mod parcel;
+pub mod replacement;
 pub mod review;
 pub mod revise;
 pub mod tracking;
@@ -28,6 +29,7 @@ use topcoat::{
 };
 
 use crate::app::account::sign_in::sign_in_url;
+use crate::app::blog::long_date;
 use crate::app::words::t;
 use crate::app::{delivery_days, document, money, say};
 use parcel::parcel_cards;
@@ -88,6 +90,57 @@ pub(crate) struct OrderQuery {
     pub revised: Option<String>,
     /// Back from cancelling it: done, or `error` says why not.
     pub cancelled: Option<String>,
+    /// Back from answering an offer of replacements: `1` for a product
+    /// taken, `0` for the money back; `error` says why it did not count.
+    pub replaced: Option<String>,
+}
+
+/// The order's page after the shopper answered an offer of replacements
+/// (`taken`: with one of its products): done, or the refusal.
+pub fn replaced_url(cx: &Cx, order_id: &str, taken: bool, error: Option<&str>) -> String {
+    #[derive(serde::Serialize)]
+    struct Link<'a> {
+        replaced: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<&'a str>,
+    }
+    href!(index, order_id: order_id.to_owned())
+        .query(Link {
+            replaced: if taken { "1" } else { "0" },
+            error,
+        })
+        .resolve(cx)
+}
+
+/// What the shopper is offered in place of goods of their order, ready to
+/// render.
+struct OfferView {
+    product_id: String,
+    variant_id: String,
+    /// What the supplier no longer has, as it was sold.
+    gone: String,
+    quantity: u32,
+    /// The day they answer before, written out.
+    until: String,
+    choices: Vec<ChoiceView>,
+}
+
+struct ChoiceView {
+    product_id: String,
+    variant_id: String,
+    name: String,
+    /// What one costs them, in minor units.
+    unit_cents: u64,
+    /// What their order is worth less with it, all of them together.
+    less_cents: u64,
+}
+
+/// `Name · Label`.
+fn named(name: &str, label: Option<&str>) -> String {
+    match label {
+        Some(label) => format!("{name} · {label}"),
+        None => name.to_owned(),
+    }
 }
 
 /// The order's page after the shopper asked to cancel it: done, or the
@@ -209,6 +262,71 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             Some(code) => (true, say(code)),
             None => (false, t!(order_cancelled_notice)),
         });
+    // What they are offered in place of goods the supplier no longer has.
+    let offers: Vec<OfferView> = order
+        .replacement_offers
+        .iter()
+        .filter(|_| order.may_replace())
+        .filter_map(|offer| {
+            let lines: Vec<_> = order
+                .lines
+                .iter()
+                .filter(|line| {
+                    line.product_id == offer.product_id && line.variant_id == offer.variant_id
+                })
+                .collect();
+            let first = lines.first()?;
+            Some(OfferView {
+                product_id: offer.product_id.clone(),
+                variant_id: offer.variant_id.clone().unwrap_or_default(),
+                gone: named(&first.name, first.variant_label.as_deref()),
+                quantity: lines.iter().map(|line| line.quantity).sum(),
+                until: long_date(cx, i64::try_from(offer.answer_before).unwrap_or_default()),
+                choices: offer
+                    .choices
+                    .iter()
+                    .map(|choice| ChoiceView {
+                        product_id: choice.product_id.clone(),
+                        variant_id: choice.variant_id.clone().unwrap_or_default(),
+                        name: named(&choice.name, choice.variant_label.as_deref()),
+                        unit_cents: choice.unit_for(first.unit_amount_cents),
+                        less_cents: lines
+                            .iter()
+                            .map(|line| {
+                                (line.unit_amount_cents - choice.unit_for(line.unit_amount_cents))
+                                    * u64::from(line.quantity)
+                            })
+                            .sum(),
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
+    // Back from answering one: what came of it.
+    let replaced_notice = query
+        .replaced
+        .as_deref()
+        .map(|taken| match query.error.as_deref() {
+            Some(code) => (true, say(code)),
+            None if taken == "1" => (false, t!(order_replacement_done)),
+            None => (false, t!(order_replacement_refunded)),
+        });
+    // What they answered so far.
+    let answered: Vec<(bool, String, String)> = order
+        .replacements
+        .iter()
+        .map(|answer| {
+            let gone = named(&answer.name, answer.variant_label.as_deref());
+            match &answer.accepted {
+                Some(taken) => (
+                    true,
+                    gone,
+                    named(&taken.name, taken.variant_label.as_deref()),
+                ),
+                None => (false, gone, String::new()),
+            }
+        })
+        .collect();
     let title = t!(order_title, reference: &order.reference).resolve(cx);
     let currency = order.currency.clone();
 
@@ -235,6 +353,49 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             <button>(t!(order_cancel_confirm))</button>
                         </form>
                     </details>
+                }
+                if let Some((refused, text)) = replaced_notice {
+                    <p class="notice" role=(if refused { "alert" } else { "status" }) data-order-replacement-notice="">(text)</p>
+                }
+                for offer in &offers {
+                    <section class="order-replacement" data-order-replacement=(&offer.gone)>
+                        <h2>(t!(order_replacement_title))</h2>
+                        <p>(t!(order_replacement_text, name: &offer.gone, quantity: offer.quantity))</p>
+                        <p>(t!(order_replacement_until, date: &offer.until))</p>
+                        <ul>
+                            for choice in &offer.choices {
+                                <li data-replacement-choice=(&choice.name)>
+                                    <strong>(&choice.name)</strong> " · "
+                                    (t!(order_replacement_price, price: money(choice.unit_cents as i64, &currency).resolve(cx)))
+                                    if choice.less_cents > 0 {
+                                        " · " (t!(order_replacement_less, amount: money(choice.less_cents as i64, &currency).resolve(cx)))
+                                    }
+                                    <form method="post" action=(href!(replacement::replacement, order_id: order_key.clone()))>
+                                        <input type="hidden" name="product" value=(&offer.product_id)>
+                                        <input type="hidden" name="variant" value=(&offer.variant_id)>
+                                        <input type="hidden" name="choice_product" value=(&choice.product_id)>
+                                        <input type="hidden" name="choice_variant" value=(&choice.variant_id)>
+                                        <button>(t!(order_replacement_take))</button>
+                                    </form>
+                                </li>
+                            }
+                        </ul>
+                        <form method="post" action=(href!(replacement::replacement, order_id: order_key.clone())) data-replacement-refund="">
+                            <input type="hidden" name="product" value=(&offer.product_id)>
+                            <input type="hidden" name="variant" value=(&offer.variant_id)>
+                            <p>(t!(order_replacement_refund_text))</p>
+                            <button>(t!(order_replacement_refund))</button>
+                        </form>
+                    </section>
+                }
+                for (taken, gone, name) in &answered {
+                    <p data-order-replaced=(if *taken { "accepted" } else { "refunded" })>
+                        if *taken {
+                            (t!(order_replaced, name: name, gone: gone))
+                        } else {
+                            (t!(order_replacement_removed, gone: gone))
+                        }
+                    </p>
                 }
                 if let Some(tracking) = &order.tracking {
                     <p>(t!(order_tracking_number)) " "

@@ -1,5 +1,9 @@
 //! Takes what a paid order sold off the shelf, and puts it back when the
-//! order is cancelled.
+//! order is cancelled. A product sent in place of goods the supplier no
+//! longer has is taken off the shelf when the shopper takes it, as a take
+//! of its own, and put back with the order's. What it replaces stays
+//! taken: the supplier has none of it, and its stock follows the
+//! supplier's.
 //!
 //! The dashboard holds the stock before the shopper is asked to pay; this
 //! subscription turns the hold into sold goods when the order is placed, so
@@ -19,8 +23,10 @@ use evento::{
 };
 use timada_catalog::{CatalogError, StockLine};
 
-use crate::aggregator::{Cancelled, Placed};
+use crate::aggregator::{Cancelled, Placed, ReplacementAccepted};
+use crate::command::order_projection;
 use crate::value_object::OrderLine;
+use crate::value_object::replacement_take_id;
 
 /// The cursor identity of the subscription, in the store.
 pub const STOCK_USAGE_SUBSCRIPTION: &str = "timada-orders/stock-usage";
@@ -40,6 +46,7 @@ pub fn stock_usage_subscription<E: Executor>(store: Evento) -> SubscriptionBuild
     SubscriptionBuilder::new(STOCK_USAGE_SUBSCRIPTION)
         .data(Store(store))
         .handler(on_placed())
+        .handler(on_replacement_accepted())
         .handler(on_cancelled())
         // A saga: it follows the node's own work group (the executor's default
         // routing key), so a work group's nodes do its work and the other
@@ -98,15 +105,79 @@ async fn on_placed<E: Executor>(
     )
 }
 
+/// The product a shopper took in place of goods the supplier no longer has
+/// leaves the shelf, as many as it replaces, and is marked ordered.
+#[evento::subscription]
+async fn on_replacement_accepted<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<ReplacementAccepted>,
+) -> anyhow::Result<()> {
+    let store: Store = context.extract();
+    let Some(order) = order_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+    else {
+        return Ok(());
+    };
+    let Some(answer) = order
+        .replacements
+        .iter()
+        .find(|answer| answer.version == event.version)
+    else {
+        return Ok(());
+    };
+    let catalog = timada_catalog::Command::new(store.0, &event.tenant);
+    let choice = &event.data.choice;
+    catalog
+        .mark_ordered(ORDERS_ACTOR, &choice.product_id, &event.aggregate_id)
+        .await?;
+    settled(
+        catalog
+            .consume_stock(
+                ORDERS_ACTOR,
+                &order.cart_id,
+                &replacement_take_id(&event.aggregate_id, event.version),
+                &[StockLine {
+                    product_id: choice.product_id.clone(),
+                    variant_id: choice.variant_id.clone(),
+                    quantity: answer.quantity,
+                }],
+            )
+            .await,
+    )
+}
+
 #[evento::subscription]
 async fn on_cancelled<E: Executor>(
     context: &Context<'_, E>,
     event: Event<Cancelled>,
 ) -> anyhow::Result<()> {
     let store: Store = context.extract();
+    let catalog = timada_catalog::Command::new(store.0, &event.tenant);
     settled(
-        timada_catalog::Command::new(store.0, &event.tenant)
+        catalog
             .restore_stock(ORDERS_ACTOR, &event.aggregate_id)
             .await,
-    )
+    )?;
+    // And what the products taken in place of others took.
+    let replaced = order_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+        .map(|order| order.replacements)
+        .unwrap_or_default();
+    for answer in replaced.iter().filter(|answer| answer.accepted.is_some()) {
+        settled(
+            catalog
+                .restore_stock(
+                    ORDERS_ACTOR,
+                    &replacement_take_id(&event.aggregate_id, answer.version),
+                )
+                .await,
+        )?;
+    }
+    Ok(())
 }

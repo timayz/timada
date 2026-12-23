@@ -80,7 +80,11 @@ pub async fn capture(
     };
     let answer = payments
         .gateway
-        .capture_payment(&account.secret_key, &pending.payment_id)
+        .capture_payment(
+            &account.secret_key,
+            &pending.payment_id,
+            pending.amount_cents,
+        )
         .await;
     match answer {
         Ok(CaptureAnswer::Captured { amount_cents }) => {

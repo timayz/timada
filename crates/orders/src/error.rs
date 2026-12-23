@@ -86,6 +86,20 @@ pub enum OrderError {
         "only an order whose card hold lapsed while the supplier may have it is settled outside timada"
     )]
     NotKeptOpen,
+    #[error(
+        "goods are replaced while the payment is only held and the supplier has no order: cancel this one instead"
+    )]
+    NotReplaceable,
+    #[error("the order has no line of this product")]
+    LineNotFound,
+    #[error("offer one to three other products of the shop, each once, in the order's currency")]
+    InvalidReplacement,
+    #[error("no replacement is offered for this product")]
+    NoReplacementOffered,
+    #[error("the time to answer is over")]
+    ReplacementExpired,
+    #[error("the shopper is choosing a replacement: wait for their answer, or take the offer back")]
+    ReplacementPending,
     #[error("the refund must be more than nothing and at most what is outstanding")]
     InvalidRefund,
     #[error("the tracking number is at most 200 characters")]
@@ -219,6 +233,12 @@ impl OrderError {
             Self::SupplierAsking => "supplier_asking",
             Self::OrderInPreparation => "order_in_preparation",
             Self::NotKeptOpen => "not_kept_open",
+            Self::NotReplaceable => "not_replaceable",
+            Self::LineNotFound => "line_not_found",
+            Self::InvalidReplacement => "invalid_replacement",
+            Self::NoReplacementOffered => "no_replacement_offered",
+            Self::ReplacementExpired => "replacement_expired",
+            Self::ReplacementPending => "replacement_pending",
             Self::InvalidRefund => "invalid_refund",
             Self::InvalidTracking => "invalid_tracking",
             Self::InvalidTrackingUrl => "invalid_tracking_url",

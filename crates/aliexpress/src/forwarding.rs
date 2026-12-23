@@ -15,6 +15,10 @@ pub struct PlannedItem {
     pub ae_product_id: String,
     pub sku_id: String,
     pub quantity: u32,
+    /// The shop's product and variant the order's lines name it by: what
+    /// the order is told it cannot have when AliExpress cannot fill it.
+    pub product_id: String,
+    pub variant_id: Option<String>,
 }
 
 /// What of an order AliExpress sells.
@@ -93,6 +97,8 @@ pub fn plan_items(lines: &[OrderLine], linked: &[LinkedSkus<'_>]) -> ForwardPlan
                 ae_product_id: link.ae_product_id.to_owned(),
                 sku_id: sku.sku_id.clone(),
                 quantity: line.quantity,
+                product_id: line.product_id.clone(),
+                variant_id: line.variant_id.clone(),
             }),
         }
     }
@@ -100,6 +106,32 @@ pub fn plan_items(lines: &[OrderLine], linked: &[LinkedSkus<'_>]) -> ForwardPlan
         plan.complete = false;
     }
     plan
+}
+
+/// The linked AliExpress items the products of an order's lines were
+/// imported from, read from the store (the product's index stream, then the
+/// item's): what is bought, and whether a payment waits for the purchase,
+/// is decided here, so a read model a moment behind never buys the wrong
+/// thing or takes the money early.
+pub async fn order_links<E: evento::Executor + Clone>(
+    store: &E,
+    tenant_id: &str,
+    lines: &[OrderLine],
+) -> anyhow::Result<Vec<LinkState>> {
+    let links = crate::command::Command::new(store.clone(), tenant_id);
+    let mut found: Vec<LinkState> = Vec::new();
+    for line in lines {
+        if found
+            .iter()
+            .any(|link| link.product_id.as_deref() == Some(line.product_id.as_str()))
+        {
+            continue;
+        }
+        if let Some(link) = links.load_link_of_product(&line.product_id).await? {
+            found.push(link);
+        }
+    }
+    Ok(found)
 }
 
 /// Whether AliExpress itself ships with this service (Cainiao, its own

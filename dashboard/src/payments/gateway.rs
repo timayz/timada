@@ -214,12 +214,15 @@ pub trait PaymentGateway: Send + Sync {
         secret_key: &str,
         payment_id: &str,
     ) -> anyhow::Result<Cancellation>;
-    /// Takes the money held for the payment. An error is a provider that
+    /// Takes `amount_cents` of the money held for the payment, and gives
+    /// the rest of the hold back: all of it, unless goods of the order were
+    /// replaced by cheaper ones or left it. An error is a provider that
     /// could not be reached: asked again later, it answers.
     async fn capture_payment(
         &self,
         secret_key: &str,
         payment_id: &str,
+        amount_cents: u64,
     ) -> anyhow::Result<CaptureAnswer>;
     /// Gives the hold of the payment back, nothing taken. An error is a
     /// provider that could not be reached, or that refused for a reason it
@@ -551,10 +554,13 @@ impl PaymentGateway for StripeGateway {
         &self,
         secret_key: &str,
         payment_id: &str,
+        amount_cents: u64,
     ) -> anyhow::Result<CaptureAnswer> {
         let client = self.client(secret_key)?;
-        let refused = match send(&CapturePaymentIntent::new(payment_id), None, None, &client).await
-        {
+        // Stripe takes that much and drops the rest of the hold.
+        let capture = CapturePaymentIntent::new(payment_id)
+            .amount_to_capture(i64::try_from(amount_cents).unwrap_or(i64::MAX));
+        let refused = match send(&capture, None, None, &client).await {
             Ok(intent) => {
                 return Ok(CaptureAnswer::Captured {
                     amount_cents: intent.amount_received.max(0) as u64,
