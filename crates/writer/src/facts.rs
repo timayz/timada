@@ -162,6 +162,34 @@ fn singular(word: &str) -> &str {
     word.strip_suffix('s').unwrap_or(word)
 }
 
+/// The figures of `translation`, each with its unit, that `source`, what
+/// it was translated from, does not hold, each once. The materials and
+/// claims of [`unfounded`] are not looked for: their words are of two
+/// languages, and a translation names them in its own.
+pub fn figures_added(translation: &str, source: &str) -> Vec<String> {
+    let known: BTreeSet<String> = figures(source)
+        .into_iter()
+        .map(|(figure, _)| figure)
+        .collect();
+    let mut found: Vec<String> = Vec::new();
+    for (figure, end) in figures(translation) {
+        if known.contains(&figure) {
+            continue;
+        }
+        let what: String = match unit(translation, end) {
+            "" => figure,
+            unit => format!("{figure} {unit}"),
+        }
+        .chars()
+        .take(MAX_TO_CHECK_LEN)
+        .collect();
+        if found.len() < MAX_TO_CHECK && !found.contains(&what) {
+            found.push(what);
+        }
+    }
+    found
+}
+
 /// What `draft` states that `source` (everything the shop holds of the
 /// subject, as one text) does not: its figures, each with its unit, then
 /// the materials and claims it names, as the draft writes them, each once.
@@ -201,6 +229,18 @@ pub fn unfounded(draft: &str, source: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_translation_is_checked_for_its_figures_alone() {
+        let source = "Gants en cuir de 30 cm, garantis 2 ans.";
+        // The same figures, a material named in German: nothing to check.
+        assert!(figures_added("Lederhandschuhe, 30 cm, 2 Jahre Garantie.", source).is_empty());
+        // A figure the source does not give.
+        assert_eq!(
+            figures_added("Leather gloves, 30 cm, 5 year warranty, 5 year.", source),
+            ["5 year"]
+        );
+    }
 
     #[test]
     fn a_figure_the_data_does_not_hold_is_marked_with_its_unit() {

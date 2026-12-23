@@ -27,7 +27,8 @@ Without a key the feature is off: no page offers it and nothing is called.
 
 The model is Anthropic's Claude, behind the `TextWriter` trait
 (`dashboard/src/writer/mod.rs`), which is all the rest of the code knows:
-another vendor is another implementation of `write(&Ask) -> Answer`. The
+another vendor is another implementation of `write(&Ask) -> Answer` and
+`translate(&Translate) -> Translated`. The
 one there is (`claude.rs`) makes one `POST /v1/messages` per draft and asks
 for the answer as JSON of a fixed shape, so there is nothing to pick apart.
 A request the model's safeguards decline is run again by Anthropic on
@@ -119,6 +120,47 @@ A draft an agent asked for (`draft_text`, see
 the agent's key, the proposal's source reads `writer, agent {label}`, and
 it is declared as written by a machine all the same
 (`timada_writer::is_writer_source`).
+
+## Translations
+
+Opening a country is mostly translation. The writer drafts what a product,
+a category, a page or an article says in one of the shop's **other**
+languages, as a [translation's proposal](proposals.md#translations).
+
+It is asked from a thing's translations page (« Draft a translation »: a
+language, and a search when the member wants one), from the writer's page
+for the products of a category, fifty a click, or by an agent
+(`draft_translation`). The request is a `Draft` like any other: its kind
+is the proposal's (`product_translation`, …) and its subject the thing and
+the language (`{id}:{language}`).
+
+| Given to the model | Where it comes from |
+|---|---|
+| The texts to word | What the thing says in the main language **where its translation says nothing**: name or title, description, text, summary, search-engine texts, a category's questions, a product's picture texts. What is translated already is left alone |
+| An address | Asked for when the thing has an address of its own and none in the language yet: the search itself, not a rendering of the name |
+| The search to write for | Typed with the request; otherwise the model picks the one that names the thing among the searches below, and says which |
+| What people there search | The keywords of [the study the shop goes by](keywords.md) in that language, the most searched first: forty main ones and twenty of the long tail, with their searches a month. None when no study is linked for the language |
+| The shop's tone, and what never to claim | The brief, as for any draft |
+| The most characters each text may be | The limits the catalog and the pages enforce |
+
+The model is told to write what a shop of that country would write, with
+the words its shoppers type, and to keep every figure, unit, brand and
+model name of the original and add none.
+
+The proposal says which search the texts were written for (in its reason
+and as a fact beside its changes), and the study the searches were read
+from. Its fact check is narrower than a draft's: the **figures** of the
+translation that its original does not give. The list of materials and
+claims is French and English, and a translation names them in its own
+language.
+
+A thing that says everything in the language already is not sent to the
+model and costs nothing: the draft ends saying so. To have one text
+written again, empty it on the translations page first. Texts of more than
+24,000 characters together are not drafted in one call.
+
+A translated name or description is not yet declared as written by a
+machine in that language's feed: the feed reads the product's own marks.
 
 ## What it costs
 

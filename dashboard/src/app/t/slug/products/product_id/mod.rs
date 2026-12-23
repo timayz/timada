@@ -1568,6 +1568,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             }
 
             if tab == Tab::Translations {
+                if can_draft {
+                    crate::app::t::slug::writer::draft_translation_form(slug: &slug, kind: timada_proposals::KIND_PRODUCT_TRANSLATION, thing_id: &product.id, languages: &other_languages)
+                }
                 translation_cards(editable: editable, save: &save_translation, remove: &remove_translation, main: &main_wording, cards: &translation_cards)
                 word_cards(editable: editable, save: &save_words, cards: &word_cards)
             }

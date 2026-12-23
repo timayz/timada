@@ -169,3 +169,66 @@ test("a draft that states what the data does not is marked; a failed one says wh
     await writer.stop();
   }
 });
+
+test("a product's translation is drafted, waits as a proposal and is said once approved", async ({ page }) => {
+  const writer = new FakeWriter();
+  await writer.start();
+  try {
+    await registerWithEmail(page, uniqueEmail("owner"));
+    const { name, slug } = uniqueTenant("Writer Languages");
+    await createTenant(page, name);
+    const productUrl = await createProduct(page, slug, "Gants cuir");
+
+    await page.goto(`/t/${slug}/languages`);
+    const languages = page.locator("form[data-shop-languages]");
+    await languages.getByLabel("Main language").selectOption("fr");
+    await languages.getByRole("checkbox", { name: "German" }).check();
+    await languages.getByRole("button", { name: "Save the languages" }).click();
+    await expect(page.getByRole("status")).toContainText("Languages saved");
+
+    // From the product's translations: the writer is asked for German.
+    await page.goto(`${productUrl}?tab=translations`);
+    const card = page.locator("[data-draft-translation]");
+    await card.getByLabel("Language").selectOption("de");
+    await card.getByLabel("Search to write for (optional)").fill("lederhandschuhe");
+    await card.getByRole("button", { name: "Draft the translation" }).click();
+    await expect(page.getByRole("status")).toContainText("Asked: the draft will wait under Proposals");
+    await expect(page.locator("[data-translation=de]")).toHaveAttribute("data-translation-state", "none");
+
+    await draftsStand(page, slug, "drafted", 1);
+    const draft = page.locator("[data-draft]");
+    await expect(draft).toContainText("Gants cuir (German)");
+    await expect(draft).toContainText("Product translation");
+    await expect(draft).toContainText("lederhandschuhe");
+    expect(writer.calls).toHaveLength(1);
+    expect(writer.calls[0].said).toContain("Word this product in another language.");
+    expect(writer.calls[0].said).toContain("From: fr\nInto: de");
+    expect(writer.calls[0].said).toContain("### name (at most 120 characters)\nGants cuir");
+
+    // The proposal says which search it was written for; the member
+    // corrects the name and approves.
+    await page.getByRole("link", { name: "Read the proposal" }).click();
+    await expect(page.locator("[data-proposal-reason]")).toHaveText(
+      "Translated by the writer into German for the search “lederhandschuhe”.",
+    );
+    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Gants cuir [de]");
+    await expect(page.getByLabel("Address in this language (empty: from the name)")).toHaveValue(
+      "lederhandschuhe-de",
+    );
+    await page.getByLabel("Name", { exact: true }).fill("Lederhandschuhe");
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByRole("status")).toContainText("Approved: the change is being made.");
+    await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
+      timeout: 15_000,
+    });
+
+    // The product says it in German, at the address written for the search.
+    await page.goto(`${productUrl}?tab=translations`);
+    const german = page.locator("[data-translation=de]");
+    await expect(german).toHaveAttribute("data-translation-state", "set");
+    await expect(german.getByLabel("Translated name")).toHaveValue("Lederhandschuhe");
+    await expect(german.getByLabel("Address in this language")).toHaveValue("lederhandschuhe-de");
+  } finally {
+    await writer.stop();
+  }
+});

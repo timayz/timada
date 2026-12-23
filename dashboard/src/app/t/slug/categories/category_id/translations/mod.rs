@@ -111,6 +111,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .await
         .map_err(topcoat::Error::from_anyhow)?;
     let cards = translation_cards_of(&languages, &translations);
+    let can_draft = !category.archived
+        && !languages.is_empty()
+        && crate::app::t::slug::writer::may_draft_translation(cx, &access).await?;
     let main = MainWording {
         name: category.name.clone(),
         description: category.description.clone(),
@@ -156,6 +159,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     <a class=(LINK) href=(&languages_page)>"Add the languages"</a>
                     " it is translated into first."
                 </p>
+            }
+            if can_draft {
+                crate::app::t::slug::writer::draft_translation_form(slug: &slug, kind: timada_proposals::KIND_CATEGORY_TRANSLATION, thing_id: &category.id, languages: &languages)
             }
             translation_cards(editable: editable, save: &save, remove: &remove, main: &main, cards: &cards)
         )

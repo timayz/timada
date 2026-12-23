@@ -1,6 +1,7 @@
 //! First drafts of a shop's texts, written by a model for a person to
 //! correct: a product's or a category's name, its description, and what
-//! search engines show.
+//! search engines show; and what a product, a category, a page or an
+//! article says in one of the shop's other languages.
 //!
 //! [`TextWriter`] hides whose model writes; [`claude`] is the one there is,
 //! set in the configuration's `[writer]` section. Without a key there is
@@ -103,6 +104,80 @@ impl Ask {
     }
 }
 
+/// One text to word in another language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// What the text is, as its proposal names it (`name`, `slug`,
+    /// `description`, `alt:{picture id}`).
+    pub field: String,
+    /// What the main language says; empty for an address, which is
+    /// written from the name.
+    pub text: String,
+    /// The most characters the shop takes for it; 0 for no limit worth
+    /// saying.
+    pub limit: usize,
+}
+
+/// What a translation is asked from: what the thing says in the shop's
+/// main language, and the searches of the country it is translated for.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Translate {
+    /// What is translated: `product`, `category`, `page` or `article`.
+    pub what: String,
+    /// The language the texts are written in, two letters; empty when the
+    /// shop never said.
+    pub from: String,
+    /// The language to write in, two letters.
+    pub into: String,
+    /// The search the member asked the texts to be written for; empty to
+    /// let the writer pick among `searches`.
+    pub keyword: String,
+    /// What people of that language search, the most searched first, with
+    /// the searches a month where known: the keywords of the study the
+    /// shop goes by there. Empty without one.
+    pub searches: Vec<(String, Option<i64>)>,
+    pub pieces: Vec<Piece>,
+    /// The shop's voice, in the merchant's words; empty for none.
+    pub tone: String,
+    /// What a text must never claim; empty for nothing.
+    pub never: String,
+}
+
+impl Translate {
+    /// Everything the texts to translate say, as one text: what a
+    /// translation's figures are looked for in.
+    pub fn source(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// What the model translated, and what the call cost.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Translated {
+    /// Each field asked for with its text in the language; one the model
+    /// left out is not there.
+    pub texts: Vec<(String, String)>,
+    /// The search the texts were written for; empty when none fitted.
+    pub keyword: String,
+    /// In millionths of a US dollar.
+    pub cost_usd_micros: u64,
+}
+
+impl Translated {
+    /// Everything it says, as one text.
+    pub fn all(&self) -> String {
+        self.texts
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 /// What the model wrote, and what the call cost.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Answer {
@@ -157,6 +232,11 @@ pub trait TextWriter: Send + Sync {
     /// The texts of `ask`'s subject, written for its keyword in its
     /// language from its facts alone. One paid call.
     async fn write(&self, ask: &Ask) -> Result<Answer, Failed>;
+
+    /// What `ask`'s thing says in another language: its texts worded for
+    /// the searches of that language, not rendered word for word. One paid
+    /// call.
+    async fn translate(&self, ask: &Translate) -> Result<Translated, Failed>;
 
     /// The most one call may cost, in millionths of a US dollar: the room
     /// a cap keeps for a call before it is made. What a call did cost is

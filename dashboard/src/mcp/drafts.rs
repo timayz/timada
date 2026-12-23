@@ -11,7 +11,11 @@ use timada_proposals::{KIND_CATEGORY, KIND_PRODUCT};
 use timada_writer::aggregator::Requested;
 use timada_writer::{DraftStatus, RequestDraft, open_draft_of};
 
+use timada_proposals::translation_subject;
+use timada_tenancy::TenantState;
+
 use super::tools::text;
+use super::translations::{THINGS, other_language};
 use super::{Caller, Refused};
 use crate::proposals::subject;
 use crate::writer::drafts::{NO_WRITER, draft_one};
@@ -28,12 +32,6 @@ pub async fn draft(
     arguments: &Value,
 ) -> Result<Value, Refused> {
     caller.may_spend()?;
-    let (Some(writers), Some(spending)) = (
-        caller.deps.writers.filter(|writers| writers.enabled()),
-        caller.deps.writing,
-    ) else {
-        return Err(Refused::Tool(NO_WRITER.to_owned()));
-    };
     let (kind, subject_id) = match (
         text(arguments, "product_id"),
         text(arguments, "category_id"),
@@ -47,10 +45,79 @@ pub async fn draft(
         }
     };
     let keyword = text(arguments, "keyword").unwrap_or_default();
+    drafted(caller, tenant_id, kind, subject_id, keyword).await
+}
+
+/// Asks the writer for what a product, a category, a page or an article
+/// of the shop says in one of its other languages, and answers with the
+/// proposal the translation waits as and the search it was written for.
+pub async fn translation(
+    caller: &Caller<'_>,
+    shop: &TenantState,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    caller.may_spend()?;
+    let named: Vec<&(&str, &str, &str)> = THINGS
+        .iter()
+        .filter(|(_, id_name, _)| text(arguments, id_name).is_some_and(|id| !id.trim().is_empty()))
+        .collect();
+    let [(_, id_name, kind)] = named.as_slice() else {
+        return Err(Refused::Arguments(
+            "Give one of « product_id », « category_id », « page_id » or « article_id »."
+                .to_owned(),
+        ));
+    };
+    if let Some((reads, _)) = crate::translating::permissions(kind) {
+        caller.holds(shop, reads)?;
+    }
+    let language = other_language(caller, &shop.id, arguments).await?;
+    let thing_id = text(arguments, id_name).unwrap_or_default().trim();
+    let subject_id = translation_subject(thing_id, &language);
+    let keyword = text(arguments, "keyword").unwrap_or_default();
+    let mut answer = drafted(caller, &shop.id, kind, &subject_id, keyword).await?;
+    answer["language"] = json!(language);
+    // The search the writer wrote for, as its proposal says it.
+    if let Some(proposal_id) = answer["proposal_id"].as_str() {
+        let proposal = crate::proposals::Proposals::new(caller.store.clone(), &shop.id)
+            .load_proposal(proposal_id)
+            .await?;
+        let written_for = proposal.as_ref().and_then(|proposal| {
+            proposal
+                .facts
+                .iter()
+                .find(|fact| fact.label == crate::writer::drafts::WRITTEN_FOR)
+        });
+        if let Some(fact) = written_for {
+            answer["written_for"] = json!(fact.value);
+        }
+    }
+    Ok(answer)
+}
+
+/// Asks the writer for the draft of `kind` about `subject_id`, makes the
+/// call at once, and answers with what came of it.
+async fn drafted(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    kind: &str,
+    subject_id: &str,
+    keyword: &str,
+) -> Result<Value, Refused> {
+    let (Some(writers), Some(spending)) = (
+        caller.deps.writers.filter(|writers| writers.enabled()),
+        caller.deps.writing,
+    ) else {
+        return Err(Refused::Tool(NO_WRITER.to_owned()));
+    };
     let store = caller.store;
     let Some(held) = subject(store, tenant_id, kind, subject_id, None).await? else {
         return Err(Refused::Tool(
-            "Not drafted: the shop has no such product or category.".to_owned(),
+            if crate::translating::is_kind(kind) {
+                "Not drafted: the shop has no such thing to translate."
+            } else {
+                "Not drafted: the shop has no such product or category."
+            }
+            .to_owned(),
         ));
     };
     if open_draft_of(caller.db, tenant_id, subject_id, caller.now)

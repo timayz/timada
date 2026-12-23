@@ -3,7 +3,8 @@ import { standInPort } from "./shard";
 
 // A stand-in for the model that drafts texts (Anthropic's Messages API), for
 // the browser suite: it writes four texts from the search it is asked to
-// write for. A search that says "refused" is declined the way the model's
+// write for, and words a translation by marking each text it is given with
+// the language asked. A search that says "refused" is declined the way the model's
 // safeguards decline, one that says "unavailable" fails the way an
 // overloaded API does, and one that says "invente" gets a draft stating a
 // length and a material nothing gave it.
@@ -18,6 +19,30 @@ export const WRITER_KEY = "writer-e2e-s3cret";
 /// What the stand-in counts a call at: 1,500 tokens in and 900 out, which
 /// config/e2e.toml prices at 0.024 USD.
 export const WRITER_USAGE = { input_tokens: 1500, output_tokens: 900 };
+
+/// What the stand-in answers a translation with: each text asked for with
+/// the language after it, an address made of the search, and the search it
+/// wrote for (the one asked, else the first the request lists).
+export function translationFor(said: string) {
+  const into = said.match(/^Into: (.*)$/m)?.[1] ?? "";
+  const search =
+    said.match(/^Search to write for: (.*)$/m)?.[1] ??
+    said.match(/^- (.*?)(?: \(\d+\))?$/m)?.[1] ??
+    "";
+  const texts = said
+    .split(/^### /m)
+    .slice(1)
+    .map((block) => {
+      const [heading, ...lines] = block.split("\n");
+      const field = heading.replace(/ \(at most \d+ characters\)$/, "");
+      const text = lines.join("\n").trim();
+      if (field === "slug") {
+        return { field, text: `${search || "page"} ${into}`.trim().replace(/[^a-z0-9]+/g, "-") };
+      }
+      return { field, text: `${text} [${into}]` };
+    });
+  return { search, texts };
+}
 
 /// One call as the dashboard sent it.
 export type WriterCall = {
@@ -83,6 +108,7 @@ export class FakeWriter {
         const said = request.messages?.[0]?.content ?? "";
         const keyword = said.match(/^Search to write for: (.*)$/m)?.[1] ?? "";
         const product = said.startsWith("Write the texts of this product.");
+        const translation = said.startsWith("Word this ");
         this.calls.push({ keyword, product, said, model: request.model ?? "" });
         if (keyword.includes("unavailable")) {
           failure(529, "overloaded_error", "Overloaded");
@@ -104,7 +130,10 @@ export class FakeWriter {
           // The model thinks first; its thinking comes back empty.
           content: [
             { type: "thinking", thinking: "", signature: "sig" },
-            { type: "text", text: JSON.stringify(textsFor(keyword, product)) },
+            {
+              type: "text",
+              text: JSON.stringify(translation ? translationFor(said) : textsFor(keyword, product)),
+            },
           ],
           stop_reason: "end_turn",
         });

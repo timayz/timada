@@ -37,7 +37,7 @@ const SCANNED: usize = 100;
 
 /// The things a list or an entry may be about: what the call names it,
 /// the argument that carries its id, and the kind of its proposal.
-const THINGS: [(&str, &str, &str); 4] = [
+pub(super) const THINGS: [(&str, &str, &str); 4] = [
     ("products", "product_id", KIND_PRODUCT_TRANSLATION),
     ("categories", "category_id", KIND_CATEGORY_TRANSLATION),
     ("pages", "page_id", KIND_PAGE_TRANSLATION),
@@ -46,7 +46,7 @@ const THINGS: [(&str, &str, &str); 4] = [
 
 /// The language a call names, when the shop's storefront is read in it
 /// besides its main one.
-async fn other_language(
+pub(super) async fn other_language(
     caller: &Caller<'_>,
     tenant_id: &str,
     arguments: &Value,
