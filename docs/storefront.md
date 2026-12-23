@@ -1379,8 +1379,8 @@ keys page) in `config/storefront.prod.local.env`. It keeps its own copy of the c
   refusals in `errors.ftl`. Your legal pages are written in the back office;
   `storefront/pages` holds placeholders to seed them with.
 - **Your language:** the pages are routed at French addresses (`/boutique`,
-  `/support-client`, …) and named in English under `/en`; the `12,50€` of `money` is
-  written one way for every language.
+  `/support-client`, …) and named in English under `/en`; an amount is written as
+  the language of the address writes it (`amounts` in `lang.rs`).
 
 ### What the pages say
 
@@ -1422,8 +1422,19 @@ let title = t!(cart_title).resolve(cx);
 - **`topcoat l10n check`**, run in `storefront/`, tells a key a language lacks, a
   sentence a page no longer uses and an argument a page does not give. A key with no
   sentence shows as the key itself.
-- **Not yet:** a price is written the same way in every language, and so is what the
-  library writes for free shipping (`MoneyFormat::free`).
+- **An amount** is written as the language writes it, by the pages and by the library's
+  totals alike (`timada_storefront::write_money`, which `amounts` in `lang.rs` hands
+  over with the catalogue's word for free shipping):
+
+  | Language | Euros | Another currency | A rate |
+  | --- | --- | --- | --- |
+  | French | `1 234,50€` | `1 234,50 USD` | `5,5` |
+  | English | `€1,234.50` | `1,234.50 USD` | `5.5` |
+  | German | `1.234,50 €` | `1.234,50 USD` | `5,5` |
+  | Dutch | `€ 1.234,50` | `1.234,50 USD` | `5,5` |
+  | Italian, Spanish | `1234,50 €`, `12.345,50 €` | `1234,50 USD` | `5,5` |
+
+  Any other language is written as English until `write_money` knows its way.
 
 ### An address per language
 
