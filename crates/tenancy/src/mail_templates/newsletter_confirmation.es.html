@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Alguien, esperamos que tú, ha pedido recibir las novedades de <strong>{{ shop.name }}</strong> en esta dirección.</p>
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Confirmar mi suscripción</a></p>
+<p>El enlace funciona durante {{ valid_days }} días. Si no lo has pedido, ignora este mensaje: no se te enviará nada.</p>
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

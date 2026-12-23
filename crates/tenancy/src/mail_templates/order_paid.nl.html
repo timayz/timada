@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>We hebben de betaling voor je bestelling bij <strong>{{ shop.name }}</strong> ontvangen.</p>
+<p>Bestelling <strong>{{ order.reference }}</strong></p>
+<table cellpadding="4" style="border-collapse: collapse;">
+{% for line in order.lines %}
+  <tr>
+    <td>{{ line.name }}{% if line.variant %} · {{ line.variant }}{% endif %}</td>
+    <td>× {{ line.quantity }}</td>
+    <td style="text-align: right;">{{ line.amount }}</td>
+  </tr>
+{% endfor %}
+{% if order.discount %}
+  <tr>
+    <td colspan="2">Kortingscode {{ order.discount.code }}</td>
+    <td style="text-align: right;">-{{ order.discount.amount }}</td>
+  </tr>
+{% endif %}
+{% if order.shipping_method %}
+  <tr>
+    <td colspan="2">Verzending: {{ order.shipping_method.name }}</td>
+    <td style="text-align: right;">{% if order.shipping_method.free %}Gratis{% else %}{{ order.shipping_method.amount }}{% endif %}</td>
+  </tr>
+{% endif %}
+  <tr>
+    <td colspan="2"><strong>Totaal</strong></td>
+    <td style="text-align: right;"><strong>{{ order.total }}</strong></td>
+  </tr>
+</table>
+{% if order.delivery %}
+<p>Verwachte bezorging: {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} tot {{ order.delivery.max_days }}{% endif %} dagen na je bestelling.</p>
+{% endif %}
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Bekijk je bestelling en de factuur</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

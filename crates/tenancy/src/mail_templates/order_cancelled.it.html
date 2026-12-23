@@ -1,0 +1,46 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Il tuo ordine <strong>{{ order.reference }}</strong> su <strong>{{ shop.name }}</strong> è stato annullato.</p>
+{% if refunded %}
+<p>L'importo che hai pagato è in corso di rimborso sulla tua carta.</p>
+{% else %}
+<p>Non ti è stato addebitato nulla: l'importo bloccato sulla tua carta è stato sbloccato.</p>
+{% endif %}
+<table cellpadding="4" style="border-collapse: collapse;">
+{% for line in order.lines %}
+  <tr>
+    <td>{{ line.name }}{% if line.variant %} · {{ line.variant }}{% endif %}</td>
+    <td>× {{ line.quantity }}</td>
+    <td style="text-align: right;">{{ line.amount }}</td>
+  </tr>
+{% endfor %}
+{% if order.discount %}
+  <tr>
+    <td colspan="2">Sconto {{ order.discount.code }}</td>
+    <td style="text-align: right;">-{{ order.discount.amount }}</td>
+  </tr>
+{% endif %}
+{% if order.shipping_method %}
+  <tr>
+    <td colspan="2">Spedizione: {{ order.shipping_method.name }}</td>
+    <td style="text-align: right;">{% if order.shipping_method.free %}Gratuita{% else %}{{ order.shipping_method.amount }}{% endif %}</td>
+  </tr>
+{% endif %}
+  <tr>
+    <td colspan="2"><strong>Totale</strong></td>
+    <td style="text-align: right;"><strong>{{ order.total }}</strong></td>
+  </tr>
+</table>
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Vedi il tuo ordine</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

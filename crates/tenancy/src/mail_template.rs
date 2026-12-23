@@ -524,11 +524,30 @@ impl ShopMailKind {
         }
     }
 
+    /// The languages this build words the shoppers' mails in
+    /// ([`ALL`](Self::ALL)); a mail in any other language goes out in
+    /// English unless the merchant worded it.
+    pub const WORDED_IN: [&'static str; 6] = ["en", "fr", "de", "nl", "it", "es"];
+
     /// The built-in subject of a mail that goes out in `language`: in it
-    /// when this build words the mail in it (the parcel mails, in French),
-    /// in English otherwise.
+    /// when this build words the mail in it ([`WORDED_IN`](Self::WORDED_IN)),
+    /// in English otherwise. A campaign and an automation's mail start
+    /// from English in any language: the merchant writes them.
     pub fn default_subject_in(self, language: &str) -> &'static str {
         match (self, language) {
+            (Self::ShopperCode, "fr") => "Votre code de connexion à {{ shop.name }}",
+            (Self::OrderConfirmation, "fr") => {
+                "Votre commande {{ order.reference }} chez {{ shop.name }}"
+            }
+            (Self::OrderPaid, "fr") => {
+                "Paiement reçu pour votre commande {{ order.reference }} chez {{ shop.name }}"
+            }
+            (Self::OrderCancelled, "fr") => {
+                "Annulée : votre commande {{ order.reference }} chez {{ shop.name }}"
+            }
+            (Self::OrderShipped, "fr") => {
+                "Expédiée : votre commande {{ order.reference }} chez {{ shop.name }}"
+            }
             (Self::ParcelOutForDelivery, "fr") => {
                 "En cours de livraison : votre commande {{ order.reference }} chez {{ shop.name }}"
             }
@@ -544,6 +563,146 @@ impl ShopMailKind {
             (Self::ParcelUpdate, "fr") => {
                 "En route : votre commande {{ order.reference }} chez {{ shop.name }}"
             }
+            (Self::ReviewRequest, "fr") => {
+                "Que pensez-vous de votre commande {{ order.reference }} chez {{ shop.name }} ?"
+            }
+            (Self::NewsletterConfirmation, "fr") => {
+                "Confirmez votre inscription à la newsletter de {{ shop.name }}"
+            }
+            (Self::ShopperCode, "de") => "Ihr Anmeldecode für {{ shop.name }}",
+            (Self::OrderConfirmation, "de") => {
+                "Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
+            }
+            (Self::OrderPaid, "de") => {
+                "Zahlung eingegangen: Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
+            }
+            (Self::OrderCancelled, "de") => {
+                "Storniert: Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
+            }
+            (Self::OrderShipped, "de") => {
+                "Versendet: Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
+            }
+            (Self::ParcelOutForDelivery, "de") => {
+                "In Zustellung: Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
+            }
+            (Self::ParcelToCollect, "de") => {
+                "Abholbereit: Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
+            }
+            (Self::ParcelDelivered, "de") => {
+                "Zugestellt: Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
+            }
+            (Self::ParcelProblem, "de") => {
+                "Problem bei der Lieferung Ihrer Bestellung {{ order.reference }} bei {{ shop.name }}"
+            }
+            (Self::ParcelUpdate, "de") => {
+                "Unterwegs: Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
+            }
+            (Self::ReviewRequest, "de") => {
+                "Wie gefällt Ihnen Ihre Bestellung {{ order.reference }} bei {{ shop.name }}?"
+            }
+            (Self::NewsletterConfirmation, "de") => {
+                "Bestätigen Sie Ihre Anmeldung zum Newsletter von {{ shop.name }}"
+            }
+            (Self::ShopperCode, "nl") => "Je inlogcode voor {{ shop.name }}",
+            (Self::OrderConfirmation, "nl") => {
+                "Je bestelling {{ order.reference }} bij {{ shop.name }}"
+            }
+            (Self::OrderPaid, "nl") => {
+                "Betaling ontvangen voor je bestelling {{ order.reference }} bij {{ shop.name }}"
+            }
+            (Self::OrderCancelled, "nl") => {
+                "Geannuleerd: je bestelling {{ order.reference }} bij {{ shop.name }}"
+            }
+            (Self::OrderShipped, "nl") => {
+                "Verzonden: je bestelling {{ order.reference }} bij {{ shop.name }}"
+            }
+            (Self::ParcelOutForDelivery, "nl") => {
+                "Bezorger onderweg: je bestelling {{ order.reference }} bij {{ shop.name }}"
+            }
+            (Self::ParcelToCollect, "nl") => {
+                "Klaar om af te halen: je bestelling {{ order.reference }} bij {{ shop.name }}"
+            }
+            (Self::ParcelDelivered, "nl") => {
+                "Bezorgd: je bestelling {{ order.reference }} bij {{ shop.name }}"
+            }
+            (Self::ParcelProblem, "nl") => {
+                "Een probleem met de bezorging van je bestelling {{ order.reference }} bij {{ shop.name }}"
+            }
+            (Self::ParcelUpdate, "nl") => {
+                "Onderweg: je bestelling {{ order.reference }} bij {{ shop.name }}"
+            }
+            (Self::ReviewRequest, "nl") => {
+                "Wat vind je van je bestelling {{ order.reference }} bij {{ shop.name }}?"
+            }
+            (Self::NewsletterConfirmation, "nl") => {
+                "Bevestig je inschrijving voor het nieuws van {{ shop.name }}"
+            }
+            (Self::ShopperCode, "it") => "Il tuo codice di accesso per {{ shop.name }}",
+            (Self::OrderConfirmation, "it") => {
+                "Il tuo ordine {{ order.reference }} su {{ shop.name }}"
+            }
+            (Self::OrderPaid, "it") => {
+                "Pagamento ricevuto per il tuo ordine {{ order.reference }} su {{ shop.name }}"
+            }
+            (Self::OrderCancelled, "it") => {
+                "Annullato: il tuo ordine {{ order.reference }} su {{ shop.name }}"
+            }
+            (Self::OrderShipped, "it") => {
+                "Spedito: il tuo ordine {{ order.reference }} su {{ shop.name }}"
+            }
+            (Self::ParcelOutForDelivery, "it") => {
+                "In consegna: il tuo ordine {{ order.reference }} su {{ shop.name }}"
+            }
+            (Self::ParcelToCollect, "it") => {
+                "Da ritirare: il tuo ordine {{ order.reference }} su {{ shop.name }}"
+            }
+            (Self::ParcelDelivered, "it") => {
+                "Consegnato: il tuo ordine {{ order.reference }} su {{ shop.name }}"
+            }
+            (Self::ParcelProblem, "it") => {
+                "Un problema con la consegna del tuo ordine {{ order.reference }} su {{ shop.name }}"
+            }
+            (Self::ParcelUpdate, "it") => {
+                "In viaggio: il tuo ordine {{ order.reference }} su {{ shop.name }}"
+            }
+            (Self::ReviewRequest, "it") => {
+                "Com'è andato il tuo ordine {{ order.reference }} su {{ shop.name }}?"
+            }
+            (Self::NewsletterConfirmation, "it") => {
+                "Conferma la tua iscrizione alle novità di {{ shop.name }}"
+            }
+            (Self::ShopperCode, "es") => "Tu código para iniciar sesión en {{ shop.name }}",
+            (Self::OrderConfirmation, "es") => "Tu pedido {{ order.reference }} en {{ shop.name }}",
+            (Self::OrderPaid, "es") => {
+                "Pago recibido: tu pedido {{ order.reference }} en {{ shop.name }}"
+            }
+            (Self::OrderCancelled, "es") => {
+                "Cancelado: tu pedido {{ order.reference }} en {{ shop.name }}"
+            }
+            (Self::OrderShipped, "es") => {
+                "Enviado: tu pedido {{ order.reference }} en {{ shop.name }}"
+            }
+            (Self::ParcelOutForDelivery, "es") => {
+                "En reparto: tu pedido {{ order.reference }} en {{ shop.name }}"
+            }
+            (Self::ParcelToCollect, "es") => {
+                "Listo para recoger: tu pedido {{ order.reference }} en {{ shop.name }}"
+            }
+            (Self::ParcelDelivered, "es") => {
+                "Entregado: tu pedido {{ order.reference }} en {{ shop.name }}"
+            }
+            (Self::ParcelProblem, "es") => {
+                "Un problema con la entrega de tu pedido {{ order.reference }} en {{ shop.name }}"
+            }
+            (Self::ParcelUpdate, "es") => {
+                "En camino: tu pedido {{ order.reference }} en {{ shop.name }}"
+            }
+            (Self::ReviewRequest, "es") => {
+                "¿Qué te ha parecido tu pedido {{ order.reference }} en {{ shop.name }}?"
+            }
+            (Self::NewsletterConfirmation, "es") => {
+                "Confirma tu suscripción a las novedades de {{ shop.name }}"
+            }
             _ => self.default_subject(),
         }
     }
@@ -552,6 +711,21 @@ impl ShopMailKind {
     /// [`default_subject_in`](Self::default_subject_in)).
     pub fn default_html_in(self, language: &str) -> &'static str {
         match (self, language) {
+            (Self::ShopperCode, "fr") => {
+                include_str!("mail_templates/shopper_code.fr.html")
+            }
+            (Self::OrderConfirmation, "fr") => {
+                include_str!("mail_templates/order_confirmation.fr.html")
+            }
+            (Self::OrderPaid, "fr") => {
+                include_str!("mail_templates/order_paid.fr.html")
+            }
+            (Self::OrderCancelled, "fr") => {
+                include_str!("mail_templates/order_cancelled.fr.html")
+            }
+            (Self::OrderShipped, "fr") => {
+                include_str!("mail_templates/order_shipped.fr.html")
+            }
             (Self::ParcelOutForDelivery, "fr") => {
                 include_str!("mail_templates/parcel_out_for_delivery.fr.html")
             }
@@ -561,8 +735,162 @@ impl ShopMailKind {
             (Self::ParcelDelivered, "fr") => {
                 include_str!("mail_templates/parcel_delivered.fr.html")
             }
-            (Self::ParcelProblem, "fr") => include_str!("mail_templates/parcel_problem.fr.html"),
-            (Self::ParcelUpdate, "fr") => include_str!("mail_templates/parcel_update.fr.html"),
+            (Self::ParcelProblem, "fr") => {
+                include_str!("mail_templates/parcel_problem.fr.html")
+            }
+            (Self::ParcelUpdate, "fr") => {
+                include_str!("mail_templates/parcel_update.fr.html")
+            }
+            (Self::ReviewRequest, "fr") => {
+                include_str!("mail_templates/review_request.fr.html")
+            }
+            (Self::NewsletterConfirmation, "fr") => {
+                include_str!("mail_templates/newsletter_confirmation.fr.html")
+            }
+            (Self::ShopperCode, "de") => {
+                include_str!("mail_templates/shopper_code.de.html")
+            }
+            (Self::OrderConfirmation, "de") => {
+                include_str!("mail_templates/order_confirmation.de.html")
+            }
+            (Self::OrderPaid, "de") => {
+                include_str!("mail_templates/order_paid.de.html")
+            }
+            (Self::OrderCancelled, "de") => {
+                include_str!("mail_templates/order_cancelled.de.html")
+            }
+            (Self::OrderShipped, "de") => {
+                include_str!("mail_templates/order_shipped.de.html")
+            }
+            (Self::ParcelOutForDelivery, "de") => {
+                include_str!("mail_templates/parcel_out_for_delivery.de.html")
+            }
+            (Self::ParcelToCollect, "de") => {
+                include_str!("mail_templates/parcel_to_collect.de.html")
+            }
+            (Self::ParcelDelivered, "de") => {
+                include_str!("mail_templates/parcel_delivered.de.html")
+            }
+            (Self::ParcelProblem, "de") => {
+                include_str!("mail_templates/parcel_problem.de.html")
+            }
+            (Self::ParcelUpdate, "de") => {
+                include_str!("mail_templates/parcel_update.de.html")
+            }
+            (Self::ReviewRequest, "de") => {
+                include_str!("mail_templates/review_request.de.html")
+            }
+            (Self::NewsletterConfirmation, "de") => {
+                include_str!("mail_templates/newsletter_confirmation.de.html")
+            }
+            (Self::ShopperCode, "nl") => {
+                include_str!("mail_templates/shopper_code.nl.html")
+            }
+            (Self::OrderConfirmation, "nl") => {
+                include_str!("mail_templates/order_confirmation.nl.html")
+            }
+            (Self::OrderPaid, "nl") => {
+                include_str!("mail_templates/order_paid.nl.html")
+            }
+            (Self::OrderCancelled, "nl") => {
+                include_str!("mail_templates/order_cancelled.nl.html")
+            }
+            (Self::OrderShipped, "nl") => {
+                include_str!("mail_templates/order_shipped.nl.html")
+            }
+            (Self::ParcelOutForDelivery, "nl") => {
+                include_str!("mail_templates/parcel_out_for_delivery.nl.html")
+            }
+            (Self::ParcelToCollect, "nl") => {
+                include_str!("mail_templates/parcel_to_collect.nl.html")
+            }
+            (Self::ParcelDelivered, "nl") => {
+                include_str!("mail_templates/parcel_delivered.nl.html")
+            }
+            (Self::ParcelProblem, "nl") => {
+                include_str!("mail_templates/parcel_problem.nl.html")
+            }
+            (Self::ParcelUpdate, "nl") => {
+                include_str!("mail_templates/parcel_update.nl.html")
+            }
+            (Self::ReviewRequest, "nl") => {
+                include_str!("mail_templates/review_request.nl.html")
+            }
+            (Self::NewsletterConfirmation, "nl") => {
+                include_str!("mail_templates/newsletter_confirmation.nl.html")
+            }
+            (Self::ShopperCode, "it") => {
+                include_str!("mail_templates/shopper_code.it.html")
+            }
+            (Self::OrderConfirmation, "it") => {
+                include_str!("mail_templates/order_confirmation.it.html")
+            }
+            (Self::OrderPaid, "it") => {
+                include_str!("mail_templates/order_paid.it.html")
+            }
+            (Self::OrderCancelled, "it") => {
+                include_str!("mail_templates/order_cancelled.it.html")
+            }
+            (Self::OrderShipped, "it") => {
+                include_str!("mail_templates/order_shipped.it.html")
+            }
+            (Self::ParcelOutForDelivery, "it") => {
+                include_str!("mail_templates/parcel_out_for_delivery.it.html")
+            }
+            (Self::ParcelToCollect, "it") => {
+                include_str!("mail_templates/parcel_to_collect.it.html")
+            }
+            (Self::ParcelDelivered, "it") => {
+                include_str!("mail_templates/parcel_delivered.it.html")
+            }
+            (Self::ParcelProblem, "it") => {
+                include_str!("mail_templates/parcel_problem.it.html")
+            }
+            (Self::ParcelUpdate, "it") => {
+                include_str!("mail_templates/parcel_update.it.html")
+            }
+            (Self::ReviewRequest, "it") => {
+                include_str!("mail_templates/review_request.it.html")
+            }
+            (Self::NewsletterConfirmation, "it") => {
+                include_str!("mail_templates/newsletter_confirmation.it.html")
+            }
+            (Self::ShopperCode, "es") => {
+                include_str!("mail_templates/shopper_code.es.html")
+            }
+            (Self::OrderConfirmation, "es") => {
+                include_str!("mail_templates/order_confirmation.es.html")
+            }
+            (Self::OrderPaid, "es") => {
+                include_str!("mail_templates/order_paid.es.html")
+            }
+            (Self::OrderCancelled, "es") => {
+                include_str!("mail_templates/order_cancelled.es.html")
+            }
+            (Self::OrderShipped, "es") => {
+                include_str!("mail_templates/order_shipped.es.html")
+            }
+            (Self::ParcelOutForDelivery, "es") => {
+                include_str!("mail_templates/parcel_out_for_delivery.es.html")
+            }
+            (Self::ParcelToCollect, "es") => {
+                include_str!("mail_templates/parcel_to_collect.es.html")
+            }
+            (Self::ParcelDelivered, "es") => {
+                include_str!("mail_templates/parcel_delivered.es.html")
+            }
+            (Self::ParcelProblem, "es") => {
+                include_str!("mail_templates/parcel_problem.es.html")
+            }
+            (Self::ParcelUpdate, "es") => {
+                include_str!("mail_templates/parcel_update.es.html")
+            }
+            (Self::ReviewRequest, "es") => {
+                include_str!("mail_templates/review_request.es.html")
+            }
+            (Self::NewsletterConfirmation, "es") => {
+                include_str!("mail_templates/newsletter_confirmation.es.html")
+            }
             _ => self.default_html(),
         }
     }
@@ -1436,16 +1764,49 @@ mod tests {
         }
     }
 
-    /// The parcel mails are worded in French too, and that wording passes
-    /// what a merchant's would; every other mail falls back to English.
+    /// Every mail to a shopper is worded in each language this build
+    /// speaks, and that wording passes what a merchant's would; any other
+    /// language falls back to English, as do the mails a merchant writes.
     #[test]
-    fn the_parcel_mails_have_a_french_wording_that_validates() {
+    fn the_shopper_mails_are_worded_in_each_language_and_validate() {
+        for language in ShopMailKind::WORDED_IN {
+            let mut subjects = std::collections::HashSet::new();
+            for kind in ShopMailKind::ALL {
+                let (subject, html) = (
+                    kind.default_subject_in(language),
+                    kind.default_html_in(language),
+                );
+                if language != "en" {
+                    assert_ne!(subject, kind.default_subject(), "{language} {kind:?}");
+                    assert_ne!(html, kind.default_html(), "{language} {kind:?}");
+                }
+                assert!(subjects.insert(subject), "{language} {kind:?}: {subject}");
+                validate(kind, subject, html)
+                    .unwrap_or_else(|err| panic!("{language} {kind:?}: {err}"));
+                // With every optional part and with none.
+                for full in [true, false] {
+                    let rendered = render(subject, html, None, &kind.check_sample(full))
+                        .unwrap_or_else(|err| panic!("{language} {kind:?}: {err}"));
+                    assert!(!rendered.subject.contains("{{"), "{language} {kind:?}");
+                }
+                // The same blocks, variables and markup as the English
+                // one: only the words differ.
+                assert_eq!(
+                    skeleton(html),
+                    skeleton(kind.default_html()),
+                    "{language} {kind:?}"
+                );
+            }
+        }
         for kind in ShopMailKind::PARCEL_MAILS {
-            let (subject, html) = (kind.default_subject_in("fr"), kind.default_html_in("fr"));
-            assert_ne!(subject, kind.default_subject(), "{kind:?}");
-            assert_ne!(html, kind.default_html(), "{kind:?}");
-            validate(kind, subject, html).unwrap_or_else(|err| panic!("{kind:?}: {err}"));
-            let rendered = render(subject, html, None, &kind.check_sample(true)).unwrap();
+            let html = kind.default_html_in("fr");
+            let rendered = render(
+                kind.default_subject_in("fr"),
+                html,
+                None,
+                &kind.check_sample(true),
+            )
+            .unwrap();
             let says = match kind {
                 ShopMailKind::ParcelUpdate => "son transporteur donne des nouvelles",
                 _ => "Le transporteur indique",
@@ -1453,12 +1814,42 @@ mod tests {
             for text in [says, "Voir où se trouve votre colis"] {
                 assert!(rendered.html.contains(text), "{kind:?}: no {text:?}");
             }
-            assert_eq!(kind.default_subject_in("de"), kind.default_subject());
-            assert_eq!(kind.default_html_in("en"), kind.default_html());
+            assert_eq!(kind.default_subject_in("pt"), kind.default_subject());
+            assert_eq!(kind.default_html_in("pt"), kind.default_html());
         }
-        let shipped = ShopMailKind::OrderShipped;
-        assert_eq!(shipped.default_subject_in("fr"), shipped.default_subject());
-        assert_eq!(shipped.default_html_in("fr"), shipped.default_html());
+        for kind in [
+            ShopMailKind::Newsletter,
+            ShopMailKind::AutomationOrder,
+            ShopMailKind::AutomationCustomer,
+        ] {
+            assert_eq!(kind.default_subject_in("de"), kind.default_subject());
+            assert_eq!(kind.default_html_in("de"), kind.default_html());
+        }
+    }
+
+    /// A template without its words: the tags and the template's blocks
+    /// and variables, in the order of each kind.
+    fn skeleton(html: &str) -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut rest = html;
+        while let Some(start) = rest.find(['<', '{']) {
+            rest = &rest[start..];
+            let close = match rest.as_bytes() {
+                [b'{', b'%', ..] => "%}",
+                [b'{', b'{', ..] => "}}",
+                [b'<', ..] => ">",
+                _ => {
+                    rest = &rest[1..];
+                    continue;
+                }
+            };
+            let end = rest.find(close).map_or(rest.len(), |end| end + close.len());
+            parts.push(rest[..end].to_owned());
+            rest = &rest[end..];
+        }
+        // A sentence may set its blocks in another order than English.
+        parts.sort();
+        parts
     }
 
     #[test]
@@ -1640,7 +2031,7 @@ mod tests {
 
         // The update lists the latest steps, each with its day when it has one.
         let kind = ShopMailKind::ParcelUpdate;
-        for language in ["en", "fr"] {
+        for language in ShopMailKind::WORDED_IN {
             let (subject, html) = (
                 kind.default_subject_in(language),
                 kind.default_html_in(language),

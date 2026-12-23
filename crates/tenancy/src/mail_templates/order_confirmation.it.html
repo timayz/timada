@@ -1,0 +1,69 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Grazie per il tuo ordine su <strong>{{ shop.name }}</strong>.</p>
+<p>Ordine <strong>{{ order.reference }}</strong></p>
+{% if payment_held %}
+<p>Per ora non ti viene addebitato nulla: l'importo è bloccato sulla tua carta e verrà prelevato quando il tuo ordine sarà confermato.</p>
+{% endif %}
+<table cellpadding="4" style="border-collapse: collapse;">
+{% for line in order.lines %}
+  <tr>
+    <td>{{ line.name }}{% if line.variant %} · {{ line.variant }}{% endif %}</td>
+    <td>× {{ line.quantity }}</td>
+    <td style="text-align: right;">{{ line.amount }}</td>
+  </tr>
+{% endfor %}
+{% if order.discount %}
+  <tr>
+    <td colspan="2">Sconto {{ order.discount.code }}</td>
+    <td style="text-align: right;">-{{ order.discount.amount }}</td>
+  </tr>
+{% endif %}
+{% if order.shipping_method %}
+  <tr>
+    <td colspan="2">Spedizione: {{ order.shipping_method.name }}</td>
+    <td style="text-align: right;">{% if order.shipping_method.free %}Gratuita{% else %}{{ order.shipping_method.amount }}{% endif %}</td>
+  </tr>
+{% endif %}
+  <tr>
+    <td colspan="2"><strong>Totale</strong></td>
+    <td style="text-align: right;"><strong>{{ order.total }}</strong></td>
+  </tr>
+</table>
+{% if order.delivery %}
+<p>Consegna prevista: {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }}-{{ order.delivery.max_days }}{% endif %} giorni dall'ordine.</p>
+{% endif %}
+<p>
+  Consegna a:<br>
+  {{ order.shipping_address.name }}<br>
+  {{ order.shipping_address.line1 }}<br>
+  {% if order.shipping_address.line2 %}{{ order.shipping_address.line2 }}<br>{% endif %}
+  {{ order.shipping_address.postal_code }} {{ order.shipping_address.city }}<br>
+  {{ order.shipping_address.country }}
+</p>
+{% if order.billing_address %}
+<p>
+  Fatturazione a:<br>
+  {{ order.billing_address.name }}<br>
+  {{ order.billing_address.line1 }}<br>
+  {% if order.billing_address.line2 %}{{ order.billing_address.line2 }}<br>{% endif %}
+  {{ order.billing_address.postal_code }} {{ order.billing_address.city }}<br>
+  {{ order.billing_address.country }}
+</p>
+{% endif %}
+{% if order.note %}
+<p>La tua nota: {{ order.note }}</p>
+{% endif %}
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Vedi il tuo ordine</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>
