@@ -27,3 +27,7 @@ product_reviews_newer = Newer reviews
 product_reviews_page = Page { $page } of { $pages }
 product_reviews_older = Older reviews
 product_related = Similar products
+off_sale_title = No longer on sale
+off_sale_text = This product is no longer on sale. Here are the nearest ones that still are.
+off_sale_none = This product is no longer on sale, and nothing near it is on sale right now.
+off_sale_all = See the whole shop

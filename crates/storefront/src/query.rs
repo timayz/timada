@@ -1744,6 +1744,73 @@ pub async fn published_related_products(
     newest_listed_on(db, &categories, std::slice::from_ref(&product.id), limit).await
 }
 
+/// How many of the newest products of an off-sale product's shelves are
+/// looked at for the nearest in price.
+const NEAREST_POOL: u32 = 24;
+
+/// What a shopper is shown in place of a product that is no longer on sale
+/// (#973): the published products of the pages it is filed on, the nearest
+/// in price first (the newest first among those as near), at most `limit`.
+/// `key` is its slug, or its id, which a cart line of it still holds.
+/// `None` when the shop has no such product off sale: an unknown one, or one
+/// on sale, whose own page shows it. A product filed nowhere, or alone on
+/// its shelves, has nothing near it (an empty list).
+pub async fn published_nearest_on_sale(
+    db: &Db,
+    key: &str,
+    limit: u32,
+) -> anyhow::Result<Option<Vec<Product>>> {
+    // By its slug, through the index that holds the slugs in use; else by
+    // its id, as an archived product has given its slug up.
+    let by_slug: Option<(String, Option<i64>)> = db
+        .fetch_optional(
+            "SELECT id, COALESCE(min_amount_cents, amount_cents)
+             FROM storefront_products INDEXED BY storefront_products_slug
+             WHERE slug = ?1 AND status <> 'archived' AND status <> 'published'",
+            (key,),
+        )
+        .await?;
+    let found = match by_slug {
+        Some(found) => Some(found),
+        None => {
+            db.fetch_optional(
+                "SELECT id, COALESCE(min_amount_cents, amount_cents)
+                 FROM storefront_products WHERE id = ?1 AND status <> 'published'",
+                (key,),
+            )
+            .await?
+        }
+    };
+    let Some((id, price)) = found else {
+        return Ok(None);
+    };
+    let categories: Vec<String> = db
+        .fetch_all::<(String,)>(
+            "SELECT category_id FROM storefront_product_categories WHERE product_id = ?1",
+            (id.as_str(),),
+        )
+        .await?
+        .into_iter()
+        .map(|(id,)| id)
+        .collect();
+    if categories.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut near =
+        newest_listed_on(db, &categories, std::slice::from_ref(&id), NEAREST_POOL).await?;
+    if let Some(price) = price {
+        // Stable: the newest stay first among those as near.
+        near.sort_by_key(|product| {
+            product
+                .min_amount_cents
+                .or(product.amount_cents)
+                .map_or(i64::MAX, |cents| (cents - price).abs())
+        });
+    }
+    near.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    Ok(Some(near))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2319,6 +2386,50 @@ mod sql {
             .await
             .0,
             owned(&["basket", "service"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_product_off_sale_has_the_nearest_on_sale_from_its_shelves() {
+        let db = catalog().await;
+        let near = |key: &'static str| {
+            let db = db.clone();
+            async move {
+                published_nearest_on_sale(&db, key, 4)
+                    .await
+                    .unwrap()
+                    .map(|near| near.into_iter().map(|p| p.id).collect::<Vec<_>>())
+            }
+        };
+        // On sale, or unknown: no such page.
+        assert_eq!(near("collar").await, None);
+        assert_eq!(near("nope").await, None);
+        // Off sale and filed nowhere: nothing near it.
+        assert_eq!(near("draft").await, Some(vec![]));
+        db.execute(
+            "INSERT INTO storefront_product_categories (product_id, category_id)
+             VALUES ('draft', 'cat')",
+            (),
+        )
+        .await
+        .unwrap();
+        // From its shelf, the nearest in price first: it sold at 10.00, the
+        // collar starts at 9.90 and the basket at 34.90.
+        assert_eq!(
+            near("draft").await,
+            Some(vec!["collar".to_owned(), "basket".to_owned()])
+        );
+        // Archived, its slug given up: still found by its id, as a cart
+        // line holds it.
+        db.execute(
+            "UPDATE storefront_products SET status = 'archived' WHERE id = 'draft'",
+            (),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            near("draft").await,
+            Some(vec!["collar".to_owned(), "basket".to_owned()])
         );
     }
 

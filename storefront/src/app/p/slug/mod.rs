@@ -3,14 +3,14 @@
 
 use timada_storefront::{
     ProductPageLd, ProductPlace, breadcrumb_ld, categories, gallery, menu_of, menus_asked,
-    offer_terms, picked_variant, product_image, product_ld, product_place, product_seo,
-    related_products, require_product, reviews_of, shown_variant, stars,
+    nearest_on_sale, offer_terms, picked_variant, product_by_slug, product_image, product_ld,
+    product_place, product_seo, related_products, reviews_of, shown_variant, stars,
 };
 use topcoat::{
     Result,
     context::Cx,
     router::{
-        error::{redirect, redirect_permanent},
+        error::{not_found, redirect, redirect_permanent},
         href, module_param, page, query_params,
     },
     view::{Unescaped, View, attributes, view},
@@ -21,6 +21,8 @@ use crate::app::words::t;
 use crate::app::{delivery_days, document, money, product_card, say};
 use timada_storefront::OPTION_FIELD_PREFIX;
 use timada_storefront::price_line;
+
+pub mod retire;
 
 module_param!(pub slug);
 
@@ -57,7 +59,17 @@ const RELATED: u32 = 4;
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let query = query_params::<ProductPageQuery>(cx)?;
-    let product = require_product(cx, slug(cx)).await?;
+    let Some(product) = product_by_slug(cx, slug(cx)).await? else {
+        // No longer on sale: on to what is nearest it and still is (#973).
+        // Not for good: it may be back.
+        let near = nearest_on_sale(cx, slug(cx), 1).await?;
+        return Err(match near {
+            Some(near) if !near.is_empty() => {
+                redirect(href!(retire::index, slug: slug(cx).to_owned()).resolve(cx)).into()
+            }
+            _ => not_found().into(),
+        });
+    };
     let paths = timada_storefront::shop_paths(cx).await?;
     // Its default address (`path`, the one search engines are told), and
     // the one it was asked at, under a category's path when it was.

@@ -365,6 +365,40 @@ pub async fn related_products(cx: &Cx, product: &Product, limit: u32) -> Result<
     Ok(related)
 }
 
+/// What to show in place of a product that is no longer on sale: the
+/// published products of the pages it is filed on, the nearest in price
+/// first, at most `limit`. `key` is the slug it was asked by (in the
+/// language of the request, or its main one), or its id, which a cart line
+/// of it still holds. `None` when the shop has no such product off sale:
+/// the page is then a 404, or the product's own.
+pub async fn nearest_on_sale(cx: &Cx, key: &str, limit: u32) -> Result<Option<Vec<Product>>> {
+    let store = store(cx);
+    let db = store.db();
+    let mut near = None;
+    if let Some(language) = crate::read_in(cx)
+        && let Some(id) = crate::translated_slug(db, crate::TranslationKind::Product, language, key)
+            .await
+            .map_err(Error::from_anyhow)?
+    {
+        near = crate::query::published_nearest_on_sale(db, &id, limit)
+            .await
+            .map_err(Error::from_anyhow)?;
+    }
+    if near.is_none() {
+        near = crate::query::published_nearest_on_sale(db, key, limit)
+            .await
+            .map_err(Error::from_anyhow)?;
+    }
+    let Some(mut near) = near else {
+        return Ok(None);
+    };
+    for product in &mut near {
+        product.fill_urls(store.media_url());
+    }
+    in_language(cx, &mut near).await?;
+    Ok(Some(near))
+}
+
 /// Published products to offer beside a cart: sharing a category with what
 /// it holds (the newest products when nothing does), newest first, at most
 /// `limit` of them and never one already in it.

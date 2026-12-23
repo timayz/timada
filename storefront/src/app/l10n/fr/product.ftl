@@ -23,3 +23,7 @@ product_reviews_newer = Avis plus récents
 product_reviews_page = Page { $page } sur { $pages }
 product_reviews_older = Avis plus anciens
 product_related = Produits similaires
+off_sale_title = Ce produit n'est plus en vente
+off_sale_text = Ce produit n'est plus en vente. Voici les plus proches qui le sont encore.
+off_sale_none = Ce produit n'est plus en vente, et rien d'approchant ne l'est pour l'instant.
+off_sale_all = Voir toute la boutique

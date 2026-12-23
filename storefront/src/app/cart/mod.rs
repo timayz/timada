@@ -98,6 +98,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                         }
                                         if line.unit_amount_cents.is_none() {
                                             <div><small>(t!(cart_line_off_sale))</small></div>
+                                            <div><small><a data-line-nearest="" href=(crate::app::p::slug::retire::retire_href(cx, &line.product_id))>(t!(cart_line_nearest))</a></small></div>
                                         }
                                     </td>
                                     <td>

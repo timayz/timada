@@ -43,3 +43,4 @@ cart_upsell_options = Optionen wählen
     .label = Optionen für { $name } wählen
 cart_express_standard = Standardversand
 cart_express_failed = Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.
+cart_line_nearest = Die ähnlichsten Artikel ansehen, die noch im Verkauf sind
