@@ -217,8 +217,9 @@ pub async fn upsert_forward(
 }
 
 /// The forward of a shop's order as the read model has it, whole, or `None`
-/// while none was asked for. An order has one forward at most (its id is
-/// made of the order's, [`forward_id`](crate::forward_id)). A moment behind
+/// while none was asked for: the one that places the order (its id is made
+/// of the order's, [`forward_id`](crate::forward_id)), not those that buy
+/// replacements later ([`replacement_forwards_of_order`]). A moment behind
 /// its stream, for the order's page; what acts on a forward loads its stream.
 pub async fn forward_of_order(
     db: &Db,
@@ -227,12 +228,37 @@ pub async fn forward_of_order(
 ) -> anyhow::Result<Option<ForwardState>> {
     let row: Option<(String,)> = db
         .fetch_optional(
-            "SELECT state FROM aliexpress_forwards WHERE tenant_id = ?1 AND order_id = ?2",
-            (tenant_id, order_id),
+            "SELECT state FROM aliexpress_forwards WHERE tenant_id = ?1 AND id = ?2",
+            (tenant_id, crate::forward_id(order_id).as_str()),
         )
         .await?;
     row.map(|(state,)| serde_json::from_str(&state).map_err(anyhow::Error::from))
         .transpose()
+}
+
+/// The forwards that buy what a shopper took in place of goods of the order
+/// AliExpress closed its order for, as the read model has them, the oldest
+/// first: every forward of the order but its first
+/// ([`forward_of_order`]). For the order's page.
+pub async fn replacement_forwards_of_order(
+    db: &Db,
+    tenant_id: &str,
+    order_id: &str,
+) -> anyhow::Result<Vec<ForwardState>> {
+    let rows: Vec<(String,)> = db
+        .fetch_all(
+            "SELECT state FROM aliexpress_forwards
+             WHERE tenant_id = ?1 AND order_id = ?2 AND id <> ?3
+             ORDER BY id",
+            (tenant_id, order_id, crate::forward_id(order_id).as_str()),
+        )
+        .await?;
+    let mut forwards = rows
+        .into_iter()
+        .map(|(state,)| serde_json::from_str::<ForwardState>(&state).map_err(anyhow::Error::from))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    forwards.sort_by_key(|forward| forward.requested_at);
+    Ok(forwards)
 }
 
 /// One row of `aliexpress_forwards`.

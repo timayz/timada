@@ -74,6 +74,20 @@ pub fn forward_id(order_id: &str) -> String {
     evento::hash_ids(vec!["aliexpress-forward", order_id])
 }
 
+/// The stream that buys on AliExpress what a shopper took in place of goods
+/// of the order `order_id` AliExpress no longer had, once the order was
+/// placed there: one per answer, named by the version of the order's stream
+/// the answer was written at. The rest of the order stays the business of
+/// its first forward ([`forward_id`]).
+pub fn replacement_forward_id(order_id: &str, answered_at_version: u16) -> String {
+    evento::hash_ids(vec![
+        "aliexpress-forward",
+        order_id,
+        "replacement",
+        &answered_at_version.to_string(),
+    ])
+}
+
 /// The platform's stream of the AliExpress order `ae_order_id`: the forward
 /// that placed it, and the pushes for it.
 pub fn ae_order_index_id(ae_order_id: &str) -> String {

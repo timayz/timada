@@ -22,13 +22,16 @@ use evento::{
     metadata::Event,
     subscription::{Context, SubscriptionBuilder},
 };
-use timada_aliexpress::aggregator::forward::{Billed, Checked, Done, ForwardItem, Requested};
-use timada_aliexpress::{
-    ALIEXPRESS_SUPPLIER, AeError, AliexpressError, Client, ForwardStatus, PlaceItem, PlaceOrder,
-    PlacedRecord, Placement, TRACKING_ENGLISH, choose_service, delivery_country, describe_options,
-    forward_items, logistics_address, nothing_told_yet, tracking_language,
+use timada_aliexpress::aggregator::forward::{
+    Billed, Checked, Done, Dropped, ForwardItem, Requested,
 };
-use timada_orders::{OrderError, OrderLine, OrderStatus, ParcelNews, ParcelStatus};
+use timada_aliexpress::{
+    ALIEXPRESS_SUPPLIER, AeError, AliexpressError, Client, ForwardState, ForwardStatus, PlaceItem,
+    PlaceOrder, PlacedRecord, Placement, TRACKING_ENGLISH, choose_service, delivery_country,
+    describe_options, forward_id, forward_items, logistics_address, nothing_told_yet,
+    replacement_forward_id, tracking_language,
+};
+use timada_orders::{OrderError, OrderLine, OrderState, OrderStatus, ParcelNews, ParcelStatus};
 use timada_tenancy::{CompanyState, TenantState};
 
 use super::{ALIEXPRESS_ACTOR, Aliexpress};
@@ -246,10 +249,10 @@ impl Aliexpress {
         let Some((forward, version)) = forwards.load_forward_versioned(forward_id).await? else {
             return Ok(ForwardResult::Skipped);
         };
-        let placed = match self
-            .prepare(store, payments, tenant_id, &forward.order_id)
-            .await
-        {
+        // The order's own forward buys all it holds from AliExpress; one
+        // for a replacement taken once the order was placed buys that alone.
+        let whole = forward.id == timada_aliexpress::forward_id(&forward.order_id);
+        let placed = match self.prepare(store, payments, tenant_id, &forward).await {
             Ok(prepared) => {
                 // The forward's fence, at the version this attempt took it
                 // on at: one overtaken meanwhile (asked for again, given up
@@ -261,7 +264,7 @@ impl Aliexpress {
                     tracing::warn!(tenant = %tenant_id, order = %forward.order_id, forward = %forward_id, "placing an order on AliExpress was overtaken: this attempt asks nothing");
                     return Ok(ForwardResult::Skipped);
                 }
-                self.ask(store, tenant_id, &forward.order_id, prepared)
+                self.ask(store, tenant_id, &forward.order_id, prepared, whole)
                     .await?
             }
             Err(refusal) => Err(refusal),
@@ -343,15 +346,17 @@ impl Aliexpress {
         }
     }
 
-    /// Reads all that buying an order's AliExpress items for the shopper
-    /// needs, and what to ask AliExpress for; or why it cannot be bought.
+    /// Reads all that buying for the shopper what `forward` is for needs
+    /// (the order's AliExpress items, or those of one replacement), and
+    /// what to ask AliExpress for; or why it cannot be bought.
     async fn prepare<E: evento::Executor + Clone>(
         &self,
         store: &E,
         payments: &Payments,
         tenant_id: &str,
-        order_id: &str,
+        forward: &ForwardState,
     ) -> Result<Prepared, Refusal> {
+        let order_id = forward.order_id.as_str();
         let failed = |err: anyhow::Error| {
             tracing::error!(%tenant_id, %order_id, error = %err, "AliExpress forward failed");
             Refusal::for_now("Placing the order failed on our side; it is placed again in a while.")
@@ -403,10 +408,27 @@ impl Aliexpress {
                 ));
             }
         }
-        let links = order_links(store, tenant_id, &order.lines)
+        let lines = if forward.id == forward_id(order_id) {
+            order.lines.clone()
+        } else {
+            let Some(lines) = replacement_lines(&order, &forward.id) else {
+                return Err(Refusal::refused(
+                    "The order no longer holds the replacement this was to buy.",
+                ));
+            };
+            // The rest of the order is its first forward's: goods still
+            // missing there are settled before more is bought.
+            if !order.unfilled.is_empty() {
+                return Err(Refusal::refused(
+                    "Goods of the order are still missing: settle them first.",
+                ));
+            }
+            lines
+        };
+        let links = order_links(store, tenant_id, &lines)
             .await
             .map_err(failed)?;
-        let plan = forward_items(&order.lines, &links);
+        let plan = forward_items(&lines, &links);
         if plan.items.is_empty() {
             return Err(Refusal::refused(
                 "No item of this order comes from AliExpress.",
@@ -517,14 +539,24 @@ impl Aliexpress {
     /// Asks AliExpress for a prepared order: what it took, or why nothing
     /// was placed. An error is a store that would not record that AliExpress
     /// may have the order: the forward is left taken on, for the sweep.
+    ///
+    /// `whole`: it is the order itself that is placed, fenced on the order
+    /// (below). A replacement bought once the order was placed is not: the
+    /// order already knows AliExpress may hold goods of it, which is all the
+    /// fence tells a cancellation, and how this purchase goes says nothing
+    /// of the order's own. It is only checked to be one to buy for still.
     async fn ask<E: evento::Executor + Clone>(
         &self,
         store: &E,
         tenant_id: &str,
         order_id: &str,
         prepared: Prepared,
+        whole: bool,
     ) -> anyhow::Result<Result<Placement, Refusal>> {
         let orders = timada_orders::Command::new(store.clone(), tenant_id);
+        if !whole {
+            return self.ask_more(&orders, tenant_id, order_id, prepared).await;
+        }
         // The fence: written on the order at the version read, right before
         // AliExpress is asked, so a shopper or merchant cancelling at the same
         // moment either stops it here or finds it written.
@@ -589,6 +621,43 @@ impl Aliexpress {
         }))
     }
 
+    /// [`Self::ask`] for a replacement bought once the order was placed:
+    /// nothing is written on the order, which is read once more right
+    /// before AliExpress is asked.
+    async fn ask_more<E: evento::Executor + Clone>(
+        &self,
+        orders: &timada_orders::Command<E>,
+        tenant_id: &str,
+        order_id: &str,
+        prepared: Prepared,
+    ) -> anyhow::Result<Result<Placement, Refusal>> {
+        let placeable = match orders.load_order(order_id).await? {
+            Some(order) => order.may_order_from_supplier(crate::auth::now()),
+            None => Err(OrderError::OrderNotFound),
+        };
+        if let Err(err) = placeable {
+            return Ok(Err(not_placeable(err).unwrap_or_else(|err| {
+                tracing::error!(%tenant_id, %order_id, error = %err, "AliExpress forward failed");
+                Refusal::for_now(
+                    "Placing the order failed on our side; it is placed again in a while.",
+                )
+            })));
+        }
+        match prepared.client.place_order(&prepared.request).await {
+            Ok(ae_order_ids) => Ok(Ok(Placement {
+                ae_order_ids,
+                items: prepared.bought,
+                pay_requested: prepared.request.try_to_pay,
+                complete: prepared.complete,
+            })),
+            Err(err) if err.may_have_placed() => Ok(Err(Refusal::refused(MAY_HAVE_PLACED))),
+            Err(err) => Ok(Err(Refusal::refused(format!(
+                "AliExpress refused the order: {}",
+                describe(&err)
+            )))),
+        }
+    }
+
     /// Fulfils a paid order from the parcels its forward already knows,
     /// when every line was bought on AliExpress and every one shipped:
     /// whether it did. For an order kept open without its hold, whose
@@ -604,26 +673,17 @@ impl Aliexpress {
     ) -> anyhow::Result<bool> {
         let orders = timada_orders::Command::new(store.clone(), tenant_id);
         // Paid and not left: anything else has nothing to fulfil here.
-        if !orders
+        let Some(order) = orders
             .load_order(order_id)
             .await?
-            .is_some_and(|order| order.status == OrderStatus::Paid)
-        {
-            return Ok(false);
-        }
-        let Some(forward) = timada_aliexpress::Command::new(store.clone(), tenant_id)
-            .load_forward(order_id)
-            .await?
+            .filter(|order| order.status == OrderStatus::Paid)
         else {
             return Ok(false);
         };
-        if !matches!(forward.status, ForwardStatus::Placed | ForwardStatus::Done)
-            || !forward.complete
-            || !forward.all_shipped()
-        {
+        let Some(numbers) = shipped_whole(store, tenant_id, &order, None).await? else {
             return Ok(false);
-        }
-        let tracking = fit_tracking(&forward.tracking());
+        };
+        let tracking = fit_tracking(&numbers);
         // No carrier page: Cainiao's would tell the shopper where the goods
         // come from. The order's own shipment shows the parcel's steps.
         match orders
@@ -894,17 +954,20 @@ impl Aliexpress {
             }
         };
         // Fulfilled by a read that stopped before closing the forward, or by
-        // another node's that is about to: closed as that read would have.
-        if let Some(order) =
-            order.filter(|order| order.fulfilled_by.as_deref() == Some(ALIEXPRESS_ACTOR))
+        // another node's that is about to, or from another forward of the
+        // order: closed as that read would have.
+        if let Some(order) = order
+            .as_ref()
+            .filter(|order| order.fulfilled_by.as_deref() == Some(ALIEXPRESS_ACTOR))
         {
             tracing::info!(tenant = %tenant.id, order = %forward.order_id, "order already fulfilled from AliExpress, closing its forward");
-            return finish(done(true, order.tracking)).await;
+            return finish(done(true, order.tracking.clone())).await;
         }
         if settled || stale || shipped_unpayable {
             return finish(done(false, None)).await;
         }
         let mut checked = Vec::new();
+        let mut dropped = Vec::new();
         let mut billed = Vec::new();
         let mut after = forward.clone();
         for ae_order in &forward.ae_orders {
@@ -920,6 +983,7 @@ impl Aliexpress {
                         logistics_status: ae_order.logistics_status.clone(),
                         tracking: ae_order.tracking.clone(),
                         bill: None,
+                        items: Vec::new(),
                     }
                 }
                 Err(err) => {
@@ -945,6 +1009,26 @@ impl Aliexpress {
                     tax_cents: bill.tax_cents,
                 });
             }
+            // What a closed order held is no longer to come: said once it
+            // can be told, which may be a later read than the one that found
+            // it closed.
+            let lost = (closed && ae_order.lost.is_none())
+                .then(|| {
+                    if let Some(state) = after.ae_orders.iter_mut().find(|o| o.id == ae_order.id) {
+                        state.closed = true;
+                    }
+                    after.held_by(&ae_order.id, &read.items)
+                })
+                .flatten();
+            if let Some(items) = lost {
+                if let Some(state) = after.ae_orders.iter_mut().find(|o| o.id == ae_order.id) {
+                    state.lost = Some(items.clone());
+                }
+                dropped.push(Dropped {
+                    ae_order_id: ae_order.id.clone(),
+                    items,
+                });
+            }
             if read.status == ae_order.status
                 && read.logistics_status == ae_order.logistics_status
                 && read.tracking == ae_order.tracking
@@ -966,8 +1050,23 @@ impl Aliexpress {
                 closed,
             });
         }
+        // Every order closed: whatever was still to come is lost with
+        // them, whichever held it.
+        if after.all_closed() {
+            for n in 0..after.ae_orders.len() {
+                if after.ae_orders[n].lost.is_some() {
+                    continue;
+                }
+                let items = after.coming();
+                after.ae_orders[n].lost = Some(items.clone());
+                dropped.push(Dropped {
+                    ae_order_id: after.ae_orders[n].id.clone(),
+                    items,
+                });
+            }
+        }
         let version = match forwards
-            .record_read(forward_id, version, checked, billed, None)
+            .record_read(forward_id, version, checked, dropped, billed, None)
             .await
         {
             Ok(version) => version,
@@ -979,7 +1078,10 @@ impl Aliexpress {
         // Nothing will ship of an order AliExpress alone was to fill: it is
         // cancelled, its money given back by the payments sweep. A mixed
         // order, or one only partly closed, is the merchant's to settle.
-        if after.complete && after.all_closed() {
+        // A forward that bought a replacement alone says nothing of the
+        // rest of the order.
+        let whole = forward.id == timada_aliexpress::forward_id(&forward.order_id);
+        if whole && after.complete && after.all_closed() {
             match orders
                 .request_cancellation(
                     ALIEXPRESS_ACTOR,
@@ -998,10 +1100,14 @@ impl Aliexpress {
             }
             return Ok(CheckResult::Checked { fulfilled: false });
         }
-        if !after.complete || !after.all_shipped() || !paid {
+        let numbers = match order.as_ref().filter(|_| paid) {
+            Some(order) => shipped_whole(store, &tenant.id, order, Some(&after)).await?,
+            None => None,
+        };
+        let Some(numbers) = numbers else {
             return Ok(CheckResult::Checked { fulfilled: false });
-        }
-        let tracking = fit_tracking(&after.tracking());
+        };
+        let tracking = fit_tracking(&numbers);
         // No carrier page, as above.
         let finished = match orders
             .fulfil_order(
@@ -1046,6 +1152,117 @@ impl Aliexpress {
             Err(err) => Err(err.into()),
         }
     }
+}
+
+/// The lines the forward `forward_id` of `order` buys, when it is one for a
+/// replacement the shopper took once the order was placed: as many of what
+/// they took as it replaces, while the order still holds it.
+fn replacement_lines(order: &OrderState, forward_id: &str) -> Option<Vec<OrderLine>> {
+    let answer = order
+        .replacements
+        .iter()
+        .find(|answer| replacement_forward_id(&order.id, answer.version) == forward_id)?;
+    let choice = answer.accepted.as_ref()?;
+    let held = order
+        .lines
+        .iter()
+        .any(|line| choice.is(&line.product_id, line.variant_id.as_deref()));
+    held.then(|| {
+        vec![OrderLine {
+            product_id: choice.product_id.clone(),
+            variant_id: choice.variant_id.clone(),
+            name: choice.name.clone(),
+            variant_label: choice.variant_label.clone(),
+            sku: choice.sku.clone(),
+            unit_amount_cents: choice.unit_amount_cents,
+            quantity: answer.quantity,
+            ..Default::default()
+        }]
+    })
+}
+
+/// The parcel numbers a paid order is fulfilled with, once AliExpress
+/// shipped all of it: every forward of the order (its own, and one per
+/// replacement taken once it was placed) is placed, each of its orders has
+/// a parcel number or was closed, and what is still to come of them covers
+/// every line of the order. `None` while anything is awaited, and for an
+/// order AliExpress does not send whole (a line of the shop's own, goods
+/// still missing or waiting for the shopper's answer, a closed order nobody
+/// could tell the goods of): the merchant fulfils that one. `read` is a
+/// forward of the order just read, newer than its stream may say.
+async fn shipped_whole<E: evento::Executor + Clone>(
+    store: &E,
+    tenant_id: &str,
+    order: &OrderState,
+    read: Option<&ForwardState>,
+) -> anyhow::Result<Option<Vec<String>>> {
+    let forwards = timada_aliexpress::Command::new(store.clone(), tenant_id);
+    let mut ids = vec![forward_id(&order.id)];
+    ids.extend(
+        order
+            .replacements
+            .iter()
+            .filter(|answer| answer.accepted.is_some())
+            .map(|answer| replacement_forward_id(&order.id, answer.version)),
+    );
+    let mut all = Vec::new();
+    for (n, id) in ids.iter().enumerate() {
+        let forward = match read.filter(|read| &read.id == id) {
+            Some(read) => Some(read.clone()),
+            None => forwards.load_forward_by_id(id).await?,
+        };
+        match forward {
+            Some(forward) => all.push(forward),
+            // The order's own forward is the one that must be there; a
+            // replacement taken before the order was placed has none.
+            None if n == 0 => return Ok(None),
+            None => {}
+        }
+    }
+    let shipped = all.iter().all(|forward| {
+        matches!(forward.status, ForwardStatus::Placed | ForwardStatus::Done)
+            && forward.open_orders_shipped()
+    });
+    if !shipped || !order.unfilled.is_empty() || !order.replacement_offers.is_empty() {
+        return Ok(None);
+    }
+    let untouched = all.len() == 1 && all[0].ae_orders.iter().all(|ae_order| !ae_order.closed);
+    if untouched {
+        // Nothing closed, nothing replaced: as it was placed.
+        if !all[0].complete || !all[0].all_shipped() {
+            return Ok(None);
+        }
+    } else {
+        // Orders were closed, or goods replaced: what is still to come,
+        // over every forward, must be every line of the order as it now
+        // stands.
+        if !all.iter().all(ForwardState::closures_known) {
+            return Ok(None);
+        }
+        let links = order_links(store, tenant_id, &order.lines).await?;
+        let plan = forward_items(&order.lines, &links);
+        let coming: Vec<ForwardItem> = all.iter().flat_map(ForwardState::coming).collect();
+        let covered = plan.items.iter().all(|wanted| {
+            let sent: u32 = coming
+                .iter()
+                .filter(|item| {
+                    item.ae_product_id == wanted.ae_product_id && item.sku_id == wanted.sku_id
+                })
+                .map(|item| item.quantity)
+                .sum();
+            sent >= wanted.quantity
+        });
+        if !plan.complete || !covered {
+            return Ok(None);
+        }
+    }
+    let mut numbers: Vec<String> = Vec::new();
+    for number in all.iter().flat_map(ForwardState::tracking) {
+        if !numbers.contains(&number) {
+            numbers.push(number);
+        }
+    }
+    Ok((!numbers.is_empty()).then_some(numbers))
 }
 
 /// Checks that AliExpress can fill each of `items` for a delivery to
@@ -1651,6 +1868,8 @@ mod tests {
         shipped: Mutex<HashMap<String, String>>,
         /// The orders AliExpress closed without shipping them.
         closed: Mutex<Vec<String>>,
+        /// What AliExpress lists in an order: the item and its combination.
+        held: Mutex<HashMap<String, Vec<(&'static str, &'static str)>>>,
         /// What AliExpress asks for an order, in US dollars: all of it, and
         /// the tax in it.
         billed: Mutex<HashMap<String, (&'static str, &'static str)>>,
@@ -1780,6 +1999,19 @@ mod tests {
                 }),
             };
             let mut result = result;
+            if let Some(held) = self.held.lock().unwrap().get(&id) {
+                let lines: Vec<serde_json::Value> = held
+                    .iter()
+                    .map(|(product_id, sku_id)| {
+                        serde_json::json!({
+                            "product_id": product_id,
+                            "sku_id": sku_id,
+                            "product_count": 1,
+                        })
+                    })
+                    .collect();
+                result["child_order_list"] = serde_json::json!({ "aeop_child_order_info": lines });
+            }
             if let Some((total, tax)) = self.billed.lock().unwrap().get(&id) {
                 result["order_amount"] =
                     serde_json::json!({ "amount": total, "currency_code": "USD" });
@@ -1891,6 +2123,18 @@ mod tests {
             paid: bool,
             language: Option<&str>,
         ) -> String {
+            self.placed_buying(ae_order_ids, paid, language, Vec::new())
+                .await
+        }
+
+        /// [`Self::placed_in`], the forward having bought `items`.
+        async fn placed_buying(
+            &self,
+            ae_order_ids: &[&str],
+            paid: bool,
+            language: Option<&str>,
+            items: Vec<ForwardItem>,
+        ) -> String {
             let mut write = evento::append(ORDER);
             write
                 .tenant(TENANT)
@@ -1939,7 +2183,7 @@ mod tests {
                     &id,
                     Placement {
                         ae_order_ids: ae_order_ids.iter().map(|id| (*id).to_owned()).collect(),
-                        items: Vec::new(),
+                        items,
                         pay_requested: true,
                         complete: true,
                     },
@@ -1947,6 +2191,16 @@ mod tests {
                 .await
                 .unwrap();
             id
+        }
+
+        /// AliExpress lists `items` (an item and its combination each) in
+        /// the order.
+        fn holds(&self, ae_order_id: &str, items: &[(&'static str, &'static str)]) {
+            self.stand_in
+                .held
+                .lock()
+                .unwrap()
+                .insert(ae_order_id.to_owned(), items.to_vec());
         }
 
         fn ships(&self, ae_order_id: &str, parcel: &str) {
@@ -2403,6 +2657,84 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(shop.check(&id).await, CheckResult::Done);
+    }
+
+    /// What a closed order held is no longer to come, and the forward says
+    /// so: told from what AliExpress lists in it, and, once every order is
+    /// closed, from what was left.
+    #[tokio::test]
+    async fn what_a_closed_order_held_is_recorded_as_lost() {
+        let shop = Shop::new().await;
+        let item = |ae_product_id: &str, sku_id: &str| ForwardItem {
+            ae_product_id: ae_product_id.to_owned(),
+            sku_id: sku_id.to_owned(),
+            quantity: 1,
+            service_name: "CAINIAO_STANDARD".to_owned(),
+        };
+        let (mug, lamp) = (item("11", "A"), item("22", "C"));
+        let id = shop
+            .placed_buying(&["81", "82"], true, None, vec![mug.clone(), lamp.clone()])
+            .await;
+        shop.holds("81", &[("11", "A")]);
+        shop.closes("81");
+        shop.ships("82", "LP82");
+
+        assert_eq!(
+            shop.check(&id).await,
+            CheckResult::Checked { fulfilled: false }
+        );
+        let forward = shop.forward(&id).await;
+        assert_eq!(forward.ae_orders[0].lost, Some(vec![mug.clone()]));
+        assert_eq!(forward.coming(), vec![lamp.clone()]);
+        assert!(forward.closures_known());
+        assert!(forward.open_orders_shipped());
+        // The mug's line is nobody's to send yet: the order is neither
+        // cancelled nor fulfilled without it.
+        let order = shop.order().await;
+        assert!(order.pending_cancellation.is_none());
+        assert_eq!(order.status, OrderStatus::Paid);
+        // Read again, nothing more is written.
+        let (_, version) = timada_aliexpress::Command::new(shop.store.clone(), TENANT)
+            .load_forward_versioned(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        shop.check(&id).await;
+        let (_, after) = timada_aliexpress::Command::new(shop.store.clone(), TENANT)
+            .load_forward_versioned(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after, version);
+    }
+
+    /// Orders that close listing nothing: once every one is closed, all
+    /// that was bought is lost, whichever held it.
+    #[tokio::test]
+    async fn every_order_closed_loses_all_that_was_bought() {
+        let shop = Shop::new().await;
+        let item = |ae_product_id: &str| ForwardItem {
+            ae_product_id: ae_product_id.to_owned(),
+            sku_id: "A".to_owned(),
+            quantity: 1,
+            service_name: "CAINIAO_STANDARD".to_owned(),
+        };
+        let id = shop
+            .placed_buying(&["81", "82"], false, None, vec![item("11"), item("22")])
+            .await;
+        shop.closes("81");
+        shop.check(&id).await;
+        let forward = shop.forward(&id).await;
+        assert!(!forward.closures_known(), "nobody can tell what it held");
+        assert_eq!(forward.coming().len(), 2);
+
+        shop.closes("82");
+        shop.check(&id).await;
+        let forward = shop.forward(&id).await;
+        assert!(forward.all_closed());
+        assert!(forward.closures_known());
+        assert!(forward.coming().is_empty());
+        assert!(shop.order().await.pending_cancellation.is_some());
     }
 
     /// The push is signed: an order it says AliExpress closed is closed even

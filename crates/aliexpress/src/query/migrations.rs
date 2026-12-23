@@ -11,7 +11,8 @@ pub const MIGRATION_APP: &str = "aliexpress";
 /// [`SkuLink`](crate::aggregator::SkuLink)): which one each variant of the
 /// catalog product was imported from, so a page tells an AliExpress line
 /// from the row. An order has one forward (its id is made of the order's),
-/// which the index on `aliexpress_forwards` holds to.
+/// and one more for each replacement a shopper took once it was placed
+/// (#993), so the index on `aliexpress_forwards` by order is not unique.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[
@@ -66,6 +67,12 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             "0002_import_retry",
             "ALTER TABLE aliexpress_products ADD COLUMN retry_at INTEGER;
         CREATE INDEX aliexpress_products_retry ON aliexpress_products (retry_at);",
+        ),
+        // An order may have more forwards than its first (#993).
+        Migration::up(
+            "0003_forwards_of_order",
+            "DROP INDEX aliexpress_forwards_order;
+        CREATE INDEX aliexpress_forwards_order ON aliexpress_forwards (tenant_id, order_id);",
         ),
     ],
 );

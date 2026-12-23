@@ -758,7 +758,28 @@ every AliExpress order of a shop's order AliExpress alone was to fill is closed,
 shop's order is cancelled: its hold is given back, or the money it took refunded, by
 the dashboard's payments (`timada-dashboard/order-payments`). A mixed order, or one
 only partly closed, is shown on the card for the merchant to settle. A
-mixed order only shows them, for the merchant to fulfil. An order fulfilled by hand,
+mixed order only shows them, for the merchant to fulfil.
+
+What a closed order held is recorded on the forward (`Forward::Dropped`, written with
+the read that tells it), so the goods that are no longer to come are told from those
+that are: the items AliExpress lists in the order (`child_order_list`: `product_id`,
+`sku_id`), or, when it lists none, all that is still to come once no other order of
+the forward could hold any of it (it was the only one, or the others are closed and
+theirs is known). Once every order is closed, whatever was left is lost with them. A
+closed order nobody can tell the goods of stays so, and the order is then never
+fulfilled from here: the merchant settles it.
+
+What a shopper takes in place of goods AliExpress closed its order for is bought by
+a forward of its own (`replacement_forward_id`, one per answer), which goes through
+the same steps as the order's and buys that replacement alone, so what was bought
+and shipped is not bought twice. It writes no fence on the order, which already knows
+AliExpress may hold goods of it; the order is read once more right before AliExpress
+is asked, and a cancelled one is bought nothing. A paid order is fulfilled from
+AliExpress once, over every forward of it, each order has a parcel number or was
+closed, and what is still to come covers every line of the order as it now stands
+(no goods missing or waiting for the shopper's answer), with every parcel number
+together. The read model lists those forwards beside the order's
+(`replacement_forwards_of_order`). An order fulfilled by hand,
 cancelled, or placed more than 60 days ago is no longer read. The request and
 response shapes follow ae_sdk, like the rest: the real-app smoke test (#253) covers
 these calls too.
