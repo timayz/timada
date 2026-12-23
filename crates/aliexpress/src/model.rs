@@ -490,6 +490,18 @@ pub struct AeOrder {
     pub tracking: Vec<String>,
     /// What AliExpress asks for it, when it says.
     pub bill: Option<AeBill>,
+    /// What it holds, when AliExpress says: empty otherwise.
+    pub items: Vec<AeOrderItem>,
+}
+
+/// One combination an AliExpress order holds, as
+/// `aliexpress.trade.ds.order.get` lists it (`child_order_list`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AeOrderItem {
+    pub ae_product_id: String,
+    /// Empty when AliExpress does not say which combination.
+    pub sku_id: String,
+    pub quantity: u32,
 }
 
 /// What AliExpress asks the account for one order: all of it, and what of
@@ -573,6 +585,20 @@ impl AeOrder {
             logistics_status: result.get("logistics_status").map(text).unwrap_or_default(),
             tracking,
             bill: AeBill::from_json(result),
+            items: list(result.get("child_order_list"))
+                .iter()
+                .filter_map(|line| {
+                    let ae_product_id = line.get("product_id").map(text).unwrap_or_default();
+                    (!ae_product_id.is_empty()).then(|| AeOrderItem {
+                        ae_product_id,
+                        sku_id: line.get("sku_id").map(text).unwrap_or_default(),
+                        quantity: line
+                            .get("product_count")
+                            .and_then(number)
+                            .map_or(1, |count| count.min(u64::from(u32::MAX)) as u32),
+                    })
+                })
+                .collect(),
         }
     }
 }

@@ -166,7 +166,11 @@ pub mod notice {
 
 /// A shop's paid order placed on AliExpress: one stream per order, with the
 /// deterministic id [`forward_id`](crate::forward_id), so an order is placed
-/// there once. It lives under the tenant, next to the order.
+/// there once. It lives under the tenant, next to the order. What a shopper
+/// takes later in place of goods AliExpress closed its order for is bought by
+/// a forward of its own
+/// ([`replacement_forward_id`](crate::replacement_forward_id)), one per
+/// answer, so that only those goods are bought again.
 pub mod forward {
     /// One combination an order bought on AliExpress.
     #[derive(
@@ -186,6 +190,13 @@ pub mod forward {
         pub quantity: u32,
         /// The delivery service asked for (`CAINIAO_STANDARD`).
         pub service_name: String,
+    }
+
+    impl ForwardItem {
+        /// Whether both are the same combination of the same item.
+        pub fn is(&self, other: &Self) -> bool {
+            self.ae_product_id == other.ae_product_id && self.sku_id == other.sku_id
+        }
     }
 
     #[evento::aggregate(name = "timada-aliexpress/Forward")]
@@ -250,6 +261,16 @@ pub mod forward {
         Done {
             tracking: Option<String>,
             fulfilled: bool,
+        },
+        /// AliExpress closed one of its orders without shipping it, and
+        /// these are the items of the forward it held: they are no longer
+        /// to come. Written with the `Checked` that says it closed, when
+        /// what it held is known (AliExpress listed it, or it was the
+        /// forward's only order, or the last one open); without it, what
+        /// the closed order held is for the merchant to tell.
+        Dropped {
+            ae_order_id: String,
+            items: Vec<ForwardItem>,
         },
         /// What AliExpress asks for one of its orders, as a read found it,
         /// when that changed: all of it in `currency`, and what of that is

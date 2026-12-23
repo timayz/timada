@@ -9,6 +9,7 @@ event timada-aliexpress/Forward::Asking { asked_by: String, company_id: String }
 event timada-aliexpress/Forward::Billed { ae_order_id: String, currency: String, total_cents: u64, shipping_cents: Option<u64>, tax_cents: Option<u64> }
 event timada-aliexpress/Forward::Checked { ae_order_id: String, status: String, logistics_status: String, tracking: Vec<String>, closed: bool }
 event timada-aliexpress/Forward::Done { tracking: Option<String>, fulfilled: bool }
+event timada-aliexpress/Forward::Dropped { ae_order_id: String, items: Vec<ForwardItem> }
 event timada-aliexpress/Forward::Failed { reason: String, failed_by: String, retry: bool }
 event timada-aliexpress/Forward::Placed { ae_order_ids: Vec<String>, items: Vec<ForwardItem>, pay_requested: bool, complete: bool, placed_by: String }
 event timada-aliexpress/Forward::Requested { order_id: String, requested_by: String }

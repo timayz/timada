@@ -2,11 +2,12 @@ use timada_aliexpress::aggregator::SkuLink;
 use timada_aliexpress::{
     AeOrderState, Delivery, DeliveryRead, ForwardRow, ForwardState, ForwardStatus, LinkRow,
     LinkState, LinkStatus, LinkedProduct, MIGRATIONS, NODE_MIGRATIONS, Placement, PlannedItem,
-    TABLES, delivery_read, forget_parcels_followed_before, forget_unrecorded, forward_of_order,
-    forward_plan_shown, forwards_due, forwards_stalled, imports_to_retry, keep_unrecorded,
-    link_of_product, linked_products, links_due, links_of_tenant_standing, note_delivery,
-    note_forward_read, note_parcels_followed, note_published, note_read, note_tried,
-    note_unrecorded_try, note_wanted, unrecorded, upsert_forward, upsert_link,
+    TABLES, delivery_read, forget_parcels_followed_before, forget_unrecorded, forward_id,
+    forward_of_order, forward_plan_shown, forwards_due, forwards_stalled, imports_to_retry,
+    keep_unrecorded, link_of_product, linked_products, links_due, links_of_tenant_standing,
+    note_delivery, note_forward_read, note_parcels_followed, note_published, note_read, note_tried,
+    note_unrecorded_try, note_wanted, replacement_forward_id, replacement_forwards_of_order,
+    unrecorded, upsert_forward, upsert_link,
 };
 use timada_catalog::DeliveryDays;
 use timada_core::Share;
@@ -344,7 +345,7 @@ async fn seed_forwards(db: &Db, tenant: &str, count: usize, updated_at: u64) {
 async fn a_forward_is_read_whole_by_its_order() {
     let db = database().await;
     let forward = ForwardState {
-        id: "fwd".to_owned(),
+        id: forward_id("order-1"),
         order_id: "order-1".to_owned(),
         status: ForwardStatus::Placed,
         ae_orders: vec![AeOrderState {
@@ -374,13 +375,39 @@ async fn a_forward_is_read_whole_by_its_order() {
         None
     );
 
-    // An order has one forward: a second row for it is refused.
-    let twice = ForwardState {
-        id: "fwd-2".to_owned(),
+    // The forwards that buy replacements later are the order's too, and
+    // are told apart from the one that places it.
+    assert!(
+        replacement_forwards_of_order(&db, "acme", "order-1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let more = |version: u16, requested_at: u64| ForwardState {
+        id: replacement_forward_id("order-1", version),
         order_id: "order-1".to_owned(),
+        requested_at,
         ..Default::default()
     };
-    assert!(upsert_forward(&db, "acme", &twice).await.is_err());
+    upsert_forward(&db, "acme", &more(9, 300)).await.unwrap();
+    upsert_forward(&db, "acme", &more(7, 200)).await.unwrap();
+    assert_eq!(
+        forward_of_order(&db, "acme", "order-1").await.unwrap(),
+        Some(forward)
+    );
+    assert_eq!(
+        replacement_forwards_of_order(&db, "acme", "order-1")
+            .await
+            .unwrap(),
+        vec![more(7, 200), more(9, 300)],
+        "the oldest first"
+    );
+    assert!(
+        replacement_forwards_of_order(&db, "zeta", "order-1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// The order's page tells an AliExpress line from the rows: the combinations

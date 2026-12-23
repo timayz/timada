@@ -1,13 +1,13 @@
 use serde_json::json;
 use timada_aliexpress::aggregator::SkuLink;
-use timada_aliexpress::aggregator::forward::{Checked, Done, ForwardItem};
+use timada_aliexpress::aggregator::forward::{Checked, Done, Dropped, ForwardItem};
 use timada_aliexpress::{
-    AddressTree, AeBill, AeOrder, AeProduct, AliexpressError, ForwardRef, ForwardStatus,
-    FreightOption, LinkState, LogisticsAddress, PLACE_COUNTRIES, PlaceItem, PlaceOrder,
-    PlacedRecord, Placement, PlannedItem, choose_service, decode_places, delivery_country,
-    describe_options, encode_places, forward_items, freight_from_response, french_department,
-    logistics_address, placed_orders_from_response, places_of, postal_code_awaited, province_of,
-    split_phone,
+    AddressTree, AeBill, AeOrder, AeOrderItem, AeProduct, AliexpressError, ForwardRef,
+    ForwardStatus, FreightOption, LinkState, LogisticsAddress, PLACE_COUNTRIES, PlaceItem,
+    PlaceOrder, PlacedRecord, Placement, PlannedItem, choose_service, decode_places,
+    delivery_country, describe_options, encode_places, forward_id, forward_items,
+    freight_from_response, french_department, logistics_address, placed_orders_from_response,
+    places_of, postal_code_awaited, province_of, replacement_forward_id, split_phone,
 };
 use timada_orders::{OrderLine, ShippingAddress};
 
@@ -156,7 +156,39 @@ fn an_order_reads_its_status_and_parcels() {
             logistics_status: "SELLER_SEND_GOODS".into(),
             tracking: vec!["LP00123".into()],
             bill: None,
+            items: Vec::new(),
         }
+    );
+    // What it holds, as AliExpress lists it: a line without a product is
+    // none, one without a count is one.
+    let holding = json!({
+        "aliexpress_trade_ds_order_get_response": {
+            "rsp_code": "200",
+            "result": {
+                "order_status": "FINISH",
+                "logistics_status": "NO_LOGISTICS",
+                "child_order_list": { "aeop_child_order_info": [
+                    { "product_id": 1005000000000001u64, "sku_id": "A1", "product_count": 2 },
+                    { "product_id": "1005000000000002" },
+                    { "product_count": 4 }
+                ] }
+            }
+        }
+    });
+    assert_eq!(
+        AeOrder::from_response(&holding).unwrap().items,
+        vec![
+            AeOrderItem {
+                ae_product_id: "1005000000000001".into(),
+                sku_id: "A1".into(),
+                quantity: 2,
+            },
+            AeOrderItem {
+                ae_product_id: "1005000000000002".into(),
+                sku_id: String::new(),
+                quantity: 1,
+            },
+        ]
     );
     // What AliExpress asks, with its tax and its delivery, as an order sent
     // to Italy from China answered on 2026-11-13: the parts are summed over
@@ -964,6 +996,228 @@ async fn an_order_is_placed_once_and_read_until_it_ships() {
     assert!(done.all_shipped());
     assert_eq!(done.tracking(), vec!["LP1", "LP2"]);
     assert_eq!(done.fulfilled_tracking.as_deref(), Some("LP1, LP2"));
+}
+
+/// What a closed order held is told from what AliExpress lists in it, or,
+/// when it lists nothing, from being the only order that could hold what is
+/// still to come.
+#[tokio::test]
+async fn what_a_closed_order_held_is_no_longer_to_come() {
+    let store = executor().await;
+    let forwards = timada_aliexpress::Command::new(store, TENANT);
+    let item = |ae_product_id: &str, sku_id: &str| ForwardItem {
+        ae_product_id: ae_product_id.into(),
+        sku_id: sku_id.into(),
+        quantity: 1,
+        service_name: "CAINIAO_STANDARD".into(),
+    };
+    let (mug, cup, lamp) = (item("11", "A"), item("11", "B"), item("22", "C"));
+    let id = forwards
+        .request_forward(ALICE, "order-1", false)
+        .await
+        .unwrap();
+    assert!(forwards.start_forward(ALICE, &id).await.unwrap());
+    forwards
+        .record_placed(
+            ALICE,
+            &id,
+            Placement {
+                ae_order_ids: vec!["81".into(), "82".into(), "83".into()],
+                items: vec![mug.clone(), cup.clone(), lamp.clone()],
+                pay_requested: true,
+                complete: true,
+            },
+        )
+        .await
+        .unwrap();
+    let placed = forwards.load_forward("order-1").await.unwrap().unwrap();
+    assert_eq!(placed.coming(), placed.items);
+    assert!(placed.closures_known(), "nothing closed");
+    assert!(!placed.open_orders_shipped());
+    let listed = |ae_product_id: &str, sku_id: &str| AeOrderItem {
+        ae_product_id: ae_product_id.into(),
+        sku_id: sku_id.into(),
+        quantity: 1,
+    };
+    // Listed by AliExpress: that combination, not the other of the item.
+    assert_eq!(
+        placed.held_by("81", &[listed("11", "A")]),
+        Some(vec![mug.clone()])
+    );
+    // Without the combination, every one of the item the forward bought.
+    assert_eq!(
+        placed.held_by("81", &[listed("11", "")]),
+        Some(vec![mug.clone(), cup.clone()])
+    );
+    // Nothing of the forward's, or nothing listed while other orders are
+    // open: nobody can tell.
+    assert_eq!(placed.held_by("81", &[listed("99", "Z")]), None);
+    assert_eq!(placed.held_by("81", &[]), None);
+
+    let closed = |id: &str| Checked {
+        ae_order_id: id.into(),
+        status: "FINISH".into(),
+        logistics_status: "NO_LOGISTICS".into(),
+        tracking: Vec::new(),
+        closed: true,
+    };
+    let (_, version) = forwards.load_forward_versioned(&id).await.unwrap().unwrap();
+    let version = forwards
+        .record_read(
+            &id,
+            version,
+            vec![closed("81")],
+            vec![Dropped {
+                ae_order_id: "81".into(),
+                items: vec![mug.clone()],
+            }],
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    let after = forwards.load_forward("order-1").await.unwrap().unwrap();
+    assert_eq!(after.coming(), vec![cup.clone(), lamp.clone()]);
+    assert_eq!(
+        after.items.len(),
+        3,
+        "what was bought stays what was bought"
+    );
+    assert!(after.closures_known());
+    assert!(!after.all_closed());
+
+    // A second one closes and nobody can tell what it held: the forward
+    // says so, and what is to come stays as it was.
+    let version = forwards
+        .record_read(
+            &id,
+            version,
+            vec![closed("82")],
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    let after = forwards.load_forward("order-1").await.unwrap().unwrap();
+    assert!(!after.closures_known());
+    assert_eq!(after.coming(), vec![cup.clone(), lamp.clone()]);
+    // The last one open is not alone while that one is unknown.
+    assert_eq!(after.held_by("83", &[]), None);
+    // Told later, on its own.
+    let version = forwards
+        .record_read(
+            &id,
+            version,
+            Vec::new(),
+            vec![Dropped {
+                ae_order_id: "82".into(),
+                items: vec![cup.clone()],
+            }],
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    let after = forwards.load_forward("order-1").await.unwrap().unwrap();
+    assert!(after.closures_known());
+    assert_eq!(after.coming(), vec![lamp.clone()]);
+    // The last one: what is left is its.
+    assert_eq!(after.held_by("83", &[]), Some(vec![lamp.clone()]));
+    let (_, read_at) = forwards.load_forward_versioned(&id).await.unwrap().unwrap();
+    assert_eq!(read_at, version);
+
+    // The one open order shipping is all that is awaited.
+    let after = forwards
+        .record_checked(
+            &id,
+            version,
+            vec![Checked {
+                ae_order_id: "83".into(),
+                status: "WAIT_BUYER_ACCEPT_GOODS".into(),
+                logistics_status: "SELLER_SEND_GOODS".into(),
+                tracking: vec!["LP3".into()],
+                closed: false,
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(after, version + 1);
+    let shipped = forwards.load_forward("order-1").await.unwrap().unwrap();
+    assert!(shipped.open_orders_shipped());
+    assert!(!shipped.all_shipped(), "two of its orders never shipped");
+    assert_eq!(shipped.tracking(), vec!["LP3"]);
+}
+
+/// A replacement taken once the order was placed is bought by a forward of
+/// its own, one per answer, beside the order's.
+#[tokio::test]
+async fn a_replacement_is_bought_by_a_forward_of_its_own() {
+    let store = executor().await;
+    let forwards = timada_aliexpress::Command::new(store, TENANT);
+    let first = forwards
+        .request_forward(ALICE, "order-1", false)
+        .await
+        .unwrap();
+    assert_eq!(first, forward_id("order-1"));
+    assert!(forwards.start_forward(ALICE, &first).await.unwrap());
+    forwards
+        .record_placed(ALICE, &first, placement(&["81"]))
+        .await
+        .unwrap();
+
+    let more = forwards
+        .request_replacement_forward(ALICE, "order-1", 12, false)
+        .await
+        .unwrap();
+    assert_eq!(more, replacement_forward_id("order-1", 12));
+    assert_ne!(more, first);
+    assert_ne!(more, replacement_forward_id("order-1", 13));
+    assert_ne!(more, replacement_forward_id("order-2", 12));
+    let asked = forwards
+        .load_replacement_forward("order-1", 12)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(asked.order_id, "order-1");
+    assert_eq!(asked.status, ForwardStatus::Requested);
+    assert!(
+        forwards
+            .load_replacement_forward("order-1", 13)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Asked for once, like the order's own.
+    assert!(matches!(
+        forwards
+            .request_replacement_forward(ALICE, "order-1", 12, false)
+            .await,
+        Err(AliexpressError::Forwarding)
+    ));
+    assert!(forwards.start_forward(ALICE, &more).await.unwrap());
+    assert_eq!(
+        forwards
+            .record_placed(ALICE, &more, placement(&["91"]))
+            .await
+            .unwrap(),
+        PlacedRecord::Placed
+    );
+    assert!(matches!(
+        forwards
+            .request_replacement_forward(ALICE, "order-1", 12, true)
+            .await,
+        Err(AliexpressError::AlreadyForwarded)
+    ));
+    // The order's own forward is as it was.
+    let own = forwards.load_forward("order-1").await.unwrap().unwrap();
+    assert_eq!(own.ae_orders.len(), 1);
+    assert_eq!(own.ae_orders[0].id, "81");
+    assert!(own.also_placed.is_empty());
+    let placed = forwards.load_forward_by_id(&more).await.unwrap().unwrap();
+    assert_eq!(placed.status, ForwardStatus::Placed);
+    assert_eq!(placed.ae_orders[0].id, "91");
 }
 
 fn placement(ae_order_ids: &[&str]) -> Placement {

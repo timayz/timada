@@ -5,13 +5,14 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 
 use super::claim_ae_order;
 use crate::aggregator::forward::{
-    AlsoPlaced, Asking, Billed, Checked, Done, Failed, Forward, ForwardItem, Placed, Requested,
-    Started,
+    AlsoPlaced, Asking, Billed, Checked, Done, Dropped, Failed, Forward, ForwardItem, Placed,
+    Requested, Started,
 };
 use crate::error::AliexpressError;
-use crate::model::AeBill;
+use crate::model::{AeBill, AeOrderItem};
 use crate::value_object::{
     ALIEXPRESS_ACTOR, FORWARD_RETRY_DELAYS_SECS, FORWARD_STALL_SECS, forward_id,
+    replacement_forward_id,
 };
 
 /// Where placing an order on AliExpress stands.
@@ -56,6 +57,11 @@ pub struct AeOrderState {
     /// What AliExpress asks for it, once a read said.
     #[serde(default)]
     pub bill: Option<AeBill>,
+    /// The items of the forward it held, once it closed and that is known:
+    /// they are no longer to come. `None` for an order still open, and for
+    /// one closed whose items nobody could tell.
+    #[serde(default)]
+    pub lost: Option<Vec<ForwardItem>>,
 }
 
 /// A shop's order on AliExpress. Serialized whole into its read-model row,
@@ -127,6 +133,66 @@ impl ForwardState {
         !self.ae_orders.is_empty() && self.ae_orders.iter().all(|order| order.closed)
     }
 
+    /// What AliExpress is still to send of what was bought: the items, less
+    /// those of the orders it closed.
+    pub fn coming(&self) -> Vec<ForwardItem> {
+        let mut coming = self.items.clone();
+        for lost in self
+            .ae_orders
+            .iter()
+            .filter_map(|order| order.lost.as_ref())
+        {
+            coming.retain(|item| !lost.iter().any(|gone| gone.is(item)));
+        }
+        coming
+    }
+
+    /// Whether what every closed order held is known: the goods that are no
+    /// longer to come can then be told from those that are.
+    pub fn closures_known(&self) -> bool {
+        self.ae_orders
+            .iter()
+            .all(|order| !order.closed || order.lost.is_some())
+    }
+
+    /// Whether every order AliExpress did not close has a parcel number:
+    /// nothing more is awaited of this forward.
+    pub fn open_orders_shipped(&self) -> bool {
+        self.ae_orders
+            .iter()
+            .all(|order| order.closed || !order.tracking.is_empty())
+    }
+
+    /// The items of the forward its closed order `ae_order_id` held, when
+    /// that can be told: those AliExpress lists in it (`listed`, empty
+    /// when it does not say), else all that is still to come when no other
+    /// order of the forward could hold any of it (it is the only one, or
+    /// what every other one held is known and they are closed too).
+    /// `None` when nobody can tell: the merchant does.
+    pub fn held_by(&self, ae_order_id: &str, listed: &[AeOrderItem]) -> Option<Vec<ForwardItem>> {
+        let coming = self.coming();
+        if !listed.is_empty() {
+            let held: Vec<ForwardItem> = coming
+                .iter()
+                .filter(|item| {
+                    listed.iter().any(|line| {
+                        line.ae_product_id == item.ae_product_id
+                            && (line.sku_id.is_empty() || line.sku_id == item.sku_id)
+                    })
+                })
+                .cloned()
+                .collect();
+            // Listed, and none of it is the forward's: not for here to say.
+            return (!held.is_empty()).then_some(held);
+        }
+        let alone = self
+            .ae_orders
+            .iter()
+            .filter(|order| order.id != ae_order_id)
+            .all(|order| order.closed && order.lost.is_some());
+        alone.then_some(coming)
+    }
+
     /// When the sweep places it again on its own (unix seconds): after an
     /// attempt that bought nothing, a while after the failure
     /// ([`FORWARD_RETRY_DELAYS_SECS`]), until the tries run out. `None` for
@@ -151,6 +217,7 @@ pub fn forward_projection<E: Executor>() -> Projection<E, ForwardState> {
         .handler(on_checked())
         .handler(on_done())
         .handler(on_billed())
+        .handler(on_dropped())
         .strict()
 }
 
@@ -197,6 +264,19 @@ async fn on_requested(event: Event<Requested>, forward: &mut ForwardState) -> an
 #[evento::handler]
 async fn on_started(event: Event<Started>, forward: &mut ForwardState) -> anyhow::Result<()> {
     forward.status = ForwardStatus::Started;
+    forward.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_dropped(event: Event<Dropped>, forward: &mut ForwardState) -> anyhow::Result<()> {
+    if let Some(order) = forward
+        .ae_orders
+        .iter_mut()
+        .find(|order| order.id == event.data.ae_order_id)
+    {
+        order.lost = Some(event.data.items.to_owned());
+    }
     forward.updated_at = event.timestamp;
     Ok(())
 }
@@ -315,16 +395,51 @@ impl<E: Executor> super::Command<E> {
         again: bool,
         routing_key: Option<String>,
     ) -> Result<String, AliexpressError> {
+        self.request_forward_as_opt(actor, order_id, forward_id(order_id), again, routing_key)
+            .await
+    }
+
+    /// Asks for what a shopper took in place of goods AliExpress closed its
+    /// order for to be bought there: the answer written at the version
+    /// `answered_at_version` of the order `order_id`, and nothing else of
+    /// the order. The forward's id; refused as
+    /// [`request_forward`](Self::request_forward) refuses, each answer
+    /// being bought once.
+    pub async fn request_replacement_forward(
+        &self,
+        actor: &str,
+        order_id: &str,
+        answered_at_version: u16,
+        again: bool,
+        routing_key: Option<String>,
+    ) -> Result<String, AliexpressError> {
+        self.request_forward_as_opt(
+            actor,
+            order_id,
+            replacement_forward_id(order_id, answered_at_version),
+            again,
+            routing_key,
+        )
+        .await
+    }
+
+    async fn request_forward_as(
+        &self,
+        actor: &str,
+        order_id: &str,
+        id: String,
+        again: bool,
+        routing_key: Option<String>,
+    ) -> Result<String, AliexpressError> {
         let requested = Requested {
             order_id: order_id.to_owned(),
             requested_by: actor.to_owned(),
         };
-        let id = forward_id(order_id);
         let lost = |err: WriteError| match err {
             WriteError::InvalidOriginalVersion => AliexpressError::Forwarding,
             other => other.into(),
         };
-        match self.load_forward(order_id).await? {
+        match self.load_forward_by_id(&id).await? {
             None => {
                 evento::append(&id)
                     .original_version(0)
@@ -571,28 +686,43 @@ impl<E: Executor> super::Command<E> {
         done: Option<Done>,
         routing_key: Option<String>,
     ) -> Result<u16, AliexpressError> {
-        self.record_read_opt(forward_id, version, checked, Vec::new(), done, routing_key)
-            .await
+        self.record_read_opt(
+            forward_id,
+            version,
+            checked,
+            Vec::new(),
+            Vec::new(),
+            done,
+            routing_key,
+        )
+        .await
     }
 
-    /// [`Self::record_checked`], with what AliExpress asks for the orders
-    /// read (`billed`, those whose bill changed), in the same write.
+    /// [`Self::record_checked`], with what the orders AliExpress closed
+    /// held (`dropped`, those it is newly known of) and what AliExpress
+    /// asks for the orders read (`billed`, those whose bill changed), in
+    /// the same write.
+    #[allow(clippy::too_many_arguments)]
     pub async fn record_read(
         &self,
         forward_id: &str,
         version: u16,
         checked: Vec<Checked>,
+        dropped: Vec<Dropped>,
         billed: Vec<Billed>,
         done: Option<Done>,
         routing_key: Option<String>,
     ) -> Result<u16, AliexpressError> {
-        if checked.is_empty() && billed.is_empty() && done.is_none() {
+        if checked.is_empty() && dropped.is_empty() && billed.is_empty() && done.is_none() {
             return Ok(version);
         }
         let mut write = evento::append(forward_id);
         write.original_version(version).routing_key_opt(routing_key);
         for read in &checked {
             write.event(read);
+        }
+        for drop in &dropped {
+            write.event(drop);
         }
         for bill in &billed {
             write.event(bill);
@@ -601,7 +731,9 @@ impl<E: Executor> super::Command<E> {
             write.event(done);
         }
         write.tenant(&self.tenant).commit(&self.executor).await?;
-        Ok(version + (checked.len() + billed.len()) as u16 + u16::from(done.is_some()))
+        Ok(version
+            + (checked.len() + dropped.len() + billed.len()) as u16
+            + u16::from(done.is_some()))
     }
 }
 
@@ -609,6 +741,17 @@ impl<E: Executor> super::Command<E> {
     /// The forward of a shop's order, if it was ever asked for.
     pub async fn load_forward(&self, order_id: &str) -> anyhow::Result<Option<ForwardState>> {
         self.load_forward_by_id(&forward_id(order_id)).await
+    }
+
+    /// The forward that buys what a shopper took in the answer written at
+    /// that version of the order's stream, if it was ever asked for.
+    pub async fn load_replacement_forward(
+        &self,
+        order_id: &str,
+        answered_at_version: u16,
+    ) -> anyhow::Result<Option<ForwardState>> {
+        self.load_forward_by_id(&replacement_forward_id(order_id, answered_at_version))
+            .await
     }
 
     pub async fn load_forward_by_id(
