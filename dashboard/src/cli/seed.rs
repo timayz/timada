@@ -58,7 +58,8 @@ pub struct SeedArgs {
     pub no_key: bool,
     /// A directory of the shop's own pages, one Markdown file each, published
     /// under the file's name (see `read_pages`); a page whose address is
-    /// taken already is left alone
+    /// taken already is left alone. A directory in it named after a
+    /// language (`de`) holds the same pages worded in that language
     #[arg(long)]
     pub pages: Option<PathBuf>,
     /// Registers the owner with this password when no user has their
@@ -300,6 +301,8 @@ pub async fn seed(config: Config, args: SeedArgs) -> Result<()> {
         let pages = timada_pages::Command::new(executor.clone(), &tenant.id);
         let (created, skipped) = seed_pages(&pages, &owner.id, dir).await?;
         tracing::info!(created, skipped, "pages loaded");
+        let (translated, kept) = seed_page_translations(&pages, &owner.id, dir).await?;
+        tracing::info!(translated, kept, "pages worded in other languages");
         if !args.no_catch_up {
             timada_pages::read_model_subscription::<Executor>(store_db.clone())
                 .run_once(&platform)
@@ -654,6 +657,71 @@ async fn seed_pages(
     Ok((created, skipped))
 }
 
+/// The directories of `dir` named after a language a shop may pick, with
+/// the code each is named after: where the pages worded in that language
+/// are. In the order of their names.
+fn language_directories(dir: &std::path::Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .with_context(|| format!("cannot read {}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_dir())
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_owned();
+            timada_core::languages::is_language(&name).then_some((name, path))
+        })
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+/// Words the pages of `dir` in each language it has a directory for, from
+/// the file of the same name there: ready for the day the shop is read in
+/// that language, which it need not be yet. A page the shop does not have,
+/// and one already worded in the language, are left alone: how many it
+/// worded, and left.
+async fn seed_page_translations(
+    pages: &timada_pages::Command<Executor>,
+    actor: &str,
+    dir: &std::path::Path,
+) -> Result<(usize, usize)> {
+    let (mut translated, mut kept) = (0, 0);
+    for (language, dir) in language_directories(dir)? {
+        for page in read_pages(&dir)? {
+            let Some(held) = pages.load_page_by_slug(&page.slug).await? else {
+                kept += 1;
+                continue;
+            };
+            if pages
+                .load_text_translation(timada_pages::TextKind::Page, &held.id, &language)
+                .await?
+                .is_some()
+            {
+                kept += 1;
+                continue;
+            }
+            pages
+                .translate_text(
+                    actor,
+                    timada_pages::TextKind::Page,
+                    &held.id,
+                    &language,
+                    timada_pages::TextTranslation {
+                        title: page.title,
+                        slug: None,
+                        summary: String::new(),
+                        body: page.body,
+                        meta_title: page.meta_title,
+                        meta_description: page.meta_description,
+                    },
+                )
+                .await
+                .with_context(|| format!("the page {} in {language}", page.slug))?;
+            translated += 1;
+        }
+    }
+    Ok((translated, kept))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,5 +771,30 @@ mod tests {
                 .iter()
                 .all(|page| timada_pages::normalize_slug(&page.slug).is_ok())
         );
+        // Each language the storefront speaks besides French words the
+        // same six pages, under the same names.
+        let slugs = |pages: &[SeedPage]| -> Vec<String> {
+            pages.iter().map(|page| page.slug.clone()).collect()
+        };
+        let worded = language_directories(&dir).unwrap();
+        assert_eq!(
+            worded
+                .iter()
+                .map(|(code, _)| code.as_str())
+                .collect::<Vec<_>>(),
+            ["de", "en", "es", "it", "nl"]
+        );
+        for (language, dir) in worded {
+            let theirs = read_pages(&dir).unwrap();
+            assert_eq!(slugs(&theirs), slugs(&pages), "{language}");
+            for (page, french) in theirs.iter().zip(&pages) {
+                assert_ne!(page.title, french.title, "{language} {}", page.slug);
+                assert!(
+                    timada_pages::normalize_seo(&page.meta_title, &page.meta_description).is_ok(),
+                    "{language} {}",
+                    page.slug
+                );
+            }
+        }
     }
 }
