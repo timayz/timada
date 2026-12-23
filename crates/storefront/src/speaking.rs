@@ -188,13 +188,35 @@ fn renamed(spoken: Spoken, language: &str, path: &str, to_language: bool) -> Str
     }
 }
 
+/// Says, once a language, that the merchant chose one this storefront has
+/// no words for: it has no address here until the host words it.
+fn unspoken(spoken: Spoken, main: &str, others: &[String]) {
+    static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    for language in std::iter::once(main).chain(others.iter().map(String::as_str)) {
+        if spoken.languages.contains(&language) {
+            continue;
+        }
+        let mut told = TOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !told.iter().any(|known| known == language) {
+            told.push(language.to_owned());
+            tracing::warn!(
+                language,
+                "the shop is read in a language this storefront has no words for: it is left out"
+            );
+        }
+    }
+}
+
 /// The languages the shop is read in here, read once per request. A copy
 /// that cannot say leaves the shop in French, as one that was never told.
 #[memoize]
 pub async fn languages(cx: &Cx) -> Languages {
     let spoken = *context::<Spoken>(cx);
     match shop_languages(cx).await {
-        Ok(Some(set)) => Languages::of(spoken, &set.main, &set.others),
+        Ok(Some(set)) => {
+            unspoken(spoken, &set.main, &set.others);
+            Languages::of(spoken, &set.main, &set.others)
+        }
         Ok(None) => Languages::base_only(spoken),
         Err(err) => {
             tracing::warn!(error = %err, "cannot read the shop's languages: answering in the base one");

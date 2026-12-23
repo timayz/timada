@@ -2,8 +2,9 @@
 //! pages.
 //!
 //! The pages are routed at their French addresses, the ones this
-//! storefront is written under (`/boutique`, `/mentions-legales`); English
-//! names them its own way (`/en/shop`, `/en/legal-notice`). The library
+//! storefront is written under (`/boutique`, `/mentions-legales`); every
+//! other language names them its own way (`/en/shop`, `/de/impressum`).
+//! The library
 //! does the rest from [`SPEAKS`]: which language an address is read in,
 //! and the addresses of a page turned to it
 //! ([`Localized`](timada_storefront::Localized)).
@@ -17,7 +18,7 @@ use topcoat::context::Cx;
 pub const BASE: &str = "fr";
 
 /// The languages this storefront has words for.
-pub const SPOKEN: &[&str] = &["fr", "en"];
+pub const SPOKEN: &[&str] = &["fr", "en", "de", "nl", "it", "es"];
 
 /// What English calls the pages whose French address is a French word:
 /// the first part of the path, French then English.
@@ -33,6 +34,64 @@ const ENGLISH_ROUTES: &[(&str, &str)] = &[
     ("support-client", "support"),
 ];
 
+/// What German calls them.
+const GERMAN_ROUTES: &[(&str, &str)] = &[
+    ("boutique", "shop"),
+    ("conditions-generales-de-vente", "agb"),
+    ("indisponible", "nicht-verfuegbar"),
+    ("mentions-legales", "impressum"),
+    ("politique-de-confidentialite", "datenschutz"),
+    ("politique-de-livraison", "versand"),
+    ("politique-de-remboursement", "rueckerstattung"),
+    ("qui-sommes-nous", "ueber-uns"),
+    ("support-client", "kundenservice"),
+];
+
+/// What Dutch calls them.
+const DUTCH_ROUTES: &[(&str, &str)] = &[
+    ("boutique", "winkel"),
+    ("conditions-generales-de-vente", "algemene-voorwaarden"),
+    ("indisponible", "niet-beschikbaar"),
+    ("mentions-legales", "juridische-informatie"),
+    ("politique-de-confidentialite", "privacybeleid"),
+    ("politique-de-livraison", "verzendbeleid"),
+    ("politique-de-remboursement", "terugbetalingsbeleid"),
+    ("qui-sommes-nous", "over-ons"),
+    ("support-client", "klantenservice"),
+];
+
+/// What Italian calls them.
+const ITALIAN_ROUTES: &[(&str, &str)] = &[
+    ("boutique", "negozio"),
+    (
+        "conditions-generales-de-vente",
+        "condizioni-generali-di-vendita",
+    ),
+    ("indisponible", "non-disponibile"),
+    ("mentions-legales", "note-legali"),
+    ("politique-de-confidentialite", "informativa-sulla-privacy"),
+    ("politique-de-livraison", "spedizioni"),
+    ("politique-de-remboursement", "rimborsi"),
+    ("qui-sommes-nous", "chi-siamo"),
+    ("support-client", "assistenza-clienti"),
+];
+
+/// What Spanish calls them.
+const SPANISH_ROUTES: &[(&str, &str)] = &[
+    ("boutique", "tienda"),
+    (
+        "conditions-generales-de-vente",
+        "condiciones-generales-de-venta",
+    ),
+    ("indisponible", "no-disponible"),
+    ("mentions-legales", "aviso-legal"),
+    ("politique-de-confidentialite", "politica-de-privacidad"),
+    ("politique-de-livraison", "politica-de-envios"),
+    ("politique-de-remboursement", "politica-de-reembolso"),
+    ("qui-sommes-nous", "quienes-somos"),
+    ("support-client", "atencion-al-cliente"),
+];
+
 /// The attributes the pages' scripts read an address of the shop from.
 const ADDRESS_ATTRIBUTES: &[&str] = &[
     "data-search",
@@ -45,6 +104,10 @@ const ADDRESS_ATTRIBUTES: &[&str] = &[
 fn routes(language: &str) -> &'static [(&'static str, &'static str)] {
     match language {
         "en" => ENGLISH_ROUTES,
+        "de" => GERMAN_ROUTES,
+        "nl" => DUTCH_ROUTES,
+        "it" => ITALIAN_ROUTES,
+        "es" => SPANISH_ROUTES,
         _ => &[],
     }
 }
@@ -63,6 +126,10 @@ pub fn native_name(language: &str) -> &str {
     match language {
         "fr" => "Français",
         "en" => "English",
+        "de" => "Deutsch",
+        "nl" => "Nederlands",
+        "it" => "Italiano",
+        "es" => "Español",
         other => other,
     }
 }
@@ -92,5 +159,33 @@ mod tests {
             assert!(worded.contains(&locale), "{language}");
         }
         assert_eq!(worded.len(), SPOKEN.len());
+    }
+
+    /// A language that left a page unnamed would serve it at its French
+    /// address under its own prefix; one that named two pages alike would
+    /// lose one of them.
+    #[test]
+    fn every_language_names_every_page_once() {
+        let french: Vec<&str> = ENGLISH_ROUTES.iter().map(|(french, _)| *french).collect();
+        for language in SPOKEN.iter().filter(|language| **language != BASE) {
+            let named = routes(language);
+            assert_eq!(
+                named.iter().map(|(french, _)| *french).collect::<Vec<_>>(),
+                french,
+                "{language}"
+            );
+            let mut theirs: Vec<&str> = named.iter().map(|(_, theirs)| *theirs).collect();
+            theirs.sort_unstable();
+            theirs.dedup();
+            assert_eq!(theirs.len(), french.len(), "{language}");
+            for (_, name) in named {
+                assert_ne!(native_name(language), *language);
+                // No category may take the name of a page.
+                assert!(
+                    timada_storefront::RESERVED_SLUGS.contains(name),
+                    "{name} of {language} is not a reserved slug"
+                );
+            }
+        }
     }
 }

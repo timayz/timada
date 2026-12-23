@@ -226,8 +226,14 @@ pub(crate) async fn write(executor: &Evento, preview: &Preview) -> anyhow::Resul
         drawn: std::cell::Cell::new(0),
     };
 
+    // English, which part of the shop is translated in, then the other
+    // languages a host may have words for: it serves the ones it speaks.
     w.pages
-        .set_languages(ACTOR, "fr", &["en".to_owned()])
+        .set_languages(
+            ACTOR,
+            "fr",
+            &["en", "de", "nl", "it", "es"].map(str::to_owned),
+        )
         .await?;
 
     // The categories: a parent with its two children, one on its own and

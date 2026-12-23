@@ -125,6 +125,9 @@ pub use tags::*;
 pub use terms::*;
 /// How long delivery takes, as [`Product`] and [`CartView`] carry it.
 pub use timada_catalog::DeliveryDays;
+/// The first parts of an address no category may take: a host checks the
+/// names it gives its pages against them.
+pub use timada_catalog::RESERVED_SLUGS;
 pub use timada_core::Rendition;
 /// A day from Unix seconds, for a host to write an article's date its own
 /// way: `(year, month, day)` in UTC, and `YYYY-MM-DD`.
