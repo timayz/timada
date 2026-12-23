@@ -62,6 +62,31 @@ pub async fn product_place(
     Ok(placed)
 }
 
+/// The questions a call gives for a category's page, as the field of a
+/// proposal keeps them; `None` when it gives none.
+pub fn questions_given(arguments: &Value) -> Result<Option<String>, Refused> {
+    if !is_given(arguments, "questions") {
+        return Ok(None);
+    }
+    let asked = arguments["questions"].as_array().and_then(|list| {
+        list.iter()
+            .map(|entry| {
+                Some(CategoryQuestion {
+                    question: text(entry, "question")?.to_owned(),
+                    answer: text(entry, "answer")?.to_owned(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+    });
+    match asked {
+        Some(asked) => Ok(Some(questions_text(&asked))),
+        None => Err(Refused::Arguments(
+            "« questions » is a list, each entry with a « question » and its « answer »."
+                .to_owned(),
+        )),
+    }
+}
+
 /// The category a category moves under, the questions its page answers
 /// and whether campaigns show its products, for those the call gives.
 pub async fn category_place(
@@ -93,26 +118,8 @@ pub async fn category_place(
             placed.facts.push(("Moves under".to_owned(), above));
         }
     }
-    if is_given(arguments, "questions") {
-        let asked = arguments["questions"].as_array().and_then(|list| {
-            list.iter()
-                .map(|entry| {
-                    Some(CategoryQuestion {
-                        question: text(entry, "question")?.to_owned(),
-                        answer: text(entry, "answer")?.to_owned(),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()
-        });
-        let Some(asked) = asked else {
-            return Err(Refused::Arguments(
-                "« questions » is a list, each entry with a « question » and its « answer »."
-                    .to_owned(),
-            ));
-        };
-        placed
-            .values
-            .push((FIELD_QUESTIONS.to_owned(), questions_text(&asked)));
+    if let Some(questions) = questions_given(arguments)? {
+        placed.values.push((FIELD_QUESTIONS.to_owned(), questions));
     }
     if is_given(arguments, "kept_out_of_ads") {
         let Some(kept_out) = arguments["kept_out_of_ads"].as_bool() else {

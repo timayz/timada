@@ -93,6 +93,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `list_categories` | A shop's categories, their tree and product counts | `products:read` |
 | `list_products` | A shop's products, 100 a page, by search, category or status; with `details` what each holds and lacks, with `missing` only those that lack one thing | `products:read` |
 | `get_product` | One product whole: texts, categories, facts (attributes), options and each variant's values, code, cost and stock, pictures, the supplier's item, kept out of ads, margin and break-even | `products:read` |
+| `list_untranslated` | What a shop does not say whole yet in one of its other languages: products, categories, pages or articles, each with the fields its translation leaves empty | `products:read`; `pages:read` too for pages and articles |
 | `supplier_settings` | The market the shop buys for on AliExpress and the rule that prices what it imports | `aliexpress:manage` |
 | `sales_report` | Orders, revenue, refunds, profit and Google Ads cost over the last days | `orders:read` |
 | `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches; then the first campaign's ad groups (ids, what a click is paid), devices and excluded searches | `orders:read` |
@@ -165,6 +166,7 @@ with the right to approve does.
 | `propose_return_terms` | The shop's return terms: days, and who pays for the way back | `proposals:prepare`, `shipping:manage` |
 | `propose_shop_name` | The shop's name (its address stays) | `proposals:prepare` |
 | `propose_pricing_rule` | The rule that prices what the shop imports, whole: its cost bands and the rule above them | `proposals:prepare`, `aliexpress:manage` |
+| `propose_translations` | What products, categories, pages or articles say in one of the shop's other languages, a hundred things a call at most | `proposals:prepare`; `products:read` for products and categories, `pages:read` for pages and articles |
 | `propose_import` | AliExpress products, by number or address, imported as drafts into a category; ten a call at most | `proposals:prepare`, `products:read` |
 | `propose_offer` | A checkout offer to create (a product, a price, a last day), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_discount` | A discount code to create (a percentage or an amount, dates, limits), or one to stop | `proposals:prepare`, `discounts:read` |
@@ -189,7 +191,8 @@ batch. A single `propose_product_change` is marked the same way.
 
 ### A second proposal about the same thing
 
-A key that prepares a proposal about fields of a product or a category it
+A key that prepares a proposal about fields of a product or a category
+(or of a translation of one thing in one language) it
 already has a waiting proposal about does not leave two for a person to
 sort out:
 
@@ -345,6 +348,35 @@ company, a way to ship, return terms. Each is now read and proposed.
 Approving each asks what its own page asks: `pages:manage`,
 `shipping:manage`, `tenant:manage`. A page or a method to create goes by
 an id made of the proposal's, so an approval seen by two nodes makes one.
+
+### Another language
+
+Opening a country is mostly translation. Two tools do it without the
+writer, the agent wording each text itself:
+
+- `list_untranslated` takes one of the shop's other languages and `what`
+  (`products`, `categories`, `pages` or `articles`). It answers the things
+  the language does not say whole: for each, `missing` names the fields
+  its translation leaves empty where the main language says something,
+  and `untranslated` is true when nothing of it is said there yet. With
+  `texts`, each comes with what the main language says in those fields
+  (`source`), 25 a call, which is what a translation is written from: an
+  article's text is read nowhere else. A call reads 100 things at most
+  from their own texts; `cursor` goes on.
+- `propose_translations` takes the language, a reason said once, and up
+  to a hundred `translations`, each naming one thing (`product_id`,
+  `category_id`, `page_id` or `article_id`) with the fields it words:
+  `name` or `title`, `slug`, `description`, `body`, `summary`, `text`,
+  `meta_title`, `meta_description`, a category's `questions`, a product's
+  `image_alts`. One proposal a thing, all in one batch. A field left out
+  keeps what the translation holds. The first translation of a thing
+  gives its name. A thing the shop would refuse is named under `left_out`.
+
+The words are the ones the country searches, not a word-for-word
+rendering, and the address (`slug`) is one of them: the keywords of the
+study made for that country (`get_study`) are where to read them. A shop
+read in one language only has nothing to translate into: a person adds a
+language on the dashboard first.
 
 ### The supplier: a search, then an import
 

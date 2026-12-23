@@ -3547,3 +3547,303 @@ async fn a_shop_that_only_ships_outside_the_eu_has_no_vat_in_its_margins() {
             .starts_with("A sale at home, VAT taken out")
     );
 }
+
+#[tokio::test]
+async fn an_agent_lists_what_a_language_lacks_and_proposes_translations() {
+    use timada_catalog::{CreateCategory, TranslationKind};
+    use timada_pages::{CreateArticle, CreatePage, TextKind};
+    use timada_tenancy::PERMISSION_PAGES_READ;
+
+    let rig = Rig::new().await;
+    let tenancy = timada_tenancy::Command(rig.store.clone());
+    let held = [
+        PERMISSION_PRODUCTS_READ,
+        PERMISSION_PROPOSALS_PREPARE,
+        PERMISSION_PAGES_READ,
+    ];
+    tenancy
+        .define_role(
+            ALICE,
+            &rig.shop,
+            DefineRole {
+                role: "translator".to_owned(),
+                label: "Translator".to_owned(),
+                permissions: held.iter().map(|held| (*held).to_owned()).collect(),
+            },
+        )
+        .await
+        .unwrap();
+    tenancy
+        .change_member_role(ALICE, &rig.shop, BOB, "translator")
+        .await
+        .unwrap();
+    let token = rig.key(&held).await;
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    let pages = timada_pages::Command::new(rig.store.clone(), &rig.shop);
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let google = crate::google::Google::new(None, &Default::default());
+    catalog
+        .describe_product(ALICE, &rig.product, "Gants en cuir.")
+        .await
+        .unwrap();
+    let category = catalog
+        .create_category(
+            ALICE,
+            CreateCategory {
+                name: "Gants moto".to_owned(),
+                slug: None,
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let page = pages
+        .create_page(
+            ALICE,
+            CreatePage {
+                slug: String::new(),
+                title: "Livraison".to_owned(),
+                body: "Sous 48 h.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let article = pages
+        .create_article(
+            ALICE,
+            CreateArticle {
+                slug: String::new(),
+                title: "Choisir ses gants".to_owned(),
+                summary: "Trois critères.".to_owned(),
+                body: "La taille d'abord.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let read_models = async || {
+        timada_catalog::read_model_subscription::<Evento>(rig.db.clone())
+            .run_once(&rig.store)
+            .await
+            .unwrap();
+        timada_pages::read_model_subscription::<Evento>(rig.db.clone())
+            .run_once(&rig.store)
+            .await
+            .unwrap();
+        timada_proposals::read_model_subscription::<Evento>(rig.db.clone())
+            .run_once(&rig.store)
+            .await
+            .unwrap();
+    };
+    read_models().await;
+    let call = async |name: &str, mut arguments: Value| {
+        arguments["shop"] = json!("acme-moto");
+        rig.call_with(&token, name, arguments).await
+    };
+    // Alice approves what a row names, and the saga writes it: twice, as
+    // two nodes would.
+    let approved = async |row: &Value| {
+        let id = row["proposal_id"].as_str().unwrap().to_owned();
+        let waiting = proposals.load_proposal(&id).await.unwrap().unwrap();
+        crate::proposals::approve(&rig.store, &rig.shop, ALICE, &waiting, Vec::new(), rig.now)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            crate::proposals::apply::settle(&rig.store, &google, &rig.shop, &id)
+                .await
+                .unwrap();
+        }
+        let settled = proposals.load_proposal(&id).await.unwrap().unwrap();
+        assert_eq!(settled.status, ProposalStatus::Applied, "{}", settled.note);
+        waiting
+    };
+
+    // A shop read in one language has nothing to translate into.
+    let (refused, why) = call("list_untranslated", json!({ "language": "de" })).await;
+    assert!(refused, "{why}");
+    assert!(why.as_str().unwrap().contains("one language only"), "{why}");
+    pages
+        .set_languages(ALICE, "fr", &["de".to_owned()])
+        .await
+        .unwrap();
+    let (refused, why) = call("list_untranslated", json!({ "language": "en" })).await;
+    assert!(refused, "{why}");
+    assert!(
+        why.as_str()
+            .unwrap()
+            .contains("its other languages are: de"),
+        "{why}"
+    );
+
+    // Nothing of the product is said in German: its name and its
+    // description, which the main language gives.
+    let (refused, listed) = call(
+        "list_untranslated",
+        json!({ "language": "de", "texts": true }),
+    )
+    .await;
+    assert!(!refused, "{listed}");
+    assert_eq!(listed["more"], false);
+    let products = listed["products"].as_array().unwrap();
+    assert_eq!(products.len(), 1, "{listed}");
+    assert_eq!(products[0]["product_id"], rig.product.as_str());
+    assert_eq!(products[0]["untranslated"], true);
+    assert_eq!(products[0]["missing"], json!(["name", "description"]));
+    assert_eq!(products[0]["source"]["description"], "Gants en cuir.");
+    for (what, id_name, id) in [
+        ("categories", "category_id", &category),
+        ("pages", "page_id", &page),
+        ("articles", "article_id", &article),
+    ] {
+        let (refused, listed) = call(
+            "list_untranslated",
+            json!({ "language": "de", "what": what }),
+        )
+        .await;
+        assert!(!refused, "{listed}");
+        assert_eq!(listed[what][0][id_name], id.as_str(), "{listed}");
+        assert_eq!(listed[what].as_array().unwrap().len(), 1, "{listed}");
+    }
+
+    // One call words the four; what the shop would refuse is left out.
+    let (refused, prepared) = call(
+        "propose_translations",
+        json!({
+            "language": "DE",
+            "reason": "Opening Germany: the words the study of the country holds.",
+            "translations": [
+                {
+                    "product_id": rig.product, "name": " Motorradhandschuhe ",
+                    "slug": "motorradhandschuhe-leder", "description": "Handschuhe aus Leder.",
+                },
+                { "category_id": category, "name": "Motorradhandschuhe",
+                  "questions": [{ "question": "Welche Größe?", "answer": "Siehe Tabelle." }] },
+                { "page_id": page, "title": "Lieferung", "text": "In 48 Stunden." },
+                { "article_id": article, "title": "Handschuhe wählen", "summary": "Drei Kriterien." },
+                // No name the first time, a thing that is not there, and
+                // one named twice.
+                { "product_id": "nope", "name": "Nichts" },
+                { "page_id": page, "title": "Noch einmal" },
+            ],
+        }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    assert_eq!(prepared["language"], "de");
+    let rows = prepared["prepared"].as_array().unwrap();
+    assert_eq!(rows.len(), 4, "{prepared}");
+    let left_out = prepared["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 2, "{prepared}");
+    assert_eq!(left_out[0]["product_id"], "nope");
+    assert_eq!(left_out[1]["why"], "it is named twice in the call");
+    // Nothing is said in German before a person says yes.
+    assert!(
+        catalog
+            .load_translation(TranslationKind::Product, &rig.product, "de")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let waiting = approved(&rows[0]).await;
+    assert_eq!(waiting.kind, "product_translation");
+    assert_eq!(waiting.subject_name, "Gants (German)");
+    assert_eq!(waiting.source, "agent Ads");
+    assert_eq!(waiting.batch_id, prepared["batch_id"].as_str().unwrap());
+    assert_eq!(waiting.change("name").unwrap().after, "Motorradhandschuhe");
+    for row in &rows[1..] {
+        approved(row).await;
+    }
+    let german = catalog
+        .load_translation(TranslationKind::Product, &rig.product, "de")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(german.name, "Motorradhandschuhe");
+    assert_eq!(german.slug, "motorradhandschuhe-leder");
+    assert_eq!(german.description, "Handschuhe aus Leder.");
+    let german = catalog
+        .load_translation(TranslationKind::Category, &category, "de")
+        .await
+        .unwrap()
+        .unwrap();
+    // No address given: the name's.
+    assert_eq!(german.slug, "motorradhandschuhe");
+    assert_eq!(german.questions[0].answer, "Siehe Tabelle.");
+    let german = pages
+        .load_text_translation(TextKind::Page, &page, "de")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (german.title.as_str(), german.body.as_str()),
+        ("Lieferung", "In 48 Stunden.")
+    );
+    let german = pages
+        .load_text_translation(TextKind::Article, &article, "de")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(german.slug, "handschuhe-wahlen");
+    assert_eq!(german.summary, "Drei Kriterien.");
+
+    // The product is said whole now; the article still lacks its text.
+    let (_, listed) = call("list_untranslated", json!({ "language": "de" })).await;
+    assert_eq!(listed["products"], json!([]), "{listed}");
+    let (_, listed) = call(
+        "list_untranslated",
+        json!({ "language": "de", "what": "articles", "texts": true }),
+    )
+    .await;
+    assert_eq!(listed["articles"][0]["untranslated"], false);
+    assert_eq!(listed["articles"][0]["missing"], json!(["text"]));
+    assert_eq!(
+        listed["articles"][0]["source"]["text"],
+        "La taille d'abord."
+    );
+
+    // One more field later keeps what the translation holds, and a
+    // corrected proposal stands in place of the first.
+    let (refused, first) = call(
+        "propose_translations",
+        json!({
+            "language": "de", "reason": "What Germans search.",
+            "translations": [{ "product_id": rig.product, "meta_title": "Motorradhandschuhe Leder" }],
+        }),
+    )
+    .await;
+    assert!(!refused, "{first}");
+    read_models().await;
+    let (refused, second) = call(
+        "propose_translations",
+        json!({
+            "language": "de", "reason": "What Germans search, shorter.",
+            "translations": [{ "product_id": rig.product, "meta_title": "Lederhandschuhe Motorrad" }],
+        }),
+    )
+    .await;
+    assert!(!refused, "{second}");
+    assert_eq!(
+        second["prepared"][0]["replaced"],
+        json!([first["prepared"][0]["proposal_id"]])
+    );
+    let waiting = approved(&second["prepared"][0]).await;
+    assert_eq!(waiting.changes.len(), 1);
+    let german = catalog
+        .load_translation(TranslationKind::Product, &rig.product, "de")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(german.meta_title, "Lederhandschuhe Motorrad");
+    assert_eq!(german.name, "Motorradhandschuhe");
+    assert_eq!(german.slug, "motorradhandschuhe-leder");
+
+    // A key without the pages reads no page's translation.
+    let (refused, why) = rig
+        .call(
+            "list_untranslated",
+            json!({ "shop": "acme-moto", "language": "de", "what": "pages" }),
+        )
+        .await;
+    assert!(refused, "{why}");
+    assert!(why.as_str().unwrap().contains("pages:read"), "{why}");
+}

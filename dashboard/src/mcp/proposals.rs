@@ -146,15 +146,19 @@ pub struct Earlier {
 /// Reads what the key prepared before about the subject of `draft` that
 /// still waits and changes a field `draft` changes too. One that changes
 /// nothing else is to be replaced; one that changes more refuses the new
-/// proposal, with why. Only a product's or a category's changes are
-/// looked at: the other kinds say themselves what a second one means.
+/// proposal, with why. Only a product's or a category's changes, and a
+/// translation's, are looked at: the other kinds say themselves what a
+/// second one means.
 pub async fn earlier(
     caller: &Caller<'_>,
     tenant_id: &str,
     draft: &Draft,
 ) -> Result<Earlier, String> {
     let mut found = Earlier::default();
-    if draft.kind != KIND_PRODUCT && draft.kind != KIND_CATEGORY {
+    if draft.kind != KIND_PRODUCT
+        && draft.kind != KIND_CATEGORY
+        && !crate::translating::is_kind(&draft.kind)
+    {
         return Ok(found);
     }
     let source = caller.source();

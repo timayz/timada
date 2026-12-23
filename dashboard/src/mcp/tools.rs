@@ -116,6 +116,81 @@ impl Tool {
                     ),
                 ],
             )],
+            "propose_translations" => &[(
+                "translations",
+                &[
+                    (
+                        "product_id",
+                        "string",
+                        false,
+                        "The product to word. One of product_id, category_id, page_id, article_id an entry.",
+                    ),
+                    ("category_id", "string", false, "The category to word."),
+                    ("page_id", "string", false, "The page to word."),
+                    ("article_id", "string", false, "The article to word."),
+                    (
+                        "name",
+                        "string",
+                        false,
+                        "A product's or a category's name in the language. Needed the first time a thing is worded there.",
+                    ),
+                    (
+                        "title",
+                        "string",
+                        false,
+                        "A page's or an article's title in the language. Needed the first time it is worded there.",
+                    ),
+                    (
+                        "slug",
+                        "string",
+                        false,
+                        "What its address goes by in the language, as people there search it: lowercase words joined by hyphens. Left out, the name gives it. A page has none.",
+                    ),
+                    (
+                        "description",
+                        "string",
+                        false,
+                        "A product's or a category's description.",
+                    ),
+                    (
+                        "body",
+                        "string",
+                        false,
+                        "The text below a category's products.",
+                    ),
+                    ("summary", "string", false, "An article's summary."),
+                    (
+                        "text",
+                        "string",
+                        false,
+                        "A page's or an article's text, in Markdown.",
+                    ),
+                    (
+                        "meta_title",
+                        "string",
+                        false,
+                        "The title search engines show.",
+                    ),
+                    (
+                        "meta_description",
+                        "string",
+                        false,
+                        "The description search engines show.",
+                    ),
+                    (
+                        "questions",
+                        "array",
+                        false,
+                        "The questions a category's page answers, each with a « question » and its « answer »: the list whole.",
+                    ),
+                    (
+                        "image_alts",
+                        "array",
+                        false,
+                        "What a product's pictures show, each with an « image_id » as get_product gives it and its « alt ».",
+                    ),
+                ],
+            )],
             "propose_import" => &[("products", &[])],
             "propose_product_removal" => &[("variant_ids", &[])],
             "propose_product_change" => &[
@@ -1185,6 +1260,56 @@ pub const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        name: "list_untranslated",
+        description: "What a shop does not say whole yet in one of its other languages: its products, its categories, its pages or its articles, each with the fields its translation leaves empty where the main language says something (« untranslated » when nothing of it is said there yet). With texts, each comes with what the main language says in those fields, 25 a call, to translate from. Read from each thing's own texts, 100 a call: « cursor » goes on. Pages and articles need pages:read too.",
+        permissions: &[PERMISSION_PRODUCTS_READ],
+        writes: false,
+        arguments: &[
+            SHOP,
+            (
+                "language",
+                "string",
+                true,
+                "One of the shop's other languages, two letters, as de.",
+            ),
+            (
+                "what",
+                "string",
+                false,
+                "products, categories, pages or articles. products when left out.",
+            ),
+            (
+                "texts",
+                "boolean",
+                false,
+                "true to read what the main language says in each missing field.",
+            ),
+            (
+                "cursor",
+                "string",
+                false,
+                "Where to go on from, as the answer before gave it.",
+            ),
+        ],
+    },
+    Tool {
+        name: "propose_translations",
+        description: "Prepares what products, categories, pages or articles say in one of the shop's other languages, for a person to approve: a hundred things a call at most, one proposal a thing, all in one batch a person reads and answers together, with the reason said once. Give only what you word: a field left out keeps what the translation holds, and one the translation leaves empty is read in the main language. The first translation of a thing gives its name (a page's or an article's title). Write the words people of that language search, not a word-for-word rendering: the address (slug) too. A thing the shop would refuse is named under left_out and the others are prepared. Needs products:read for products and categories, pages:read for pages and articles.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "language",
+                "string",
+                true,
+                "One of the shop's other languages, two letters, as de.",
+            ),
+            ("translations", "array", true, "One entry a thing to word."),
+            REASON,
+        ],
+    },
+    Tool {
         name: "propose_import",
         description: "Prepares importing AliExpress products into a category for a person to approve, ten a call at most, by their number or address. Each is read from AliExpress first, so its proposal says its picture, what the supplier charges and for delivery, the price the shop's rule gives it and what a sale would leave. Once approved a product is imported as a draft, priced by that rule: nothing is published until a person publishes it. One the shop sells already, or that cannot be read, is named under left_out. An approved import may still make no product, when AliExpress then refuses the item or does not answer for a day: list_imports says which failed and why, and such an item may be proposed again.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
@@ -1872,6 +1997,14 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "propose_import" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
             super::imports::import(caller, shop, arguments).await?
+        }
+        "list_untranslated" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            super::translations::untranslated_list(caller, shop, arguments).await?
+        }
+        "propose_translations" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            super::translations::propose(caller, shop, arguments).await?
         }
         "propose_product_changes" => {
             super::bulk::product_changes(caller, tenant_id, arguments).await?

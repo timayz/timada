@@ -35,6 +35,7 @@ mod shop;
 mod studies;
 mod supplier;
 mod tools;
+mod translations;
 
 use std::time::Duration;
 
@@ -196,18 +197,27 @@ impl Caller<'_> {
                 ))
             })?;
         for permission in permissions {
-            if !self.key.allows(&shop.id, permission) {
-                return Err(Refused::Tool(format!(
-                    "The key does not cover {permission} in « {slug} »."
-                )));
-            }
-            if !shop.can(self.user_id, permission) {
-                return Err(Refused::Tool(format!(
-                    "The key's user no longer holds {permission} in « {slug} »."
-                )));
-            }
+            self.holds(&shop, permission)?;
         }
         Ok(shop)
+    }
+
+    /// Refuses unless the key covers `permission` in `shop` and its user
+    /// holds it now: what a tool asks when what it needs depends on what
+    /// it is asked about.
+    pub fn holds(&self, shop: &TenantState, permission: &str) -> Result<(), Refused> {
+        let slug = &shop.slug;
+        if !self.key.allows(&shop.id, permission) {
+            return Err(Refused::Tool(format!(
+                "The key does not cover {permission} in « {slug} »."
+            )));
+        }
+        if !shop.can(self.user_id, permission) {
+            return Err(Refused::Tool(format!(
+                "The key's user no longer holds {permission} in « {slug} »."
+            )));
+        }
+        Ok(())
     }
 }
 
