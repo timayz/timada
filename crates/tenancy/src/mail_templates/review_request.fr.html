@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Merci encore pour votre commande <strong>{{ order.reference }}</strong> chez <strong>{{ shop.name }}</strong>.</p>
+<p>Maintenant qu'elle vous est parvenue, qu'en pensez-vous ? Quelques mots aident les autres clients à choisir :</p>
+<ul>
+{% for product in products %}
+  <li>{{ product }}</li>
+{% endfor %}
+</ul>
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Donner votre avis</a></p>
+<p>Le lien ouvre votre commande sur la boutique pendant {{ valid_days }} jours.</p>
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

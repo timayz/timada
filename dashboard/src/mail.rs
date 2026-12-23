@@ -781,22 +781,10 @@ pub async fn send_order_shipped(
 const PARCEL_STEPS_TOLD: usize = 5;
 
 /// A day (UTC) written out for a shopper who reads `language`: `1er mars
-/// 2026` in French, `1 March 2026` otherwise.
+/// 2026` in French, `1. März 2026` in German, `1 maart 2026` in Dutch,
+/// `1º marzo 2026` in Italian, `1 de marzo de 2026` in Spanish, and
+/// `1 March 2026` otherwise.
 fn long_date(at: u64, language: &str) -> String {
-    const FRENCH: [&str; 12] = [
-        "janvier",
-        "février",
-        "mars",
-        "avril",
-        "mai",
-        "juin",
-        "juillet",
-        "août",
-        "septembre",
-        "octobre",
-        "novembre",
-        "décembre",
-    ];
     const ENGLISH: [&str; 12] = [
         "January",
         "February",
@@ -811,11 +799,86 @@ fn long_date(at: u64, language: &str) -> String {
         "November",
         "December",
     ];
+    const FRENCH: [&str; 12] = [
+        "janvier",
+        "février",
+        "mars",
+        "avril",
+        "mai",
+        "juin",
+        "juillet",
+        "août",
+        "septembre",
+        "octobre",
+        "novembre",
+        "décembre",
+    ];
+    const GERMAN: [&str; 12] = [
+        "Januar",
+        "Februar",
+        "März",
+        "April",
+        "Mai",
+        "Juni",
+        "Juli",
+        "August",
+        "September",
+        "Oktober",
+        "November",
+        "Dezember",
+    ];
+    const DUTCH: [&str; 12] = [
+        "januari",
+        "februari",
+        "maart",
+        "april",
+        "mei",
+        "juni",
+        "juli",
+        "augustus",
+        "september",
+        "oktober",
+        "november",
+        "december",
+    ];
+    const ITALIAN: [&str; 12] = [
+        "gennaio",
+        "febbraio",
+        "marzo",
+        "aprile",
+        "maggio",
+        "giugno",
+        "luglio",
+        "agosto",
+        "settembre",
+        "ottobre",
+        "novembre",
+        "dicembre",
+    ];
+    const SPANISH: [&str; 12] = [
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "mayo",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
+    ];
     let (year, month, day) = timada_core::civil::civil_date(at);
     let index = (month.clamp(1, 12) - 1) as usize;
     match language {
         "fr" if day == 1 => format!("1er {} {year}", FRENCH[index]),
         "fr" => format!("{day} {} {year}", FRENCH[index]),
+        "de" => format!("{day}. {} {year}", GERMAN[index]),
+        "nl" => format!("{day} {} {year}", DUTCH[index]),
+        "it" if day == 1 => format!("1º {} {year}", ITALIAN[index]),
+        "it" => format!("{day} {} {year}", ITALIAN[index]),
+        "es" => format!("{day} de {} de {year}", SPANISH[index]),
         _ => format!("{day} {} {year}", ENGLISH[index]),
     }
 }
@@ -1123,6 +1186,24 @@ mod tests {
     use topcoat::mail::{Mailer, MemoryTransport};
 
     use super::*;
+
+    #[test]
+    fn a_day_is_written_out_as_the_language_writes_it() {
+        // 2026-03-01 and 2026-03-15, at noon UTC.
+        let (first, later) = (1_772_366_400, 1_773_576_000);
+        for (language, firsts, laters) in [
+            ("en", "1 March 2026", "15 March 2026"),
+            ("fr", "1er mars 2026", "15 mars 2026"),
+            ("de", "1. März 2026", "15. März 2026"),
+            ("nl", "1 maart 2026", "15 maart 2026"),
+            ("it", "1º marzo 2026", "15 marzo 2026"),
+            ("es", "1 de marzo de 2026", "15 de marzo de 2026"),
+            ("pt", "1 March 2026", "15 March 2026"),
+        ] {
+            assert_eq!(long_date(first, language), firsts);
+            assert_eq!(long_date(later, language), laters);
+        }
+    }
     use crate::shop_mail::ShopMail;
 
     fn acme() -> TenantState {

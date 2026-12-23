@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Het pakket <strong>{{ parcel.number }}</strong> van je bestelling <strong>{{ order.reference }}</strong> bij <strong>{{ shop.name }}</strong> is onderweg, en de vervoerder heeft nieuws.</p>
+{% if parcel.steps %}
+<ul>
+{% for step in parcel.steps %}
+  <li>{% if step.date %}{{ step.date }}: {% endif %}{{ step.text }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Bekijk waar je pakket is</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

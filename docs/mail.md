@@ -176,10 +176,8 @@ parcel going back, held or lost). Nothing is mailed about a parcel only announce
 which the shipping mail said; one on its way has the fifth mail below. A shop sends them all unless it unticks them
 under "Parcel news" on the mail page (`Tenant::ParcelMailsSet` records the ones off,
 so a parcel mail a later build adds goes out too). Until the shop words them its way,
-they go out in the built-in wording, which exists in French as well as English for
-these mails (`ShopMailKind::default_html_in`): French when the mail goes out in
-French (the shopper's language when the shop mails in it, else the shop's default),
-English otherwise. Each goes out once per parcel, so an order in two parcels may
+they go out in the built-in wording, in the language the mail goes out in (see
+"The built-in wording" below). Each goes out once per parcel, so an order in two parcels may
 bring two "delivered" mails, and a parcel in trouble twice brings one. A parcel that
 moved on before its mail left (delivered while "out for delivery" waited on a slow
 server) is not told the older news. `parcel.news` is what the carrier last said,
@@ -266,8 +264,26 @@ derived from the HTML is sent with the merchant's HTML. The shopper always gets 
 
 A shop may word each mail in several languages. Under "Languages" on `/t/{slug}/mail`
 the merchant picks a default language and any others, from a fixed list of ISO 639-1
-codes with their English names. A shop that never picked any mails in English. The
-built-in wording is English whatever the shop's languages.
+codes with their English names. A shop that never picked any mails in English.
+
+### The built-in wording
+
+The twelve mails to shoppers (the sign-in code, the four about an order, the five about
+a parcel, the review request and the newsletter confirmation) are worded in English,
+French, German, Dutch, Italian and Spanish (`ShopMailKind::WORDED_IN`,
+`crates/tenancy/src/mail_templates/{mail}.{language}.html`; the English file has no
+language in its name). The built-in wording a mail goes out in is the one of the
+language it goes out in, the shopper's when the shop mails in it, else the shop's
+default, and English for any other language. The editor of a language starts from that
+language's wording. A date in a parcel's steps is written out the same way
+(`1. März 2026`). A campaign and an automation's mail start from English: the merchant
+writes them.
+
+Each wording holds the same blocks, variables and markup as the English one, which a
+test checks (`the_shopper_mails_are_worded_in_each_language_and_validate`); another
+language is its twelve files and its arms in `default_subject_in` and
+`default_html_in`. An amount in a mail is written one way in every language
+(`12.50 €`).
 
 "Mails to shoppers" then lists each mail once per language, each with its own editor at
 `/t/{slug}/mail/templates/{kind}/{language}` (the address without a language opens the
@@ -284,7 +300,9 @@ goes out:
 
 1. in the shopper's language, when the shop mails in it and has worded the mail in it;
 2. else in the shop's default language, when the merchant worded the mail in it;
-3. else in the built-in English wording.
+3. else in the built-in wording of the language the mail goes out in (the shopper's
+   when the shop mails in it, else the default), which is English for a language the
+   build has no wording for.
 
 A shopper whose language is unknown, or not one the shop mails in, gets the default
 language's wording. A mail worded only in a language that is not the default goes out

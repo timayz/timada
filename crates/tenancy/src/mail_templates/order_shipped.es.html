@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Tu pedido <strong>{{ order.reference }}</strong> en <strong>{{ shop.name }}</strong> está en camino.</p>
+{% if tracking %}
+<p>Número de paquete: <strong>{{ tracking }}</strong></p>
+{% if tracking_url %}
+<p><a href="{{ tracking_url }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Seguir tu paquete</a></p>
+{% endif %}
+{% endif %}
+<table cellpadding="4" style="border-collapse: collapse;">
+{% for line in order.lines %}
+  <tr>
+    <td>{{ line.name }}{% if line.variant %} · {{ line.variant }}{% endif %}</td>
+    <td>× {{ line.quantity }}</td>
+  </tr>
+{% endfor %}
+</table>
+<p>Se entrega a<br>
+{{ order.shipping_address.name }}<br>
+{{ order.shipping_address.line1 }}<br>
+{% if order.shipping_address.line2 %}{{ order.shipping_address.line2 }}<br>{% endif %}
+{{ order.shipping_address.postal_code }} {{ order.shipping_address.city }}<br>
+{{ order.shipping_address.country }}</p>
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Ver dónde está tu paquete</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

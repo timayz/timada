@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Er is een probleem met de bezorging van het pakket <strong>{{ parcel.number }}</strong> van je bestelling <strong>{{ order.reference }}</strong> bij <strong>{{ shop.name }}</strong>.</p>
+<p>Beantwoord deze e-mail als je onze hulp nodig hebt: we houden je pakket in de gaten.</p>
+{% if parcel.news %}
+<p>De vervoerder meldt: {{ parcel.news }}</p>
+{% endif %}
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Bekijk waar je pakket is</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>
