@@ -113,6 +113,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `search_supplier` | What AliExpress finds for a keyword, twenty results a page, each with whether the shop sells it already | `aliexpress:manage` |
 | `get_supplier_item` | One AliExpress item by its number or address: what it is, each combination with its values, costs and the price the shop's rule gives, its delivery, and whether the shop sells it | `aliexpress:manage` |
 | `list_imports` | The items a shop asked to import, where each stands, and why a failed one made no product | `aliexpress:manage` |
+| `list_unfilled_orders` | The orders that hold goods their supplier can no longer fill, nothing offered for them yet: the goods, and the shop's products that could go in their place | `orders:read` |
 
 Amounts are text with two decimals (`19.90`), beside their currency.
 
@@ -173,6 +174,7 @@ with the right to approve does.
 | `propose_import` | AliExpress products, by number or address, imported as drafts into a category; ten a call at most | `proposals:prepare`, `products:read` |
 | `propose_offer` | A checkout offer to create (a product, a price, a last day), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_discount` | A discount code to create (a percentage or an amount, dates, limits), or one to stop | `proposals:prepare`, `discounts:read` |
+| `propose_order_replacement` | The one to three products the shopper of an order is offered in place of goods its supplier can no longer fill | `proposals:prepare`, `orders:read` |
 | `propose_ads_bid` | In the first Shopping campaign: what a click of an ad group is paid at most, or a kind of device's adjustment | `proposals:prepare`, `orders:read` |
 | `propose_ads_negative_term` | A search the first Shopping campaign no longer shows for, as typed | `proposals:prepare`, `orders:read` |
 | `propose_ads_campaign` | The first Shopping campaign, or the Search campaign on the shop's name: the settings given, the dashboard's own for the rest | `proposals:prepare`, `orders:read` |
@@ -195,7 +197,8 @@ batch. A single `propose_product_change` is marked the same way.
 ### A second proposal about the same thing
 
 A key that prepares a proposal about fields of a product or a category
-(or of a translation of one thing in one language) it
+(or of a translation of one thing in one language, or about what replaces
+the same goods of an order) it
 already has a waiting proposal about does not leave two for a person to
 sort out:
 
@@ -475,6 +478,39 @@ rule gives it, and what a sale would then leave. So:
   sweep spends (see *Keeping in step* in [AliExpress](aliexpress.md)); when none is left the
   product is left out with how long to wait, never queued.
 
+### An order's missing goods
+
+When AliExpress can no longer fill goods of an order whose money is only
+held, the order waits for a member to offer the shopper something else
+(see *Goods AliExpress no longer has* in [AliExpress](aliexpress.md)). An
+agent prepares that offer; a person approves it; only then is the shopper
+told.
+
+- `list_unfilled_orders` names the orders that wait: those with goods
+  missing, nothing offered for them yet, while goods may still be
+  replaced. The oldest placed come first, 25 at most. Each says its id,
+  its reference, the country it ships to, its currency and the time an
+  offer must be made before (`offer_before`). Each of the goods missing
+  says what it is, how many, what one was sold for, why the supplier
+  cannot fill it, and its `candidates`: the shop's products nearest in
+  price that could go in its place, with what is on hand (`null` for a
+  product the shop does not count). It asks `orders:read` and says
+  nothing of the shopper;
+- `propose_order_replacement` takes the order, the goods (`product_id`,
+  and `variant_id` for one combination) and one to three `choices`, the
+  first the shopper reads first. A choice that is not a published product
+  priced in the order's currency, the goods themselves, or goods the
+  order does not hold are refused, and nothing is prepared;
+- the proposal names every place of the offer, so a second call about the
+  same goods stands in place of the first, which is withdrawn;
+- approving asks `orders:manage` of a person. Once approved, each choice
+  is checked where it is sold and where it is bought, the offer is made
+  and the shopper is mailed it. Nothing is sent to the shopper before;
+- an approved offer that can no longer be made fails the proposal, which
+  says which choice and why (no longer on sale, not enough left,
+  AliExpress cannot send it there now), or that the order can no longer
+  take a replacement, or that the hold on the card ends too soon.
+
 An offer or a discount an agent prepares is created, once approved,
 through the command its page uses, by a member who holds
 `discounts:manage`:
@@ -512,6 +548,8 @@ page prepare, of the same kind about the same subject. So:
   and whether it was answered.
 - Changing or removing a shipping method that exists, and publishing a
   page: each stays a person's click.
+- Taking an offer of replacements back, and recording the answer a
+  shopper gave: each stays a person's click on the order's page.
 - The supplier's own title of a product once it was renamed: it is not
   kept, so `own_name` tells a product never renamed, not what it was
   called.

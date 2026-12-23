@@ -1499,6 +1499,22 @@ impl OrderState {
         }
     }
 
+    /// How many of its goods the supplier cannot fill while nothing is
+    /// offered for them: what still wants replacements proposed. `0` once
+    /// goods may no longer be replaced.
+    pub fn replacements_wanted(&self) -> u32 {
+        if !self.may_replace() {
+            return 0;
+        }
+        self.unfilled
+            .iter()
+            .filter(|line| {
+                self.replacement_offer(&line.product_id, line.variant_id.as_deref())
+                    .is_none()
+            })
+            .count() as u32
+    }
+
     /// Unix seconds the first answer still awaited is due before; `None`
     /// when no offer waits, or the order is no longer one to answer for.
     pub fn replacement_due_at(&self) -> Option<u64> {

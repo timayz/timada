@@ -12,7 +12,8 @@
 //! ([`crate::campaigns`]). The kinds a tuning round prepares (a bid, a
 //! product kept out of ads, a search excluded) are read and applied by
 //! [`crate::tuning`]; an offer or a discount to create or to stop, by
-//! [`crate::promotions`].
+//! [`crate::promotions`]; the products offered in place of an order's goods
+//! its supplier cannot fill, by [`crate::replacements::proposed`].
 //!
 //! A value is kept as a person reads and types it: a text as it is, a
 //! price as `19.90` in the product's currency. It is normalized before it
@@ -45,8 +46,8 @@ use timada_proposals::{
 };
 use timada_tenancy::{
     PERMISSION_ADS_MANAGE, PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_DISCOUNTS_MANAGE,
-    PERMISSION_DISCOUNTS_READ, PERMISSION_ORDERS_READ, PERMISSION_PRODUCTS_MANAGE,
-    PERMISSION_PRODUCTS_READ,
+    PERMISSION_DISCOUNTS_READ, PERMISSION_ORDERS_MANAGE, PERMISSION_ORDERS_READ,
+    PERMISSION_PRODUCTS_MANAGE, PERMISSION_PRODUCTS_READ,
 };
 
 use crate::cluster::Executor;
@@ -88,6 +89,10 @@ pub fn permissions_of(kind: &str) -> Option<(&'static str, &'static str)> {
         // What importing an item by hand asks.
         kind if crate::aliexpress::proposed::is_kind(kind) => {
             Some((PERMISSION_PRODUCTS_READ, PERMISSION_ALIEXPRESS_MANAGE))
+        }
+        // What offering replacements asks on the order's page.
+        kind if crate::replacements::proposed::is_kind(kind) => {
+            Some((PERMISSION_ORDERS_READ, PERMISSION_ORDERS_MANAGE))
         }
         // What creating a discount asks on its own page.
         kind if crate::promotions::is_kind(kind) => {
@@ -153,6 +158,11 @@ pub fn field_label(field: &str) -> String {
                 .unwrap_or_default()
                 .to_owned()
         }
+        _ if crate::replacements::proposed::field_label(field).is_some() => {
+            crate::replacements::proposed::field_label(field)
+                .unwrap_or_default()
+                .to_owned()
+        }
         _ if timada_google::SHOPPING_FIELDS.contains(&field)
             || timada_google::BRAND_FIELDS.contains(&field)
             || timada_google::WINNERS_FIELDS.contains(&field) =>
@@ -191,6 +201,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         timada_proposals::KIND_NEW_DISCOUNT => "New discount code",
         timada_proposals::KIND_OFFER => "Checkout offer",
         timada_proposals::KIND_DISCOUNT => "Discount code",
+        timada_proposals::KIND_ORDER_REPLACEMENT => "Replacement for an order's goods",
         _ => "Change",
     }
 }
@@ -233,6 +244,9 @@ pub fn normalized(
     }
     if crate::aliexpress::proposed::is_kind(kind) {
         return Ok(value.trim().to_owned());
+    }
+    if crate::replacements::proposed::is_kind(kind) {
+        return Ok(crate::replacements::proposed::normalized(value));
     }
     if crate::shop_setup::is_kind(kind) {
         return crate::shop_setup::normalized(kind, field, value)
@@ -466,6 +480,9 @@ pub async fn subject(
         }
         kind if crate::aliexpress::proposed::is_kind(kind) => {
             crate::aliexpress::proposed::subject(store, tenant_id, subject_id).await
+        }
+        kind if crate::replacements::proposed::is_kind(kind) => {
+            crate::replacements::proposed::subject(store, tenant_id, subject_id).await
         }
         kind if crate::shop_setup::is_kind(kind) => {
             crate::shop_setup::subject(store, tenant_id, kind, subject_id, proposal_id).await
@@ -1014,6 +1031,20 @@ pub async fn prepare_marked(
         crate::aliexpress::proposed::check(store, tenant_id, &draft.subject_id, &changes).await?;
     }
     let (mut warnings, mut facts) = (draft.warnings, draft.facts);
+    if crate::replacements::proposed::is_kind(&draft.kind) {
+        // What each choice is called and costs, for the person who answers.
+        // Kept off the stack, which every kind's checks share.
+        facts.extend(
+            Box::pin(crate::replacements::proposed::check(
+                store,
+                tenant_id,
+                &draft.subject_id,
+                &held,
+                &changes,
+            ))
+            .await?,
+        );
+    }
     if draft.kind == KIND_PRODUCT {
         let says = priced(store, tenant_id, &draft.subject_id, &changes).await?;
         warnings.extend(says.warnings);
@@ -1120,6 +1151,19 @@ pub async fn approve(
     if crate::aliexpress::proposed::is_kind(&proposal.kind) {
         crate::aliexpress::proposed::check(store, tenant_id, &proposal.subject_id, &changes)
             .await?;
+    }
+    if let Some(held) = held
+        .as_ref()
+        .filter(|_| crate::replacements::proposed::is_kind(&proposal.kind))
+    {
+        Box::pin(crate::replacements::proposed::check(
+            store,
+            tenant_id,
+            &proposal.subject_id,
+            held,
+            &changes,
+        ))
+        .await?;
     }
     if let Some(held) = held
         .as_ref()

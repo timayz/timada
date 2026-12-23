@@ -10,6 +10,8 @@
 //! sold, enough of it, a delivery to the order's country that can be
 //! followed. Nothing reaches the shopper that could not be sent.
 
+pub mod proposed;
+
 use timada_catalog::{Replaced, ReplacementCandidate, Sellable, replacement_candidates};
 use timada_orders::{OrderError, OrderLine, OrderState, ReplacementChoice};
 

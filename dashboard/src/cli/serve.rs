@@ -998,7 +998,11 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     }),
     // What a member approved is changed in the shop, under their name.
     ("proposal changes", Kind::Sharded, |d| {
-        crate::proposals::apply::subscription(d.store.clone(), d.google.clone())
+        crate::proposals::apply::subscription(
+            d.store.clone(),
+            d.google.clone(),
+            Some(d.aliexpress.clone()),
+        )
     }),
     // A paused campaign a member asked to run is set running at Google
     // Ads.

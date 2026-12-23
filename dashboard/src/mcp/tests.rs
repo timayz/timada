@@ -4173,3 +4173,499 @@ async fn an_agent_words_what_products_share_and_names_the_shipping_methods() {
     assert!(refused, "{why}");
     assert!(why.as_str().unwrap().contains("shipping:manage"), "{why}");
 }
+
+/// What an order's replacements are tried on: the order, the goods its
+/// supplier cannot fill, and two products of the same category.
+struct Unfilled {
+    order_id: String,
+    mug: String,
+    cup: String,
+    bowl: String,
+    /// A key of Bob's that reads the orders and prepares proposals.
+    token: String,
+}
+
+/// An order of two mugs at 12.50, its money held, whose supplier cannot
+/// fill them; a bowl at 14.00 and a cup at 10.00 sit in the same category.
+async fn unfilled_order(rig: &Rig) -> Unfilled {
+    use timada_orders::{
+        CartItem, Checkout, OpenedPayment, PROVIDER_STRIPE, Payment, STOREFRONT_ACTOR,
+        ShippingAddress,
+    };
+
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    let category = catalog
+        .create_category(
+            ALICE,
+            timada_catalog::CreateCategory {
+                name: "Tasses".to_owned(),
+                slug: None,
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let mut products = Vec::new();
+    for (name, cents) in [("Mug", 1250), ("Cup", 1000), ("Bowl", 1400)] {
+        let id = catalog
+            .create_product(
+                ALICE,
+                CreateProduct {
+                    name: name.to_owned(),
+                    slug: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        catalog
+            .price_product(ALICE, &id, cents, "EUR")
+            .await
+            .unwrap();
+        catalog
+            .categorize_product(ALICE, &id, &category)
+            .await
+            .unwrap();
+        catalog.publish_product(ALICE, &id).await.unwrap();
+        products.push(id);
+    }
+    let (mug, cup, bowl) = (
+        products[0].clone(),
+        products[1].clone(),
+        products[2].clone(),
+    );
+
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    let cart_id = orders
+        .start_cart(
+            STOREFRONT_ACTOR,
+            CartItem {
+                product_id: mug.clone(),
+                variant_id: None,
+                quantity: 2,
+            },
+        )
+        .await
+        .unwrap();
+    let request_id = orders
+        .request_checkout(
+            STOREFRONT_ACTOR,
+            &cart_id,
+            Checkout {
+                email: "ada@example.org".to_owned(),
+                shipping: ShippingAddress {
+                    name: "Ada Lovelace".to_owned(),
+                    line1: "1 rue de la Paix".to_owned(),
+                    line2: None,
+                    postal_code: "75002".to_owned(),
+                    city: "Paris".to_owned(),
+                    region: None,
+                    country: "FR".to_owned(),
+                    phone: Some("06 12 34 56 78".to_owned()),
+                },
+                note: None,
+                expected_total_cents: None,
+                vat_number: None,
+                billing: None,
+                shipping_method: None,
+                language: None,
+                newsletter: false,
+                time_zone: None,
+                source: None,
+                browser: None,
+            },
+        )
+        .await
+        .unwrap();
+    let pending = orders
+        .pending_payment(&cart_id, &request_id)
+        .await
+        .unwrap()
+        .expect("a request waiting for its answer");
+    let payment = Payment {
+        provider: PROVIDER_STRIPE.to_owned(),
+        payment_id: format!("pi_{request_id}"),
+        amount_cents: pending.total_cents,
+        currency: pending.currency.clone(),
+        capture_before: None,
+    };
+    orders
+        .record_payment_request(
+            "timada-dashboard",
+            &cart_id,
+            pending,
+            OpenedPayment {
+                provider: PROVIDER_STRIPE.to_owned(),
+                payment_id: payment.payment_id.clone(),
+                client_secret: format!("{}_secret", payment.payment_id),
+                publishable_key: "pk_test".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let order_id = orders
+        .place_order("timada-dashboard", &cart_id, payment)
+        .await
+        .unwrap()
+        .order_id;
+    orders
+        .record_unfilled_line(
+            "timada-dashboard",
+            &order_id,
+            &mug,
+            None,
+            "aliexpress",
+            "AliExpress no longer sells “Mug”.",
+        )
+        .await
+        .unwrap();
+    read_models(rig).await;
+    Unfilled {
+        order_id,
+        mug,
+        cup,
+        bowl,
+        token: rig
+            .key(&[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ])
+            .await,
+    }
+}
+
+/// Brings the catalog's and the orders' read models to what the store holds.
+async fn read_models(rig: &Rig) {
+    timada_catalog::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    timada_orders::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+}
+
+/// A node's AliExpress app with no platform app set: a shop that buys
+/// nothing there has nothing checked there.
+fn no_aliexpress(rig: &Rig) -> std::sync::Arc<crate::aliexpress::Aliexpress> {
+    crate::aliexpress::Aliexpress::new(
+        None,
+        &crate::config::AliexpressConfig {
+            app_key: None,
+            app_secret: None,
+            api_url: None,
+            authorize_url: None,
+            sync_check_secs: 3600,
+            sync_every_secs: 3600,
+            order_read_every_secs: 86_400,
+            parcel_read_every_secs: 3600,
+            calls_per_day: 1_000,
+            read_fresh_secs: 60,
+            import_duty_cents: 0,
+            import_fee_cents: 0,
+            orders_per_hour: 0,
+        },
+        false,
+        std::sync::Arc::new(crate::media::Quota::new(rig.db.clone(), None)),
+        std::sync::Arc::new(|_| timada_core::Share::ALONE),
+        std::sync::Arc::new(timada_invoicing::rates::RateTable::default()),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_reads_the_orders_whose_goods_the_supplier_cannot_fill() {
+    let rig = Rig::new().await;
+    let unfilled = unfilled_order(&rig).await;
+    let list = || {
+        rig.call_with(
+            &unfilled.token,
+            "list_unfilled_orders",
+            json!({ "shop": "acme-moto" }),
+        )
+    };
+
+    // A key that does not read the orders reads none of them.
+    let (refused, why) = rig
+        .call("list_unfilled_orders", json!({ "shop": "acme-moto" }))
+        .await;
+    assert!(refused, "{why}");
+    assert!(why.as_str().unwrap().contains("orders:read"), "{why}");
+
+    let (refused, listed) = list().await;
+    assert!(!refused, "{listed}");
+    let [order] = listed["orders"].as_array().unwrap().as_slice() else {
+        panic!("{listed}");
+    };
+    assert_eq!(order["order_id"], json!(unfilled.order_id));
+    assert_eq!(order["ships_to"], "FR");
+    assert_eq!(order["currency"], "EUR");
+    assert!(order["reference"].as_str().is_some_and(|r| !r.is_empty()));
+    let [missing] = order["missing"].as_array().unwrap().as_slice() else {
+        panic!("{order}");
+    };
+    assert_eq!(missing["product_id"], json!(unfilled.mug));
+    assert_eq!(missing["variant_id"], Value::Null);
+    assert_eq!(missing["name"], "Mug");
+    assert_eq!(missing["quantity"], 2);
+    assert_eq!(missing["unit_price"], "12.50");
+    assert_eq!(missing["reason"], "AliExpress no longer sells “Mug”.");
+    // What its category holds, the nearest in price first.
+    assert_eq!(
+        missing["candidates"],
+        json!([
+            {
+                "product_id": unfilled.bowl, "variant_id": null, "name": "Bowl",
+                "variant": null, "price": "14.00", "on_hand": null,
+            },
+            {
+                "product_id": unfilled.cup, "variant_id": null, "name": "Cup",
+                "variant": null, "price": "10.00", "on_hand": null,
+            },
+        ])
+    );
+
+    // Once something is offered for the goods, the order wants nothing.
+    let cup = timada_orders::ReplacementChoice {
+        product_id: unfilled.cup.clone(),
+        name: "Cup".to_owned(),
+        unit_amount_cents: 1000,
+        ..Default::default()
+    };
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .offer_replacement(
+            ALICE,
+            &unfilled.order_id,
+            &unfilled.mug,
+            None,
+            vec![cup],
+            rig.now,
+        )
+        .await
+        .unwrap();
+    read_models(&rig).await;
+    let (refused, listed) = list().await;
+    assert!(!refused, "{listed}");
+    assert_eq!(listed["orders"], json!([]));
+}
+
+#[tokio::test]
+async fn a_prepared_replacement_waits_and_offers_the_shopper_nothing() {
+    let rig = Rig::new().await;
+    let unfilled = unfilled_order(&rig).await;
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let propose = async |choices: Value| {
+        rig.call_with(
+            &unfilled.token,
+            "propose_order_replacement",
+            json!({
+                "shop": "acme-moto", "order_id": unfilled.order_id,
+                "product_id": unfilled.mug, "choices": choices,
+                "reason": "The nearest in price that the shop has.",
+            }),
+        )
+        .await
+    };
+
+    // A product that is not on sale, and goods the order does not hold,
+    // are refused in the shop's words: nothing is prepared.
+    let (refused, why) = propose(json!([{ "product_id": rig.product }])).await;
+    assert!(refused, "{why}");
+    assert_eq!(
+        why,
+        json!("Not prepared: the first choice is not a product on sale in the order's currency.")
+    );
+    let (refused, why) = propose(json!([
+        { "product_id": unfilled.cup }, { "product_id": unfilled.mug },
+    ]))
+    .await;
+    assert!(refused, "{why}");
+    assert!(why.as_str().unwrap().contains("second choice"), "{why}");
+    let (refused, why) = rig
+        .call_with(
+            &unfilled.token,
+            "propose_order_replacement",
+            json!({
+                "shop": "acme-moto", "order_id": unfilled.order_id,
+                "product_id": unfilled.cup,
+                "choices": [{ "product_id": unfilled.bowl }], "reason": "x",
+            }),
+        )
+        .await;
+    assert!(refused, "{why}");
+
+    let (refused, prepared) = propose(json!([
+        { "product_id": unfilled.bowl }, { "product_id": unfilled.cup },
+    ]))
+    .await;
+    assert!(!refused, "{prepared}");
+    let id = prepared["proposal_id"].as_str().unwrap().to_owned();
+    let waiting = proposals.load_proposal(&id).await.unwrap().unwrap();
+    assert_eq!(waiting.status, ProposalStatus::Waiting);
+    assert_eq!(waiting.kind, "order_replacement");
+    assert_eq!(
+        waiting.subject_id,
+        format!("{}:{}", unfilled.order_id, unfilled.mug)
+    );
+    assert!(
+        waiting.subject_name.starts_with("Mug of order "),
+        "{}",
+        waiting.subject_name
+    );
+    assert_eq!(waiting.source, "agent Ads");
+    let changes: Vec<(&str, &str, &str)> = waiting
+        .changes
+        .iter()
+        .map(|change| {
+            (
+                change.field.as_str(),
+                change.before.as_str(),
+                change.after.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        vec![
+            ("choice_1", "", unfilled.bowl.as_str()),
+            ("choice_2", "", unfilled.cup.as_str()),
+        ]
+    );
+    let facts: Vec<(&str, &str)> = waiting
+        .facts
+        .iter()
+        .map(|fact| (fact.label.as_str(), fact.value.as_str()))
+        .collect();
+    assert_eq!(
+        facts,
+        vec![
+            ("In place of", "2 × Mug at 12.50 €"),
+            ("First choice", "Bowl: 14.00 €"),
+            ("Second choice", "Cup: 10.00 €"),
+        ]
+    );
+    // Approving it asks what offering replacements on the order's page asks.
+    assert_eq!(
+        crate::proposals::permissions_of("order_replacement"),
+        Some(("orders:read", "orders:manage"))
+    );
+
+    // While it waits, the saga makes nothing of it and the order holds no
+    // offer: nothing was mailed to the shopper.
+    let google = crate::google::Google::new(None, &Default::default());
+    let aliexpress = no_aliexpress(&rig);
+    crate::proposals::apply::settle_with(&rig.store, &google, Some(&aliexpress), &rig.shop, &id)
+        .await
+        .unwrap();
+    let order = orders
+        .load_order(&unfilled.order_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(order.replacement_offers.is_empty());
+    assert_eq!(order.replacements_wanted(), 1);
+
+    // A second call about the same goods stands in place of the first.
+    timada_proposals::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let (refused, again) = propose(json!([{ "product_id": unfilled.cup }])).await;
+    assert!(!refused, "{again}");
+    assert_eq!(again["replaced"], json!([id]));
+    let first = proposals.load_proposal(&id).await.unwrap().unwrap();
+    assert_eq!(first.status, ProposalStatus::Withdrawn);
+}
+
+#[tokio::test]
+async fn an_approved_replacement_is_offered_to_the_shopper_once() {
+    let rig = Rig::new().await;
+    let unfilled = unfilled_order(&rig).await;
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let google = crate::google::Google::new(None, &Default::default());
+    let aliexpress = no_aliexpress(&rig);
+    let settle = async |id: &str| {
+        crate::proposals::apply::settle_with(&rig.store, &google, Some(&aliexpress), &rig.shop, id)
+            .await
+            .unwrap();
+        proposals.load_proposal(id).await.unwrap().unwrap()
+    };
+    let propose = async |choices: Value| {
+        let (refused, prepared) = rig
+            .call_with(
+                &unfilled.token,
+                "propose_order_replacement",
+                json!({
+                    "shop": "acme-moto", "order_id": unfilled.order_id,
+                    "product_id": unfilled.mug, "choices": choices, "reason": "x",
+                }),
+            )
+            .await;
+        assert!(!refused, "{prepared}");
+        prepared["proposal_id"].as_str().unwrap().to_owned()
+    };
+
+    let id = propose(json!([
+        { "product_id": unfilled.bowl }, { "product_id": unfilled.cup },
+    ]))
+    .await;
+    let waiting = proposals.load_proposal(&id).await.unwrap().unwrap();
+    crate::proposals::approve(&rig.store, &rig.shop, ALICE, &waiting, Vec::new(), rig.now)
+        .await
+        .unwrap();
+    let applied = settle(&id).await;
+    assert_eq!(applied.status, ProposalStatus::Applied, "{}", applied.note);
+    let order = orders
+        .load_order(&unfilled.order_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let offer = order.replacement_offer(&unfilled.mug, None).unwrap();
+    let offered: Vec<(&str, u64)> = offer
+        .choices
+        .iter()
+        .map(|choice| (choice.name.as_str(), choice.unit_amount_cents))
+        .collect();
+    assert_eq!(offered, vec![("Bowl", 1400), ("Cup", 1000)]);
+    assert_eq!(order.replacements_wanted(), 0);
+
+    // Seen again, as by another node: nothing more is written to the order.
+    settle(&id).await;
+    let again = orders
+        .load_order(&unfilled.order_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again, order);
+
+    // The offer standing is what the next proposal is read against: the
+    // bowl leaves it, and the cup moves to the first place.
+    let id = propose(json!([{ "product_id": unfilled.cup }])).await;
+    let waiting = proposals.load_proposal(&id).await.unwrap().unwrap();
+    assert_eq!(waiting.change("choice_1").unwrap().before, unfilled.bowl);
+    assert_eq!(waiting.change("choice_2").unwrap().after, "");
+
+    // The cup goes off sale before a person answers: approved, the offer
+    // is not made, and the proposal says which choice and why.
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    crate::proposals::approve(&rig.store, &rig.shop, ALICE, &waiting, Vec::new(), rig.now)
+        .await
+        .unwrap();
+    catalog
+        .unpublish_product(ALICE, &unfilled.cup)
+        .await
+        .unwrap();
+    let failed = settle(&id).await;
+    assert_eq!(failed.status, ProposalStatus::Failed);
+    assert_eq!(
+        failed.note,
+        "The first choice is no longer on sale in the shop, or not in the order's currency."
+    );
+    let kept = orders
+        .load_order(&unfilled.order_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept, order);
+}

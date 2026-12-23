@@ -3,9 +3,9 @@ mod common;
 use common::*;
 use timada_discounts::{CreateDiscount, DiscountValue};
 use timada_orders::{
-    CancelPath, Checkout, Declined, HOLD_USUAL_SECS, OrderError, OrderStatus,
-    REPLACEMENT_ANSWER_MARGIN_SECS, REPLACEMENT_REFUND_REASON, ReplacementChoice, order_by_id,
-    read_model_subscription, replacements_due,
+    CancelPath, Checkout, Declined, HOLD_USUAL_SECS, ORDERS_WANTING_REPLACEMENTS, OrderError,
+    OrderStatus, REPLACEMENT_ANSWER_MARGIN_SECS, REPLACEMENT_REFUND_REASON, ReplacementChoice,
+    order_by_id, orders_wanting_replacements, read_model_subscription, replacements_due,
 };
 
 fn now() -> u64 {
@@ -649,4 +649,93 @@ async fn a_sales_report_counts_what_the_supplier_could_not_fill() {
     // supplier could not fill.
     cancel(&orders, &order_id, "Changed their mind").await;
     assert_eq!(totals().await, (2, 2, 1, 1));
+}
+
+/// The read model names the orders that hold goods their supplier cannot
+/// fill with nothing offered for them, while goods may still be replaced.
+#[tokio::test]
+async fn an_order_wants_replacements_until_they_are_offered() {
+    let (executor, pool) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, plate) = held(&orders, &catalog).await;
+    let wanted = async || {
+        orders
+            .load_order(&order_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .replacements_wanted()
+    };
+    let listed = async || {
+        read_model_subscription::<evento::Turso>(pool.clone())
+            .run_once(&executor)
+            .await
+            .unwrap();
+        orders_wanting_replacements(&pool, TENANT, 10)
+            .await
+            .unwrap()
+    };
+    assert_eq!(wanted().await, 0);
+    assert!(listed().await.is_empty());
+
+    for goods in [&mug, &plate] {
+        orders
+            .record_unfilled_line(DASHBOARD, &order_id, goods, None, "aliexpress", "gone")
+            .await
+            .unwrap();
+    }
+    assert_eq!(wanted().await, 2);
+    assert_eq!(listed().await, vec![order_id.clone()]);
+    assert!(
+        orders_wanting_replacements(&pool, "another", 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Offered for one of the two: the other still wants its own.
+    let cup = choice("cup", "Cup", 1000);
+    orders
+        .offer_replacement(ALICE, &order_id, &mug, None, vec![cup.clone()], now())
+        .await
+        .unwrap();
+    assert_eq!(wanted().await, 1);
+    assert_eq!(listed().await, vec![order_id.clone()]);
+    orders
+        .offer_replacement(ALICE, &order_id, &plate, None, vec![cup], now())
+        .await
+        .unwrap();
+    assert_eq!(wanted().await, 0);
+    assert!(listed().await.is_empty());
+
+    // An offer taken back leaves its goods wanting again.
+    orders
+        .withdraw_replacement(ALICE, &order_id, &plate, None)
+        .await
+        .unwrap();
+    assert_eq!(wanted().await, 1);
+    assert_eq!(listed().await, vec![order_id.clone()]);
+
+    // Cancelled, nothing of it is replaced any more.
+    cancel(&orders, &order_id, "Changed their mind").await;
+    assert_eq!(wanted().await, 0);
+    assert!(listed().await.is_empty());
+
+    // Read off the index of the orders that want some: no walk of the table.
+    let plan: Vec<(i64, i64, i64, String)> = pool
+        .fetch_all(
+            &format!("EXPLAIN QUERY PLAN {ORDERS_WANTING_REPLACEMENTS}"),
+            (TENANT, 10i64),
+        )
+        .await
+        .unwrap();
+    let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH")
+                && line.contains("orders_orders_replacements_wanted")),
+        "{plan:?}"
+    );
+    assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
 }

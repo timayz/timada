@@ -218,6 +218,14 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         ALTER TABLE orders_sales ADD COLUMN replacements_accepted INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE orders_sales ADD COLUMN replacements_refunded INTEGER NOT NULL DEFAULT 0;",
         ),
+        // How many goods of each order still want replacements proposed.
+        Migration::up(
+            "0007_replacements_wanted",
+            "ALTER TABLE orders_orders ADD COLUMN replacements_wanted INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX orders_orders_replacements_wanted
+                ON orders_orders (tenant_id, placed_at, id)
+                WHERE replacements_wanted > 0;",
+        ),
     ],
 );
 

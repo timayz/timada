@@ -1,8 +1,9 @@
 //! What waits on a shop, read a page at a time and by what it is about,
 //! and what a key takes back of what it prepared.
 //!
-//! A second proposal about a field of a product or a category does not
-//! wait beside the first when the same key prepared both: the first is
+//! A second proposal about a field of a product or a category, or about
+//! the replacements for the same goods of an order, does not wait beside
+//! the first when the same key prepared both: the first is
 //! withdrawn, and ends saying which one stands in its place. Nothing a
 //! person or another key prepared is ever withdrawn that way. A first one
 //! that also changes fields the second leaves alone is not dropped for
@@ -146,9 +147,9 @@ pub struct Earlier {
 /// Reads what the key prepared before about the subject of `draft` that
 /// still waits and changes a field `draft` changes too. One that changes
 /// nothing else is to be replaced; one that changes more refuses the new
-/// proposal, with why. Only a product's or a category's changes, and a
-/// translation's, are looked at: the other kinds say themselves what a
-/// second one means.
+/// proposal, with why. Only a product's or a category's changes, a
+/// translation's, and the replacements for an order's goods are looked at:
+/// the other kinds say themselves what a second one means.
 pub async fn earlier(
     caller: &Caller<'_>,
     tenant_id: &str,
@@ -159,6 +160,7 @@ pub async fn earlier(
         && draft.kind != KIND_CATEGORY
         && !crate::translating::is_kind(&draft.kind)
         && !crate::wording::is_kind(&draft.kind)
+        && !crate::replacements::proposed::is_kind(&draft.kind)
     {
         return Ok(found);
     }

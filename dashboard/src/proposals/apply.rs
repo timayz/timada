@@ -22,6 +22,11 @@
 //! field of the same proposal was written, as nothing retired takes an
 //! edit.
 //!
+//! The products offered in place of an order's goods are offered as the
+//! order's page offers them: each is checked where it is sold and where it
+//! is bought, and the shopper is mailed only once the offer is written
+//! ([`crate::replacements::proposed`]).
+//!
 //! A refusal of the shop's (a product archived meanwhile, a slug taken) is
 //! the proposal's outcome, recorded with its reason. Only the store
 //! failing fails the pass.
@@ -42,9 +47,12 @@ use timada_proposals::{
     described_picture, placed_variant, priced_variant, proposed_category_id,
 };
 
+use std::sync::Arc;
+
 use super::{
     Catalog, Proposals, REMOVED, Standing, Subject, listed_ids, permissions_of, standing, subject,
 };
+use crate::aliexpress::Aliexpress;
 use crate::cluster::Executor;
 use crate::google::Google;
 use crate::ui::translations::parse_questions;
@@ -59,16 +67,21 @@ const SUSPENDED: &str = "The shop is suspended.";
 /// What the member reads of a kind nothing applies yet.
 const NO_APPLIER: &str = "Nothing applies this kind of change yet.";
 
-/// The store, to write with, and Google, where a campaign is created.
+/// The store, to write with, Google, where a campaign is created, and
+/// AliExpress, where what replaces an order's goods is checked before it
+/// is offered.
 #[derive(Clone)]
-struct Store(Executor, Google);
+struct Store(Executor, Google, Option<Arc<Aliexpress>>);
 
+/// `aliexpress` is the node's AliExpress app; without one, an approved
+/// offer of replacements fails the pass and waits for a node that has it.
 pub fn subscription<E: evento::Executor>(
     store: Executor,
     google: Google,
+    aliexpress: Option<Arc<Aliexpress>>,
 ) -> SubscriptionBuilder<E> {
     SubscriptionBuilder::new(SUBSCRIPTION)
-        .data(Store(store, google))
+        .data(Store(store, google, aliexpress))
         .handler(on_approved())
         // A saga: it follows the node's own work group (the executor's
         // default routing key).
@@ -282,14 +295,34 @@ async fn on_approved<E: evento::Executor>(
     event: Event<Approved>,
 ) -> anyhow::Result<()> {
     let store: Store = context.extract();
-    settle(&store.0, &store.1, &event.tenant, &event.aggregate_id).await
+    settle_with(
+        &store.0,
+        &store.1,
+        store.2.as_deref(),
+        &event.tenant,
+        &event.aggregate_id,
+    )
+    .await
+}
+
+/// [`settle_with`] on a node that reaches no AliExpress app: every kind
+/// but an offer of replacements.
+#[cfg(test)]
+pub(crate) async fn settle(
+    store: &Executor,
+    google: &Google,
+    tenant_id: &str,
+    proposal_id: &str,
+) -> anyhow::Result<()> {
+    Box::pin(settle_with(store, google, None, tenant_id, proposal_id)).await
 }
 
 /// Applies the proposal `proposal_id` of the shop `tenant_id` if it is
 /// approved and not settled yet, and records how it went.
-pub(crate) async fn settle(
+pub(crate) async fn settle_with(
     store: &Executor,
     google: &Google,
+    aliexpress: Option<&Aliexpress>,
     tenant_id: &str,
     proposal_id: &str,
 ) -> anyhow::Result<()> {
@@ -458,6 +491,39 @@ pub(crate) async fn settle(
             crate::campaigns::Made::Refused(reason) => fail(&reason).await,
         };
     }
+    if crate::replacements::proposed::is_kind(&proposal.kind) {
+        // Offered already, by this approval seen twice: the shopper is
+        // not mailed again.
+        if left(&held, &proposal.changes).is_empty() {
+            proposals
+                .record_applied(PROPOSALS_ACTOR, proposal_id)
+                .await?;
+            return Ok(());
+        }
+        let Some(aliexpress) = aliexpress else {
+            anyhow::bail!("no AliExpress app to check a replacement with");
+        };
+        // Kept off the stack: asking AliExpress about each choice makes
+        // this the largest of the changes a pass may make.
+        let offered = Box::pin(crate::replacements::proposed::apply(
+            aliexpress,
+            store,
+            tenant_id,
+            &proposal,
+            &held,
+            crate::auth::now(),
+        ))
+        .await?;
+        return match offered {
+            crate::campaigns::Made::Done => {
+                proposals
+                    .record_applied(PROPOSALS_ACTOR, proposal_id)
+                    .await?;
+                Ok(())
+            }
+            crate::campaigns::Made::Refused(reason) => fail(&reason).await,
+        };
+    }
     if crate::promotions::is_kind(&proposal.kind) {
         return match crate::promotions::apply(store, tenant_id, &proposal, &held).await? {
             crate::campaigns::Made::Done => {
@@ -548,7 +614,7 @@ mod tests {
     }
 
     async fn pass(store: &Evento) {
-        subscription::<Evento>(store.clone(), Google::new(None, &Default::default()))
+        subscription::<Evento>(store.clone(), Google::new(None, &Default::default()), None)
             .retry(0)
             .run_once(store)
             .await
