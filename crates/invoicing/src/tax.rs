@@ -297,6 +297,19 @@ pub fn rate_bps(country: &str, category: &str) -> u32 {
     (rate * 10_000.0).round() as u32
 }
 
+/// The rate of a kind of goods on a document taxed under `regime` in
+/// `tax_country`, as [`decide`] gave the lines of the sale theirs: what a
+/// later document of the same sale (goods sent in place of others) is
+/// taxed at, without deciding the sale again.
+pub fn rate_under(regime: Regime, tax_country: &str, category: &str) -> Option<u32> {
+    match regime {
+        Regime::Domestic | Regime::DistanceOrigin | Regime::Oss => {
+            Some(rate_bps(tax_country, category))
+        }
+        Regime::Franchise | Regime::ReverseCharge | Regime::Export => None,
+    }
+}
+
 /// Why a sale cannot be taken at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaxRefusal {

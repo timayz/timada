@@ -280,7 +280,11 @@ fn inputs(document: &IssuedDocument) -> Dict {
     );
     put("category", text("livraison de biens"));
 
-    let rows: Vec<Value> = if credit {
+    // A credit note for a refund is one row, the money given back; one
+    // that takes back goods replaced by others lists them as an invoice
+    // lists what it sells.
+    let refund = credit && document.lines.is_empty();
+    let rows: Vec<Value> = if refund {
         vec![
             Dict::from_iter([
                 (
@@ -451,8 +455,10 @@ fn inputs(document: &IssuedDocument) -> Dict {
     put("total", text(money(document.total_cents)));
     put(
         "total_title",
-        text(if credit {
+        text(if refund {
             "Total remboursé TTC"
+        } else if credit {
+            "Total de l'avoir TTC"
         } else {
             "Total TTC"
         }),
@@ -474,21 +480,34 @@ fn inputs(document: &IssuedDocument) -> Dict {
         "buyer_vat_unchecked",
         text(document.unchecked_vat_number.clone().unwrap_or_default()),
     );
-    let settlement = if credit {
+    let settlement = if refund {
         format!(
             "Montant remboursé le {} sur le moyen de paiement d'origine.",
             format_date_fr(document.issued_at)
         )
+    } else if credit {
+        // Goods replaced by others: nothing goes back, the invoice issued
+        // with it is for what was sent instead.
+        "Articles non expédiés, remplacés par ceux de la facture émise le même jour : avoir sans remboursement."
+            .to_owned()
     } else {
         let method = match document.payment_method.as_deref() {
             Some(PAYMENT_METHOD_CARD) | None => "carte bancaire",
             Some(PAYMENT_METHOD_OUTSIDE) => "règlement direct auprès du vendeur",
             Some(other) => other,
         };
-        format!(
+        let paid = format!(
             "Facture acquittée : payée par {method} le {}.",
             format_date_fr(document.paid_at.unwrap_or(document.issued_at))
-        )
+        );
+        if document.is_exchange() {
+            // Goods sent in place of others the first invoice named.
+            format!(
+                "Articles envoyés en remplacement de ceux repris par l'avoir émis le même jour. {paid}"
+            )
+        } else {
+            paid
+        }
     };
     put("settlement", text(settlement));
     d
@@ -841,6 +860,72 @@ mod tests {
     }
 
     #[test]
+    fn goods_replaced_read_as_a_credit_note_of_them_and_an_invoice_of_the_others() {
+        let first = invoice(Some("FR85120027016"));
+        let line = first.lines[0].clone();
+        let vat = lines_breakdown(std::slice::from_ref(&line));
+        let total = line.total_cents();
+        let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
+        let credit = IssuedDocument {
+            kind: DocumentKind::CreditNote,
+            label: "A2026-000001".into(),
+            invoice_document_id: Some(first.document_id.clone()),
+            invoice_label: Some(first.label.clone()),
+            refund_id: None,
+            lines: vec![line.clone()],
+            delivery: None,
+            paid_at: None,
+            discount: None,
+            shipping: None,
+            vat: vat.clone(),
+            total_excl_vat_cents: total - total_vat_cents,
+            total_vat_cents,
+            total_cents: total,
+            ..first.clone()
+        };
+        assert!(credit.is_exchange());
+        let d = inputs(&credit);
+        let Value::Array(rows) = d.get("lines").unwrap() else {
+            panic!("lines are rows");
+        };
+        assert_eq!(rows.len(), 1, "the goods taken back, no refund row");
+        let Value::Dict(row) = &rows.as_slice()[0] else {
+            panic!("a row is a dict");
+        };
+        assert_eq!(get(row, "name"), line.name);
+        assert_eq!(get(&d, "total_title"), "Total de l'avoir TTC");
+        assert_eq!(get(&d, "corrects"), first.label);
+        assert!(get(&d, "settlement").contains("avoir sans remboursement"));
+        assert!(render(&credit).unwrap().starts_with(b"%PDF-"));
+
+        let sent = IssuedDocument {
+            label: "F2026-000043".into(),
+            invoice_document_id: Some(first.document_id.clone()),
+            invoice_label: Some(first.label.clone()),
+            lines: vec![InvoiceLine {
+                name: "Autre mug".into(),
+                ..line
+            }],
+            discount: None,
+            shipping: None,
+            vat,
+            total_excl_vat_cents: total - total_vat_cents,
+            total_vat_cents,
+            total_cents: total,
+            ..first.clone()
+        };
+        assert!(sent.is_exchange());
+        assert!(!first.is_exchange());
+        let d = inputs(&sent);
+        assert_eq!(get(&d, "corrects"), first.label);
+        assert_eq!(get(&d, "total_title"), "Total TTC");
+        let settlement = get(&d, "settlement");
+        assert!(settlement.starts_with("Articles envoyés en remplacement"));
+        assert!(settlement.contains("Facture acquittée"));
+        assert!(render(&sent).unwrap().starts_with(b"%PDF-"));
+    }
+
+    #[test]
     fn a_document_draws_the_same_pdf_every_time() {
         let document = invoice(Some("FR85120027016"));
         let first = render(&document).unwrap();
@@ -864,6 +949,9 @@ mod tests {
             ..document
         };
         assert!(render(&credit).unwrap().starts_with(b"%PDF-"));
+        let d = inputs(&credit);
+        assert_eq!(get(&d, "total_title"), "Total remboursé TTC");
+        assert!(get(&d, "settlement").starts_with("Montant remboursé"));
         if let Ok(dir) = std::env::var("INVOICE_PDF_DIR") {
             std::fs::write(format!("{dir}/invoice.pdf"), &first).unwrap();
             std::fs::write(format!("{dir}/credit.pdf"), render(&credit).unwrap()).unwrap();

@@ -68,6 +68,8 @@ pub mod book {
         /// The discount code an invoice's order was paid with, written with its
         /// `InvoiceIssued`: its lines are at full price, `amount_cents` (VAT
         /// included) came off them, and its VAT and totals are of what was paid.
+        /// Written the same way with a credit note that names goods
+        /// (`CreditNoteItemized`), for what the code had taken off those.
         InvoiceDiscounted {
             document_id: String,
             code: String,
@@ -123,6 +125,28 @@ pub mod book {
             regime: String,
             tax_country: String,
             buyer_vat_number: Option<String>,
+        },
+        /// The goods a credit note takes back, at full price and with the
+        /// rate each was invoiced at, written with its `CreditNoteIssued`
+        /// when it is not for a refund: goods of an invoiced order that
+        /// did not go, replaced by others (see `InvoiceCompletes`). A
+        /// discount code that had come off them is the `InvoiceDiscounted`
+        /// written beside, under the credit note's `document_id`.
+        CreditNoteItemized {
+            document_id: String,
+            lines: Vec<InvoiceLine>,
+        },
+        /// The invoice an invoice completes, written with its
+        /// `InvoiceIssued`: it names the goods sent in place of others the
+        /// order's invoice named, at the price paid for those, which the
+        /// credit note issued with it takes back. The sale itself is the
+        /// first invoice's: this one is not counted again as a distance
+        /// sale, and is taxed as that one was.
+        InvoiceCompletes {
+            document_id: String,
+            /// The order's invoice, by index stream and by number.
+            invoice_document_id: String,
+            invoice_label: String,
         },
     }
 

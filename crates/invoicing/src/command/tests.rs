@@ -523,6 +523,300 @@ async fn a_refund_is_credited_against_the_invoice() {
     ));
 }
 
+fn exchange_line(name: &str, unit_amount_cents: u64, tax_category: &str) -> NewInvoiceLine {
+    NewInvoiceLine {
+        name: name.into(),
+        quantity: 2,
+        unit_amount_cents,
+        tax_category: tax_category.into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn goods_sent_in_place_of_others_get_a_credit_note_and_an_invoice() {
+    let cmd = command().await;
+    let exchange = NewExchange {
+        order_id: "o1".into(),
+        key: "7".into(),
+        returned: vec![exchange_line("Mug", 1250, "standard")],
+        sent: vec![exchange_line("Cup", 1250, "standard")],
+        discount_cents: 0,
+        issued_by: "test".into(),
+    };
+    assert!(matches!(
+        cmd.issue_exchange(exchange.clone(), NOW).await.unwrap_err(),
+        InvoicingError::InvoiceNotFound
+    ));
+    let first = cmd.issue_invoice_here(invoice("o1"), NOW).await.unwrap();
+    let later = NOW + 86_400;
+    let issued = cmd.issue_exchange(exchange.clone(), later).await.unwrap();
+
+    // The credit note takes back the goods, by name, and no money.
+    let credit = &issued.credit_note;
+    assert_eq!(credit.label, "A2026-000001");
+    assert_eq!(credit.kind, DocumentKind::CreditNote);
+    assert_eq!(credit.invoice_label.as_deref(), Some(first.label.as_str()));
+    assert_eq!(credit.refund_id, None);
+    assert!(credit.is_exchange());
+    assert_eq!(credit.lines.len(), 1);
+    assert_eq!(credit.lines[0].name, "Mug");
+    assert_eq!(credit.lines[0].vat_rate_bps, Some(2000));
+    assert_eq!(credit.total_cents, 2500);
+    assert_eq!(
+        credit.vat,
+        vec![VatSubtotal {
+            rate_bps: 2000,
+            base_cents: 2083,
+            vat_cents: 417,
+        }]
+    );
+
+    // The invoice names what goes instead, worth the same, taxed as the
+    // first one, and says which invoice it completes.
+    let sent = &issued.invoice;
+    assert_eq!(sent.label, "F2026-000002");
+    assert_eq!(sent.kind, DocumentKind::Invoice);
+    assert_eq!(sent.invoice_label.as_deref(), Some(first.label.as_str()));
+    assert_eq!(
+        sent.invoice_document_id.as_deref(),
+        Some(first.document_id.as_str())
+    );
+    assert!(sent.is_exchange());
+    assert_eq!(sent.lines[0].name, "Cup");
+    assert_eq!(sent.total_cents, credit.total_cents);
+    assert_eq!(sent.vat, credit.vat);
+    assert_eq!(sent.regime, first.regime);
+    assert_eq!(sent.paid_at, first.paid_at);
+    assert_eq!(sent.buyer, first.buyer);
+    assert_eq!(sent.delivery, first.delivery);
+    assert_eq!(sent.issued_at, later);
+
+    // Asked again: the same two documents, no number taken.
+    assert_eq!(
+        cmd.issue_exchange(exchange.clone(), later).await.unwrap(),
+        issued
+    );
+    assert_eq!(
+        cmd.load_exchange("o1", "7").await.unwrap(),
+        Some(issued.clone())
+    );
+    assert_eq!(cmd.load_exchange("o1", "8").await.unwrap(), None);
+    // The order's invoice is still the first: a refund is credited against it.
+    assert_eq!(
+        cmd.load_invoice_of_order("o1").await.unwrap().as_ref(),
+        Some(&first)
+    );
+    assert!(!first.is_exchange());
+    let refund = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_1".into(),
+                amount_cents: 300,
+                issued_by: "test".into(),
+            },
+            later,
+        )
+        .await
+        .unwrap();
+    assert_eq!(refund.label, "A2026-000002");
+    assert!(!refund.is_exchange());
+
+    // The documents are in their books as their index streams say them.
+    let book = book_documents_projection()
+        .load(book_id("A2026", 0))
+        .tenant(TENANT)
+        .execute(&cmd.executor)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        book.documents.get(&credit.document_id),
+        Some(credit),
+        "the book's copy names the goods too"
+    );
+    let book = book_documents_projection()
+        .load(book_id("F2026", 0))
+        .tenant(TENANT)
+        .execute(&cmd.executor)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(book.documents.get(&sent.document_id), Some(sent));
+}
+
+#[tokio::test]
+async fn an_exchange_keeps_the_discount_and_each_kind_of_goods_its_rate() {
+    let cmd = command().await;
+    // 44.99 at full price, 4.50 off with a code: 40.49 paid.
+    let first = cmd
+        .issue_invoice_here(
+            NewInvoice {
+                discount: Some(InvoiceDiscount {
+                    code: "TEN".into(),
+                    amount_cents: 450,
+                }),
+                total_cents: 4049,
+                ..invoice("o1")
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    // The two mugs (25.00, 2.50 of the code) go as a book instead.
+    let exchange = NewExchange {
+        order_id: "o1".into(),
+        key: "9".into(),
+        returned: vec![exchange_line("Mug", 1250, "standard")],
+        sent: vec![exchange_line("Atlas", 1250, "books")],
+        discount_cents: 250,
+        issued_by: "test".into(),
+    };
+    let issued = cmd.issue_exchange(exchange.clone(), NOW).await.unwrap();
+    let discount = Some(InvoiceDiscount {
+        code: "TEN".into(),
+        amount_cents: 250,
+    });
+    assert_eq!(issued.credit_note.discount, discount);
+    assert_eq!(issued.invoice.discount, discount);
+    assert_eq!(issued.credit_note.total_cents, 2250);
+    assert_eq!(issued.invoice.total_cents, 2250);
+    // What goes back was taxed at 20 %, what is sent is a book at 5.5 %.
+    assert_eq!(issued.credit_note.vat[0].rate_bps, 2000);
+    assert_eq!(issued.credit_note.vat[0].total_cents(), 2250);
+    assert_eq!(issued.invoice.lines[0].vat_rate_bps, Some(550));
+    assert_eq!(issued.invoice.vat[0].rate_bps, 550);
+    assert_eq!(issued.invoice.vat[0].total_cents(), 2250);
+    assert_eq!(first.discount.as_ref().unwrap().amount_cents, 450);
+
+    let refused = |change: fn(&mut NewExchange)| {
+        let mut exchange = NewExchange {
+            key: "10".into(),
+            ..exchange.clone()
+        };
+        change(&mut exchange);
+        exchange
+    };
+    // Not worth the same.
+    let err = cmd
+        .issue_exchange(refused(|e| e.sent[0].unit_amount_cents = 1200), NOW)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InvoicingError::TotalMismatch));
+    // More of the code than the invoice took off.
+    let err = cmd
+        .issue_exchange(refused(|e| e.discount_cents = 451), NOW)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InvoicingError::TotalMismatch));
+    // Nothing sent.
+    let err = cmd
+        .issue_exchange(refused(|e| e.sent.clear()), NOW)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InvoicingError::EmptyInvoice));
+    // Worth more than the invoice.
+    let err = cmd
+        .issue_exchange(
+            refused(|e| {
+                e.discount_cents = 0;
+                e.returned[0].unit_amount_cents = 5000;
+                e.sent[0].unit_amount_cents = 5000;
+            }),
+            NOW,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InvoicingError::CreditTooLarge));
+    assert_eq!(cmd.load_exchange("o1", "10").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_exchange_is_taxed_as_its_sale_was_and_counts_no_distance_sale() {
+    let cmd = command().await;
+    // A distance sale to Germany, counted once.
+    let first = cmd
+        .issue_invoice_here(to_germany("o1", 12_000), NOW)
+        .await
+        .unwrap();
+    assert_eq!(first.regime, Regime::DistanceOrigin);
+    let lamp = |name: &str| NewInvoiceLine {
+        name: name.into(),
+        quantity: 1,
+        unit_amount_cents: 12_000,
+        tax_category: "standard".into(),
+        ..Default::default()
+    };
+    let issued = cmd
+        .issue_exchange(
+            NewExchange {
+                order_id: "o1".into(),
+                key: "3".into(),
+                returned: vec![lamp("Lamp")],
+                sent: vec![lamp("Lantern")],
+                discount_cents: 0,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(issued.invoice.regime, Regime::DistanceOrigin);
+    assert_eq!(issued.invoice.tax_country, first.tax_country);
+    assert_eq!(issued.invoice.lines[0].vat_rate_bps, Some(2000));
+    assert_eq!(
+        issued.invoice.eu_distance_sales_cents,
+        first.eu_distance_sales_cents
+    );
+    // The next sale counts from the first invoice's total: the exchange
+    // added nothing to the year's distance sales.
+    let next = cmd
+        .issue_invoice_here(to_germany("o2", 12_000), NOW)
+        .await
+        .unwrap();
+    assert_eq!(
+        next.eu_distance_sales_cents,
+        2 * first.eu_distance_sales_cents
+    );
+
+    let abroad = NewInvoice {
+        delivery: Address {
+            country: "US".into(),
+            postal_code: "10001".into(),
+            ..Address::default()
+        },
+        ..invoice("o3")
+    };
+    let abroad = cmd.issue_invoice_here(abroad, NOW).await.unwrap();
+    assert_eq!(abroad.regime, Regime::Export);
+    let line = |name: &str| NewInvoiceLine {
+        name: name.into(),
+        quantity: 1,
+        unit_amount_cents: 1000,
+        tax_category: "standard".into(),
+        ..Default::default()
+    };
+    let issued = cmd
+        .issue_exchange(
+            NewExchange {
+                order_id: abroad.order_id.clone(),
+                key: "1".into(),
+                returned: vec![line("A")],
+                sent: vec![line("B")],
+                discount_cents: 0,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(issued.invoice.lines[0].vat_rate_bps, None);
+    assert!(issued.invoice.vat.is_empty());
+    assert!(issued.credit_note.vat.is_empty());
+    assert_eq!(issued.invoice.total_vat_cents, 0);
+}
+
 #[tokio::test]
 async fn a_discount_is_spread_over_the_rates_to_the_cent() {
     let cmd = command().await;

@@ -43,20 +43,21 @@ use std::ops::Deref;
 use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Event};
 
 use crate::aggregator::book::{
-    Book, BookPointer, CreditNoteIssued, EuroRateRecorded, InvoiceDiscounted, InvoiceIssued,
-    InvoiceShippingCharged, Opened, Rolled,
+    Book, BookPointer, CreditNoteIssued, CreditNoteItemized, EuroRateRecorded, InvoiceCompletes,
+    InvoiceDiscounted, InvoiceIssued, InvoiceShippingCharged, Opened, Rolled,
 };
 use crate::aggregator::document::{Document, Recorded, Reserved};
 use crate::error::InvoicingError;
 use crate::rates::{EURO, ExchangeRate};
 use crate::tax::{
     Destination, DistanceSales, Regime, TaxProfile, decide, is_distance_sale, needs_euro_rate,
+    rate_under,
 };
 use crate::value_object::{
     Address, BOOK_CHUNK, CREDIT_NOTE_PREFIX, DocumentKind, INVOICE_PREFIX, InvoiceDiscount,
-    InvoiceLine, InvoiceShipping, IssuedDocument, Seller, TEMPLATE_VERSION, book_id,
-    book_pointer_id, credit_note_id, document_label, invoice_id, prorate, series_code, series_of,
-    spread, vat_breakdown, year_of,
+    InvoiceLine, InvoiceShipping, IssuedDocument, Seller, TEMPLATE_VERSION, VatSubtotal, book_id,
+    book_pointer_id, credit_note_id, document_label, exchange_credit_note_id, exchange_invoice_id,
+    invoice_id, prorate, series_code, series_of, spread, vat_breakdown, year_of,
 };
 
 /// How often a write lost to another writer is tried again.
@@ -141,6 +142,8 @@ pub fn book_projection<E: Executor>() -> Projection<E, BookState> {
         .skip::<InvoiceDiscounted>()
         .skip::<InvoiceShippingCharged>()
         .skip::<EuroRateRecorded>()
+        .skip::<CreditNoteItemized>()
+        .skip::<InvoiceCompletes>()
         .strict()
 }
 
@@ -192,6 +195,8 @@ pub fn book_documents_projection<E: Executor>() -> Projection<E, BookDocuments> 
         .handler(copy_discount())
         .handler(copy_shipping())
         .handler(copy_euro_rate())
+        .handler(copy_credit_lines())
+        .handler(copy_completed())
         .strict()
 }
 
@@ -248,7 +253,8 @@ impl IssuedDocument {
             order_reference: data.order_reference.to_owned(),
             invoice_document_id: Some(data.invoice_document_id.to_owned()),
             invoice_label: Some(data.invoice_label.to_owned()),
-            refund_id: Some(data.refund_id.to_owned()),
+            // None for goods taken back with no money given back.
+            refund_id: Some(data.refund_id.to_owned()).filter(|id| !id.is_empty()),
             seller: data.seller.to_owned(),
             buyer: data.buyer.to_owned(),
             buyer_email: data.buyer_email.to_owned(),
@@ -282,6 +288,25 @@ impl IssuedDocument {
     fn apply_euro_rate(&mut self, data: &EuroRateRecorded) {
         self.euro_rate = Some(data.rate.to_owned());
         self.total_vat_eur_cents = Some(data.total_vat_eur_cents);
+    }
+
+    fn apply_credit_lines(&mut self, data: &CreditNoteItemized) {
+        self.lines = data.lines.to_owned();
+    }
+
+    fn apply_completed(&mut self, data: &InvoiceCompletes) {
+        self.invoice_document_id = Some(data.invoice_document_id.to_owned());
+        self.invoice_label = Some(data.invoice_label.to_owned());
+    }
+
+    /// Whether it is the credit note or the invoice of goods sent in place
+    /// of others ([`Command::issue_exchange`]): the first names goods and
+    /// no refund, the second the order's first invoice.
+    pub fn is_exchange(&self) -> bool {
+        match self.kind {
+            DocumentKind::CreditNote => self.refund_id.is_none(),
+            DocumentKind::Invoice => self.invoice_document_id.is_some(),
+        }
     }
 }
 
@@ -343,6 +368,30 @@ async fn copy_euro_rate(
     // belongs to.
     if let Some(document) = book.documents.get_mut(&event.data.document_id) {
         document.apply_euro_rate(&event.data);
+    }
+    Ok(())
+}
+
+#[evento::handler]
+async fn copy_credit_lines(
+    event: Event<CreditNoteItemized>,
+    book: &mut BookDocuments,
+) -> anyhow::Result<()> {
+    // Written right after the `CreditNoteIssued` it belongs to.
+    if let Some(document) = book.documents.get_mut(&event.data.document_id) {
+        document.apply_credit_lines(&event.data);
+    }
+    Ok(())
+}
+
+#[evento::handler]
+async fn copy_completed(
+    event: Event<InvoiceCompletes>,
+    book: &mut BookDocuments,
+) -> anyhow::Result<()> {
+    // Written right after the `InvoiceIssued` it belongs to.
+    if let Some(document) = book.documents.get_mut(&event.data.document_id) {
+        document.apply_completed(&event.data);
     }
     Ok(())
 }
@@ -496,6 +545,34 @@ pub struct NewCreditNote {
     pub refund_id: String,
     pub amount_cents: u64,
     pub issued_by: String,
+}
+
+/// Goods of an invoiced order that did not go, and those sent in their
+/// place at the price paid for them: no money moves, the documents say what
+/// was sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewExchange {
+    pub order_id: String,
+    /// What names the exchange among the order's: one credit note and one
+    /// invoice per key, however often it is asked for.
+    pub key: String,
+    /// What did not go, as the order's invoice names it.
+    pub returned: Vec<NewInvoiceLine>,
+    /// What goes in its place: worth the same, VAT included.
+    pub sent: Vec<NewInvoiceLine>,
+    /// What the order's discount code had taken off those goods, VAT
+    /// included: it comes off both documents.
+    pub discount_cents: u64,
+    pub issued_by: String,
+}
+
+/// The two documents of an exchange.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exchange {
+    /// Takes back the goods that did not go.
+    pub credit_note: IssuedDocument,
+    /// Names the goods sent in their place.
+    pub invoice: IssuedDocument,
 }
 
 /// The share of shipping each line carries: in proportion to what the line
@@ -829,6 +906,269 @@ impl<E: Executor> Command<E> {
             (write, document)
         })
         .await
+    }
+
+    /// Issues the two documents of goods sent in place of others at `now`:
+    /// a credit note that takes back what did not go, against the order's
+    /// invoice, and an invoice for what goes instead, worth the same. Both
+    /// are taxed as the order's invoice was (its regime and country, each
+    /// kind of goods at its rate there), and the sale is not counted again
+    /// against the threshold of EU distance sales: it is the same sale. An
+    /// exchange already issued returns its documents unchanged. Refused
+    /// without goods on either side (`EmptyInvoice`), when the two sides
+    /// are not worth the same or the discount is more than they are or
+    /// than the invoice's (`TotalMismatch`), when they are worth more than
+    /// the invoice (`CreditTooLarge`), and for an order without invoice
+    /// (`InvoiceNotFound`).
+    pub async fn issue_exchange(
+        &self,
+        exchange: NewExchange,
+        now: u64,
+    ) -> Result<Exchange, InvoicingError> {
+        let invoice = self
+            .load_invoice_of_order(&exchange.order_id)
+            .await?
+            .ok_or(InvoicingError::InvoiceNotFound)?;
+        if exchange.returned.is_empty() || exchange.sent.is_empty() {
+            return Err(InvoicingError::EmptyInvoice);
+        }
+        let gross_of =
+            |lines: &[NewInvoiceLine]| lines.iter().map(NewInvoiceLine::total_cents).sum::<u64>();
+        let gross = gross_of(&exchange.returned);
+        let discounted = invoice.discount.as_ref().map_or(0, |d| d.amount_cents);
+        if gross != gross_of(&exchange.sent)
+            || exchange.discount_cents > gross
+            || exchange.discount_cents > discounted
+        {
+            return Err(InvoicingError::TotalMismatch);
+        }
+        let total = gross - exchange.discount_cents;
+        if total > invoice.total_cents {
+            return Err(InvoicingError::CreditTooLarge);
+        }
+        // Each side as the order's invoice would have said it: the kind of
+        // goods at its rate under the invoice's regime, the discount spread
+        // over the lines to the cent.
+        let side = |lines: &[NewInvoiceLine]| -> (Vec<InvoiceLine>, Vec<VatSubtotal>) {
+            let lines: Vec<InvoiceLine> = lines
+                .iter()
+                .map(|line| InvoiceLine {
+                    name: line.name.clone(),
+                    variant_label: line.variant_label.clone(),
+                    sku: line.sku.clone(),
+                    quantity: line.quantity,
+                    unit_amount_cents: line.unit_amount_cents,
+                    vat_rate_bps: rate_under(
+                        invoice.regime,
+                        &invoice.tax_country,
+                        &line.tax_category,
+                    ),
+                })
+                .collect();
+            let gross: Vec<u64> = lines.iter().map(InvoiceLine::total_cents).collect();
+            let off = spread(&gross, exchange.discount_cents);
+            let vat = vat_breakdown(lines.iter().zip(gross.iter().zip(off)).filter_map(
+                |(line, (gross, off))| line.vat_rate_bps.map(|rate| (rate, gross - off)),
+            ));
+            (lines, vat)
+        };
+        let discount = invoice
+            .discount
+            .as_ref()
+            .filter(|_| exchange.discount_cents > 0)
+            .map(|discount| InvoiceDiscount {
+                code: discount.code.clone(),
+                amount_cents: exchange.discount_cents,
+            });
+        let in_euros = |total_vat_cents: u64| {
+            invoice
+                .euro_rate
+                .as_ref()
+                .and_then(|rate| Some((rate.clone(), rate.to_euro_cents(total_vat_cents)?)))
+        };
+        let code = series_code(&invoice.series);
+
+        // The credit note first: were the pass to stop between the two, the
+        // retry finds it and goes on to the invoice.
+        let (returned, vat) = side(&exchange.returned);
+        let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
+        let document_id = exchange_credit_note_id(&exchange.order_id, &exchange.key);
+        let index = self
+            .reserve(
+                &document_id,
+                series_of(CREDIT_NOTE_PREFIX, code, now),
+                year_of(now),
+                None,
+            )
+            .await?;
+        let credit_note = match index.document {
+            Some(document) => document,
+            None => {
+                self.issue_reserved(&document_id, |book, series, number| {
+                    let mut write = evento::append(book);
+                    let issued = CreditNoteIssued {
+                        document_id: document_id.clone(),
+                        series: series.to_owned(),
+                        number,
+                        issued_at: now,
+                        invoice_document_id: invoice.document_id.clone(),
+                        invoice_label: invoice.label.clone(),
+                        order_id: invoice.order_id.clone(),
+                        order_reference: invoice.order_reference.clone(),
+                        // No money goes back: the goods are replaced.
+                        refund_id: String::new(),
+                        seller: invoice.seller.clone(),
+                        buyer: invoice.buyer.clone(),
+                        buyer_email: invoice.buyer_email.clone(),
+                        currency: invoice.currency.clone(),
+                        vat: vat.clone(),
+                        total_excl_vat_cents: total - total_vat_cents,
+                        total_vat_cents,
+                        total_cents: total,
+                        template: TEMPLATE_VERSION,
+                        issued_by: exchange.issued_by.clone(),
+                        company_id: invoice.company_id.clone(),
+                        regime: invoice.regime.as_str().to_owned(),
+                        tax_country: invoice.tax_country.clone(),
+                        buyer_vat_number: invoice.buyer_vat_number.clone(),
+                    };
+                    let mut document = IssuedDocument::of_credit_note(&issued);
+                    write.event(&issued);
+                    let itemized = CreditNoteItemized {
+                        document_id: document_id.clone(),
+                        lines: returned.clone(),
+                    };
+                    document.apply_credit_lines(&itemized);
+                    write.event(&itemized);
+                    if let Some(discount) = &discount {
+                        let discounted = InvoiceDiscounted {
+                            document_id: document_id.clone(),
+                            code: discount.code.clone(),
+                            amount_cents: discount.amount_cents,
+                        };
+                        document.apply_discount(&discounted);
+                        write.event(&discounted);
+                    }
+                    if let Some((rate, total_vat_eur_cents)) = in_euros(total_vat_cents) {
+                        let recorded = EuroRateRecorded {
+                            document_id: document_id.clone(),
+                            rate,
+                            total_vat_eur_cents,
+                        };
+                        document.apply_euro_rate(&recorded);
+                        write.event(&recorded);
+                    }
+                    (write, document)
+                })
+                .await?
+            }
+        };
+
+        let (sent, vat) = side(&exchange.sent);
+        let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
+        let document_id = exchange_invoice_id(&exchange.order_id, &exchange.key);
+        let index = self
+            .reserve(
+                &document_id,
+                series_of(INVOICE_PREFIX, code, now),
+                year_of(now),
+                None,
+            )
+            .await?;
+        let completing = match index.document {
+            Some(document) => document,
+            None => {
+                self.issue_reserved(&document_id, |book, series, number| {
+                    let mut write = evento::append(book);
+                    let issued = InvoiceIssued {
+                        document_id: document_id.clone(),
+                        series: series.to_owned(),
+                        number,
+                        issued_at: now,
+                        order_id: invoice.order_id.clone(),
+                        order_reference: invoice.order_reference.clone(),
+                        // The sale is the first invoice's: paid then, so.
+                        paid_at: invoice.paid_at.unwrap_or(invoice.issued_at),
+                        payment_method: invoice.payment_method.clone().unwrap_or_default(),
+                        seller: invoice.seller.clone(),
+                        buyer: invoice.buyer.clone(),
+                        buyer_email: invoice.buyer_email.clone(),
+                        delivery: invoice.delivery.clone().unwrap_or_default(),
+                        currency: invoice.currency.clone(),
+                        lines: sent.clone(),
+                        vat: vat.clone(),
+                        total_excl_vat_cents: total - total_vat_cents,
+                        total_vat_cents,
+                        total_cents: total,
+                        template: TEMPLATE_VERSION,
+                        issued_by: exchange.issued_by.clone(),
+                        company_id: invoice.company_id.clone(),
+                        regime: invoice.regime.as_str().to_owned(),
+                        tax_country: invoice.tax_country.clone(),
+                        buyer_vat_number: invoice.buyer_vat_number.clone(),
+                        vies_reference: invoice.vies_reference.clone(),
+                        unchecked_vat_number: invoice.unchecked_vat_number.clone(),
+                        // Counted with the first invoice, not again.
+                        eu_distance_sales_cents: invoice.eu_distance_sales_cents,
+                        eu_threshold_passed: invoice.eu_threshold_passed,
+                    };
+                    let mut document = IssuedDocument::of_invoice(&issued);
+                    write.event(&issued);
+                    let completes = InvoiceCompletes {
+                        document_id: document_id.clone(),
+                        invoice_document_id: invoice.document_id.clone(),
+                        invoice_label: invoice.label.clone(),
+                    };
+                    document.apply_completed(&completes);
+                    write.event(&completes);
+                    if let Some(discount) = &discount {
+                        let discounted = InvoiceDiscounted {
+                            document_id: document_id.clone(),
+                            code: discount.code.clone(),
+                            amount_cents: discount.amount_cents,
+                        };
+                        document.apply_discount(&discounted);
+                        write.event(&discounted);
+                    }
+                    if let Some((rate, total_vat_eur_cents)) = in_euros(total_vat_cents) {
+                        let recorded = EuroRateRecorded {
+                            document_id: document_id.clone(),
+                            rate,
+                            total_vat_eur_cents,
+                        };
+                        document.apply_euro_rate(&recorded);
+                        write.event(&recorded);
+                    }
+                    (write, document)
+                })
+                .await?
+            }
+        };
+        Ok(Exchange {
+            credit_note,
+            invoice: completing,
+        })
+    }
+
+    /// The two documents of the exchange `key` of an order, once both are
+    /// issued.
+    pub async fn load_exchange(
+        &self,
+        order_id: &str,
+        key: &str,
+    ) -> Result<Option<Exchange>, InvoicingError> {
+        let credit_note = self
+            .load_document(&exchange_credit_note_id(order_id, key))
+            .await?;
+        let invoice = self
+            .load_document(&exchange_invoice_id(order_id, key))
+            .await?;
+        Ok(credit_note
+            .zip(invoice)
+            .map(|(credit_note, invoice)| Exchange {
+                credit_note,
+                invoice,
+            }))
     }
 
     /// Step 1 of the module doc: the document's index, reserved in `series`

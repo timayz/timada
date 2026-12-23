@@ -74,6 +74,33 @@ remainders), and the VAT, the totals and the EU distance sales are those of what
 really paid. A credit note against a discounted invoice therefore credits VAT at
 the rates that were paid.
 
+## Goods sent in place of others
+
+An invoice never changes, so when goods of an invoiced order do not go and the
+shopper takes others of the shop in their place (*Goods AliExpress no longer has*,
+[aliexpress.md](aliexpress.md)), two documents say so, issued together
+(`issue_exchange`, `Book::CreditNoteItemized` and `Book::InvoiceCompletes` beside the
+usual events):
+
+- **A credit note that names the goods taken back**, at the price paid for them,
+  against the order's invoice. No money goes back with it, and it says so (*avoir
+  sans remboursement*); it carries no refund.
+- **An invoice for the goods sent instead**, worth the same, which names the
+  order's invoice as *Facture d'origine*. It takes the next number of the invoice
+  series, like any invoice.
+
+Both are taxed as the order's invoice was: its regime and its country, each kind of
+goods at its rate there, so a book sent in place of a mug is invoiced at the book's
+rate. The share of a discount code that had come off the goods comes off both. The
+sale itself stays the first invoice's: it is not counted a second time against the
+threshold of EU distance sales, and the two documents cancel out in the VAT of the
+period unless the rates differ.
+
+A replacement that costs less than what it replaces is still invoiced at the price
+paid; the difference goes back to the shopper as a refund, with the credit note
+every refund gets. Refunds are credited against the order's first invoice, before
+and after an exchange.
+
 ## Selling abroad
 
 The shopper always pays the catalog price: VAT is included and never added on top.
@@ -213,7 +240,8 @@ Known gaps, waiting on an accountant or on `world-tax`:
 There is one series per tenant, kind and calendar year (UTC): `F2026-000001`,
 `F2026-000002` and so on for invoices, `A2026-000001` for credit notes. A tenant
 with a series code gets `PRO-F2026-…` and `PRO-A2026-…`, so the numbers of a
-company's tenants never collide. A credit note follows its invoice's code. Within a series the numbers
+company's tenants never collide. A credit note follows its invoice's code, and so
+does an invoice for goods sent in place of others. Within a series the numbers
 follow each other with no gap, in the order the documents were issued.
 
 How it holds under retries and several nodes (details in
