@@ -117,38 +117,75 @@ impl PartialEq for MoneyFormat {
 
 impl Eq for MoneyFormat {}
 
-/// An amount as a reader of `language` expects it: `1 234,50€` in French
-/// (`12,50 USD` for another currency), `€1,234.50` in English
-/// (`12.50 USD`), which every other language is written as until it has a
-/// way of its own.
-pub fn write_money(language: &str, cents: u64, currency: &str) -> String {
-    let french = language == "fr";
-    let whole = (cents / 100).to_string();
-    let mut grouped = String::new();
-    for (i, digit) in whole.chars().enumerate() {
-        if i > 0 && (whole.len() - i).is_multiple_of(3) {
-            grouped.push(if french { '\u{a0}' } else { ',' });
-        }
-        grouped.push(digit);
+/// How a language writes a number and sets the euro sign beside it.
+struct Writing {
+    /// What parts the thousands, and from how many digits on: Italian and
+    /// Spanish leave four digits whole (`1234,50 €`, `12.345,50 €`).
+    group: char,
+    grouped_from: usize,
+    decimal: char,
+    euro: Euro,
+}
+
+/// Where the euro sign goes.
+enum Euro {
+    /// `€12.50`, or `€ 12,50` with what stands between.
+    Before(&'static str),
+    /// `12,50€`, or `12,50 €`.
+    After(&'static str),
+}
+
+/// The way of `language`, as the CLDR has it; French keeps the sign close
+/// to the amount, as this library always wrote it. A language with no way
+/// of its own here is written as English.
+fn writing(language: &str) -> Writing {
+    let (group, grouped_from, decimal, euro) = match language {
+        "fr" => ('\u{a0}', 4, ',', Euro::After("")),
+        "de" => ('.', 4, ',', Euro::After("\u{a0}")),
+        "nl" => ('.', 4, ',', Euro::Before("\u{a0}")),
+        "it" | "es" => ('.', 5, ',', Euro::After("\u{a0}")),
+        _ => (',', 4, '.', Euro::Before("")),
+    };
+    Writing {
+        group,
+        grouped_from,
+        decimal,
+        euro,
     }
-    let cents = cents % 100;
-    match (french, currency) {
-        (true, "EUR") => format!("{grouped},{cents:02}€"),
-        (true, other) => format!("{grouped},{cents:02}\u{a0}{other}"),
-        (false, "EUR") => format!("€{grouped}.{cents:02}"),
-        (false, other) => format!("{grouped}.{cents:02}\u{a0}{other}"),
+}
+
+/// An amount as a reader of `language` expects it: `1 234,50€` in French,
+/// `€1,234.50` in English, `1.234,50 €` in German, `€ 1.234,50` in Dutch,
+/// `1234,50 €` in Italian and in Spanish; another currency by its code
+/// after the amount (`12,50 USD`). Every other language is written as
+/// English until it has a way of its own.
+pub fn write_money(language: &str, cents: u64, currency: &str) -> String {
+    let writing = writing(language);
+    let whole = (cents / 100).to_string();
+    let mut amount = String::new();
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && whole.len() >= writing.grouped_from && (whole.len() - i).is_multiple_of(3) {
+            amount.push(writing.group);
+        }
+        amount.push(digit);
+    }
+    amount.push(writing.decimal);
+    amount.push_str(&format!("{:02}", cents % 100));
+    match (currency, writing.euro) {
+        ("EUR", Euro::Before(between)) => format!("€{between}{amount}"),
+        ("EUR", Euro::After(between)) => format!("{amount}{between}€"),
+        (other, _) => format!("{amount}\u{a0}{other}"),
     }
 }
 
 /// A rate in basis points as a reader of `language` expects it: `20`,
-/// `5,5` in French, `5.5` in English.
+/// `5,5` where the decimals follow a comma, `5.5` in English.
 pub fn write_rate(language: &str, rate_bps: u32) -> String {
     let rate = format!("{:.2}", f64::from(rate_bps) / 100.0);
     let rate = rate.trim_end_matches('0').trim_end_matches('.');
-    if language == "fr" {
-        rate.replace('.', ",")
-    } else {
-        rate.to_owned()
+    match writing(language).decimal {
+        '.' => rate.to_owned(),
+        decimal => rate.replace('.', &decimal.to_string()),
     }
 }
 
@@ -218,7 +255,26 @@ mod writing_tests {
         assert_eq!(write_money("en", 123_456_705, "EUR"), "€1,234,567.05");
         assert_eq!(write_money("en", 5, "USD"), "0.05\u{a0}USD");
         // A language with no way of its own yet reads as English does.
-        assert_eq!(write_money("de", 1250, "EUR"), "€12.50");
+        assert_eq!(write_money("pt", 1250, "EUR"), "€12.50");
+    }
+
+    #[test]
+    fn german_dutch_italian_and_spanish_have_their_own_way() {
+        assert_eq!(write_money("de", 123_450, "EUR"), "1.234,50\u{a0}€");
+        assert_eq!(write_money("de", 5, "EUR"), "0,05\u{a0}€");
+        assert_eq!(write_money("de", 123_450, "USD"), "1.234,50\u{a0}USD");
+        assert_eq!(write_money("nl", 123_450, "EUR"), "€\u{a0}1.234,50");
+        assert_eq!(write_money("nl", 1250, "USD"), "12,50\u{a0}USD");
+        // Four digits stay whole in Italian and in Spanish.
+        for language in ["it", "es"] {
+            assert_eq!(write_money(language, 123_450, "EUR"), "1234,50\u{a0}€");
+            assert_eq!(write_money(language, 1_234_550, "EUR"), "12.345,50\u{a0}€");
+            assert_eq!(
+                write_money(language, 123_456_705, "EUR"),
+                "1.234.567,05\u{a0}€"
+            );
+            assert_eq!(write_money(language, 1250, "USD"), "12,50\u{a0}USD");
+        }
     }
 
     #[test]
@@ -227,5 +283,10 @@ mod writing_tests {
         assert_eq!(write_rate("fr", 550), "5,5");
         assert_eq!(write_rate("en", 550), "5.5");
         assert_eq!(write_rate("en", 2125), "21.25");
+        for language in ["de", "nl", "it", "es"] {
+            assert_eq!(write_rate(language, 550), "5,5");
+            assert_eq!(write_rate(language, 2100), "21");
+        }
+        assert_eq!(write_rate("pt", 550), "5.5");
     }
 }
