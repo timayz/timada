@@ -269,7 +269,9 @@ event timada-identity/User::SignedIn { method: SignInMethod, provider: Option<St
 event timada-identity/User::SignedInWithPassword { user_agent: Option<String>, ip: Option<String> }
 event timada-identity/User::SignedOut unit
 event timada-invoicing/Book::CreditNoteIssued { document_id: String, series: String, number: u64, issued_at: u64, invoice_document_id: String, invoice_label: String, order_id: String, order_reference: String, refund_id: String, seller: Seller, buyer: Address, buyer_email: String, currency: String, vat: Vec<VatSubtotal>, total_excl_vat_cents: u64, total_vat_cents: u64, total_cents: u64, template: u16, issued_by: String, company_id: String, regime: String, tax_country: String, buyer_vat_number: Option<String> }
+event timada-invoicing/Book::CreditNoteItemized { document_id: String, lines: Vec<InvoiceLine> }
 event timada-invoicing/Book::EuroRateRecorded { document_id: String, rate: ExchangeRate, total_vat_eur_cents: u64 }
+event timada-invoicing/Book::InvoiceCompletes { document_id: String, invoice_document_id: String, invoice_label: String }
 event timada-invoicing/Book::InvoiceDiscounted { document_id: String, code: String, amount_cents: u64 }
 event timada-invoicing/Book::InvoiceIssued { document_id: String, series: String, number: u64, issued_at: u64, order_id: String, order_reference: String, paid_at: u64, payment_method: String, seller: Seller, buyer: Address, buyer_email: String, delivery: Address, currency: String, lines: Vec<InvoiceLine>, vat: Vec<VatSubtotal>, total_excl_vat_cents: u64, total_vat_cents: u64, total_cents: u64, template: u16, issued_by: String, company_id: String, regime: String, tax_country: String, buyer_vat_number: Option<String>, vies_reference: Option<String>, unchecked_vat_number: Option<String>, eu_distance_sales_cents: u64, eu_threshold_passed: bool }
 event timada-invoicing/Book::InvoiceShippingCharged { document_id: String, name: String, amount_cents: u64 }
