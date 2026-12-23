@@ -1156,6 +1156,14 @@ pub struct OrderState {
     /// taken in place, or the money back.
     #[serde(default)]
     pub replacements: Vec<ReplacementAnswer>,
+    /// Every one of its goods the supplier was ever found unable to fill,
+    /// once each, settled since or not: what a sales report counts. The
+    /// shop's business, not a storefront's.
+    #[serde(skip)]
+    pub missed: Vec<GoodsKey>,
+    /// Those of them replacements were ever offered for, once each.
+    #[serde(skip)]
+    pub offered: Vec<GoodsKey>,
     pub status: OrderStatus,
     /// The parcel number(s), as `Fulfilled` gave them.
     pub tracking: Option<String>,
@@ -1185,6 +1193,43 @@ pub struct OutsideSettlement {
     pub settled_by: String,
     /// Unix seconds.
     pub settled_at: u64,
+}
+
+/// The goods of an order that are of one product and variant, named.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GoodsKey {
+    pub product_id: String,
+    pub variant_id: Option<String>,
+}
+
+impl GoodsKey {
+    /// Adds the goods of that product and variant to `kept`, once.
+    fn keep(kept: &mut Vec<Self>, product_id: &str, variant_id: Option<&str>) {
+        let known = kept
+            .iter()
+            .any(|key| key.product_id == product_id && key.variant_id.as_deref() == variant_id);
+        if !known {
+            kept.push(Self {
+                product_id: product_id.to_owned(),
+                variant_id: variant_id.map(str::to_owned),
+            });
+        }
+    }
+}
+
+/// What an order counts for in a sales report of what its supplier could
+/// not fill ([`OrderState::replacement_tally`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplacementTally {
+    /// The goods (a product and variant, however many lines and units) the
+    /// supplier could not fill.
+    pub unfilled: u32,
+    /// Those of them replacements were offered for.
+    pub offered: u32,
+    /// Those the shopper took another product for.
+    pub accepted: u32,
+    /// Those the shopper took their money back for.
+    pub refunded: u32,
 }
 
 /// Goods of an order its supplier cannot fill: every line of that product
@@ -1435,6 +1480,23 @@ impl OrderState {
         self.replacement_offers.iter().find(|offer| {
             offer.product_id == product_id && offer.variant_id.as_deref() == variant_id
         })
+    }
+
+    /// What the order counts for in a sales report of what its supplier
+    /// could not fill.
+    pub fn replacement_tally(&self) -> ReplacementTally {
+        let answered = |accepted: bool| {
+            self.replacements
+                .iter()
+                .filter(|answer| answer.accepted.is_some() == accepted)
+                .count() as u32
+        };
+        ReplacementTally {
+            unfilled: self.missed.len() as u32,
+            offered: self.offered.len() as u32,
+            accepted: answered(true),
+            refunded: answered(false),
+        }
     }
 
     /// Unix seconds the first answer still awaited is due before; `None`
@@ -1894,6 +1956,7 @@ async fn on_line_unfilled(
         reason: event.data.reason.to_owned(),
         found_at: event.timestamp,
     });
+    GoodsKey::keep(&mut order.missed, &event.data.product_id, variant_id);
     order.updated_at = event.timestamp;
     Ok(())
 }
@@ -1914,6 +1977,8 @@ async fn on_replacement_offered(
         answer_before: event.data.answer_before,
         offered_at: event.timestamp,
     });
+    GoodsKey::keep(&mut order.missed, &event.data.product_id, variant_id);
+    GoodsKey::keep(&mut order.offered, &event.data.product_id, variant_id);
     // Offered by a member for goods nobody had said were missing: they are.
     if !order.unfilled.iter().any(|line| {
         line.product_id == event.data.product_id && line.variant_id.as_deref() == variant_id

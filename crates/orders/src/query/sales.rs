@@ -37,16 +37,22 @@ pub(crate) async fn settle_sale(
 ) -> anyhow::Result<()> {
     let counted = order.status != OrderStatus::Cancelled;
     let shipping = &order.shipping;
+    let tally = order.replacement_tally();
     execute(
         tx,
         "INSERT INTO orders_sales (tenant_id, order_id, placed_at, currency, counted,
-            total_cents, refunded_cents, item_count, profit_cents, source, country, region)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            total_cents, refunded_cents, item_count, profit_cents, source, country, region,
+            unfilled, replacements_offered, replacements_accepted, replacements_refunded)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT (tenant_id, order_id) DO UPDATE SET
             counted = excluded.counted, refunded_cents = excluded.refunded_cents,
             total_cents = excluded.total_cents, item_count = excluded.item_count,
             profit_cents = excluded.profit_cents,
-            country = excluded.country, region = excluded.region",
+            country = excluded.country, region = excluded.region,
+            unfilled = excluded.unfilled,
+            replacements_offered = excluded.replacements_offered,
+            replacements_accepted = excluded.replacements_accepted,
+            replacements_refunded = excluded.replacements_refunded",
         (
             tenant_id,
             order.id.as_str(),
@@ -62,6 +68,10 @@ pub(crate) async fn settle_sale(
             (shipping.country == UNITED_STATES)
                 .then(|| us_state(&shipping.postal_code, shipping.region.as_deref()))
                 .flatten(),
+            i64::from(tally.unfilled),
+            i64::from(tally.offered),
+            i64::from(tally.accepted),
+            i64::from(tally.refunded),
         ),
     )
     .await?;
@@ -137,6 +147,16 @@ pub struct SalesTotals {
     pub costed_orders: i64,
     /// What those left, their refunds taken off.
     pub profit_cents: i64,
+    /// The goods (a product and variant of one order) a supplier could not
+    /// fill, in every order placed over the period, cancelled since or not:
+    /// those are the sales at stake.
+    pub unfilled: i64,
+    /// Those of them the shopper was offered replacements for.
+    pub replacements_offered: i64,
+    /// Those the shopper took another product of the shop for: sales kept.
+    pub replacements_accepted: i64,
+    /// Those the shopper took their money back for.
+    pub replacements_refunded: i64,
 }
 
 impl SalesTotals {
@@ -172,7 +192,11 @@ pub const SALES_TOTALS: &str = "SELECT currency,
         coalesce(sum(CASE WHEN counted = 1 AND profit_cents IS NOT NULL THEN 1 ELSE 0 END), 0)
             AS costed_orders,
         coalesce(sum(CASE WHEN counted = 1 AND profit_cents IS NOT NULL
-            THEN profit_cents - refunded_cents ELSE 0 END), 0) AS profit_cents
+            THEN profit_cents - refunded_cents ELSE 0 END), 0) AS profit_cents,
+        coalesce(sum(unfilled), 0) AS unfilled,
+        coalesce(sum(replacements_offered), 0) AS replacements_offered,
+        coalesce(sum(replacements_accepted), 0) AS replacements_accepted,
+        coalesce(sum(replacements_refunded), 0) AS replacements_refunded
      FROM orders_sales INDEXED BY orders_sales_placed
      WHERE tenant_id = ?1 AND placed_at >= ?2 AND placed_at < ?3
      GROUP BY currency ORDER BY revenue_cents DESC, currency";

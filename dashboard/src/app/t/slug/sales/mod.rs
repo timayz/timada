@@ -162,6 +162,29 @@ fn verdict_tone(verdict: Verdict) -> Tone {
     }
 }
 
+/// What the period's orders lost to a supplier that could not fill them,
+/// and what the replacements offered kept of it: `3 goods in the period's
+/// orders; replacements offered for 2: 1 taken, 1 refunded`.
+fn supplier_gaps(total: &timada_orders::SalesTotals) -> String {
+    let goods = match total.unfilled {
+        1 => "1 product of an order".to_owned(),
+        n => format!("{n} products of the period's orders"),
+    };
+    if total.replacements_offered == 0 {
+        return format!("{goods}; no replacement offered");
+    }
+    let waiting =
+        total.replacements_offered - total.replacements_accepted - total.replacements_refunded;
+    let mut said = format!(
+        "{goods}; replacements offered for {}: {} taken, {} refunded",
+        total.replacements_offered, total.replacements_accepted, total.replacements_refunded
+    );
+    if waiting > 0 {
+        said.push_str(&format!(", {waiting} not answered"));
+    }
+    said
+}
+
 /// What a row left, or that it is not known: `costed` of its `all` (orders
 /// or things sold) kept their costs.
 fn profit_label(profit_cents: i64, costed: i64, all: i64, currency: &str) -> String {
@@ -332,6 +355,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         fact(term: "After refunds", (signed_money(total.net_cents(), &total.currency)))
                         fact(term: "Items sold", (total.items))
                         fact(term: "Cancelled", (total.cancelled))
+                        if total.unfilled > 0 {
+                            fact(
+                                term: "Supplier could not fill",
+                                attrs: attributes! {
+                                    data-sales-unfilled=(total.unfilled)
+                                    data-sales-replacements-offered=(total.replacements_offered)
+                                    data-sales-replacements-accepted=(total.replacements_accepted)
+                                    data-sales-replacements-refunded=(total.replacements_refunded)
+                                },
+                                (supplier_gaps(total))
+                            )
+                        }
                         fact(
                             term: "Profit",
                             attrs: attributes! { data-sales-profit=(if total.costed_orders > 0 { total.profit_cents.to_string() } else { String::new() }) },

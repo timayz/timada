@@ -4,7 +4,9 @@ use timada_core::MailStatus;
 use timada_core::db::{Db, FromRow, Tally, tenant_fts_query};
 use timada_core::page::{Cursor, Page, PageFrom, Side, read_page};
 
-use crate::command::{OrderRefund, OrderState, OrderStatus, OutsideSettlement, UnfilledLine};
+use crate::command::{
+    GoodsKey, OrderRefund, OrderState, OrderStatus, OutsideSettlement, UnfilledLine,
+};
 use crate::query::Period;
 use crate::value_object::OrderCosts;
 use timada_catalog::format_money;
@@ -31,6 +33,10 @@ pub struct OrderRecord {
     pub costs: Option<OrderCosts>,
     #[serde(default)]
     pub unfilled: Vec<UnfilledLine>,
+    #[serde(default)]
+    pub missed: Vec<GoodsKey>,
+    #[serde(default)]
+    pub offered: Vec<GoodsKey>,
 }
 
 impl OrderRecord {
@@ -47,6 +53,8 @@ impl OrderRecord {
             refunds: order.refunds.clone(),
             costs: order.costs.clone(),
             unfilled: order.unfilled.clone(),
+            missed: order.missed.clone(),
+            offered: order.offered.clone(),
         }
     }
 
@@ -67,6 +75,8 @@ impl OrderRecord {
             refunds: self.refunds,
             costs: self.costs,
             unfilled: self.unfilled,
+            missed: self.missed,
+            offered: self.offered,
             ..self.order
         }
     }
