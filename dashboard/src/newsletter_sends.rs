@@ -69,6 +69,28 @@ const NEW_PRODUCTS_SHOWN: i64 = 12;
 /// products, in seconds.
 const NEW_PRODUCTS_LOOKBACK_SECS: i64 = 30 * 24 * 3600;
 
+/// A product's price as a reader of `language` expects it: one amount, or
+/// both ends of what its variants sell for; none when it has no price.
+fn price_in(product: &timada_catalog::ProductRow, language: &str) -> Option<String> {
+    let currency = product.currency.as_deref()?;
+    let min = product.min_amount_cents?.max(0) as u64;
+    let max = product.max_amount_cents?.max(0) as u64;
+    Some(if min == max {
+        timada_core::write_money(language, min, currency)
+    } else {
+        timada_core::write_money_range(language, min, max, currency)
+    })
+}
+
+/// The language a campaign's amounts are written in: the one of the
+/// subscribers it goes to, the shop's own when it goes to everyone.
+fn amounts_language<'a>(
+    tenant: &'a timada_tenancy::TenantState,
+    language: Option<&'a str>,
+) -> &'a str {
+    language.unwrap_or_else(|| tenant.mail_default_language())
+}
+
 /// How many shops send at once from one node. Within a shop, one mail
 /// after the other.
 const LANES: usize = 16;
@@ -78,13 +100,15 @@ const PAGE: u32 = 100;
 
 /// The shop's published products made after `since` (unix seconds), as a
 /// campaign shows them: linked to their page on the storefront (their
-/// default address, under their main category), with their first picture.
+/// default address, under their main category), with their first picture
+/// and their price as `language` writes it.
 pub async fn new_products(
     db: &Db,
     cx: &Cx,
     tenant: &timada_tenancy::TenantState,
     storefront: &str,
     since: i64,
+    language: &str,
 ) -> anyhow::Result<Vec<NewProductVars>> {
     let media = topcoat::context::context::<Arc<crate::media::Media>>(cx);
     let paths = timada_catalog::category_paths(db, &tenant.id).await?;
@@ -104,7 +128,7 @@ pub async fn new_products(
         .zip(links)
         .map(|(product, url)| NewProductVars {
             url,
-            price: product.price_label(),
+            price: price_in(&product, language),
             // The row holds the listing rendition's path below the
             // tenant's picture address.
             image_url: product
@@ -528,7 +552,8 @@ pub async fn send_batch<E: evento::Executor + Clone>(
         text: campaign.text.as_deref(),
     };
     let since = campaign.sent_at.unwrap_or(campaign.created_at) as i64 - NEW_PRODUCTS_LOOKBACK_SECS;
-    let new_products = new_products(db, cx, tenant, &storefront, since).await?;
+    let language = amounts_language(tenant, campaign.language.as_deref());
+    let new_products = new_products(db, cx, tenant, &storefront, since, language).await?;
     let out = Outgoing {
         newsletter: &newsletter,
         db,
@@ -975,7 +1000,8 @@ pub async fn send_edition_batch<E: evento::Executor + Clone>(
         .map(|other| other.opened_at)
         .max()
         .unwrap_or(edition.opened_at as i64 - NEW_PRODUCTS_LOOKBACK_SECS);
-    let new_products = new_products(db, cx, tenant, &storefront, since).await?;
+    let language = amounts_language(tenant, edition.language.as_deref());
+    let new_products = new_products(db, cx, tenant, &storefront, since, language).await?;
     let out = Outgoing {
         newsletter: &newsletter,
         db,

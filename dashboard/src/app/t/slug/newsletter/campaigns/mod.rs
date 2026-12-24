@@ -238,7 +238,12 @@ pub fn preview(
     if let Some(text) = &draft.text {
         validate_text(KIND, text)?;
     }
-    let vars = KIND.sample(shop_vars(cx, tenant));
+    // Amounts as the campaign's readers are written them.
+    let language = draft
+        .language
+        .as_deref()
+        .unwrap_or_else(|| tenant.mail_default_language());
+    let vars = KIND.sample(shop_vars(cx, tenant), language);
     let rendered = render(&draft.subject, &draft.html, draft.text.as_deref(), &vars)?;
     let unsubscribe = render_text("{{ unsubscribe_url }}", &vars)?;
     if !links_to(&rendered.html, &unsubscribe) {

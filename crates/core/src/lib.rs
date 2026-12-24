@@ -38,7 +38,10 @@ pub use codes::{CodeVerifier, HmacCodeVerifier, TokenDeriver, keyed_mark, new_no
 pub use currency::{CURRENCIES, normalize_currency};
 pub use email::{MAX_EMAIL_LEN, normalize_email};
 pub use keys::{Key, Keys};
-pub use money::{currency_symbol, format_amount, format_money, format_money_range};
+pub use money::{
+    currency_symbol, format_amount, format_money, format_money_range, write_money,
+    write_money_range, write_rate,
+};
 pub use picture::{
     MAX_PICTURE_PIXELS, Picture, RENDITION_EXT, RENDITION_MIME, Rendition, RenditionFile,
     is_picture_file,

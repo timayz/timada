@@ -44,7 +44,7 @@ pub fn preview(
         validate_text(kind, text)?;
     }
     // The rendered mail must carry the link, not merely mention the variable.
-    let vars = kind.sample(shop_vars(cx, tenant));
+    let vars = kind.sample(shop_vars(cx, tenant), tenant.mail_default_language());
     let rendered = render(
         &settings.subject,
         &settings.html,

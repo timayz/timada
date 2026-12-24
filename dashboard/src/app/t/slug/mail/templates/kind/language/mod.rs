@@ -132,11 +132,13 @@ async fn load(cx: &Cx) -> Result<Page> {
     })
 }
 
-/// The draft rendered with made-up data, or why it can't be. An empty
-/// `text` is the text derived from the HTML.
+/// The draft rendered with made-up data, its amounts written as
+/// `language` writes them, or why it can't be. An empty `text` is the
+/// text derived from the HTML.
 fn preview(
     cx: &Cx,
     kind: ShopMailKind,
+    language: &str,
     tenant: &TenantState,
     subject: &str,
     html: &str,
@@ -147,7 +149,12 @@ fn preview(
     if let Some(text) = text {
         validate_text(kind, text)?;
     }
-    render(subject, html, text, &kind.sample(shop_vars(cx, tenant)))
+    render(
+        subject,
+        html,
+        text,
+        &kind.sample(shop_vars(cx, tenant), language),
+    )
 }
 
 #[page]
@@ -170,7 +177,15 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             String::new(),
         ),
     };
-    let checked = preview(cx, page.kind, &page.access.tenant, &subject, &html, &text);
+    let checked = preview(
+        cx,
+        page.kind,
+        &page.language,
+        &page.access.tenant,
+        &subject,
+        &html,
+        &text,
+    );
     let Page {
         access,
         nav,
@@ -217,7 +232,15 @@ pub async fn submit(cx: &Cx, Form(form): Form<EditorForm>) -> Result<impl View> 
     let html = form.html.replace("\r\n", "\n");
     let text = form.text.replace("\r\n", "\n");
     let subject = form.subject.trim().to_owned();
-    let checked = preview(cx, page.kind, tenant, &subject, &html, &text);
+    let checked = preview(
+        cx,
+        page.kind,
+        &page.language,
+        tenant,
+        &subject,
+        &html,
+        &text,
+    );
     let mut error = None;
     let mut message = None;
     match form.action.as_str() {

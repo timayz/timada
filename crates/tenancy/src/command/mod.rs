@@ -991,6 +991,29 @@ impl TenantState {
             .or_else(|| self.mail_template_in(kind, self.mail_default_language()))
     }
 
+    /// The language `kind` goes out in to a shopper who reads `language`
+    /// (as the storefront reported it, if it did): the one of the wording
+    /// [`mail_template_for`](Self::mail_template_for) picks when the
+    /// merchant wrote one, else the shopper's when the shop mails in it,
+    /// else the shop's default. What the mail carries besides its wording
+    /// (an amount, a day written out) is written as this language does.
+    pub fn mail_language_for<'a>(
+        &'a self,
+        kind: crate::ShopMailKind,
+        language: Option<&'a str>,
+    ) -> &'a str {
+        let default = self.mail_default_language();
+        let theirs = language.filter(|language| self.mails_in(language));
+        match theirs {
+            Some(theirs) if self.mail_template_in(kind, theirs).is_some() => theirs,
+            // The merchant worded the default language only: that wording
+            // goes out, rather than the built-in one of the shopper's.
+            _ if self.mail_template_in(kind, default).is_some() => default,
+            Some(theirs) => theirs,
+            None => default,
+        }
+    }
+
     /// Who changed `kind`'s wording in `language` and when, newest first.
     pub fn mail_template_changes<'a>(
         &'a self,
