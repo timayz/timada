@@ -813,7 +813,7 @@ test("a shopper is offered another product for goods AliExpress no longer has", 
     expect(offer.subject).toContain(reference);
     expect(offer.html).toContain("Cat Tunnel Deluxe · Rose");
     expect(offer.html).toContain("Cat Tunnel Deluxe · Blue");
-    expect(offer.html).toContain("2.62 € less on your order");
+    expect(offer.html).toContain("€2.62 less on your order");
     await expect(async () => {
       await page.reload();
       await expect(card.locator("[data-replacement-mail]")).toHaveAttribute("data-replacement-mail", "sent");
