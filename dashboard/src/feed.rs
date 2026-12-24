@@ -612,8 +612,13 @@ mod tests {
                 TranslationKind::Product,
                 &collar,
                 "en",
+                // A person named it there, a machine described it.
                 TranslationText {
                     description: "A collar for a cat.".into(),
+                    by_machine: Some(timada_catalog::MachineWritten {
+                        name: false,
+                        description: true,
+                    }),
                     ..named("Collar")
                 },
             )
@@ -664,7 +669,16 @@ mod tests {
             "{xml}"
         );
         assert!(xml.contains("<g:title>Collar – Pink</g:title>"), "{xml}");
-        assert!(xml.contains("A collar for a cat."), "{xml}");
+        // What a machine wrote in English is declared in the English feed.
+        assert!(
+            xml.contains(
+                "<g:structured_description>\n\
+                 <g:digital_source_type>trained_algorithmic_media</g:digital_source_type>\n\
+                 <g:content>A collar for a cat.</g:content>"
+            ),
+            "{xml}"
+        );
+        assert!(!xml.contains("structured_title"), "{xml}");
         assert!(
             xml.contains("<g:link>https://shop.example/en/cats/gamelle</g:link>"),
             "{xml}"
@@ -692,6 +706,8 @@ mod tests {
             "{xml}"
         );
         assert!(xml.contains("<g:title>Collier – Rose</g:title>"), "{xml}");
+        // A person wrote the French: nothing is declared there.
+        assert!(!xml.contains("structured_"), "{xml}");
     }
 
     #[test]

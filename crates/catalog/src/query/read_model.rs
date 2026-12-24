@@ -101,10 +101,12 @@ async fn on_translation_event<E: Executor>(
     }
     db.execute(
         "INSERT INTO catalog_translations
-            (tenant_id, kind, subject_id, language, name, slug, description)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            (tenant_id, kind, subject_id, language, name, slug, description, ai_name,
+             ai_description)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (tenant_id, kind, subject_id, language) DO UPDATE SET
-            name = excluded.name, slug = excluded.slug, description = excluded.description",
+            name = excluded.name, slug = excluded.slug, description = excluded.description,
+            ai_name = excluded.ai_name, ai_description = excluded.ai_description",
         (
             event.tenant.as_str(),
             state.kind.as_str(),
@@ -113,6 +115,8 @@ async fn on_translation_event<E: Executor>(
             state.name.as_str(),
             state.slug.as_str(),
             state.description.as_str(),
+            state.ai_name,
+            state.ai_description,
         ),
     )
     .await?;

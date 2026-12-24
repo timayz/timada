@@ -115,6 +115,14 @@ marked as having an AI-written name, description or both
 The marks are on the product's *Shopping feed* tab, where the merchant can
 take them off after rewriting a text by hand.
 
+A translation says the same of itself, language by language
+(`Translation::AiWritingDeclared`): a product translation the writer
+drafted, or an agent proposed, is marked for the name and the description
+the proposal words, in the write of the texts themselves. A feed in that
+language declares what it reads from the translation as the translation
+says, and what it leaves to the main language as the product says. The two
+boxes are on each language's card of the product's *Translations* tab.
+
 A draft an agent asked for (`draft_text`, see
 [the MCP server](mcp.md#what-spends)) says so: `Requested.through` names
 the agent's key, the proposal's source reads `writer, agent {label}`, and

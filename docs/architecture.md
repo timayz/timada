@@ -799,7 +799,8 @@ What the feed does with the data:
 - `availability` is `out_of_stock` for a counted thing with none left;
 - a title or a description a machine wrote goes in `structured_title` /
   `structured_description` with `trained_algorithmic_media`, not in the plain
-  attribute;
+  attribute; in a feed of another language, a translated text is declared as
+  its translation says, a text left to the main language as the product says;
 - a product said to have no identifier sends `identifier_exists` `no`; otherwise a
   variant without GTIN nor part number sends its own code as `mpn` when the product
   has a brand;

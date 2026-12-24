@@ -112,7 +112,9 @@ edit.
 A name or a description that the writer drafted, or that an agent wrote
 through its key, is declared as written by a machine once applied, so the
 shopping feed says so as Merchant Center asks. The merchant takes the
-mark off on the product's page.
+mark off on the product's page. A product's translation is declared the
+same way in its own language, for the feeds of that language, and the
+mark is taken off on the language's card of the product's translations.
 
 ## Offers and discounts
 

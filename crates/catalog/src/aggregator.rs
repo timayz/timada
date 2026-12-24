@@ -674,6 +674,15 @@ pub mod translation {
         /// whole: a picture it leaves out is described as the main language
         /// does. A category has none.
         AltsSet { alts: Vec<ImageAlt>, set_by: String },
+        /// Whether a machine wrote a product's name and its description in
+        /// this language, which a shopping feed in it has to say. A
+        /// translation that has none of this event was written by a person
+        /// as far as anyone said; a category's carries none.
+        AiWritingDeclared {
+            name: bool,
+            description: bool,
+            declared_by: String,
+        },
         /// The translation is gone, whole: the thing is read in the main
         /// language again, and its slug in this one is free.
         Dropped { dropped_by: String },

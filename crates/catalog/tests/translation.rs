@@ -3,7 +3,8 @@ mod common;
 use common::*;
 use evento::ProjectionAggregate;
 use timada_catalog::{
-    CatalogError, CategoryQuestion, CreateCategory, CreateProduct, TranslationKind, TranslationText,
+    CatalogError, CategoryQuestion, CreateCategory, CreateProduct, MachineWritten, TranslationKind,
+    TranslationText,
 };
 
 const PRODUCT: TranslationKind = TranslationKind::Product;
@@ -276,6 +277,155 @@ async fn a_dropped_translation_frees_its_slug_and_starts_again_empty() {
     cmd.translate(ALICE, PRODUCT, &tree.id, "en", at("Cat Tree", "cat-tree"))
         .await
         .unwrap();
+}
+
+/// Whether a machine wrote a product's name and its description in a
+/// language is said with the texts, kept by a write that says nothing of
+/// it, and gone with the translation.
+#[tokio::test]
+async fn a_translation_says_which_of_its_texts_a_machine_wrote() {
+    let cmd = command().await;
+    let tree = create_product(&cmd, "Arbre à chat").await;
+    let by = |name: bool, description: bool| Some(MachineWritten { name, description });
+    let english = async || {
+        cmd.load_translation(PRODUCT, &tree.id, "en")
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
+    // A person's translation says nothing, and writes no event for it.
+    cmd.translate(ALICE, PRODUCT, &tree.id, "en", named("Cat Tree"))
+        .await
+        .unwrap();
+    let said = english().await;
+    assert!(!said.ai_name && !said.ai_description);
+    assert_eq!(said.aggregate_version().unwrap(), 1);
+
+    // A machine words both, in the one write of the texts.
+    cmd.translate(
+        ALICE,
+        PRODUCT,
+        &tree.id,
+        "en",
+        TranslationText {
+            description: "Three floors of sisal.".to_owned(),
+            by_machine: by(true, true),
+            ..named("Cat tree, 3 floors")
+        },
+    )
+    .await
+    .unwrap();
+    let said = english().await;
+    assert!(said.ai_name && said.ai_description);
+    assert_eq!(said.aggregate_version().unwrap(), 4);
+
+    // A write that says nothing of it keeps the marks; the same again
+    // writes nothing.
+    let kept = TranslationText {
+        description: "Three floors of sisal.".to_owned(),
+        meta_title: "Cat tree".to_owned(),
+        ..named("Cat tree, 3 floors")
+    };
+    cmd.translate(ALICE, PRODUCT, &tree.id, "en", kept.clone())
+        .await
+        .unwrap();
+    let said = english().await;
+    assert!(said.ai_name && said.ai_description);
+    let version = said.aggregate_version().unwrap();
+    cmd.translate(
+        ALICE,
+        PRODUCT,
+        &tree.id,
+        "en",
+        TranslationText {
+            by_machine: by(true, true),
+            ..kept.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(english().await.aggregate_version().unwrap(), version);
+
+    // A person rewrote the name and takes its mark off.
+    cmd.translate(
+        ALICE,
+        PRODUCT,
+        &tree.id,
+        "en",
+        TranslationText {
+            name: "Cat Tree".to_owned(),
+            by_machine: by(false, true),
+            ..kept.clone()
+        },
+    )
+    .await
+    .unwrap();
+    let said = english().await;
+    assert!(!said.ai_name && said.ai_description);
+
+    // A description left to the main language is not the translation's to
+    // answer for, whatever the write says.
+    cmd.translate(
+        ALICE,
+        PRODUCT,
+        &tree.id,
+        "en",
+        TranslationText {
+            by_machine: by(false, true),
+            ..named("Cat Tree")
+        },
+    )
+    .await
+    .unwrap();
+    let said = english().await;
+    assert_eq!(said.description, "");
+    assert!(!said.ai_description);
+
+    // Dropped, then worded again by a person: nothing is left of the marks.
+    cmd.translate(
+        ALICE,
+        PRODUCT,
+        &tree.id,
+        "en",
+        TranslationText {
+            by_machine: by(true, false),
+            ..named("Cat Tree")
+        },
+    )
+    .await
+    .unwrap();
+    assert!(english().await.ai_name);
+    cmd.drop_translation(ALICE, PRODUCT, &tree.id, "en")
+        .await
+        .unwrap();
+    cmd.translate(ALICE, PRODUCT, &tree.id, "en", named("Cat Tree"))
+        .await
+        .unwrap();
+    let said = english().await;
+    assert!(!said.ai_name && !said.ai_description);
+
+    // A category has no feed to say it in: its translation carries none.
+    let cats = create_category(&cmd, "Chats").await;
+    cmd.translate(
+        ALICE,
+        CATEGORY,
+        &cats.id,
+        "en",
+        TranslationText {
+            description: "All for cats.".to_owned(),
+            by_machine: by(true, true),
+            ..named("Cats")
+        },
+    )
+    .await
+    .unwrap();
+    let said = cmd
+        .load_translation(CATEGORY, &cats.id, "en")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!said.ai_name && !said.ai_description);
 }
 
 #[tokio::test]

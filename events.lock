@@ -154,6 +154,7 @@ event timada-catalog/StockItem::Untracked { untracked_by: String }
 event timada-catalog/StockPointer::Rolled { generation: u32, rolled_by: String }
 event timada-catalog/StockTake::Restored { restored_by: String }
 event timada-catalog/StockTake::Taken { cart_id: String, lines: Vec<TakenLine>, taken_by: String }
+event timada-catalog/Translation::AiWritingDeclared { name: bool, description: bool, declared_by: String }
 event timada-catalog/Translation::AltsSet { alts: Vec<ImageAlt>, set_by: String }
 event timada-catalog/Translation::BodyWritten { body: String, written_by: String }
 event timada-catalog/Translation::Described { description: String, described_by: String }

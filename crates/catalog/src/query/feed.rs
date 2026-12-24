@@ -104,7 +104,9 @@ impl FeedProduct {
     /// The product as a feed in another language writes it: its name, the
     /// slug its address goes by there and its description as `wording`
     /// says them (a part it leaves empty stays the main language's), and
-    /// the values of its combinations as `words` read them.
+    /// the values of its combinations as `words` read them. Whether a
+    /// machine wrote a text follows the text: the translation says it of
+    /// what is read from it, the product of what is left to it.
     pub fn worded(
         mut self,
         wording: Option<ProductWording>,
@@ -112,9 +114,11 @@ impl FeedProduct {
     ) -> Self {
         if let Some(wording) = wording {
             self.name = wording.name;
+            self.ai_title = wording.ai_name;
             self.slug = wording.slug;
             if !wording.description.is_empty() {
                 self.description = wording.description;
+                self.ai_description = wording.ai_description;
             }
         }
         if words.is_empty() {
@@ -1152,6 +1156,51 @@ mod tests {
         assert!(second.contains("<g:mpn>H-BLUE</g:mpn>"), "{second}");
         // Free from 50 €.
         assert!(second.contains("<g:service>Colissimo</g:service>\n<g:price>0.00 EUR</g:price>"));
+    }
+
+    /// In another language, who wrote a text is said of the text read
+    /// there: the translation's for what it words, the product's for what
+    /// it leaves to the main language.
+    #[test]
+    fn a_translated_text_says_who_wrote_it_in_its_own_language() {
+        let wording = |description: &str, ai_name: bool, ai_description: bool| ProductWording {
+            name: "Blaue Tasse".into(),
+            slug: "blaue-tasse".into(),
+            description: description.into(),
+            ai_name,
+            ai_description,
+        };
+        let no_words = HashMap::new();
+        // A person wrote the product, a machine its translation.
+        let german = mug().worded(Some(wording("Eine Tasse.", true, true)), &no_words);
+        assert!(german.ai_title && german.ai_description);
+        let out = items(&german, &shop());
+        assert!(out.contains("<g:structured_title>") && out.contains("<g:structured_description>"));
+        assert!(out.contains("<g:content>Blaue Tasse</g:content>"), "{out}");
+
+        // A machine wrote the product, a person its translation.
+        let mut drafted = mug();
+        drafted.ai_title = true;
+        drafted.ai_description = true;
+        let german = drafted
+            .clone()
+            .worded(Some(wording("Eine Tasse.", false, false)), &no_words);
+        assert!(!german.ai_title && !german.ai_description);
+        let out = items(&german, &shop());
+        assert!(!out.contains("structured_"), "{out}");
+        assert!(out.contains("<g:title>Blaue Tasse</g:title>"), "{out}");
+
+        // A description the translation leaves to the main language is the
+        // product's, and said as the product says it.
+        let german = drafted
+            .clone()
+            .worded(Some(wording("", false, false)), &no_words);
+        assert!(!german.ai_title && german.ai_description);
+        assert_eq!(german.description, drafted.description);
+
+        // No translation at all: the product's own.
+        let german = drafted.worded(None, &no_words);
+        assert!(german.ai_title && german.ai_description);
     }
 
     #[test]
