@@ -19,7 +19,7 @@ test("a shop sets its tuning thresholds and keeps a product out of ads", async (
   await page.getByRole("link", { name: "Tuning", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/t/${shop.slug}/ads/tuning$`));
   await expect(page.locator("[data-tuning]")).toHaveAttribute("data-tuning", "waits");
-  await expect(page.locator("[data-tuning-waits]")).toContainText("no first campaign yet");
+  await expect(page.locator("[data-tuning-waits]")).toContainText("no Shopping campaign in FR yet");
   await expect(page.getByRole("button", { name: "Prepare a round" })).toHaveCount(0);
 
   // The defaults, then the shop's own.

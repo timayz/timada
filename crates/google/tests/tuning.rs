@@ -4,8 +4,17 @@ use common::*;
 use timada_google::aggregator::CampaignAdGroup;
 use timada_google::{
     CAMPAIGN_SHOPPING, CreatedCampaign, GOOGLE_ACTOR, GoogleError, PreparedRound, TUNING_ACTOR,
-    TUNING_EVERY_DAYS, TUNING_MIN_CLICKS, TUNING_STEP, TuningSettings, country_campaign_id,
+    TUNING_EVERY_DAYS, TUNING_MIN_CLICKS, TUNING_REST_DAYS, TUNING_STEP, TUNING_TARGET_RETURN,
+    TuningSettings, country_campaign_id, country_tuning_id, tuning_id, tuning_id_of,
 };
+
+/// The stream that tunes the shop's Shopping campaign in France.
+fn tid() -> String {
+    country_tuning_id(SHOP, "FR")
+}
+
+/// A moment long after any event of a test.
+const NOW: u64 = 4_000_000_000;
 
 /// The stream of the shop's Shopping campaign in France.
 fn france() -> String {
@@ -50,7 +59,7 @@ async fn campaign(google: &Google) {
 #[tokio::test]
 async fn the_thresholds_are_the_defaults_until_a_shop_sets_its_own() {
     let google = command().await;
-    assert!(google.load_tuning(SHOP).await.unwrap().is_none());
+    assert!(google.load_tuning(&tid()).await.unwrap().is_none());
     let defaults = TuningSettings::default();
     assert_eq!(
         (defaults.days, defaults.min_clicks, defaults.drain_clicks),
@@ -61,20 +70,20 @@ async fn the_thresholds_are_the_defaults_until_a_shop_sets_its_own() {
 
     let set = |field: &str, value: &str| vec![(field.to_owned(), value.to_owned())];
     google
-        .set_tuning(ALICE, SHOP, set(TUNING_MIN_CLICKS, " 60 "))
+        .set_tuning(ALICE, &tid(), SHOP, set(TUNING_MIN_CLICKS, " 60 "), NOW)
         .await
         .unwrap();
-    let tuning = google.load_tuning(SHOP).await.unwrap().unwrap();
+    let tuning = google.load_tuning(&tid()).await.unwrap().unwrap();
     assert_eq!(tuning.tenant_id, SHOP);
     assert_eq!(tuning.thresholds().min_clicks, 60);
     // The ones left out keep their default.
     assert_eq!(tuning.thresholds().drain_clicks, 150);
     // The same again writes nothing.
     google
-        .set_tuning(ALICE, SHOP, set(TUNING_MIN_CLICKS, "60"))
+        .set_tuning(ALICE, &tid(), SHOP, set(TUNING_MIN_CLICKS, "60"), NOW)
         .await
         .unwrap();
-    let again = google.load_tuning(SHOP).await.unwrap().unwrap();
+    let again = google.load_tuning(&tid()).await.unwrap().unwrap();
     assert_eq!(again.aggregate_version, tuning.aggregate_version);
 
     for (field, value) in [
@@ -87,7 +96,9 @@ async fn the_thresholds_are_the_defaults_until_a_shop_sets_its_own() {
     ] {
         assert!(
             matches!(
-                google.set_tuning(ALICE, SHOP, set(field, value)).await,
+                google
+                    .set_tuning(ALICE, &tid(), SHOP, set(field, value), NOW)
+                    .await,
                 Err(GoogleError::InvalidTuning)
             ),
             "{field} {value}"
@@ -98,9 +109,14 @@ async fn the_thresholds_are_the_defaults_until_a_shop_sets_its_own() {
 #[tokio::test]
 async fn a_round_is_asked_for_once_and_says_what_it_prepared() {
     let google = command().await;
-    assert!(google.request_round(ALICE, SHOP).await.unwrap());
-    assert!(!google.request_round(TUNING_ACTOR, SHOP).await.unwrap());
-    let asked = google.load_tuning(SHOP).await.unwrap().unwrap();
+    assert!(google.request_round(ALICE, &tid(), SHOP).await.unwrap());
+    assert!(
+        !google
+            .request_round(TUNING_ACTOR, &tid(), SHOP)
+            .await
+            .unwrap()
+    );
+    let asked = google.load_tuning(&tid()).await.unwrap().unwrap();
     assert!(asked.round_requested);
     assert_eq!(asked.round_requested_by, ALICE);
     assert!(!asked.round_due(u64::MAX));
@@ -117,24 +133,24 @@ async fn a_round_is_asked_for_once_and_says_what_it_prepared() {
     };
     assert!(
         google
-            .record_round(GOOGLE_ACTOR, SHOP, round.clone())
+            .record_round(GOOGLE_ACTOR, &tid(), SHOP, round.clone())
             .await
             .unwrap()
     );
     // Prepared by another node too: recorded once.
     assert!(
         !google
-            .record_round(GOOGLE_ACTOR, SHOP, round)
+            .record_round(GOOGLE_ACTOR, &tid(), SHOP, round)
             .await
             .unwrap()
     );
     assert!(
         !google
-            .record_round_failure(GOOGLE_ACTOR, SHOP, "late")
+            .record_round_failure(GOOGLE_ACTOR, &tid(), SHOP, "late")
             .await
             .unwrap()
     );
-    let tuning = google.load_tuning(SHOP).await.unwrap().unwrap();
+    let tuning = google.load_tuning(&tid()).await.unwrap().unwrap();
     assert!(!tuning.round_requested);
     let last = tuning.last_round.clone().unwrap();
     assert_eq!(last.proposals, vec!["p1", "p2"]);
@@ -148,21 +164,23 @@ async fn a_round_is_asked_for_once_and_says_what_it_prepared() {
     google
         .set_tuning(
             ALICE,
+            &tid(),
             SHOP,
             vec![(TUNING_EVERY_DAYS.to_owned(), "14".to_owned())],
+            NOW,
         )
         .await
         .unwrap();
-    let tuning = google.load_tuning(SHOP).await.unwrap().unwrap();
+    let tuning = google.load_tuning(&tid()).await.unwrap().unwrap();
     assert!(!tuning.round_due(last.at + 14 * 86_400 - 1));
     assert!(tuning.round_due(last.at + 14 * 86_400));
 
-    google.request_round(ALICE, SHOP).await.unwrap();
+    google.request_round(ALICE, &tid(), SHOP).await.unwrap();
     google
-        .record_round_failure(GOOGLE_ACTOR, SHOP, "Google Ads was not read yet.")
+        .record_round_failure(GOOGLE_ACTOR, &tid(), SHOP, "Google Ads was not read yet.")
         .await
         .unwrap();
-    let failed = google.load_tuning(SHOP).await.unwrap().unwrap();
+    let failed = google.load_tuning(&tid()).await.unwrap().unwrap();
     assert!(!failed.round_requested);
     assert_eq!(
         failed.last_round.unwrap().error.as_deref(),
@@ -255,4 +273,135 @@ async fn what_was_changed_at_google_ads_is_what_the_campaign_holds() {
     assert!(!tuned.excludes("niche"));
     // What was approved at creation stays what it was.
     assert_eq!(tuned.setting("bid"), "0.30");
+}
+
+/// Each country's campaign is tuned on a stream of its own; the campaign
+/// made before each country had its own keeps the shop's.
+#[tokio::test]
+async fn each_countrys_campaign_has_its_own_thresholds_and_rounds() {
+    let google = command().await;
+    campaign(&google).await;
+    let france = google
+        .load_campaign_by_id(&france())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tuning_id_of(&france), tid());
+    assert_ne!(tid(), country_tuning_id(SHOP, "DE"));
+    assert_ne!(tid(), tuning_id(SHOP));
+
+    let germany = country_tuning_id(SHOP, "DE");
+    let set = |field: &str, value: &str| vec![(field.to_owned(), value.to_owned())];
+    google
+        .set_tuning(
+            ALICE,
+            &germany,
+            SHOP,
+            set(TUNING_TARGET_RETURN, "4.50"),
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert!(google.request_round(ALICE, &germany, SHOP).await.unwrap());
+    // France's is as it was: the defaults, and no round asked for.
+    assert!(google.load_tuning(&tid()).await.unwrap().is_none());
+    let there = google.load_tuning(&germany).await.unwrap().unwrap();
+    assert_eq!(there.thresholds().target_return, 450);
+    assert!(there.round_requested);
+}
+
+/// Once a round decided on the target return, it moves by 0.10 at most at
+/// a time, and not again before the last move had its days to show.
+#[tokio::test]
+async fn the_target_return_moves_in_small_steps_with_days_between() {
+    let google = command().await;
+    let target = |value: &str| {
+        vec![
+            (TUNING_TARGET_RETURN.to_owned(), value.to_owned()),
+            (TUNING_REST_DAYS.to_owned(), "5".to_owned()),
+        ]
+    };
+    // Before any round read it, it is set freely: a typing mistake too.
+    google
+        .set_tuning(ALICE, &tid(), SHOP, target("30"), NOW)
+        .await
+        .unwrap();
+    google
+        .set_tuning(ALICE, &tid(), SHOP, target("3.00"), NOW)
+        .await
+        .unwrap();
+    google
+        .set_tuning(ALICE, &tid(), SHOP, target("4.00"), NOW)
+        .await
+        .unwrap();
+    let set_at = google
+        .load_tuning(&tid())
+        .await
+        .unwrap()
+        .unwrap()
+        .target_set_at;
+    assert!(set_at > 0);
+
+    // A round decides on 4.00.
+    google.request_round(ALICE, &tid(), SHOP).await.unwrap();
+    google
+        .record_round(GOOGLE_ACTOR, &tid(), SHOP, PreparedRound::default())
+        .await
+        .unwrap();
+    assert!(
+        google
+            .load_tuning(&tid())
+            .await
+            .unwrap()
+            .unwrap()
+            .target_was_used()
+    );
+    let days = |n: u64| set_at + n * 86_400;
+    // Too far at once, whenever.
+    for far in ["4.11", "3.80", "5"] {
+        assert!(
+            matches!(
+                google
+                    .set_tuning(ALICE, &tid(), SHOP, target(far), days(30))
+                    .await,
+                Err(GoogleError::TargetMove)
+            ),
+            "{far}"
+        );
+    }
+    // A small step, too soon.
+    assert!(matches!(
+        google
+            .set_tuning(ALICE, &tid(), SHOP, target("4.10"), days(5) - 1)
+            .await,
+        Err(GoogleError::TargetResting)
+    ));
+    // Another threshold is changed whenever.
+    google
+        .set_tuning(
+            ALICE,
+            &tid(),
+            SHOP,
+            vec![
+                (TUNING_TARGET_RETURN.to_owned(), "4.00".to_owned()),
+                (TUNING_REST_DAYS.to_owned(), "5".to_owned()),
+                (TUNING_MIN_CLICKS.to_owned(), "80".to_owned()),
+            ],
+            days(1),
+        )
+        .await
+        .unwrap();
+    // A small step, its days passed.
+    google
+        .set_tuning(ALICE, &tid(), SHOP, target("4.10"), days(5))
+        .await
+        .unwrap();
+    let moved = google.load_tuning(&tid()).await.unwrap().unwrap();
+    assert_eq!(moved.thresholds().target_return, 410);
+    // No round read 4.10 yet: it is corrected freely.
+    assert!(!moved.target_was_used());
+    google
+        .set_tuning(ALICE, &tid(), SHOP, target("3.90"), days(5))
+        .await
+        .unwrap();
 }

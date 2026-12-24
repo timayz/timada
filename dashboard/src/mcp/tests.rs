@@ -1916,7 +1916,7 @@ async fn an_agent_prepares_what_a_tuning_round_prepares() {
     assert_eq!(agents.kind, timada_proposals::KIND_ADS_BID);
     assert_eq!(
         (agents.subject_id.as_str(), agents.subject_name.as_str()),
-        ("group:601", "Arbres")
+        ("group:601", "Arbres · FR")
     );
     assert_eq!(agents.source, "agent Ads");
     let change = agents.change("max_cpc").unwrap();
@@ -1961,12 +1961,12 @@ async fn an_agent_prepares_what_a_tuning_round_prepares() {
         .unwrap()
         .unwrap();
     assert_eq!(term.kind, timada_proposals::KIND_ADS_NEGATIVE_TERM);
-    assert_eq!(term.subject_id, "niche chien");
+    assert_eq!(term.subject_id, "niche chien@FR");
     assert_eq!(term.change("search").unwrap().after, "excluded");
     for (arguments, says) in [
         (
             json!({ "shop": "acme-moto", "ad_group_id": "999", "max_cpc": "0.40", "reason": "x" }),
-            "Not prepared: the shop's first campaign has no such ad group.",
+            "Not prepared: no Shopping campaign of the shop has such an ad group.",
         ),
         (
             json!({ "shop": "acme-moto", "device": "watch", "adjustment": "10", "reason": "x" }),
@@ -2027,7 +2027,7 @@ async fn an_agent_prepares_what_a_tuning_round_prepares() {
         .await;
     // Google Ads was never read for this shop: the report says so.
     assert!(refused, "{report}");
-    let campaign = super::ads::first_campaign(
+    let (campaign, _) = super::ads::campaign_report(
         &Caller {
             store: &rig.store,
             db: &rig.db,
@@ -2043,9 +2043,11 @@ async fn an_agent_prepares_what_a_tuning_round_prepares() {
             spent: Default::default(),
         },
         &rig.shop,
+        None,
     )
     .await
     .unwrap();
+    assert_eq!(campaign["country"], "FR");
     assert_eq!(
         campaign["ad_groups"],
         json!([{ "ad_group_id": "601", "name": "Arbres", "category_id": "01CAT", "max_cpc": "0.40" }])

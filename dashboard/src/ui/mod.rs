@@ -418,6 +418,12 @@ pub fn describe_error(code: &str) -> &'static str {
         "google_invalid_tuning" => {
             "A threshold is a whole number within its range; a step or a return reads 0.02."
         }
+        "google_target_move" => {
+            "The target return moves by 0.10 at most at a time, once a round decided on it."
+        }
+        "google_target_resting" => {
+            "The target return was moved too lately: leave it the days a change is left to show, then move it again."
+        }
         "google_campaign_settling" => {
             "The campaign does not run yet, or is in its first three weeks: a round comes after."
         }

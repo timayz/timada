@@ -9,9 +9,10 @@
 use serde_json::{Value, json};
 use timada_core::format_amount;
 use timada_google::{
-    ACCESS_MERCHANT_CENTER, ACCESS_SEARCH_CONSOLE, AdsLine, KEPT_OUT, TUNED_ADS, ads_account_of,
-    ads_by_ad_group, ads_by_campaign, ads_by_product, ads_by_term, ads_totals, day_before,
-    last_ads_day, last_search_day, merchant_standing, search_totals, top_pages, top_queries,
+    ACCESS_MERCHANT_CENTER, ACCESS_SEARCH_CONSOLE, AdsLine, KEPT_OUT, TUNED_ADS, Within,
+    ads_account_of, ads_by_ad_group, ads_by_campaign, ads_by_product, ads_by_term, ads_totals,
+    ads_within_campaign, day_before, last_ads_day, last_search_day, merchant_standing,
+    search_totals, top_pages, top_queries,
 };
 use timada_proposals::{
     FIELD_BODY, FIELD_DESCRIPTION, FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_NAME,
@@ -52,6 +53,12 @@ const DAYS: (&str, &str, bool, &str) = (
     "integer",
     false,
     "How many days back, 1 to 365. 28 when left out.",
+);
+const COUNTRY_OF_CAMPAIGN: (&str, &str, bool, &str) = (
+    "country",
+    "string",
+    false,
+    "The country whose campaign it is about: its two letters, as DE. The shop's home country when left out.",
 );
 const REASON: (&str, &str, bool, &str) = (
     "reason",
@@ -432,10 +439,10 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ads_report",
-        description: "What a shop's Google Ads account cost and brought over the last days read: totals, then by campaign, by ad group, by product and by search, each with cost, clicks, conversions and conversion value. Then the shop's first campaign as timada holds it: its ad groups with their ids and what a click is paid in each, the devices' adjustments, the searches excluded.",
+        description: "What a shop's Google Ads account cost and brought over the last days read: totals, then by campaign, by ad group, by product and by search, each with cost, clicks, conversions and conversion value. Each country has its own campaigns: campaigns_held lists the ones timada created, each with its country, so a row of the report is told by its campaign's id. With country, the ad groups, products and searches are the ones of that country's Shopping campaign alone. Then that country's Shopping campaign as timada holds it (campaign; the home country's when none is named): its ad groups with their ids and what a click is paid in each, the devices' adjustments, the searches excluded.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
-        arguments: &[SHOP, DAYS],
+        arguments: &[SHOP, DAYS, COUNTRY_OF_CAMPAIGN],
     },
     Tool {
         name: "search_console",
@@ -855,7 +862,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_ads_exclusion",
-        description: "Prepares keeping a product out of ads for a person to approve. The product stays in the shop; once approved the shopping feed says campaigns leave it out. For every product of a category at once, propose_category_change takes kept_out_of_ads.",
+        description: "Prepares keeping a product out of ads for a person to approve. The product stays in the shop; once approved the shopping feed says campaigns leave it out, in every country: the feeds share the mark. For every product of a category at once, propose_category_change takes kept_out_of_ads.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
@@ -866,7 +873,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_ads_bid",
-        description: "Prepares a change of bid in the shop's first Shopping campaign for a person to approve: the most a click of an ad group is paid (ad_group_id with max_cpc), or how much more or less a click on a kind of device is paid (device with adjustment). ads_report names the ad groups and what each holds under first_campaign. Refused while the campaign is in its first three weeks.",
+        description: "Prepares a change of bid in a country's Shopping campaign for a person to approve: the most a click of an ad group is paid (ad_group_id with max_cpc; the ad group says the country), or how much more or less a click on a kind of device is paid in a country (device with adjustment, and country). ads_report names the ad groups and what each holds under campaign, a country at a time. Refused while the campaign is in its first three weeks.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
@@ -890,12 +897,13 @@ pub const TOOLS: &[Tool] = &[
                 false,
                 "How much less (-55) or more (20) a click on the device is paid, in %, -90 to 900. Empty for none.",
             ),
+            COUNTRY_OF_CAMPAIGN,
             REASON,
         ],
     },
     Tool {
         name: "propose_ads_negative_term",
-        description: "Prepares excluding a search from the shop's first Shopping campaign for a person to approve: once approved the campaign no longer shows for it. ads_report names the searches that brought clicks. Refused while the campaign is in its first three weeks.",
+        description: "Prepares excluding a search from a country's Shopping campaign for a person to approve: once approved that country's campaign no longer shows for it, the others still do. ads_report with country names the searches that brought clicks there. Refused while the campaign is in its first three weeks.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
@@ -906,6 +914,7 @@ pub const TOOLS: &[Tool] = &[
                 true,
                 "The search to exclude, exactly as ads_report gives it.",
             ),
+            COUNTRY_OF_CAMPAIGN,
             REASON,
         ],
     },
@@ -1843,22 +1852,61 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     })
                     .collect()
             };
-            let products: Vec<Value> =
-                ads_by_product(db, tenant_id, &customer_id, &first, &last, TOP)
-                    .await?
-                    .iter()
-                    .map(|line| {
-                        let mut row = ads_figures(line);
-                        row["item"] = json!(line.key);
-                        if let Some((product_id, name)) = items.product_of(&line.key) {
-                            row["product_id"] = json!(product_id);
-                            row["name"] = json!(name);
-                        }
-                        row
-                    })
-                    .collect();
-            let terms: Vec<Value> = ads_by_term(db, tenant_id, &customer_id, &first, &last, TOP)
-                .await?
+            // With a country named, that country's Shopping campaign alone.
+            let named = text(arguments, "country").map(str::trim);
+            if let Some(country) = named
+                && timada_google::geo_target_of(&country.to_ascii_uppercase()).is_none()
+            {
+                return Err(Refused::Arguments(
+                    "« country » is a country's two letters, as DE.".to_owned(),
+                ));
+            }
+            let (campaign, held) = super::ads::campaign_report(caller, tenant_id, named).await?;
+            let within = named.map(|_| held.map(|held| held.campaign_id));
+            // The rows of that campaign alone; none for a country that
+            // has no campaign; `None` for the whole account.
+            let alone = async |by: Within| -> anyhow::Result<Option<Vec<AdsLine>>> {
+                Ok(match &within {
+                    None => None,
+                    Some(None) => Some(Vec::new()),
+                    Some(Some(campaign_id)) => Some(
+                        ads_within_campaign(
+                            db,
+                            by,
+                            tenant_id,
+                            (&customer_id, campaign_id),
+                            (first.as_str(), last.as_str()),
+                            TOP,
+                        )
+                        .await?,
+                    ),
+                })
+            };
+            let by_product = match alone(Within::Products).await? {
+                Some(lines) => lines,
+                None => ads_by_product(db, tenant_id, &customer_id, &first, &last, TOP).await?,
+            };
+            let by_term = match alone(Within::Terms).await? {
+                Some(lines) => lines,
+                None => ads_by_term(db, tenant_id, &customer_id, &first, &last, TOP).await?,
+            };
+            let by_group = match alone(Within::AdGroups).await? {
+                Some(lines) => lines,
+                None => ads_by_ad_group(db, tenant_id, &customer_id, &first, &last).await?,
+            };
+            let products: Vec<Value> = by_product
+                .iter()
+                .map(|line| {
+                    let mut row = ads_figures(line);
+                    row["item"] = json!(line.key);
+                    if let Some((product_id, name)) = items.product_of(&line.key) {
+                        row["product_id"] = json!(product_id);
+                        row["name"] = json!(name);
+                    }
+                    row
+                })
+                .collect();
+            let terms: Vec<Value> = by_term
                 .iter()
                 .map(|line| {
                     let mut row = ads_figures(line);
@@ -1879,10 +1927,11 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     "return_on_ad_spend": figures.return_hundredths().map(|back| back as f64 / 100.0),
                 },
                 "campaigns": lines(ads_by_campaign(db, tenant_id, &customer_id, &first, &last).await?, true),
-                "ad_groups": lines(ads_by_ad_group(db, tenant_id, &customer_id, &first, &last).await?, true),
+                "ad_groups": lines(by_group, true),
                 "products": products,
                 "searches": terms,
-                "first_campaign": super::ads::first_campaign(caller, tenant_id).await?,
+                "campaigns_held": super::ads::campaigns_held(caller, tenant_id).await?,
+                "campaign": campaign,
             })
         }
         "search_console" => {

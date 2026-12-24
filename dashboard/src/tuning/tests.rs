@@ -14,6 +14,7 @@ use timada_proposals::{ProposalStatus, waiting_proposals};
 use timada_tenancy::CreateTenant;
 
 use super::*;
+use crate::campaigns::held_at_home;
 use crate::google::tests::{Request, StandIn, connected, token_answer};
 use crate::proposals::apply::settle;
 use crate::proposals::{Proposals, approve};
@@ -318,13 +319,18 @@ impl Rig {
             .unwrap();
     }
 
+    /// The stream that tunes the shop's campaign in France.
+    fn tuning(&self) -> String {
+        timada_google::country_tuning_id(&self.shop, "FR")
+    }
+
     /// Alice asks for a round and it is prepared; the proposals that wait.
     async fn round(&self, now: u64) -> Vec<ProposalState> {
         self.connections()
-            .request_round(ALICE, &self.shop)
+            .request_round(ALICE, &self.tuning(), &self.shop)
             .await
             .unwrap();
-        prepare_round(&self.store, &self.db, &self.shop, now)
+        prepare_round(&self.store, &self.db, &self.shop, &self.tuning(), now)
             .await
             .unwrap();
         self.catch_up().await;
@@ -403,7 +409,7 @@ async fn a_round_prepares_a_proposal_a_change_and_asks_google_nothing() {
     // 6.00 back for 1 against the shop's target of 3.00: two steps up.
     let bid = about(&proposals, "group:601");
     assert_eq!(bid.kind, KIND_ADS_BID);
-    assert_eq!(bid.subject_name, "Arbres");
+    assert_eq!(bid.subject_name, "Arbres · FR");
     let change = &bid.changes[0];
     assert_eq!(
         (
@@ -429,18 +435,18 @@ async fn a_round_prepares_a_proposal_a_change_and_asks_google_nothing() {
 
     // A search with nothing in common with what the ad group shows; the
     // one that names the product is left.
-    let term = about(&proposals, "niche chien");
+    let term = about(&proposals, "niche chien@FR");
     assert_eq!(term.kind, KIND_ADS_NEGATIVE_TERM);
     assert_eq!(term.changes[0].after, EXCLUDED);
     assert!(
         proposals
             .iter()
-            .all(|proposal| proposal.subject_id != "arbre a chat pas cher")
+            .all(|proposal| !proposal.subject_id.starts_with("arbre a chat pas cher"))
     );
 
     // Phones bring a quarter of the campaign's return: ten points less.
-    let phones = about(&proposals, "device:mobile");
-    assert_eq!(phones.subject_name, "Phones");
+    let phones = about(&proposals, "device:mobile@FR");
+    assert_eq!(phones.subject_name, "Phones · FR");
     assert_eq!(
         (
             phones.changes[0].before.as_str(),
@@ -450,7 +456,7 @@ async fn a_round_prepares_a_proposal_a_change_and_asks_google_nothing() {
     );
 
     // Computers bring well over it: ten more.
-    let computers = about(&proposals, "device:desktop");
+    let computers = about(&proposals, "device:desktop@FR");
     assert_eq!(
         (
             computers.changes[0].before.as_str(),
@@ -461,7 +467,7 @@ async fn a_round_prepares_a_proposal_a_change_and_asks_google_nothing() {
 
     let tuning = rig
         .connections()
-        .load_tuning(&rig.shop)
+        .load_tuning(&rig.tuning())
         .await
         .unwrap()
         .unwrap();
@@ -479,7 +485,7 @@ async fn a_round_prepares_a_proposal_a_change_and_asks_google_nothing() {
     let again = rig.round(rig.now).await;
     assert_eq!(again.len(), 5);
     // Delivered again with no round asked for: nothing.
-    prepare_round(&rig.store, &rig.db, &rig.shop, rig.now)
+    prepare_round(&rig.store, &rig.db, &rig.shop, &rig.tuning(), rig.now)
         .await
         .unwrap();
 }
@@ -524,7 +530,7 @@ async fn an_approved_bid_is_set_at_google_ads_and_left_to_show() {
     );
     let tuning = rig
         .connections()
-        .load_tuning(&rig.shop)
+        .load_tuning(&rig.tuning())
         .await
         .unwrap()
         .unwrap();
@@ -573,7 +579,7 @@ async fn an_approved_exclusion_marks_the_product_and_a_search_is_excluded_once()
     // Marked in the catalog: Google Ads hears of it through the feed.
     assert!(rig.mutations().is_empty());
 
-    let applied = rig.approved(about(&proposals, "niche chien")).await;
+    let applied = rig.approved(about(&proposals, "niche chien@FR")).await;
     assert_eq!(applied.status, ProposalStatus::Applied, "{}", applied.note);
     assert!(rig.campaign().await.excludes("niche chien"));
     assert_eq!(
@@ -589,7 +595,8 @@ async fn an_approved_exclusion_marks_the_product_and_a_search_is_excluded_once()
     let next = rig.round(rig.now).await;
     assert!(
         next.iter()
-            .all(|proposal| proposal.subject_id != rig.tree && proposal.subject_id != "niche chien"),
+            .all(|proposal| proposal.subject_id != rig.tree
+                && proposal.subject_id != "niche chien@FR"),
         "{next:#?}"
     );
 }
@@ -598,7 +605,7 @@ async fn an_approved_exclusion_marks_the_product_and_a_search_is_excluded_once()
 async fn an_approved_adjustment_changes_the_devices_own_criterion() {
     let rig = Rig::new().await;
     let proposals = rig.round(rig.now).await;
-    let applied = rig.approved(about(&proposals, "device:mobile")).await;
+    let applied = rig.approved(about(&proposals, "device:mobile@FR")).await;
     assert_eq!(applied.status, ProposalStatus::Applied, "{}", applied.note);
     assert_eq!(rig.campaign().await.adjustment_of("mobile"), "-65");
     assert_eq!(
@@ -619,7 +626,7 @@ async fn a_round_comes_by_itself_only_when_the_shop_asked_and_the_campaign_settl
     let connections = rig.connections();
     let asked = async || {
         connections
-            .load_tuning(&rig.shop)
+            .load_tuning(&rig.tuning())
             .await
             .unwrap()
             .is_some_and(|tuning| tuning.round_requested)
@@ -631,8 +638,10 @@ async fn a_round_comes_by_itself_only_when_the_shop_asked_and_the_campaign_settl
     connections
         .set_tuning(
             ALICE,
+            &rig.tuning(),
             &rig.shop,
             vec![(TUNING_EVERY_DAYS.to_owned(), "7".to_owned())],
+            rig.now,
         )
         .await
         .unwrap();
@@ -646,10 +655,14 @@ async fn a_round_comes_by_itself_only_when_the_shop_asked_and_the_campaign_settl
 
     ask_when_due(&rig.store, &rig.shop, settled).await.unwrap();
     assert!(asked().await);
-    prepare_round(&rig.store, &rig.db, &rig.shop, settled)
+    prepare_round(&rig.store, &rig.db, &rig.shop, &rig.tuning(), settled)
         .await
         .unwrap();
-    let tuning = connections.load_tuning(&rig.shop).await.unwrap().unwrap();
+    let tuning = connections
+        .load_tuning(&rig.tuning())
+        .await
+        .unwrap()
+        .unwrap();
     // Prepared for nobody in particular: the host's.
     assert_eq!(tuning.round_requested_by, TUNING_ACTOR);
     assert_eq!(tuning.last_round.as_ref().unwrap().proposals.len(), 5);
@@ -688,12 +701,182 @@ async fn a_round_with_nothing_to_read_says_why() {
     assert!(proposals.is_empty());
     let tuning = rig
         .connections()
-        .load_tuning(&rig.shop)
+        .load_tuning(&rig.tuning())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(
         tuning.last_round.unwrap().error.as_deref(),
-        Some("The shop has no first campaign to tune.")
+        Some("The shop has no Shopping campaign to tune there.")
+    );
+}
+
+/// Germany's campaign is tuned on its own numbers, its own thresholds and
+/// its own stream: what its round prepares is Germany's, and France's
+/// campaign hears nothing of it.
+#[tokio::test]
+async fn a_countrys_campaign_is_tuned_alone() {
+    let rig = Rig::new().await;
+    let connections = rig.connections();
+    let settings = [
+        (timada_google::CAMPAIGN_NAME, "Shopping · Acme · DE"),
+        (CAMPAIGN_DAILY_BUDGET, "10"),
+        (CAMPAIGN_BID, "0.30"),
+        (CAMPAIGN_COUNTRY, "DE"),
+        (CAMPAIGN_FEED_LABEL, "DE"),
+        (CAMPAIGN_PHONE, ""),
+        (CAMPAIGN_TABLET, ""),
+        (CAMPAIGN_START, START_LIVE),
+        (CAMPAIGN_AD_GROUPS, "01CAT Kratzbaeume"),
+    ];
+    connections
+        .record_campaign(
+            ALICE,
+            &rig.shop,
+            CreatedCampaign {
+                kind: CAMPAIGN_SHOPPING.to_owned(),
+                customer_id: ACCOUNT.to_owned(),
+                campaign_id: "502".to_owned(),
+                settings: settings
+                    .into_iter()
+                    .map(|(field, value)| (field.to_owned(), value.to_owned()))
+                    .collect(),
+                ad_groups: vec![CampaignAdGroup {
+                    ad_group_id: "701".into(),
+                    category_id: "01CAT".into(),
+                    name: "Kratzbaeume".into(),
+                }],
+                proposal_id: "proposal-1".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    // A day of Germany's own, before the one France was read on: many
+    // clicks that bring a sixth of the target, and a search off the mark.
+    connections
+        .record_ads_day(
+            "reader",
+            &rig.shop,
+            ACCOUNT,
+            AdsDayReport {
+                day: timada_core::civil::format_date(rig.now - 2 * DAY),
+                currency: "EUR".into(),
+                campaigns: vec![AdsCampaignRow {
+                    campaign_id: "502".into(),
+                    name: "Shopping · Acme · DE".into(),
+                    device: "desktop".into(),
+                    numbers: numbers(120, 10, 5),
+                }],
+                ad_groups: vec![AdsAdGroupRow {
+                    campaign_id: "502".into(),
+                    ad_group_id: "701".into(),
+                    name: "Kratzbaeume".into(),
+                    numbers: numbers(120, 10, 5),
+                }],
+                products: vec![],
+                terms: vec![AdsTermRow {
+                    term: "hundehuette".into(),
+                    campaign_id: "502".into(),
+                    ad_group_id: "701".into(),
+                    numbers: numbers(5, 2, 0),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+    rig.catch_up().await;
+
+    let germany = timada_google::country_tuning_id(&rig.shop, "DE");
+    connections
+        .request_round(ALICE, &germany, &rig.shop)
+        .await
+        .unwrap();
+    prepare_round(&rig.store, &rig.db, &rig.shop, &germany, rig.now)
+        .await
+        .unwrap();
+    rig.catch_up().await;
+    let waiting = waiting_proposals(&rig.db, &rig.shop, timada_core::page::PageFrom::First, 100)
+        .await
+        .unwrap();
+    let mut proposals = Vec::new();
+    for row in waiting.rows {
+        proposals.push(rig.proposal(&row.id).await);
+    }
+    // Germany's ad group and Germany's search, and nothing of France's.
+    let bid = about(&proposals, "group:701");
+    assert_eq!(bid.subject_name, "Kratzbaeume · DE");
+    assert_eq!(bid.changes[0].before, "0.30");
+    assert!(bid.changes[0].after.as_str() < "0.30", "{:?}", bid.changes);
+    let term = about(&proposals, "hundehuette@DE");
+    assert_eq!(term.subject_name, "hundehuette · DE");
+    assert!(
+        proposals.iter().all(|proposal| {
+            proposal.subject_id != "group:601" && !proposal.subject_id.ends_with("@FR")
+        }),
+        "{proposals:#?}"
+    );
+    let round = connections.load_tuning(&germany).await.unwrap().unwrap();
+    let last = round.last_round.unwrap();
+    assert_eq!(last.error, None);
+    // The shop sells in two countries: the round says what it could not
+    // read country by country.
+    assert!(
+        last.notes
+            .iter()
+            .any(|note| note.contains("not read country by country yet")),
+        "{:?}",
+        last.notes
+    );
+    // France's rounds are where they were: none asked for.
+    assert!(
+        connections
+            .load_tuning(&rig.tuning())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Approved: Germany's campaign stops showing for it, France's still does.
+    let applied = rig.approved(term).await;
+    assert_eq!(applied.status, ProposalStatus::Applied, "{}", applied.note);
+    assert_eq!(
+        rig.mutations()[0][0]["campaignCriterionOperation"]["create"]["campaign"],
+        "customers/1234567890/campaigns/502"
+    );
+    let there = held(&rig.store, &rig.shop, CAMPAIGN_SHOPPING, "DE")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(there.excludes("hundehuette"));
+    assert!(!rig.campaign().await.excludes("hundehuette"));
+
+    // Each country's schedule is its own.
+    connections
+        .set_tuning(
+            ALICE,
+            &germany,
+            &rig.shop,
+            vec![(TUNING_EVERY_DAYS.to_owned(), "7".to_owned())],
+            rig.now,
+        )
+        .await
+        .unwrap();
+    ask_when_due(&rig.store, &rig.shop, rig.now + 40 * DAY)
+        .await
+        .unwrap();
+    assert!(
+        connections
+            .load_tuning(&germany)
+            .await
+            .unwrap()
+            .unwrap()
+            .round_requested
+    );
+    assert!(
+        connections
+            .load_tuning(&rig.tuning())
+            .await
+            .unwrap()
+            .is_none()
     );
 }
