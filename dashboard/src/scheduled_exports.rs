@@ -41,6 +41,7 @@ use topcoat::context::{ContextMap, Cx};
 use crate::automations::webhook::{self, Delivery};
 use crate::cluster::Executor;
 use crate::db::Db;
+use crate::ecb::EuroRates;
 use crate::seal::WebhookKeys;
 
 /// Who the runs say started and settled them.
@@ -230,6 +231,8 @@ pub struct ScheduledExports<D: Deliver = Outbox> {
     keys: Option<WebhookKeys>,
     /// The dashboard's public address, for the mail's link.
     base_url: String,
+    /// What a sales file counts a sale in another currency by.
+    rates: Arc<dyn EuroRates>,
 }
 
 impl<D: Deliver + 'static> ScheduledExports<D> {
@@ -240,6 +243,7 @@ impl<D: Deliver + 'static> ScheduledExports<D> {
         deliver: D,
         keys: Option<WebhookKeys>,
         base_url: String,
+        rates: Arc<dyn EuroRates>,
     ) -> Arc<Self> {
         Arc::new(Self {
             db,
@@ -248,6 +252,7 @@ impl<D: Deliver + 'static> ScheduledExports<D> {
             deliver,
             keys,
             base_url,
+            rates,
         })
     }
 
@@ -375,7 +380,10 @@ impl<D: Deliver + 'static> ScheduledExports<D> {
                 let period =
                     crate::app::t::slug::sales::period_of_days(zone, run.first_day, run.last_day);
                 let body = match crate::export::file(
-                    self.store.clone(),
+                    crate::export::SalesFrom {
+                        store: self.store.clone(),
+                        rates: self.rates.clone(),
+                    },
                     self.db.clone(),
                     shop.id.clone(),
                     run.kind,
@@ -552,6 +560,7 @@ mod tests {
                 },
                 Some(keys()),
                 "https://dashboard.example/".to_owned(),
+                Arc::new(timada_invoicing::rates::RateTable::default()),
             )
         }
 

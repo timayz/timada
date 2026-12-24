@@ -282,15 +282,22 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let first = days.first.to_string();
     let last = days.last.to_string();
     let title = format!("Sales report · {}", tenant.name);
-    let ads = ad_report(db, &tenant.id, period, &first, &last)
+    let ads = ad_report(db, Some(rates.as_ref()), &tenant.id, period, &first, &last)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
     let campaigns = campaign_countries(&store, &tenant.id)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
-    let by_country = country_report(db, &campaigns, &tenant.id, period, (&first, &last))
-        .await
-        .map_err(topcoat::Error::from_anyhow)?;
+    let by_country = country_report(
+        db,
+        Some(rates.as_ref()),
+        &campaigns,
+        &tenant.id,
+        period,
+        (&first, &last),
+    )
+    .await
+    .map_err(topcoat::Error::from_anyhow)?;
     let ads_page = href!(super::ads::index, slug: slug.clone()).resolve(cx);
     let campaigns_page = href!(super::ads::campaigns::index, slug: slug.clone()).resolve(cx);
     let free_share = ads
@@ -421,6 +428,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 if let Some(share) = &free_share {
                     <p class="mb-4 text-sm" data-sales-free-share="">(share) " of the revenue came without a paid click."</p>
                 }
+                if !ads.converted.is_empty() {
+                    <p class="mb-4 text-sm text-muted-foreground" data-sales-converted=(ads.converted.join(" "))>
+                        "With the sales in " (ads.converted.join(", ")) ", each counted in " (&ads.currency) " at the euro reference rate of the day it was placed."
+                    </p>
+                }
+                if !ads.left_out.is_empty() {
+                    <p class="mb-4 text-sm text-muted-foreground" data-sales-left-out=(ads.left_out.join(" "))>
+                        "Without the sales in " (ads.left_out.join(", ")) ": no rate read for them."
+                    </p>
+                }
                 table(
                     attrs: attributes! { data-sales-channels=(&ads.currency) },
                     table_header(
@@ -532,9 +549,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         ": they say no country, and count in none."
                     </p>
                 }
+                if !by_country.converted.is_empty() {
+                    <p class="mt-4 text-sm text-muted-foreground" data-sales-countries-converted=(by_country.converted.join(" "))>
+                        "With the sales in " (by_country.converted.join(", ")) ", each counted in " (&by_country.currency) " at the euro reference rate of the day it was placed."
+                    </p>
+                }
                 if !by_country.left_out.is_empty() {
-                    <p class="mt-4 text-sm text-muted-foreground" data-sales-countries-left-out="">
-                        "Without the sales in " (by_country.left_out.join(", ")) ": they are not in the currency above."
+                    <p class="mt-4 text-sm text-muted-foreground" data-sales-countries-left-out=(by_country.left_out.join(" "))>
+                        "Without the sales in " (by_country.left_out.join(", ")) ": no rate read for them."
                     </p>
                 }
             )

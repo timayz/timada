@@ -43,6 +43,7 @@ pub async fn mcp(cx: &Cx, body: Bytes) -> Result<(StatusCode, Json<Value>)> {
             writing: Some(*context::<crate::writer::Spending>(cx)),
             media: Some(context::<Arc<crate::media::Media>>(cx).as_ref()),
             live: Some(context::<crate::live::Hub>(cx)),
+            rates: Some(context::<Arc<dyn crate::ecb::EuroRates>>(cx).as_ref()),
         },
         authorization,
         &body,

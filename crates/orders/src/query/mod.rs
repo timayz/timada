@@ -13,6 +13,7 @@ mod orders;
 mod parcels;
 mod read_model;
 mod sales;
+mod sales_days;
 
 pub use carts::*;
 pub use catalog::*;
@@ -22,3 +23,4 @@ pub use orders::*;
 pub use parcels::*;
 pub use read_model::*;
 pub use sales::*;
+pub use sales_days::*;

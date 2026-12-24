@@ -610,7 +610,9 @@ pub(crate) async fn prepare_round(
         return fail("The days Google Ads was read on do not read as days.").await;
     };
     let period = crate::app::t::slug::sales::period_of_days(&zone, from, to);
-    let report = crate::sales_report::ad_report(db, tenant_id, period, &first, &last).await?;
+    // What was sold in the account's own currency: a round decides on
+    // figures no rate of the day moves.
+    let report = crate::sales_report::ad_report(db, None, tenant_id, period, &first, &last).await?;
     let items = timada_catalog::feed_items(db, tenant_id).await?;
 
     let resting = |subject: &str| {

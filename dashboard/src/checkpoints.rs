@@ -181,7 +181,9 @@ async fn read(
         45 => {
             let first = day_before(&last, D45_DAYS - 1);
             let report = match period_of(account, &first, &last) {
-                Some(period) => Some(ad_report(db, tenant_id, period, &first, &last).await?),
+                // What was sold in the account's own currency, as
+                // `after_ads` counts it.
+                Some(period) => Some(ad_report(db, None, tenant_id, period, &first, &last).await?),
                 None => None,
             };
             let ads = report

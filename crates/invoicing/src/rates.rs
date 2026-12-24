@@ -206,6 +206,11 @@ impl RateTable {
         self.days.is_empty()
     }
 
+    /// The oldest day with rates.
+    pub fn earliest_day(&self) -> Option<&str> {
+        self.days.keys().next().map(String::as_str)
+    }
+
     /// The most recent day with rates.
     pub fn latest_day(&self) -> Option<&str> {
         self.days.keys().next_back().map(String::as_str)

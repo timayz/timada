@@ -628,3 +628,106 @@ async fn the_sales_are_summed_by_the_country_they_were_delivered_in() {
     );
     assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
 }
+
+/// The sales day by day, without the report's own currency: what is
+/// counted at each day's rate. A day is a UTC day.
+#[tokio::test]
+async fn the_sales_in_other_currencies_are_read_day_by_day() {
+    use timada_orders::{PRODUCT_SALES_BY_DAY, SALES_BY_DAY, product_sales_by_day, sales_by_day};
+
+    let (executor, pool) = shop().await;
+    let orders = Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let mug = product(&catalog, "Mug", 3000, "USD").await;
+    let bowl = product(&catalog, "Bowl", 1000, "EUR").await;
+    let to = |country: &str| {
+        let mut checkout = checkout();
+        checkout.shipping.country = country.into();
+        checkout
+    };
+    // Two orders in dollars for the United States, one for Canada, one
+    // cancelled since; one in euros.
+    let first = cart_with(&orders, &mug, 2).await;
+    place(&orders, &first, to("US")).await;
+    let second = cart_with(&orders, &mug, 1).await;
+    let second = pay(&orders, &second, to("US")).await;
+    orders
+        .record_refund(ALICE, &second.order_id, "re_1", 500)
+        .await
+        .unwrap();
+    let third = cart_with(&orders, &mug, 1).await;
+    place(&orders, &third, to("CA")).await;
+    let fourth = cart_with(&orders, &mug, 1).await;
+    let fourth = place(&orders, &fourth, to("US")).await;
+    cancel(&orders, &fourth.order_id, "Changed their mind").await;
+    let fifth = cart_with(&orders, &bowl, 4).await;
+    place(&orders, &fifth, to("FR")).await;
+    catch_up(&executor, &pool).await;
+
+    let today = timada_core::unix_now() as i64 / 86_400;
+    // Without the euros: the dollars, a row a country.
+    let days = sales_by_day(&pool, TENANT, EVER, "EUR").await.unwrap();
+    let rows: Vec<(Option<&str>, &str, [i64; 4])> = days
+        .iter()
+        .map(|row| {
+            (
+                row.country.as_deref(),
+                row.currency.as_str(),
+                [row.orders, row.revenue_cents, row.refunded_cents, row.items],
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (Some("CA"), "USD", [1, 3000, 0, 1]),
+            (Some("US"), "USD", [2, 9000, 500, 3]),
+        ]
+    );
+    // Placed a moment ago: today, or yesterday when midnight just passed.
+    assert!(
+        days.iter()
+            .all(|row| (today - 1..=today).contains(&row.day))
+    );
+    // Leaving none out, the euros come too.
+    let all = sales_by_day(&pool, TENANT, EVER, "").await.unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all.iter().map(|row| row.orders).sum::<i64>(), 4);
+
+    // By product: the mug's four in dollars, not the bowls.
+    let products = product_sales_by_day(&pool, TENANT, EVER, "EUR")
+        .await
+        .unwrap();
+    assert_eq!(products.len(), 1);
+    assert_eq!(products[0].product_id, mug);
+    assert_eq!(products[0].currency, "USD");
+    assert_eq!((products[0].quantity, products[0].sales_cents), (4, 12000));
+    assert!(
+        product_sales_by_day(&pool, TENANT, EVER, "USD")
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| row.product_id == bowl)
+    );
+
+    // Each is one range of the index on when a sale was placed.
+    for (statement, index) in [
+        (SALES_BY_DAY, "orders_sales_placed"),
+        (PRODUCT_SALES_BY_DAY, "orders_sale_lines_placed"),
+    ] {
+        let plan: Vec<(i64, i64, i64, String)> = pool
+            .fetch_all(
+                &format!("EXPLAIN QUERY PLAN {statement}"),
+                (TENANT, 0i64, i64::MAX, "EUR"),
+            )
+            .await
+            .unwrap();
+        let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH") && line.contains(index)),
+            "{plan:?}"
+        );
+        assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
+    }
+}

@@ -7,9 +7,10 @@
 //! ([`timada_orders::OrderSource::channel`]): the last arrival before the
 //! shopper paid, as `source / medium`. Spend comes from what the daily
 //! read of Google Ads recorded (`timada-google`), on the same calendar
-//! days, in the account's currency: sales in another currency are left out
-//! of the comparison. A second channel that tells its spend is one more
-//! [`Paid`] kind and one more row.
+//! days, in the account's currency: a sale in another currency is counted
+//! in it at the euro reference rate of the day it was placed ([`convert`]),
+//! and left out, and named, only when no rate says. A second channel that
+//! tells its spend is one more [`Paid`] kind and one more row.
 //!
 //! The same sales are read country by country, each beside what its own
 //! campaigns cost ([`countries`]).
@@ -18,6 +19,7 @@
 //! sales say: what was sold for each 1 it left before ads, from the lines
 //! that kept their costs. A return above it earns, one below costs.
 
+pub mod convert;
 pub mod countries;
 
 use std::collections::BTreeMap;
@@ -31,7 +33,9 @@ use timada_orders::{
 };
 
 use crate::db::Db;
+use crate::ecb::EuroRates;
 use crate::export::csv_line;
+use convert::{Converter, foreign_products, foreign_sales};
 
 /// What kind of click brought an order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -235,6 +239,12 @@ pub struct AdReport {
     /// The same added up by the categories the catalog files the products
     /// under today; a product in two counts in both.
     pub categories: Vec<ItemRow>,
+    /// The other currencies sales were counted from, each sale at the
+    /// rate of its day.
+    pub converted: Vec<String>,
+    /// The currencies sales were left out in: no rate says what they are
+    /// worth in the report's.
+    pub left_out: Vec<String>,
 }
 
 impl AdReport {
@@ -325,17 +335,33 @@ fn sort(rows: &mut [ItemRow]) {
     });
 }
 
+/// The sales of a currency that is not the report's, among `sold`, when
+/// nothing counts them in it.
+fn not_counted<'a>(currency: &str, sold: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut left_out: Vec<String> = Vec::new();
+    for other in sold {
+        if other != currency && !left_out.iter().any(|seen| seen == other) {
+            left_out.push(other.to_owned());
+        }
+    }
+    left_out.sort();
+    left_out
+}
+
 /// The sales of `tenant_id` placed over `period` against what its ads cost
 /// on the days from `first` to `last` (`2026-11-20`, both included): the
-/// same days, as the Google Ads account counts them.
+/// same days, as the Google Ads account counts them. With `rates`, the
+/// sales in another currency are counted in the report's; without, they
+/// are left out.
 pub async fn ad_report(
     db: &Db,
+    rates: Option<&dyn EuroRates>,
     tenant_id: &str,
     period: Period,
     first: &str,
     last: &str,
 ) -> anyhow::Result<AdReport> {
-    let sources = sales_by_source(db, tenant_id, period).await?;
+    let mut sources = sales_by_source(db, tenant_id, period).await?;
     let account = ads_account_of(db, tenant_id).await?;
     let mut report = AdReport {
         connected: account.is_some(),
@@ -363,6 +389,33 @@ pub async fn ad_report(
             .first()
             .map(|row| row.currency.clone())
             .unwrap_or_default();
+    }
+    // The sales in other currencies, each day at its rate.
+    let mut sold = sales_by_product_source(db, tenant_id, period).await?;
+    match rates.filter(|_| !report.currency.is_empty()) {
+        Some(rates) => {
+            let mut converter = Converter::new(rates, &report.currency);
+            for sale in foreign_sales(db, &mut converter, tenant_id, period).await? {
+                sources.push(SourceSales {
+                    currency: sale.currency,
+                    source: sale.source,
+                    orders: sale.orders,
+                    revenue_cents: sale.revenue_cents,
+                    refunded_cents: sale.refunded_cents,
+                    costed_orders: sale.costed_orders,
+                    profit_cents: sale.profit_cents,
+                });
+            }
+            sold.extend(foreign_products(db, &mut converter, tenant_id, period).await?);
+            report.converted = converter.converted();
+            report.left_out = converter.left_out();
+        }
+        None => {
+            report.left_out = not_counted(
+                &report.currency,
+                sources.iter().map(|row| row.currency.as_str()),
+            );
+        }
     }
     report.channels = channels(
         &sources,
@@ -401,7 +454,7 @@ pub async fn ad_report(
             }
         }
     }
-    for sold in sales_by_product_source(db, tenant_id, period).await? {
+    for sold in sold {
         if sold.currency != report.currency || paid_of(sold.source.as_deref()) != Paid::GoogleAds {
             continue;
         }
@@ -467,9 +520,12 @@ fn signed(cents: i64) -> String {
 /// are) and each state of the United States something was delivered in
 /// (`us_state`: its two letters, empty when the address does not tell,
 /// then its name), told apart by their first cell. A profit is left empty
-/// where not every sale says what it left.
+/// where not every sale says what it left. The kinds of click, the
+/// products, the categories and the countries are in one currency: with
+/// `rates`, the sales in another are counted in it, each at its day's rate.
 pub async fn sales_lines(
     db: &Db,
+    rates: Option<&dyn EuroRates>,
     campaigns: &BTreeMap<String, String>,
     tenant_id: &str,
     period: Period,
@@ -485,7 +541,7 @@ pub async fn sales_lines(
         }
     };
     let cents = |cents: i64| format_amount(cents.max(0) as u64);
-    let report = ad_report(db, tenant_id, period, first, last).await?;
+    let report = ad_report(db, rates, tenant_id, period, first, last).await?;
     for total in sales_totals(db, tenant_id, period).await? {
         let spend =
             (total.currency == report.currency && report.connected).then_some(report.spend_cents);
@@ -580,7 +636,7 @@ pub async fn sales_lines(
         }
     }
     let by_country =
-        countries::country_report(db, campaigns, tenant_id, period, (first, last)).await?;
+        countries::country_report(db, rates, campaigns, tenant_id, period, (first, last)).await?;
     for row in &by_country.rows {
         csv_line(
             &mut out,

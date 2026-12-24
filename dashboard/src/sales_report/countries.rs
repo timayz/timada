@@ -12,16 +12,19 @@
 //!
 //! As in the rest of the report, everything is in one currency (the Google
 //! Ads account's when spend was read, else the one the shop sold the most
-//! in) and sales in another are left out.
+//! in): a sale in another is counted in it at the rate of the day it was
+//! placed ([`super::convert`]), and left out only when no rate says.
 
 use std::collections::BTreeMap;
 
 use timada_google::{AdsFigures, ads_account_of, ads_by_campaign, ads_totals};
 use timada_orders::{Period, sales_by_country};
 
-use super::{Paid, paid_of, ratio};
+use super::convert::{Converter, foreign_sales};
+use super::{Paid, not_counted, paid_of, ratio};
 use crate::cluster::Executor;
 use crate::db::Db;
+use crate::ecb::EuroRates;
 
 /// What a country is called: `Germany`, or its two letters when they name
 /// none.
@@ -158,7 +161,11 @@ pub struct CountryReport {
     /// What the campaigns that say no country cost over the days: the ones
     /// timada did not create.
     pub other_spend_cents: i64,
-    /// The currencies sales were left out in, for not being the report's.
+    /// The other currencies sales were counted from, each sale at the
+    /// rate of its day.
+    pub converted: Vec<String>,
+    /// The currencies sales were left out in: no rate says what they are
+    /// worth in the report's.
     pub left_out: Vec<String>,
 }
 
@@ -174,15 +181,17 @@ impl CountryReport {
 /// The sales of `tenant_id` placed over `period`, by the country they were
 /// delivered in, against what each country's campaigns (`campaigns`, see
 /// [`campaign_countries`]) cost on the days from `first` to `last`
-/// (`2026-11-20`, both included).
+/// (`2026-11-20`, both included). With `rates`, the sales in another
+/// currency are counted in the report's; without, they are left out.
 pub async fn country_report(
     db: &Db,
+    rates: Option<&dyn EuroRates>,
     campaigns: &BTreeMap<String, String>,
     tenant_id: &str,
     period: Period,
     (first, last): (&str, &str),
 ) -> anyhow::Result<CountryReport> {
-    let sales = sales_by_country(db, tenant_id, period).await?;
+    let mut sales = sales_by_country(db, tenant_id, period).await?;
     let account = ads_account_of(db, tenant_id).await?;
     let mut report = CountryReport {
         connected: account.is_some(),
@@ -216,11 +225,22 @@ pub async fn country_report(
             ..CountryRow::default()
         })
     }
+    match rates.filter(|_| !report.currency.is_empty()) {
+        Some(rates) => {
+            let mut converter = Converter::new(rates, &report.currency);
+            sales.extend(foreign_sales(db, &mut converter, tenant_id, period).await?);
+            report.converted = converter.converted();
+            report.left_out = converter.left_out();
+        }
+        None => {
+            report.left_out = not_counted(
+                &report.currency,
+                sales.iter().map(|row| row.currency.as_str()),
+            );
+        }
+    }
     for sale in &sales {
         if sale.currency != report.currency {
-            if !report.left_out.contains(&sale.currency) {
-                report.left_out.push(sale.currency.clone());
-            }
             continue;
         }
         let row = of(&mut rows, sale.country.clone());
@@ -247,7 +267,6 @@ pub async fn country_report(
     for ads in &spent {
         of(&mut rows, Some(ads.country.clone())).spend_cents = Some(ads.figures.cost_cents());
     }
-    report.left_out.sort();
     report.rows = rows.into_values().collect();
     report.rows.sort_by(|a, b| {
         (b.revenue_cents, b.spend_cents, &a.country).cmp(&(

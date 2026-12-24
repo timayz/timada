@@ -488,6 +488,7 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         )?,
         crate::seal::webhook_keys(&config),
         url.clone(),
+        euro_rates.clone(),
     )
     .start(crate::scheduled_exports::SWEEP_EVERY);
 
