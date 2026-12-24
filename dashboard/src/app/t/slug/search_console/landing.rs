@@ -78,6 +78,17 @@ pub fn parts_of(address: &str) -> Option<Vec<String>> {
     )
 }
 
+/// The language the page at `address` is read in, among `others` (the
+/// languages the storefront is read in beside the main one): the one its
+/// path starts with; empty for the main one, and for what is no address.
+pub fn language_of<'a>(address: &str, others: &'a [String]) -> &'a str {
+    let first = parts_of(address).and_then(|parts| parts.into_iter().next());
+    others
+        .iter()
+        .find(|other| Some(*other) == first.as_ref())
+        .map_or("", String::as_str)
+}
+
 /// The path of an address, for a table to show: `/a/b`, `/` for the home
 /// page, the address itself when it is none.
 pub fn path_of(address: &str) -> String {

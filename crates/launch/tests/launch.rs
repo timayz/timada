@@ -294,3 +294,112 @@ async fn a_word_given_for_a_country_is_kept_on_that_countrys_stream() {
     let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
     assert_eq!(germany.confirmed(timada_launch::STEP_COUNTRY_VAT), None);
 }
+
+#[tokio::test]
+async fn a_countrys_checkpoints_are_its_own_judged_on_the_shops_thresholds() {
+    use timada_launch::{country_checkpoint_ahead, country_checkpoint_due};
+    let launches = command().await;
+    let started = NOW;
+    assert_eq!(
+        country_checkpoint_due(None, started, started + 20 * DAY),
+        None
+    );
+    assert_eq!(
+        country_checkpoint_due(None, started, started + 21 * DAY),
+        Some(21)
+    );
+    // Day 120, every channel together, is the shop's alone.
+    assert_eq!(country_checkpoint_ahead(started, started + 100 * DAY), None);
+    assert!(matches!(
+        launches
+            .record_country_checkpoint(
+                LAUNCH_ACTOR,
+                "DE",
+                started,
+                Reading::Day120 {
+                    margin_bps: Some(1_500),
+                    margin_before_bps: None,
+                },
+            )
+            .await,
+        Err(LaunchError::UnknownCheckpoint)
+    ));
+
+    // The shop asks more of a first three weeks than the default.
+    launches
+        .set_thresholds(ALICE, vec![(D21_GO.to_owned(), "0.90".to_owned())])
+        .await
+        .unwrap();
+    let reading = Reading::Day21 {
+        return_hundredths: Some(85),
+        clicks: 640,
+    };
+    assert!(
+        launches
+            .record_country_checkpoint(LAUNCH_ACTOR, "de", started, reading)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !launches
+            .record_country_checkpoint(LAUNCH_ACTOR, "DE", started, reading)
+            .await
+            .unwrap()
+    );
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert_eq!(germany.reached(21).unwrap().advice, FIX);
+    assert_eq!(
+        country_checkpoint_due(Some(&germany), started, started + 200 * DAY),
+        Some(45)
+    );
+    // Nothing of it on the shop's own launch, nor on another country's.
+    let shop = launches.load_launch().await.unwrap().unwrap();
+    assert!(shop.reached.is_empty());
+    assert!(launches.load_country_launch("NL").await.unwrap().is_none());
+
+    // The decision is the country's too.
+    assert!(matches!(
+        launches
+            .record_country_decision(ALICE, "NL", 21, GO_ON, "")
+            .await,
+        Err(LaunchError::NotReached)
+    ));
+    assert!(matches!(
+        launches
+            .record_country_decision(ALICE, "DE", 120, GO_ON, "")
+            .await,
+        Err(LaunchError::UnknownCheckpoint)
+    ));
+    launches
+        .record_country_decision(ALICE, "DE", 21, STOP, "Too dear a click.")
+        .await
+        .unwrap();
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    let decision = germany.reached(21).unwrap().decision.clone().unwrap();
+    assert_eq!(
+        (decision.decision.as_str(), decision.note.as_str()),
+        (STOP, "Too dear a click.")
+    );
+
+    // Its notice has its own stream, and says which country it is of.
+    let claimant = || timada_core::Claimant {
+        node: "node-a",
+        now: NOW,
+    };
+    assert!(
+        launches
+            .claim_notice("DE", 21, NOW + 7 * DAY, claimant())
+            .await
+            .unwrap()
+    );
+    let notice = launches.load_notice("DE", 21).await.unwrap().unwrap();
+    assert_eq!((notice.country.as_str(), notice.checkpoint), ("DE", 21));
+    assert!(launches.load_notice("", 21).await.unwrap().is_none());
+    launches.record_notice_sent("DE", 21).await.unwrap();
+    assert!(
+        !launches
+            .claim_notice("DE", 21, NOW + 7 * DAY, claimant())
+            .await
+            .unwrap()
+    );
+}

@@ -356,6 +356,18 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     });
     expect(german.status).toBe("ENABLED");
 
+    // Germany's checkpoints are counted from its own campaign: three, the
+    // shop's target and thresholds left on the shop's page.
+    await page.goto(`/t/${shop.slug}/checkpoints`);
+    await page.locator("[data-checkpoint-countries] [data-checkpoint-country=DE]").click();
+    await expect(page).toHaveURL(new RegExp(`/t/${shop.slug}/checkpoints\\?country=DE$`));
+    await expect(page.getByRole("heading", { name: "Checkpoints in Germany" })).toBeVisible();
+    await expect(page.locator("[data-checkpoint]")).toHaveCount(3);
+    await expect(page.locator("[data-checkpoint='21']")).toHaveAttribute("data-checkpoint-state", "ahead");
+    await expect(page.locator("[data-target]")).toHaveCount(0);
+    await expect(page.locator("[data-checkpoint-thresholds]")).toHaveCount(0);
+    await page.goto(`/t/${shop.slug}/ads/campaigns?country=DE`);
+
     // Germany is paused alone: France's campaign runs on.
     await shopping.getByRole("button", { name: "Pause it" }).click();
     await expect(page.getByRole("status")).toContainText("Google Ads is being told to pause the campaign.");

@@ -477,10 +477,10 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "checkpoints",
-        description: "A shop's target and its checkpoints (days 21, 45, 90 and 120 of its first campaign): what each read, what its numbers say, what was decided, and which comes next.",
+        description: "A shop's target and its checkpoints (days 21, 45, 90 and 120 of its first campaign): what each read, what its numbers say, what was decided, and which comes next. With country, the checkpoints of a country the shop opened beside the first: days 21, 45 and 90 of that country's own Shopping campaign, judged on the shop's thresholds; the target and the thirty days' profit are the shop's alone.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
-        arguments: &[SHOP],
+        arguments: &[SHOP, COUNTRY_OPENED],
     },
     Tool {
         name: "list_pages",
@@ -2167,10 +2167,26 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             })
         }
         "checkpoints" => {
-            let launch = timada_launch::Command::new(store.clone(), tenant_id)
-                .load_launch()
-                .await?;
-            let standing = crate::checkpoints::standing(store, db, tenant_id, caller.now).await?;
+            let home = crate::campaigns::home_country(store, tenant_id).await?;
+            let country = match text(arguments, "country") {
+                None => None,
+                Some(given) => Some(timada_launch::normalize_country(given).ok_or_else(|| {
+                    Refused::Arguments("« country » is two letters, as DE.".to_owned())
+                })?),
+            }
+            // The shop's own checkpoints are its home country's.
+            .filter(|country| *country != home);
+            let launches = timada_launch::Command::new(store.clone(), tenant_id);
+            let (launch, standing) = match &country {
+                Some(country) => (
+                    launches.load_country_launch(country).await?,
+                    crate::checkpoints::standing_in(store, tenant_id, country, caller.now).await?,
+                ),
+                None => (
+                    launches.load_launch().await?,
+                    crate::checkpoints::standing(store, db, tenant_id, caller.now).await?,
+                ),
+            };
             let target = launch
                 .as_ref()
                 .and_then(|launch| launch.target())
@@ -2195,6 +2211,26 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     })
                 })
                 .collect();
+            // A reading of a campaign started before this one says nothing
+            // of this one.
+            let reached: Vec<Value> = match &country {
+                Some(_) => launch
+                    .iter()
+                    .flat_map(|launch| &launch.reached)
+                    .zip(reached)
+                    .filter(|(held, _)| Some(held.started_at) == standing.started_at)
+                    .map(|(_, said)| said)
+                    .collect(),
+                None => reached,
+            };
+            if let Some(country) = &country {
+                return Ok(json!({
+                    "country": country,
+                    "campaign_live_since": standing.started_at,
+                    "next": standing.ahead.map(|(day, at)| json!({ "day": day, "at": at })),
+                    "read": reached,
+                }));
+            }
             json!({
                 "target": target,
                 "first_campaign_live_since": standing.started_at,

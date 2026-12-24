@@ -48,6 +48,25 @@ pub enum Launch {
         why: String,
         reached_by: String,
     },
+    /// A checkpoint's day came for a country opened beside the first,
+    /// counted from the start of that country's own campaign: written on
+    /// the country's stream ([`country_launch_id`](crate::country_launch_id)),
+    /// which it names, as a reader of the stream alone cannot tell it.
+    CountryCheckpointReached {
+        /// Two letters, upper case.
+        country: String,
+        /// One of [`COUNTRY_CHECKPOINTS`](crate::COUNTRY_CHECKPOINTS).
+        checkpoint: u32,
+        /// Unix seconds the days are counted from: when the country's
+        /// campaign went live.
+        started_at: u64,
+        figures: Vec<Figure>,
+        /// One of [`ADVICES`](crate::ADVICES).
+        advice: String,
+        /// Why, in a sentence.
+        why: String,
+        reached_by: String,
+    },
     /// What the merchant decided at a checkpoint, and why.
     DecisionRecorded {
         checkpoint: u32,
@@ -85,6 +104,14 @@ pub enum Notice {
     /// What the stream is about, written with the first claim: the notice
     /// of `checkpoint`, worth sending until `expires_at` (unix seconds).
     Owed { checkpoint: u32, expires_at: u64 },
+    /// [`Owed`](Notice::Owed), for the checkpoint of a country opened
+    /// beside the first.
+    OwedIn {
+        /// Two letters, upper case.
+        country: String,
+        checkpoint: u32,
+        expires_at: u64,
+    },
     /// Node `by` took the sending, until `until` should it never say how it
     /// went.
     MailClaimed { by: String, until: u64 },

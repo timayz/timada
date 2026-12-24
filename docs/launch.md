@@ -199,6 +199,38 @@ again, the last word stands and both stay in the stream.
 A "stop" is advice. Nothing is paused, unpublished or switched off by
 timada because of a checkpoint or a decision.
 
+## The checkpoints of a country (#966)
+
+A country opened beside the first has checkpoints of its own, on the same
+page (`/t/{slug}/checkpoints?country=DE`): three, counted in days from the
+moment that country's own Shopping campaign went live (#964), and judged on
+the shop's thresholds.
+
+| Day | Reads |
+|---|---|
+| 21 | The country's campaign's return on ad spend, as Google Ads counts it, over its first 21 days |
+| 45 | What the orders delivered in the country that came from a Google ad sold for 1 its campaigns cost, over the 21 days before, against what the sales there must bring to break even (#965) |
+| 90 | Search Console over the pages of the language the country is shown in: the categories in the first positions, and the impressions of those pages over the four weeks before and the four before those |
+
+Day 120, the margin of every channel together, stays the shop's alone, as
+do the target and the thresholds.
+
+Day 45's break-even is known once every order delivered there over the
+period says what it left. Its tuning round is the country's own (#964).
+
+Search Console's pages, as timada reads them, do not say where they were
+searched from: day 90 tells a country by its language. A country that reads
+the shop's main language (Belgium for a French shop) is read over the main
+language's pages, which it shares with the home country.
+
+They are read on the same pass as the shop's (`read_due_abroad`), one a
+country a pass, and recorded on the country's stream
+(`Launch::CountryCheckpointReached`, which names the country). The owners
+are mailed as for the shop's (« Day 21 in Germany »), once a checkpoint and
+a country (`Notice::OwedIn`), and a member records the decision on the
+country's page. The campaign a shop was given before each country had its
+own is the shop's first, wherever it shows: it has no country checkpoints.
+
 ## On the shop's home
 
 Once the first campaign runs, a tile shows the next checkpoint and its
