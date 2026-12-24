@@ -356,6 +356,21 @@ async fn the_target_return_moves_in_small_steps_with_days_between() {
             .unwrap()
             .target_was_used()
     );
+    // A round that failed since read nothing: the target is still the one
+    // a round decided on.
+    google.request_round(ALICE, &tid(), SHOP).await.unwrap();
+    google
+        .record_round_failure(GOOGLE_ACTOR, &tid(), SHOP, "Google Ads did not answer.")
+        .await
+        .unwrap();
+    assert!(
+        google
+            .load_tuning(&tid())
+            .await
+            .unwrap()
+            .unwrap()
+            .target_was_used()
+    );
     let days = |n: u64| set_at + n * 86_400;
     // Too far at once, whenever.
     for far in ["4.11", "3.80", "5"] {
