@@ -16,6 +16,10 @@
 //! cost against what the orders they brought were paid
 //! (`crate::sales_report`): for the shop, by kind of click (paid or not),
 //! by product and by category, each beside its break-even.
+//!
+//! The same sales are read by the country they were delivered in, each
+//! beside what its own campaigns cost (`crate::sales_report::countries`,
+//! #965): a country that was just opened is judged on its own.
 
 pub mod export;
 
@@ -44,6 +48,7 @@ use crate::components::table::{
 };
 use crate::db::Db;
 use crate::export::{schedule_card, schedule_view};
+use crate::sales_report::countries::{campaign_countries, country_report};
 use crate::sales_report::{ItemRow, Paid, Verdict, ad_report};
 use crate::sales_tax::{Thresholds, standings, threshold_label};
 use crate::ui::{
@@ -242,6 +247,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 .iter()
                 .any(|country| country == UNITED_STATES)
         });
+    let store = access.executor()?.clone();
     let TenantAccess { tenant, .. } = access;
     let zone = TimeZone::get(tenant.shop_time_zone()).unwrap_or(TimeZone::UTC);
     let today = Timestamp::now().to_zoned(zone.clone()).date();
@@ -279,7 +285,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let ads = ad_report(db, &tenant.id, period, &first, &last)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    let campaigns = campaign_countries(&store, &tenant.id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    let by_country = country_report(db, &campaigns, &tenant.id, period, (&first, &last))
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
     let ads_page = href!(super::ads::index, slug: slug.clone()).resolve(cx);
+    let campaigns_page = href!(super::ads::campaigns::index, slug: slug.clone()).resolve(cx);
     let free_share = ads
         .free_share_bps()
         .map(|bps| format!("{}.{} %", bps / 100, (bps % 100) / 10));
@@ -451,6 +464,79 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         }
                     )
                 )
+            )
+
+            section_card(
+                title: Some("By country"),
+                description: Some("The orders by the country they were delivered in, each beside what its own campaigns cost on Google Ads over the same days. The return is what the orders an ad brought there were paid for 1 spent; what is left after ads is the profit of every order delivered there less that spend, told when each of them kept what its goods cost. A campaign made for several countries counts whole for the shop's home country."),
+                attrs: attributes! { data-sales-countries=(&by_country.currency) },
+                table(
+                    table_header(
+                        table_row(
+                            table_head("Country")
+                            table_head(attrs: attributes! { class="text-right" }, "Orders")
+                            table_head(attrs: attributes! { class="text-right" }, "Revenue")
+                            table_head(attrs: attributes! { class="text-right" }, "Refunds")
+                            table_head(attrs: attributes! { class="text-right" }, "Profit")
+                            table_head(attrs: attributes! { class="text-right" }, "Ad spend")
+                            table_head(attrs: attributes! { class="text-right" }, "Return")
+                            table_head(attrs: attributes! { class="text-right" }, "After ads")
+                        )
+                    )
+                    table_body(
+                        if by_country.rows.is_empty() {
+                            empty_row(colspan: 8, text: "Nothing sold or spent over these days.")
+                        }
+                        for row in &by_country.rows {
+                            table_row(
+                                attrs: attributes! { data-sales-country=(row.key()) },
+                                table_cell(
+                                    (row.name())
+                                    if let Some(code) = &row.country {
+                                        " " <span class="text-muted-foreground">(code)</span>
+                                    }
+                                )
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-orders=(row.orders) }, (row.orders))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-revenue=(row.revenue_cents) }, (money(row.revenue_cents, &by_country.currency)))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-refunds=(row.refunded_cents) }, (money(row.refunded_cents, &by_country.currency)))
+                                table_cell(
+                                    attrs: attributes! { class="text-right tabular-nums" data-profit=(if row.costed_orders > 0 { row.profit_cents.to_string() } else { String::new() }) },
+                                    if row.orders > 0 {
+                                        (profit_label(row.profit_cents, row.costed_orders, row.orders, &by_country.currency))
+                                    }
+                                )
+                                table_cell(
+                                    attrs: attributes! { class="text-right tabular-nums" data-spend=(row.spend_cents.map(|cents| cents.to_string()).unwrap_or_default()) },
+                                    if let Some(spend) = row.spend_cents {
+                                        (money(spend, &by_country.currency))
+                                    } else if by_country.connected {
+                                        "No campaign"
+                                    }
+                                )
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-return="" }, if row.spend_cents.is_some() { (ratio(row.return_hundredths())) })
+                                table_cell(
+                                    attrs: attributes! { class="text-right tabular-nums" data-after-ads=(row.after_ads_cents().map(|cents| cents.to_string()).unwrap_or_default()) },
+                                    if let Some(left) = row.after_ads_cents() {
+                                        (signed_money(left, &by_country.currency))
+                                    }
+                                )
+                            )
+                        }
+                    )
+                )
+                if by_country.other_spend_cents > 0 {
+                    <p class="mt-4 text-sm text-muted-foreground" data-sales-other-spend=(by_country.other_spend_cents)>
+                        (money(by_country.other_spend_cents, &by_country.currency))
+                        " more went to campaigns that were not created from the "
+                        <a href=(&campaigns_page) class=(LINK)>"campaigns page"</a>
+                        ": they say no country, and count in none."
+                    </p>
+                }
+                if !by_country.left_out.is_empty() {
+                    <p class="mt-4 text-sm text-muted-foreground" data-sales-countries-left-out="">
+                        "Without the sales in " (by_country.left_out.join(", ")) ": they are not in the currency above."
+                    </p>
+                }
             )
 
             if ads.connected {
@@ -681,7 +767,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             section_card(
                 title: Some("Export"),
                 attrs: attributes! { id="export" class="scroll-mt-20" },
-                description: Some("These days' report as a CSV file: the totals, each source, each kind of click, each product, each category and each state of the United States, with what the ads cost."),
+                description: Some("These days' report as a CSV file: the totals, each source, each kind of click, each product, each category, each country and each state of the United States, with what the ads cost."),
                 <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(&export_url) data-sales-export="">"Export these days as CSV"</a>
             )
             schedule_card(

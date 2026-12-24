@@ -1242,6 +1242,12 @@ test("a sale keeps what it cost and shows in the sales report, by product and by
     await expect(seller.locator("[data-sales-quantity]")).toHaveText("1");
     await expect(seller).toContainText("6.42 €");
     await expect(page.locator('[data-sales-category="Mugs"]')).toContainText("12.50 €");
+    // And by the country it was delivered in.
+    const country = page.locator('[data-sales-country="FR"]');
+    await expect(country).toContainText("France");
+    await expect(country.locator("[data-orders]")).toHaveAttribute("data-orders", "1");
+    await expect(country.locator("[data-revenue]")).toHaveAttribute("data-revenue", "1250");
+    await expect(country.locator("[data-profit]")).toHaveAttribute("data-profit", "642");
 
     // What sold comes first in its category, on the storefront: the
     // ranking follows the sale, the newest first again when asked.

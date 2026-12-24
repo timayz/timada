@@ -11,9 +11,14 @@
 //! of the comparison. A second channel that tells its spend is one more
 //! [`Paid`] kind and one more row.
 //!
+//! The same sales are read country by country, each beside what its own
+//! campaigns cost ([`countries`]).
+//!
 //! The break-even of a product or a category is what the period's own
 //! sales say: what was sold for each 1 it left before ads, from the lines
 //! that kept their costs. A return above it earns, one below costs.
+
+pub mod countries;
 
 use std::collections::BTreeMap;
 
@@ -456,13 +461,16 @@ fn signed(cents: i64) -> String {
 
 /// The sales report of `tenant_id` over `period` as the lines of a CSV
 /// file, without its head: the totals a currency, then each source, each
-/// kind of click, each product, each category and each state of the United
-/// States something was delivered in (`us_state`: its two letters, empty
-/// when the address does not tell, then its name), told apart by their
-/// first cell. A profit is left empty where not every sale says what it
-/// left.
+/// kind of click, each product, each category, each country something was
+/// delivered in or advertised in (`country`: its two letters, then its
+/// name, with what its own campaigns cost, `campaigns` saying which those
+/// are) and each state of the United States something was delivered in
+/// (`us_state`: its two letters, empty when the address does not tell,
+/// then its name), told apart by their first cell. A profit is left empty
+/// where not every sale says what it left.
 pub async fn sales_lines(
     db: &Db,
+    campaigns: &BTreeMap<String, String>,
     tenant_id: &str,
     period: Period,
     first: &str,
@@ -570,6 +578,31 @@ pub async fn sales_lines(
                 ],
             );
         }
+    }
+    let by_country =
+        countries::country_report(db, campaigns, tenant_id, period, (first, last)).await?;
+    for row in &by_country.rows {
+        csv_line(
+            &mut out,
+            &[
+                "country".to_owned(),
+                row.key().to_owned(),
+                row.name().to_owned(),
+                by_country.currency.clone(),
+                row.orders.to_string(),
+                row.items.to_string(),
+                cents(row.revenue_cents),
+                cents(row.refunded_cents),
+                whole(row.profit_cents, row.costed_orders, row.orders),
+                row.spend_cents.map(cents).unwrap_or_default(),
+                decimal(row.return_hundredths()),
+                String::new(),
+                row.after_ads_cents()
+                    .filter(|_| row.orders > 0 || row.spend_cents.is_some_and(|spend| spend > 0))
+                    .map(signed)
+                    .unwrap_or_default(),
+            ],
+        );
     }
     for state in sales_by_us_state(db, tenant_id, period).await? {
         let code = state.state.as_deref().unwrap_or("");

@@ -26,6 +26,9 @@ use timada_tenancy::{
 
 use super::{Caller, Refused};
 use crate::proposals::{Draft, Refusal, prepare_marked};
+use crate::sales_report::countries::{
+    ads_by_country, campaign_countries, country_name, country_report,
+};
 
 /// How many products, searches and pages a report names.
 const TOP: i64 = 50;
@@ -432,14 +435,14 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sales_report",
-        description: "What a shop sold over the last days, a row a currency: orders, revenue, refunds, profit where every sale says what it left, and what Google Ads cost over the same days.",
+        description: "What a shop sold over the last days, a row a currency: orders, revenue, refunds, profit where every sale says what it left, and what Google Ads cost over the same days. Then the same by the country the orders were delivered in (by_country), each beside what its own campaigns cost: the return on what the orders an ad brought there were paid, and what the country left once its ads are paid. A campaign timada did not create says no country (ad_spend_of_no_country).",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
         arguments: &[SHOP, DAYS],
     },
     Tool {
         name: "ads_report",
-        description: "What a shop's Google Ads account cost and brought over the last days read: totals, then by campaign, by ad group, by product and by search, each with cost, clicks, conversions and conversion value. Each country has its own campaigns: campaigns_held lists the ones timada created, each with its country, so a row of the report is told by its campaign's id. With country, the ad groups, products and searches are the ones of that country's Shopping campaign alone. Then that country's Shopping campaign as timada holds it (campaign; the home country's when none is named): its ad groups with their ids and what a click is paid in each, the devices' adjustments, the searches excluded.",
+        description: "What a shop's Google Ads account cost and brought over the last days read: totals, then by campaign, by country (the campaigns of each added up), by ad group, by product and by search, each with cost, clicks, conversions and conversion value. Each country has its own campaigns: campaigns_held lists the ones timada created, each with its country, so a row of the report is told by its campaign's id. With country, the ad groups, products and searches are the ones of that country's Shopping campaign alone. Then that country's Shopping campaign as timada holds it (campaign; the home country's when none is named): its ad groups with their ids and what a click is paid in each, the devices' adjustments, the searches excluded.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
         arguments: &[SHOP, DAYS, COUNTRY_OF_CAMPAIGN],
@@ -1823,7 +1826,44 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 }
                 None => Value::Null,
             };
-            json!({ "days": days, "sales": totals, "google_ads": ads })
+            // Country by country, each beside what its own campaigns cost.
+            let campaigns = campaign_countries(caller.store, tenant_id).await?;
+            let countries =
+                country_report(db, &campaigns, tenant_id, period, (&first, &last)).await?;
+            let by_country: Vec<Value> = countries
+                .rows
+                .iter()
+                .map(|row| {
+                    json!({
+                        "country": row.country,
+                        "name": row.name(),
+                        "orders": row.orders,
+                        "revenue": amount(row.revenue_cents),
+                        "refunded": amount(row.refunded_cents),
+                        "items": row.items,
+                        // Known only when every order says what it left.
+                        "profit": (row.orders > 0 && row.costed_orders == row.orders)
+                            .then(|| amount(row.profit_cents)),
+                        "orders_from_google_ads": row.ad_orders,
+                        "revenue_from_google_ads": amount(row.ad_revenue_cents),
+                        // None for a country with no campaign of its own.
+                        "ad_spend": row.spend_cents.map(amount),
+                        "return_on_ad_spend": row.return_hundredths().map(|back| back as f64 / 100.0),
+                        "profit_after_ads": row.after_ads_cents().map(amount),
+                    })
+                })
+                .collect();
+            json!({
+                "days": days,
+                "sales": totals,
+                "google_ads": ads,
+                "by_country": {
+                    "currency": countries.currency,
+                    "countries": by_country,
+                    "ad_spend_of_no_country": amount(countries.other_spend_cents),
+                    "currencies_left_out": countries.left_out,
+                },
+            })
         }
         "ads_report" => {
             let days = days(arguments)?;
@@ -1914,6 +1954,27 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     row
                 })
                 .collect();
+            // The campaigns added up by the country each is for.
+            let campaigns = campaign_countries(caller.store, tenant_id).await?;
+            let (spent, of_no_country) =
+                ads_by_country(db, &campaigns, tenant_id, &customer_id, (&first, &last)).await?;
+            let by_country: Vec<Value> = spent
+                .iter()
+                .map(|country| {
+                    let figures = country.figures;
+                    json!({
+                        "country": country.country,
+                        "name": country_name(&country.country),
+                        "campaign_ids": country.campaigns,
+                        "cost": amount(figures.cost_cents()),
+                        "impressions": figures.impressions,
+                        "clicks": figures.clicks,
+                        "conversions": figures.conversions_milli as f64 / 1_000.0,
+                        "conversion_value": amount(figures.value_cents()),
+                        "return_on_ad_spend": figures.return_hundredths().map(|back| back as f64 / 100.0),
+                    })
+                })
+                .collect();
             json!({
                 "first_day": first,
                 "last_day": last,
@@ -1930,6 +1991,8 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 "ad_groups": lines(by_group, true),
                 "products": products,
                 "searches": terms,
+                "by_country": by_country,
+                "cost_of_no_country": amount(of_no_country.cost_cents()),
                 "campaigns_held": super::ads::campaigns_held(caller, tenant_id).await?,
                 "campaign": campaign,
             })

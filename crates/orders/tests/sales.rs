@@ -520,3 +520,111 @@ async fn the_sales_delivered_in_the_united_states_are_summed_by_state() {
     );
     assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
 }
+
+/// What a shop sold into each country, a row a channel: a cancelled order
+/// counts for nothing, a refund is taken off what its order left, and the
+/// rows of one country add up to what was delivered there.
+#[tokio::test]
+async fn the_sales_are_summed_by_the_country_they_were_delivered_in() {
+    use timada_orders::{Click, OrderSource, SALES_BY_COUNTRY, sales_by_country};
+
+    let (executor, pool) = shop().await;
+    let orders = Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let mug = product(&catalog, "Mug", 3000, "EUR").await;
+    let to = |country: &str, ad: bool| {
+        let mut checkout = checkout();
+        checkout.shipping.country = country.into();
+        let click = Click {
+            utm_source: Some("google".into()),
+            utm_medium: Some("cpc".into()),
+            ..Click::default()
+        };
+        checkout.source = ad.then(|| OrderSource {
+            first: click.clone(),
+            last: click,
+        });
+        checkout
+    };
+    assert!(
+        sales_by_country(&pool, TENANT, EVER)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Germany: two orders an ad brought, 10.00 given back on the first,
+    // and one that came by itself.
+    let first = cart_with(&orders, &mug, 2).await;
+    let first = pay(&orders, &first, to("DE", true)).await;
+    orders
+        .record_refund(ALICE, &first.order_id, "re_1", 1000)
+        .await
+        .unwrap();
+    let second = cart_with(&orders, &mug, 1).await;
+    pay(&orders, &second, to("DE", true)).await;
+    let third = cart_with(&orders, &mug, 1).await;
+    place(&orders, &third, to("DE", false)).await;
+    // France: one order, and one cancelled since.
+    let fourth = cart_with(&orders, &mug, 5).await;
+    place(&orders, &fourth, to("FR", false)).await;
+    let fifth = cart_with(&orders, &mug, 1).await;
+    let fifth = place(&orders, &fifth, to("FR", true)).await;
+    cancel(&orders, &fifth.order_id, "Changed their mind").await;
+    catch_up(&executor, &pool).await;
+
+    let countries = sales_by_country(&pool, TENANT, EVER).await.unwrap();
+    // Orders, revenue, refunds and things sold.
+    let rows: Vec<(Option<&str>, Option<&str>, [i64; 4])> = countries
+        .iter()
+        .map(|row| {
+            (
+                row.country.as_deref(),
+                row.source.as_deref(),
+                [row.orders, row.revenue_cents, row.refunded_cents, row.items],
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (Some("FR"), None, [1, 15000, 0, 5]),
+            (Some("DE"), Some("google / cpc"), [2, 9000, 1000, 3]),
+            (Some("DE"), None, [1, 3000, 0, 1]),
+        ]
+    );
+    assert!(countries.iter().all(|row| row.currency == "EUR"));
+    // No product says what it cost: no order says what it left.
+    assert!(countries.iter().all(|row| row.costed_orders == 0));
+
+    // Another shop's orders, and another period, are not this one's.
+    assert!(
+        sales_by_country(&pool, "other", EVER)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let before = Period { from: 0, to: 1 };
+    assert!(
+        sales_by_country(&pool, TENANT, before)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // One range of the shop's sales by when they were placed.
+    let plan: Vec<(i64, i64, i64, String)> = pool
+        .fetch_all(
+            &format!("EXPLAIN QUERY PLAN {SALES_BY_COUNTRY}"),
+            (TENANT, 0i64, i64::MAX),
+        )
+        .await
+        .unwrap();
+    let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH") && line.contains("orders_sales_placed")),
+        "{plan:?}"
+    );
+    assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
+}
