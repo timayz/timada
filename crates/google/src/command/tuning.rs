@@ -85,6 +85,10 @@ pub struct TuningState {
     /// Unix seconds since when the return an ad group is held to is the
     /// one set; 0 while it is the default.
     pub target_set_at: u64,
+    /// A round was prepared since the return was last set: told by the
+    /// order of the stream's events, for a round and a change of the same
+    /// second carry the same time.
+    target_used: bool,
 }
 
 impl TuningState {
@@ -99,11 +103,10 @@ impl TuningState {
     }
 
     /// Whether a round decided on the return an ad group is held to as it
-    /// is set now: one prepared since it was set.
+    /// is set now: one prepared since it was set. A round that failed read
+    /// nothing, and changes nothing here.
     pub fn target_was_used(&self) -> bool {
-        self.last_round
-            .as_ref()
-            .is_some_and(|last| last.error.is_none() && last.at >= self.target_set_at)
+        self.target_used
     }
 
     /// Whether a round is due at `now` by the shop's own schedule: it
@@ -142,6 +145,7 @@ async fn on_tuning_set(event: Event<TuningSet>, tuning: &mut TuningState) -> any
         .collect();
     if tuning.thresholds().target_return != before {
         tuning.target_set_at = event.timestamp;
+        tuning.target_used = false;
     }
     Ok(())
 }
@@ -165,6 +169,7 @@ async fn on_round_prepared(
     tuning: &mut TuningState,
 ) -> anyhow::Result<()> {
     tuning.round_requested = false;
+    tuning.target_used = true;
     tuning.last_round = Some(LastRound {
         at: event.timestamp,
         first: event.data.first.to_owned(),
