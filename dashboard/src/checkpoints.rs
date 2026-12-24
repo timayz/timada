@@ -195,8 +195,11 @@ async fn read(
                     (costed + row.costed_sales_cents, profit + row.profit_cents)
                 },
             );
+            // The rounds of the campaign the checkpoints count from: the
+            // home country's.
+            let (_, _, tuning_id) = crate::tuning::tuned_in(store, tenant_id, None).await?;
             let tuned = timada_google::Command(store.clone())
-                .load_tuning(tenant_id)
+                .load_tuning(&tuning_id)
                 .await?
                 .and_then(|tuning| tuning.last_round)
                 .is_some_and(|round| round.error.is_none() && round.at >= started);

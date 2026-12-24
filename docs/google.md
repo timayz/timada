@@ -520,7 +520,7 @@ for a round, says what the last one did and holds the thresholds. The rules
 are pure code in `crates/google/src/tuning.rs` (`tune`); the saga, and what
 applies an approved change, in `dashboard/src/tuning.rs`.
 
-A round reads the first campaign's last days from the read model, and what
+A round reads a country's Shopping campaign's last days from the read model, and what
 the shop sold over the same days from its orders. It asks Google nothing: a
 bid is the one timada last set. Each change it finds becomes one
 [proposal](proposals.md), with the numbers it was decided on as its reason.
@@ -541,6 +541,39 @@ too few clicks nothing is proposed, and the round says so under "Left
 alone". A bid or an adjustment just changed is left to show for 14 days
 before another round looks at it. A subject that already has a proposal
 waiting gets no second one.
+
+### A country at a time (#964)
+
+Each country's Shopping campaign is tuned alone: its own thresholds, its
+own schedule and its own rounds, on a stream of its own
+(`tuning_id_of`: the country's, or the shop's for the campaign made before
+each country had its own). The page shows a country at a time
+(`?country=DE`), and a round reads that country's campaign only.
+
+What a proposal is about says the country when it has to. An ad group
+belongs to one campaign, so its number is enough (`group:{ad group}`). A
+device and a search are a country's: `device:mobile@DE`, `chaussures@DE`;
+with no country named, the home country's. A winners' campaign is
+proposed for the round's country (`winners@DE`). The proposals list names
+each with its country (`Phones · DE`).
+
+Two things are still the shop's, over every country:
+
+- **The break-even** of a category or a product. The shop's sales are not
+  read per country yet (#965), nor its costs (#970); a round of a shop
+  with campaigns in several countries says so under "Left alone".
+- **A product kept out of ads.** The feeds share the mark, so it is kept
+  out in every country. A round proposes it only for a product the shop's
+  orders never sold, whatever the country.
+
+### The target return moves in small steps
+
+The return an ad group is held to (`target_return`) is set freely until a
+round decided on it. After that it moves by 0.10 at most at a time
+(`MAX_TARGET_MOVE`), and not again before the days a change is left to
+show (`rest_days`, 14) have passed since it was last moved: a target moved
+further, or again before its effect shows, steers on a guess. The other
+thresholds are changed whenever.
 
 Every threshold is the shop's to set on the page (`Tuning::TuningSet`).
 "A round every so many days" makes rounds come by themselves: when the

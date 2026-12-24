@@ -1,5 +1,7 @@
-//! `/t/{slug}/ads/tuning`: the tuning rounds of the shop's first campaign,
-//! for members with `orders:read`. A round reads the campaign's last weeks
+//! `/t/{slug}/ads/tuning`: the tuning rounds of the shop's Shopping
+//! campaigns, a country at a time (`?country=DE`; the shop's home country
+//! to start with), for members with `orders:read`. Each country's campaign
+//! has its own thresholds and its own rounds. A round reads the campaign's last weeks
 //! and prepares proposals (a bid a step up or down, a product to keep out
 //! of ads, a search to exclude, a device's adjustment): the page says what
 //! the last one prepared, what it looked at and left alone, and what a
@@ -26,14 +28,13 @@ use topcoat::{
 
 use super::super::google::google;
 use super::super::{TenantAccess, TenantNav, require_tenant, slug};
-use crate::app::auth::Flash;
 use crate::auth::now;
-use crate::campaigns::held_at_home;
+use crate::campaigns::held_all;
 use crate::components::alert::{AlertVariant, alert, alert_description};
 use crate::components::button::{ButtonSize, ButtonVariant, button, button_variants};
 use crate::components::field::{field, field_description, field_label as label};
 use crate::components::input::input;
-use crate::tuning::may_tune;
+use crate::tuning::{may_tune, tuned_in};
 use crate::ui::{
     LINK, Shell, document, fact, facts, format_time, icons, notice, page_header, section_card,
 };
@@ -42,12 +43,35 @@ use crate::ui::{
 struct TuningQuery {
     error: Option<String>,
     message: Option<String>,
+    /// The country shown: its two letters.
+    country: Option<String>,
 }
 
-/// The page, with a flash error code or message.
-pub fn tuning_url(cx: &Cx, slug: &str, error: Option<&str>, message: Option<&str>) -> String {
+#[derive(serde::Serialize)]
+struct Shown<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    country: &'a str,
+}
+
+/// The page on `country` (the shop's home country when empty), with a
+/// flash error code or message.
+pub fn tuning_url(
+    cx: &Cx,
+    slug: &str,
+    country: &str,
+    error: Option<&str>,
+    message: Option<&str>,
+) -> String {
     href!(index, slug: slug.to_owned())
-        .query(Flash { error, message })
+        .query(Shown {
+            error,
+            message,
+            country,
+        })
         .resolve(cx)
 }
 
@@ -123,15 +147,38 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let nav = TenantNav::of(cx, &access).await?;
     let can_manage = access.can(cx, PERMISSION_ADS_MANAGE).await?;
     let failed = topcoat::Error::from_anyhow;
-    let campaign = held_at_home(access.executor()?, access.tenant_id(), CAMPAIGN_SHOPPING)
+    let store = access.executor()?;
+    let (country, campaign, tuning_id) =
+        tuned_in(store, access.tenant_id(), query.country.as_deref())
+            .await
+            .map_err(failed)?;
+    // The countries that have a Shopping campaign, and the one shown.
+    let mut countries: Vec<String> = held_all(store, access.tenant_id())
         .await
-        .map_err(failed)?;
+        .map_err(failed)?
+        .into_iter()
+        .filter(|(_, campaign)| campaign.kind == CAMPAIGN_SHOPPING)
+        .map(|(country, _)| country)
+        .collect();
+    if !countries.contains(&country) {
+        countries.insert(0, country.clone());
+    }
+    let countries: Vec<(String, String, bool)> = countries
+        .into_iter()
+        .map(|code| {
+            (
+                tuning_url(cx, &access.tenant.slug, &code, None, None),
+                code.clone(),
+                code == country,
+            )
+        })
+        .collect();
     // Why a round cannot be asked for yet, for the member.
     let waits = match may_tune(campaign.as_ref(), now()) {
         Ok(()) => None,
-        Err(GoogleError::NoCampaign) => {
-            Some("The shop has no first campaign yet: there is nothing to tune.".to_owned())
-        }
+        Err(GoogleError::NoCampaign) => Some(format!(
+            "The shop has no Shopping campaign in {country} yet: there is nothing to tune."
+        )),
         Err(_) => Some(
             match campaign.as_ref().and_then(|campaign| campaign.settles_at()) {
                 Some(until) => format!(
@@ -142,10 +189,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             },
         ),
     };
-    let tuning = google(cx)
-        .load_tuning(access.tenant_id())
-        .await
-        .map_err(failed)?;
+    let tuning = google(cx).load_tuning(&tuning_id).await.map_err(failed)?;
     let settings = tuning
         .as_ref()
         .map(|tuning| tuning.thresholds())
@@ -188,20 +232,34 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             shell: Shell::tenant(&tenant, &nav, "ads").follows("google proposals"),
             page_header(
                 title: "Tuning",
-                subtitle: Some("A round reads the campaign's last weeks and prepares the changes the same few rules give: you read each with its numbers and approve it. Nothing is changed at Google Ads before."),
+                subtitle: Some("Each country's Shopping campaign is tuned alone, on its own numbers and its own thresholds. A round reads the campaign's last weeks and prepares the changes the same few rules give: you read each with its numbers and approve it. Nothing is changed at Google Ads before."),
                 <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(&campaigns_page)>"Campaigns"</a>
             )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
+            if countries.len() > 1 {
+                <nav aria-label="Countries" class="mb-6 flex flex-wrap gap-2" data-tuning-countries="">
+                    for (url, code, shown) in &countries {
+                        <a
+                            class=(button_variants(if *shown { ButtonVariant::Primary } else { ButtonVariant::Outline }, ButtonSize::Sm))
+                            href=(url)
+                            aria-current=(shown.then_some("page"))
+                            data-tuning-country=(code)
+                        >(code)</a>
+                    }
+                </nav>
+            }
+
             section_card(
                 title: Some("Rounds"),
-                attrs: attributes! { data-tuning=(if asked { "asked" } else if waits.is_some() { "waits" } else { "ready" }) },
+                attrs: attributes! { data-tuning=(if asked { "asked" } else if waits.is_some() { "waits" } else { "ready" }) data-country=(&country) },
                 if let Some(waits) = &waits {
                     <p class="text-sm text-muted-foreground" data-tuning-waits="">(waits)</p>
                 } else if asked {
                     <p class="text-sm" data-tuning-asked="">"A round is being prepared."</p>
                 } else if can_manage {
                     <form method="post" action=(&round_url)>
+                        <input type="hidden" name="country" value=(&country) />
                         button(attrs: attributes! { type="submit" }, "Prepare a round")
                     </form>
                 }
@@ -252,8 +310,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("Thresholds"),
-                description: Some("What a round decides on. They come from one method and one kind of shop: change them once your own numbers say otherwise."),
+                description: Some("What a round decides on in this country. They come from one method and one kind of shop: change them once your own numbers say otherwise. Once a round decided on the target return, move it by 0.10 at most at a time, and leave it the days a change is left to show before moving it again."),
                 <form method="post" action=(&set_url) data-tuning-thresholds="">
+                    <input type="hidden" name="country" value=(&country) />
                     <fieldset disabled=(!can_manage) class="flex max-w-3xl flex-col gap-4">
                         for threshold in &thresholds {
                             field(

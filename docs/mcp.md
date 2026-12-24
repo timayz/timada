@@ -96,7 +96,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `list_untranslated` | What a shop does not say whole yet in one of its other languages: products, categories, pages or articles, each with the fields its translation leaves empty; the shared words and the shipping methods it does not word yet | `products:read`; `pages:read` too for pages and articles, `shipping:manage` for shipping methods |
 | `supplier_settings` | The market the shop buys for on AliExpress and the rule that prices what it imports | `aliexpress:manage` |
 | `sales_report` | Orders, revenue, refunds, profit and Google Ads cost over the last days | `orders:read` |
-| `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches; then the first campaign's ad groups (ids, what a click is paid), devices and excluded searches | `orders:read` |
+| `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches (with `country`, the ones of that country's Shopping campaign alone); the campaigns timada holds, each with its country; then that country's Shopping campaign: ad groups (ids, what a click is paid), devices and excluded searches | `orders:read` |
 | `search_console` | Clicks, impressions, position, top queries and pages | `pages:read` |
 | `merchant_center` | How many products Google accepts, looks at, refuses | `pages:read` |
 | `launch_path` | Every step of [the launch path](launch.md), with what was found | `orders:read` |
@@ -175,8 +175,8 @@ with the right to approve does.
 | `propose_offer` | A checkout offer to create (a product, a price, a last day), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_discount` | A discount code to create (a percentage or an amount, dates, limits), or one to stop | `proposals:prepare`, `discounts:read` |
 | `propose_order_replacement` | The one to three products the shopper of an order is offered in place of goods its supplier can no longer fill | `proposals:prepare`, `orders:read` |
-| `propose_ads_bid` | In the first Shopping campaign: what a click of an ad group is paid at most, or a kind of device's adjustment | `proposals:prepare`, `orders:read` |
-| `propose_ads_negative_term` | A search the first Shopping campaign no longer shows for, as typed | `proposals:prepare`, `orders:read` |
+| `propose_ads_bid` | In a country's Shopping campaign: what a click of an ad group is paid at most, or a kind of device's adjustment (`country`; the home country when left out) | `proposals:prepare`, `orders:read` |
+| `propose_ads_negative_term` | A search a country's Shopping campaign no longer shows for, as typed (`country`; the home country when left out) | `proposals:prepare`, `orders:read` |
 | `propose_ads_campaign` | A country's Shopping campaign, or its Search campaign on the shop's name (`country`; the shop's home country when left out): the settings given, the dashboard's own for the rest | `proposals:prepare`, `orders:read` |
 
 A proposal an agent prepared says so: it is prepared under the key's user,

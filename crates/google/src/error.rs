@@ -70,6 +70,10 @@ pub enum GoogleError {
         "a threshold is a whole number within its range, a step or a return an amount like 0.02"
     )]
     InvalidTuning,
+    #[error("the target return moves by 0.10 at most at a time, once a round decided on it")]
+    TargetMove,
+    #[error("the target return was moved too lately: its effect does not show yet")]
+    TargetResting,
     #[error("the campaign does not run yet, or has not had its first three weeks")]
     CampaignSettling,
     #[error("no such ad group, device or search in the campaign")]
@@ -136,6 +140,8 @@ impl GoogleError {
             Self::NoCampaign => "google_no_campaign",
             Self::CampaignLive => "google_campaign_live",
             Self::InvalidTuning => "google_invalid_tuning",
+            Self::TargetMove => "google_target_move",
+            Self::TargetResting => "google_target_resting",
             Self::CampaignSettling => "google_campaign_settling",
             Self::InvalidTuned => "google_invalid_tuned",
             Self::Write(err) => return timada_core::write_refusal(err),

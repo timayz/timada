@@ -1,6 +1,14 @@
-//! The tuning rounds of a shop's first campaign: what reads its last
-//! weeks and prepares proposals, and what makes the changes a member
-//! approved.
+//! The tuning rounds of a shop's Shopping campaigns, a country at a
+//! time: what reads a campaign's last weeks and prepares proposals, and
+//! what makes the changes a member approved. Each country's campaign has
+//! its own thresholds, its own schedule and its own rounds
+//! ([`timada_google::tuning_id_of`]): a country that starts is judged on
+//! its own numbers.
+//!
+//! What a proposal is about says the country when it has to: an ad group
+//! belongs to one campaign, so its number is enough (`group:123`); a
+//! device and a search are a country's (`device:mobile@DE`,
+//! `chaussures@DE`), and the home country's with none named.
 //!
 //! A round is asked for on the campaign's stream of thresholds
 //! (`RoundRequested`): by a member, or by this saga when the daily read of
@@ -39,11 +47,12 @@ use timada_proposals::{
     ProposalState, waiting_about,
 };
 
-use crate::campaigns::{Made, asked, held, held_at_home, home_country, reach, refused, said};
+use crate::campaigns::{Made, asked, held, held_all, home_country, reach, refused, said};
 use crate::cluster::Executor;
 use crate::db::Db;
 use crate::google::Google;
 use crate::proposals::{Catalog, Draft, Refusal, Subject, prepare};
+use timada_google::tuning_id_of;
 
 /// The cursor identity of the subscription, in the store.
 pub const SUBSCRIPTION: &str = "timada-dashboard/ads-tuning";
@@ -101,6 +110,62 @@ pub fn normalized(field: &str, value: &str) -> Result<String, timada_google::Goo
     }
 }
 
+/// What a proposal is about and the country it names, when it names one
+/// Google Ads is told by here: `device:mobile@DE` is `device:mobile` in
+/// Germany.
+pub fn in_country(subject_id: &str) -> (&str, Option<&str>) {
+    match subject_id.rsplit_once('@') {
+        Some((about, country))
+            if !about.is_empty() && timada_google::geo_target_of(country).is_some() =>
+        {
+            (about, Some(country))
+        }
+        _ => (subject_id, None),
+    }
+}
+
+/// What a proposal about `about` in the campaign `campaign` is filed
+/// under: with the campaign's country, but for the campaign made before
+/// each country had its own, whose proposals name none.
+pub fn subject_in(about: &str, campaign: &CampaignState) -> String {
+    match campaign.country() {
+        "" => about.to_owned(),
+        country => format!("{about}@{country}"),
+    }
+}
+
+/// The shop's Shopping campaign a tuning proposal about `subject_id` is
+/// about, with what it is about there and the country the campaign stands
+/// for: the campaign that holds the ad group, or the one of the country
+/// named, the home country's with none named.
+pub async fn campaign_about<'a>(
+    store: &Executor,
+    tenant_id: &str,
+    subject_id: &'a str,
+) -> anyhow::Result<Option<(CampaignState, &'a str, String)>> {
+    if let Some(ad_group_id) = subject_id.strip_prefix(GROUP_PREFIX) {
+        return Ok(held_all(store, tenant_id)
+            .await?
+            .into_iter()
+            .find(|(_, campaign)| {
+                campaign.kind == CAMPAIGN_SHOPPING
+                    && campaign
+                        .ad_groups
+                        .iter()
+                        .any(|group| group.ad_group_id == ad_group_id)
+            })
+            .map(|(country, campaign)| (campaign, subject_id, country)));
+    }
+    let (about, country) = in_country(subject_id);
+    let country = match country {
+        Some(country) => country.to_owned(),
+        None => home_country(store, tenant_id).await?,
+    };
+    Ok(held(store, tenant_id, CAMPAIGN_SHOPPING, &country)
+        .await?
+        .map(|campaign| (campaign, about, country)))
+}
+
 /// What a tuning proposal of `kind` is about, as the shop holds it now;
 /// `None` when it is not there.
 pub async fn subject(
@@ -125,43 +190,47 @@ pub async fn subject(
             one(product.name, TUNED_ADS, held.to_owned())
         }));
     }
-    let Some(campaign) = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
+    let Some((campaign, about, country)) = campaign_about(store, tenant_id, subject_id).await?
+    else {
         return Ok(None);
     };
+    // Named with its country: two countries have an ad group a category
+    // each, and the same devices.
+    let named = |name: &str| format!("{name} · {country}");
     Ok(match kind {
         KIND_ADS_BID => {
-            if let Some(ad_group_id) = subject_id.strip_prefix(GROUP_PREFIX) {
+            if let Some(ad_group_id) = about.strip_prefix(GROUP_PREFIX) {
                 campaign
                     .ad_groups
                     .iter()
                     .find(|group| group.ad_group_id == ad_group_id)
                     .and_then(|group| {
                         one(
-                            group.name.clone(),
+                            named(&group.name),
                             TUNED_BID,
                             campaign.bid_of(ad_group_id).to_owned(),
                         )
                     })
             } else {
-                subject_id
+                about
                     .strip_prefix(DEVICE_PREFIX)
                     .filter(|device| TUNED_DEVICES.contains(device))
                     .and_then(|device| {
                         one(
-                            device_label(device).to_owned(),
+                            named(device_label(device)),
                             TUNED_ADJUSTMENT,
                             campaign.adjustment_of(device).to_owned(),
                         )
                     })
             }
         }
-        KIND_ADS_NEGATIVE_TERM if !subject_id.trim().is_empty() => {
-            let held = if campaign.excludes(subject_id) {
+        KIND_ADS_NEGATIVE_TERM if !about.trim().is_empty() => {
+            let held = if campaign.excludes(about) {
                 EXCLUDED
             } else {
                 SHOWN
             };
-            one(subject_id.to_owned(), TUNED_SEARCH, held.to_owned())
+            one(named(about), TUNED_SEARCH, held.to_owned())
         }
         _ => None,
     })
@@ -194,7 +263,8 @@ pub async fn apply(
             Err(err) => refused(format!("The shop refused it: {err}.")),
         };
     }
-    let Some(campaign) = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
+    let Some((campaign, subject_id, _)) = campaign_about(store, tenant_id, subject_id).await?
+    else {
         return refused("The shop has no campaign to change.");
     };
     let Some((connection, account)) = reach(store, tenant_id, &campaign.customer_id).await? else {
@@ -348,6 +418,30 @@ pub async fn apply(
     }
 }
 
+/// The country a tuning page or a tool is on (the shop's home country with
+/// none asked), the shop's Shopping campaign there when it has one, and
+/// the stream its tuning is kept on: the campaign's, or, before the
+/// country has a campaign, the one its campaign will have.
+pub async fn tuned_in(
+    store: &Executor,
+    tenant_id: &str,
+    country: Option<&str>,
+) -> anyhow::Result<(String, Option<CampaignState>, String)> {
+    let country = match country
+        .map(|country| country.trim().to_ascii_uppercase())
+        .filter(|country| timada_google::geo_target_of(country).is_some())
+    {
+        Some(country) => country,
+        None => home_country(store, tenant_id).await?,
+    };
+    let campaign = held(store, tenant_id, CAMPAIGN_SHOPPING, &country).await?;
+    let id = match &campaign {
+        Some(campaign) => tuning_id_of(campaign),
+        None => timada_google::country_tuning_id(tenant_id, &country),
+    };
+    Ok((country, campaign, id))
+}
+
 /// Whether a member may ask for a round now, and why not: the first
 /// campaign runs and has had its first weeks.
 pub fn may_tune(
@@ -391,6 +485,7 @@ async fn on_round_requested<E: evento::Executor>(
         &parts.store,
         &parts.db,
         &event.data.tenant_id,
+        &event.aggregate_id,
         crate::auth::now(),
     )
     .await
@@ -409,26 +504,31 @@ async fn on_ads_checked<E: evento::Executor>(
     ask_when_due(&parts.store, &event.data.tenant_id, crate::auth::now()).await
 }
 
-/// Asks for a round for the shop when its own schedule says one is due at
-/// `now` and its campaign may be tuned.
+/// Asks for a round for each of the shop's Shopping campaigns whose own
+/// schedule says one is due at `now` and which may be tuned.
 pub(crate) async fn ask_when_due(
     store: &Executor,
     tenant_id: &str,
     now: u64,
 ) -> anyhow::Result<()> {
     let connections = timada_google::Command(store.clone());
-    let Some(tuning) = connections.load_tuning(tenant_id).await? else {
-        return Ok(());
-    };
-    if !tuning.round_due(now) {
-        return Ok(());
-    }
-    let campaign = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await?;
-    if may_tune(campaign.as_ref(), now).is_err() {
-        return Ok(());
-    }
-    if connections.request_round(TUNING_ACTOR, tenant_id).await? {
-        tracing::info!(tenant = %tenant_id, "a tuning round is due: asked for");
+    for (country, campaign) in held_all(store, tenant_id).await? {
+        if campaign.kind != CAMPAIGN_SHOPPING {
+            continue;
+        }
+        let id = tuning_id_of(&campaign);
+        let Some(tuning) = connections.load_tuning(&id).await? else {
+            continue;
+        };
+        if !tuning.round_due(now) || may_tune(Some(&campaign), now).is_err() {
+            continue;
+        }
+        if connections
+            .request_round(TUNING_ACTOR, &id, tenant_id)
+            .await?
+        {
+            tracing::info!(tenant = %tenant_id, %country, "a tuning round is due: asked for");
+        }
     }
     Ok(())
 }
@@ -438,17 +538,18 @@ fn count(n: i64) -> u64 {
     n.max(0) as u64
 }
 
-/// Prepares the round the shop asked for, if none prepared it yet: reads
-/// the campaign's last weeks, decides, prepares a proposal a change and
-/// records what was done.
+/// Prepares the round asked for on the tuning stream `id`, if none
+/// prepared it yet: reads the last weeks of the campaign the stream tunes,
+/// decides, prepares a proposal a change and records what was done.
 pub(crate) async fn prepare_round(
     store: &Executor,
     db: &Db,
     tenant_id: &str,
+    id: &str,
     now: u64,
 ) -> anyhow::Result<()> {
     let connections = timada_google::Command(store.clone());
-    let Some(tuning) = connections.load_tuning(tenant_id).await? else {
+    let Some(tuning) = connections.load_tuning(id).await? else {
         return Ok(());
     };
     // Another node prepared it.
@@ -458,12 +559,21 @@ pub(crate) async fn prepare_round(
     let fail = async |reason: &str| -> anyhow::Result<()> {
         tracing::info!(tenant = %tenant_id, %reason, "a tuning round was not prepared");
         connections
-            .record_round_failure(GOOGLE_ACTOR, tenant_id, reason)
+            .record_round_failure(GOOGLE_ACTOR, id, tenant_id, reason)
             .await?;
         Ok(())
     };
-    let Some(campaign) = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
-        return fail("The shop has no first campaign to tune.").await;
+    // The campaign this stream tunes: a country's, among the shop's.
+    let all = held_all(store, tenant_id).await?;
+    let countries = all
+        .iter()
+        .filter(|(_, campaign)| campaign.kind == CAMPAIGN_SHOPPING)
+        .count();
+    let Some((country, campaign)) = all
+        .into_iter()
+        .find(|(_, campaign)| campaign.kind == CAMPAIGN_SHOPPING && tuning_id_of(campaign) == id)
+    else {
+        return fail("The shop has no Shopping campaign to tune there.").await;
     };
     let Some((_, account)) = reach(store, tenant_id, &campaign.customer_id).await? else {
         return fail("The shop is no longer connected to the campaign's Google Ads account.").await;
@@ -630,7 +740,15 @@ pub(crate) async fn prepare_round(
                 kind,
                 Draft {
                     kind: kind.to_owned(),
-                    subject_id: suggestion.subject_id.clone(),
+                    // A device and a search are a country's; a product is
+                    // kept out of the feed, so out of every country's ads.
+                    subject_id: match kind {
+                        KIND_ADS_EXCLUSION => suggestion.subject_id.clone(),
+                        _ if suggestion.subject_id.starts_with(GROUP_PREFIX) => {
+                            suggestion.subject_id.clone()
+                        }
+                        _ => subject_in(&suggestion.subject_id, &campaign),
+                    },
                     values: vec![(suggestion.field.to_owned(), suggestion.after.clone())],
                     reason: suggestion.reason.clone(),
                     source: SOURCE.to_owned(),
@@ -644,8 +762,6 @@ pub(crate) async fn prepare_round(
     // The products that sell well: a campaign of their own, proposed once.
     if !round.winners.is_empty() {
         // The winners of a country go in that country's campaign.
-        let home = home_country(store, tenant_id).await?;
-        let country = campaign.stands_for(&home).to_owned();
         let has = held(store, tenant_id, CAMPAIGN_WINNERS, &country)
             .await?
             .is_some();
@@ -736,10 +852,17 @@ pub(crate) async fn prepare_round(
             }
         }
     }
+    if countries > 1 {
+        round.notes.push(
+            "The break-even of a category or a product is the shop's, over every country it sells in: its sales are not read country by country yet. A product kept out of ads is kept out in every country."
+                .to_owned(),
+        );
+    }
     let prepared = proposals.len();
     connections
         .record_round(
             GOOGLE_ACTOR,
+            id,
             tenant_id,
             PreparedRound {
                 first,
@@ -750,7 +873,7 @@ pub(crate) async fn prepare_round(
             },
         )
         .await?;
-    tracing::info!(tenant = %tenant_id, proposals = prepared, "a tuning round was prepared");
+    tracing::info!(tenant = %tenant_id, %country, proposals = prepared, "a tuning round was prepared");
     Ok(())
 }
 

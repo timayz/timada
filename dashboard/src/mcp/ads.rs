@@ -1,5 +1,5 @@
 //! The tools that prepare what a tuning round and the campaigns page
-//! prepare: a bid, a search to exclude, a first campaign. Each is the
+//! prepare, a country at a time: a bid, a search to exclude, a campaign. Each is the
 //! proposal those prepare, of the same kind about the same subject, so one
 //! an agent prepared and one a round prepared are answered alike, and the
 //! second of two about one subject is found out of date.
@@ -14,25 +14,72 @@ use timada_tenancy::TenantState;
 
 use super::tools::{needed, text};
 use super::{Caller, Refused};
-use crate::campaigns::{held_at_home, home_country};
+use crate::campaigns::{held_all, home_country};
 use crate::proposals::Draft;
-use crate::tuning::{device_label, may_tune};
+use crate::tuning::{campaign_about, device_label, in_country, may_tune, subject_in, tuned_in};
 
-/// The shop's first campaign, once it may be tuned: it runs and has had
-/// its first weeks, which a tuning round waits for too.
-async fn tuned(caller: &Caller<'_>, tenant_id: &str) -> Result<CampaignState, Refused> {
-    let campaign = held_at_home(caller.store, tenant_id, CAMPAIGN_SHOPPING).await?;
+/// The country the arguments name, as typed; `None` for the shop's home
+/// country.
+fn country_of(arguments: &Value) -> Option<&str> {
+    text(arguments, "country").map(str::trim)
+}
+
+/// The shop's Shopping campaign of `country` (its home country with none
+/// named), once it may be tuned: it runs and has had its first weeks,
+/// which a tuning round waits for too.
+async fn tuned(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    country: Option<&str>,
+) -> Result<CampaignState, Refused> {
+    if let Some(country) = country
+        && timada_google::geo_target_of(&country.to_ascii_uppercase()).is_none()
+    {
+        return Err(Refused::Arguments(
+            "« country » is a country's two letters, as DE.".to_owned(),
+        ));
+    }
+    let (_, campaign, _) = tuned_in(caller.store, tenant_id, country).await?;
     if let Err(err) = may_tune(campaign.as_ref(), caller.now) {
         return Err(Refused::Tool(format!("Not prepared: {err}.")));
     }
     Ok(campaign.expect("a campaign that may be tuned"))
 }
 
-/// What `ads_report` says of the shop's first campaign: what the tools
-/// that prepare a bid or an excluded search take, with what each holds.
-pub async fn first_campaign(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refused> {
-    let Some(campaign) = held_at_home(caller.store, tenant_id, CAMPAIGN_SHOPPING).await? else {
-        return Ok(Value::Null);
+/// Every campaign timada holds for the shop, each with the country it is
+/// for: what `ads_report` lists, for the rows of the account's report to
+/// be told apart by country.
+pub async fn campaigns_held(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refused> {
+    let campaigns: Vec<Value> = held_all(caller.store, tenant_id)
+        .await?
+        .into_iter()
+        .map(|(country, campaign)| {
+            json!({
+                "country": country,
+                "kind": campaign.kind,
+                "campaign_id": campaign.campaign_id,
+                "name": campaign.name,
+                "shows_in": campaign.countries(),
+                "running_since": campaign.live_at,
+                "paused": campaign.is_held_paused(),
+            })
+        })
+        .collect();
+    Ok(json!(campaigns))
+}
+
+/// What `ads_report` says of the shop's Shopping campaign in `country`
+/// (its home country with none named): what the tools that prepare a bid
+/// or an excluded search take, with what each holds. Then the campaign,
+/// for the report to read its rows alone.
+pub async fn campaign_report(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    country: Option<&str>,
+) -> Result<(Value, Option<CampaignState>), Refused> {
+    let (country, campaign, _) = tuned_in(caller.store, tenant_id, country).await?;
+    let Some(campaign) = campaign else {
+        return Ok((Value::Null, None));
     };
     let ad_groups: Vec<Value> = campaign
         .ad_groups
@@ -56,7 +103,8 @@ pub async fn first_campaign(caller: &Caller<'_>, tenant_id: &str) -> Result<Valu
             })
         })
         .collect();
-    Ok(json!({
+    let report = json!({
+        "country": country,
         "campaign_id": campaign.campaign_id,
         "name": campaign.name,
         "running_since": campaign.live_at,
@@ -64,7 +112,8 @@ pub async fn first_campaign(caller: &Caller<'_>, tenant_id: &str) -> Result<Valu
         "ad_groups": ad_groups,
         "devices": devices,
         "excluded_searches": campaign.excluded_terms,
-    }))
+    });
+    Ok((report, Some(campaign)))
 }
 
 /// The proposal of `kind` that waits about `subject_id` already, for the
@@ -112,24 +161,33 @@ pub async fn bid(
         }
     };
     let reason = needed(arguments, "reason")?.to_owned();
-    let campaign = tuned(caller, tenant_id).await?;
-    let known = match (group, device) {
-        (Some(group), _) => campaign
-            .ad_groups
-            .iter()
-            .any(|held| held.ad_group_id == group),
-        (_, Some(device)) => TUNED_DEVICES.contains(&device),
-        _ => false,
+    // An ad group is one campaign's: its number says the country. A
+    // device is the country's named, the home country's with none.
+    let campaign = match group {
+        Some(_) => {
+            let found = campaign_about(caller.store, tenant_id, &subject_id).await?;
+            let Some((campaign, ..)) = found else {
+                // No campaign at all says so first, as it always did.
+                tuned(caller, tenant_id, country_of(arguments)).await?;
+                return Err(Refused::Tool("Not prepared: no Shopping campaign of the shop has such an ad group. ads_report names them under campaign, a country at a time.".to_owned()));
+            };
+            if let Err(err) = may_tune(Some(&campaign), caller.now) {
+                return Err(Refused::Tool(format!("Not prepared: {err}.")));
+            }
+            campaign
+        }
+        None => tuned(caller, tenant_id, country_of(arguments)).await?,
     };
-    if !known {
-        return Err(Refused::Tool(match device {
-            Some(_) => format!(
-                "Not prepared: a device is one of {}.",
-                TUNED_DEVICES.join(", ")
-            ),
-            None => "Not prepared: the shop's first campaign has no such ad group. ads_report names them under first_campaign.".to_owned(),
-        }));
+    if device.is_some_and(|device| !TUNED_DEVICES.contains(&device)) {
+        return Err(Refused::Tool(format!(
+            "Not prepared: a device is one of {}.",
+            TUNED_DEVICES.join(", ")
+        )));
     }
+    let subject_id = match group {
+        Some(_) => subject_id,
+        None => subject_in(&subject_id, &campaign),
+    };
     Ok(Draft {
         kind: KIND_ADS_BID.to_owned(),
         subject_id,
@@ -139,7 +197,8 @@ pub async fn bid(
     })
 }
 
-/// A search to propose excluding from the shop's first campaign, as typed.
+/// A search to propose excluding from the shop's Shopping campaign of a
+/// country, as typed.
 pub async fn negative_term(
     caller: &Caller<'_>,
     tenant_id: &str,
@@ -147,7 +206,7 @@ pub async fn negative_term(
 ) -> Result<Draft, Refused> {
     let search = needed(arguments, "search")?.to_owned();
     let reason = needed(arguments, "reason")?.to_owned();
-    let campaign = tuned(caller, tenant_id).await?;
+    let campaign = tuned(caller, tenant_id, country_of(arguments)).await?;
     if campaign.excludes(&search) {
         return Err(Refused::Tool(
             "Not prepared: the campaign no longer shows for this search already.".to_owned(),
@@ -155,7 +214,7 @@ pub async fn negative_term(
     }
     Ok(Draft {
         kind: KIND_ADS_NEGATIVE_TERM.to_owned(),
-        subject_id: search,
+        subject_id: subject_in(&search, &campaign),
         values: vec![(TUNED_SEARCH.to_owned(), EXCLUDED.to_owned())],
         reason,
         ..Draft::default()
@@ -210,8 +269,8 @@ pub async fn campaign(
 
 /// What a device is called, for the answer of a bid on one.
 pub fn about(draft: &Draft) -> Option<&'static str> {
-    draft
-        .subject_id
+    in_country(&draft.subject_id)
+        .0
         .strip_prefix(DEVICE_PREFIX)
         .map(device_label)
 }

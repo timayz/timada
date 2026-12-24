@@ -632,10 +632,21 @@ pub fn plan_of<'a>(
     Ok(plan)
 }
 
-/// The stream that says how a shop's campaign is tuned.
+/// The stream that says how the campaign a shop was given before each
+/// country had its own is tuned.
 pub fn tuning_id(tenant_id: &str) -> String {
     evento::hash_ids(vec!["google-tuning", tenant_id])
 }
+
+/// The stream that says how a shop's campaign in one country is tuned.
+pub fn country_tuning_id(tenant_id: &str, country: &str) -> String {
+    evento::hash_ids(vec!["google-tuning", tenant_id, country])
+}
+
+/// The most the return an ad group is held to moves by at a time, in
+/// hundredths, once a round decided on it: a target moved by more than
+/// this, or again before its effect shows, steers on a guess.
+pub const MAX_TARGET_MOVE: i64 = 10;
 
 /// Who a round asked for by the schedule says asked.
 pub const TUNING_ACTOR: &str = "timada-tuning";
