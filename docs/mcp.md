@@ -177,7 +177,7 @@ with the right to approve does.
 | `propose_order_replacement` | The one to three products the shopper of an order is offered in place of goods its supplier can no longer fill | `proposals:prepare`, `orders:read` |
 | `propose_ads_bid` | In the first Shopping campaign: what a click of an ad group is paid at most, or a kind of device's adjustment | `proposals:prepare`, `orders:read` |
 | `propose_ads_negative_term` | A search the first Shopping campaign no longer shows for, as typed | `proposals:prepare`, `orders:read` |
-| `propose_ads_campaign` | The first Shopping campaign, or the Search campaign on the shop's name: the settings given, the dashboard's own for the rest | `proposals:prepare`, `orders:read` |
+| `propose_ads_campaign` | A country's Shopping campaign, or its Search campaign on the shop's name (`country`; the shop's home country when left out): the settings given, the dashboard's own for the rest | `proposals:prepare`, `orders:read` |
 
 A proposal an agent prepared says so: it is prepared under the key's user,
 and its source reads `agent {the key's label}`, which the waiting list is

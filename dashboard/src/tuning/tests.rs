@@ -197,7 +197,8 @@ impl Rig {
             (timada_google::CAMPAIGN_NAME, "Shopping · Acme"),
             (CAMPAIGN_DAILY_BUDGET, "10"),
             (CAMPAIGN_BID, "0.30"),
-            (CAMPAIGN_COUNTRIES, "FR"),
+            (CAMPAIGN_COUNTRY, "FR"),
+            (CAMPAIGN_FEED_LABEL, "FR"),
             (CAMPAIGN_PHONE, "-55"),
             (CAMPAIGN_TABLET, ""),
             (CAMPAIGN_START, START_LIVE),
@@ -363,7 +364,7 @@ impl Rig {
     }
 
     async fn campaign(&self) -> CampaignState {
-        held(&self.store, &self.shop, CAMPAIGN_SHOPPING)
+        held_at_home(&self.store, &self.shop, CAMPAIGN_SHOPPING)
             .await
             .unwrap()
             .unwrap()

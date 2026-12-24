@@ -7,14 +7,16 @@ import { publishProduct } from "./storefront";
 import { setLegalIdentity } from "./tenants";
 import { createTenant, uniqueTenant } from "./tenants";
 
-// A shop's first Shopping campaign, end to end against a stand-in for
-// Google (google.ts): the page says what the shop still waits for, a
-// member fills the campaign's settings and prepares it, reads the whole of
-// it as a proposal, changes a value and approves. Only then is it created
-// at Google Ads, paused, with an ad group a category. Set running from the
-// page, it says since when it runs and to leave it alone for three weeks.
+// A shop's Shopping campaigns, a country at a time, end to end against a
+// stand-in for Google (google.ts): the page says what the shop still
+// waits for, a member fills the campaign's settings and prepares it, reads
+// the whole of it as a proposal, changes a value and approves. Only then
+// is it created at Google Ads, paused, with an ad group a category, for
+// that country's feed alone. Set running from the page, it says since when
+// it runs and to leave it alone for three weeks. A second country gets a
+// campaign of its own, with its own budget, and is paused alone.
 
-test("a shop prepares its first campaign, approves it and sets it running", async ({ page }) => {
+test("a shop prepares a campaign a country, approves each and runs or pauses each alone", async ({ page }) => {
   const google = new FakeGoogle();
   await google.start();
   try {
@@ -41,7 +43,9 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     await expect(page).toHaveURL(new RegExp(`/t/${shop.slug}/ads/campaigns$`));
     const shopping = page.locator("[data-campaign=shopping]");
     const check = (key: string) => shopping.locator(`[data-campaign-check=${key}]`);
-    for (const key of ["account", "conversion", "products", "label", "launch"]) {
+    // Its home country, to start with.
+    await expect(shopping).toHaveAttribute("data-country", "FR");
+    for (const key of ["account", "conversion", "country", "products", "label", "launch"]) {
       await expect(check(key)).toHaveAttribute("data-met", "false");
     }
     await expect(check("launch")).toContainText("The company's details are filled");
@@ -116,11 +120,12 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     await expect(check("products")).toHaveAttribute("data-met", "true", { timeout: 30_000 });
     await expect(check("categories")).toHaveAttribute("data-met", "true", { timeout: 30_000 });
     await expect(check("launch")).toHaveAttribute("data-met", "true", { timeout: 30_000 });
-    for (const key of ["account", "conversion", "label"]) {
+    for (const key of ["account", "conversion", "country", "label"]) {
       await expect(check(key)).toHaveAttribute("data-met", "true");
     }
     const form = shopping.locator("[data-campaign-form]");
-    await expect(form.getByLabel("Campaign name")).toHaveValue(`Shopping · ${shop.name}`);
+    await expect(form.getByLabel("Campaign name")).toHaveValue(`Shopping · ${shop.name} · FR`);
+    await expect(form.getByLabel("Feed label")).toHaveValue("FR");
     await expect(form.getByLabel("Starting bid")).toHaveValue("0.30");
     await expect(form.getByLabel("Phones, in %")).toHaveValue("-55");
     await expect(form.getByLabel("Tablets, in %")).toHaveValue("-40");
@@ -128,13 +133,11 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     await expect(form.getByLabel("Ad groups")).toHaveValue(`${categoryId} Arbres a chat`);
 
     // A bid above the day's budget is told at once.
-    await form.getByLabel("Countries").fill("FR, BE");
     await form.getByLabel("Daily budget").fill("0.20");
     await form.getByRole("button", { name: "Prepare the campaign" }).click();
     await expect(page.getByRole("alert")).toContainText("The bid is more than the campaign may spend in a day.");
 
     // Prepared: a proposal, and nothing sent to Google Ads.
-    await form.getByLabel("Countries").fill("FR, BE");
     await form.getByLabel("Daily budget").fill("15");
     await form.getByRole("button", { name: "Prepare the campaign" }).click();
     await expect(page.getByRole("status")).toContainText("The campaign is prepared.");
@@ -144,7 +147,8 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     expect(google.adsMutations).toHaveLength(0);
     const answer = page.locator("[data-proposal-answer]");
     await expect(answer.getByLabel("Daily budget")).toHaveValue("15.00");
-    await expect(answer.getByLabel("Countries")).toHaveValue("FR, BE");
+    await expect(answer.getByLabel("Country")).toHaveValue("FR");
+    await expect(answer.getByLabel("Feed label")).toHaveValue("FR");
     await expect(answer.getByLabel("Ad groups")).toHaveValue(`${categoryId} Arbres a chat`);
 
     // While it waits, the campaign's page leads to it in place of a form.
@@ -165,12 +169,19 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     expect(google.adsMutations).toHaveLength(1);
     expect(google.adsCampaigns).toHaveLength(1);
     const created = google.adsCampaigns[0];
-    expect(created.name).toBe(`Shopping · ${shop.name}`);
+    expect(created.name).toBe(`Shopping · ${shop.name} · FR`);
     expect(created.status).toBe("PAUSED");
     expect(created.adGroups.map((group) => group.name)).toEqual(["Arbres a chat"]);
     const operations = google.adsMutations[0];
     const campaign = operations.find((o) => o.campaignOperation)!.campaignOperation.create;
     expect(campaign.shoppingSetting.merchantId).toBe("5550001");
+    // France's feed, shown in France alone.
+    expect(campaign.shoppingSetting.feedLabel).toBe("FR");
+    const placesOf = (batch: Record<string, any>[]) =>
+      batch
+        .filter((o) => o.campaignCriterionOperation?.create?.location)
+        .map((o) => o.campaignCriterionOperation.create.location.geoTargetConstant);
+    expect(placesOf(operations)).toEqual(["geoTargetConstants/2250"]);
     expect(operations.find((o) => o.campaignBudgetOperation)!.campaignBudgetOperation.create.amountMicros).toBe(
       "15000000",
     );
@@ -186,7 +197,8 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
 
     // The page says what Google Ads holds; set running, it says since when.
     await page.goto(`/t/${shop.slug}/ads/campaigns`);
-    await expect(shopping.locator("[data-campaign-name]")).toContainText(`Shopping · ${shop.name} · number ${created.id}`);
+    await expect(shopping.locator("[data-campaign-name]")).toContainText(`Shopping · ${shop.name} · FR · number ${created.id}`);
+    await expect(shopping.locator("[data-campaign-feed]")).toContainText("« FR »");
     await expect(shopping.locator("[data-campaign-status]")).toHaveAttribute("data-campaign-status", "paused");
     await expect(shopping.locator("[data-campaign-settling]")).toHaveCount(0);
     await shopping.getByRole("button", { name: "Set it running" }).click();
@@ -202,6 +214,70 @@ test("a shop prepares its first campaign, approves it and sets it running", asyn
     // The campaign on the shop's name waits for the shop's address.
     const brand = page.locator("[data-campaign=brand]");
     await expect(brand.locator("[data-campaign-check=address]")).toHaveAttribute("data-met", "false");
+
+    // The shop opens Germany: a country more on the page, with no campaign.
+    const countries = page.locator("[data-campaign-countries]");
+    await expect(countries.locator("[data-campaign-country]")).toHaveCount(1);
+    await expect(countries.locator("[data-campaign-country=FR]")).toContainText("1 campaign");
+    await addShippingMethod(page, shop.slug, "Paket", "6,90", "Germany DE");
+    await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    await expect(countries.locator("[data-campaign-country=DE]")).toContainText("no campaign");
+    await countries.locator("[data-campaign-country=DE]").click();
+    await expect(page).toHaveURL(new RegExp(`/t/${shop.slug}/ads/campaigns\\?country=DE$`));
+    await expect(shopping).toHaveAttribute("data-country", "DE");
+    await expect(check("country")).toHaveAttribute("data-met", "true");
+    await expect(form.getByLabel("Campaign name")).toHaveValue(`Shopping · ${shop.name} · DE`);
+    await expect(form.getByLabel("Feed label")).toHaveValue("DE");
+
+    // Germany's own campaign, with its own budget, for Germany's feed.
+    await form.getByLabel("Daily budget").fill("5");
+    await form.getByRole("button", { name: "Prepare the campaign" }).click();
+    await expect(page.getByRole("status")).toContainText("The campaign is prepared.");
+    const germanProposal = page.url().split("?")[0];
+    await expect(page.getByText("Shopping campaign · DE").first()).toBeVisible();
+    await expect(answer.getByLabel("Country")).toHaveValue("DE");
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByRole("status")).toContainText("Approved");
+    await page.goto(germanProposal);
+    await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
+      timeout: 30_000,
+    });
+    expect(google.adsCampaigns).toHaveLength(2);
+    const german = google.adsCampaigns[1];
+    expect(german.name).toBe(`Shopping · ${shop.name} · DE`);
+    const germanOperations = google.adsMutations.at(-1)!;
+    expect(germanOperations.find((o) => o.campaignOperation)!.campaignOperation.create.shoppingSetting.feedLabel).toBe("DE");
+    expect(placesOf(germanOperations)).toEqual(["geoTargetConstants/2276"]);
+    expect(
+      germanOperations.find((o) => o.campaignBudgetOperation)!.campaignBudgetOperation.create.amountMicros,
+    ).toBe("5000000");
+
+    // Each country says its own: Germany's is paused, France's runs.
+    await page.goto(`/t/${shop.slug}/ads/campaigns?country=DE`);
+    await expect(shopping.locator("[data-campaign-name]")).toContainText(`· DE · number ${german.id}`);
+    await expect(shopping.locator("[data-campaign-status]")).toHaveAttribute("data-campaign-status", "paused");
+    await expect(countries.locator("[data-campaign-country=DE]")).toContainText("1 campaign");
+    await shopping.getByRole("button", { name: "Set it running" }).click();
+    await expect(page).toHaveURL(/country=DE/);
+    await page.goto(`/t/${shop.slug}/ads/campaigns?country=DE`);
+    await expect(shopping.locator("[data-campaign-status]")).toHaveAttribute("data-campaign-status", "live", {
+      timeout: 30_000,
+    });
+    expect(german.status).toBe("ENABLED");
+
+    // Germany is paused alone: France's campaign runs on.
+    await shopping.getByRole("button", { name: "Pause it" }).click();
+    await expect(page.getByRole("status")).toContainText("Google Ads is being told to pause the campaign.");
+    await page.goto(`/t/${shop.slug}/ads/campaigns?country=DE`);
+    await expect(shopping.locator("[data-campaign-status]")).toHaveAttribute("data-campaign-status", "paused", {
+      timeout: 30_000,
+    });
+    await expect(shopping.locator("[data-campaign-held-paused]")).toContainText("Paused from the campaigns page.");
+    expect(german.status).toBe("PAUSED");
+    expect(created.status).toBe("ENABLED");
+    await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    await expect(shopping).toHaveAttribute("data-country", "FR");
+    await expect(shopping.locator("[data-campaign-status]")).toHaveAttribute("data-campaign-status", "live");
   } finally {
     await google.stop();
   }
@@ -235,12 +311,15 @@ test("a campaign Google Ads refuses says why on its proposal", async ({ page }) 
     await page.goto(`/t/${shop.slug}/api-keys`);
     await page.getByLabel("Where shoppers find the shop").fill("https://refused.example");
     await page.getByRole("button", { name: "Save address" }).click();
+    // A campaign shows where the shop delivers.
+    await addShippingMethod(page, shop.slug, "Colis suivi", "4,90", "France FR");
 
     // The campaign on the shop's name, as it comes.
     await page.goto(`/t/${shop.slug}/ads/campaigns`);
     const brand = page.locator("[data-campaign=brand]");
     const form = brand.locator("[data-campaign-form]");
-    await form.getByLabel("Countries").fill("FR");
+    await expect(form.getByLabel("Language")).toHaveValue("fr");
+    await expect(form.getByLabel("Headlines")).toHaveValue(/Boutique officielle/);
     await form.getByRole("button", { name: "Prepare the campaign" }).click();
     await expect(page.getByRole("status")).toContainText("The campaign is prepared.");
     const proposalUrl = page.url().split("?")[0];

@@ -6,22 +6,22 @@
 
 use serde_json::{Value, json};
 use timada_google::{
-    CAMPAIGN_BRAND, CAMPAIGN_SHOPPING, CampaignState, DEVICE_PREFIX, EXCLUDED, GROUP_PREFIX,
-    TUNED_ADJUSTMENT, TUNED_BID, TUNED_DEVICES, TUNED_SEARCH, campaign_fields,
+    CAMPAIGN_BRAND, CAMPAIGN_COUNTRY, CAMPAIGN_SHOPPING, CampaignState, DEVICE_PREFIX, EXCLUDED,
+    GROUP_PREFIX, TUNED_ADJUSTMENT, TUNED_BID, TUNED_DEVICES, TUNED_SEARCH, campaign_fields,
 };
 use timada_proposals::{KIND_ADS_BID, KIND_ADS_NEGATIVE_TERM, waiting_about};
 use timada_tenancy::TenantState;
 
 use super::tools::{needed, text};
 use super::{Caller, Refused};
-use crate::campaigns::held;
+use crate::campaigns::{held_at_home, home_country};
 use crate::proposals::Draft;
 use crate::tuning::{device_label, may_tune};
 
 /// The shop's first campaign, once it may be tuned: it runs and has had
 /// its first weeks, which a tuning round waits for too.
 async fn tuned(caller: &Caller<'_>, tenant_id: &str) -> Result<CampaignState, Refused> {
-    let campaign = held(caller.store, tenant_id, CAMPAIGN_SHOPPING).await?;
+    let campaign = held_at_home(caller.store, tenant_id, CAMPAIGN_SHOPPING).await?;
     if let Err(err) = may_tune(campaign.as_ref(), caller.now) {
         return Err(Refused::Tool(format!("Not prepared: {err}.")));
     }
@@ -31,7 +31,7 @@ async fn tuned(caller: &Caller<'_>, tenant_id: &str) -> Result<CampaignState, Re
 /// What `ads_report` says of the shop's first campaign: what the tools
 /// that prepare a bid or an excluded search take, with what each holds.
 pub async fn first_campaign(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refused> {
-    let Some(campaign) = held(caller.store, tenant_id, CAMPAIGN_SHOPPING).await? else {
+    let Some(campaign) = held_at_home(caller.store, tenant_id, CAMPAIGN_SHOPPING).await? else {
         return Ok(Value::Null);
     };
     let ad_groups: Vec<Value> = campaign
@@ -162,9 +162,9 @@ pub async fn negative_term(
     })
 }
 
-/// A first campaign to propose, as the campaigns page prepares it: the
-/// settings the agent gives, and for the others what the page's form
-/// starts from.
+/// A country's campaign to propose, as the campaigns page prepares it:
+/// the settings the agent gives, and for the others what the page's form
+/// starts from. With no country named, the shop's home country.
 pub async fn campaign(
     caller: &Caller<'_>,
     shop: &TenantState,
@@ -182,7 +182,11 @@ pub async fn campaign(
     };
     let reason = needed(arguments, "reason")?;
     let (store, db) = (caller.store, caller.db);
-    let ready = crate::campaigns::ready(store, db, shop, kind).await?;
+    let country = match text(arguments, CAMPAIGN_COUNTRY) {
+        Some(country) => country.trim().to_ascii_uppercase(),
+        None => home_country(store, &shop.id).await?,
+    };
+    let ready = crate::campaigns::ready(store, db, shop, kind, &country).await?;
     let values: Vec<(String, String)> = campaign_fields(kind)
         .iter()
         .map(|field| {
@@ -198,7 +202,7 @@ pub async fn campaign(
             ((*field).to_owned(), value)
         })
         .collect();
-    match crate::campaigns::draft(store, db, shop, kind, values, Some(reason)).await? {
+    match crate::campaigns::draft(store, db, shop, (kind, &country), values, Some(reason)).await? {
         Ok(draft) => Ok(draft),
         Err(not) => Err(Refused::Tool(format!("Not prepared: {not}."))),
     }

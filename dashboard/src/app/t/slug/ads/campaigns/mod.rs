@@ -1,20 +1,31 @@
 //! `/t/{slug}/ads/campaigns`: the campaigns timada creates in the shop's
-//! Google Ads account, for members with `orders:read`: the first Shopping
-//! campaign, an ad group a category, and a small Search campaign on the
-//! shop's own name. Each says what it still waits for, and a member with
+//! Google Ads account, for members with `orders:read`, a country at a
+//! time (`?country=DE`; the shop's home country to start with): a
+//! Shopping campaign, an ad group a category, that shows the country's
+//! feed, and a small Search campaign on the shop's own name in the
+//! country's language. Each country has its own budget, bids and pause.
+//! Each campaign says what it still waits for, and a member with
 //! `ads:manage` fills its settings and prepares it as a proposal: nothing
 //! is sent to Google Ads before a member read the whole of it and
 //! approved (`crate::campaigns`). Once created, the page says whether it
-//! runs and since when, and to leave it alone for its first three weeks.
+//! runs and since when, and to leave it alone for its first three weeks;
+//! a member sets it running, or pauses it, from here.
+//!
+//! The campaign a shop was given before each country had its own stands
+//! as its home country's: the page says where it still shows, and that it
+//! is taken out of a country when that country gets its own.
 
+pub mod leave;
 pub mod live;
+pub mod pause;
 pub mod prepare;
 
 use timada_google::{
-    CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_COUNTRIES, CAMPAIGN_DAILY_BUDGET,
-    CAMPAIGN_DESCRIPTIONS, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS, CAMPAIGN_KINDS, CAMPAIGN_NAME,
-    CAMPAIGN_PHONE, CAMPAIGN_SHOPPING, CAMPAIGN_START, CAMPAIGN_TABLET, CAMPAIGN_WINNERS,
-    MAX_CAMPAIGN_AD_GROUPS, SETTLE_DAYS, START_LIVE, START_PAUSED,
+    CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_COUNTRY, CAMPAIGN_DAILY_BUDGET,
+    CAMPAIGN_DESCRIPTIONS, CAMPAIGN_FEED_LABEL, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS,
+    CAMPAIGN_KINDS, CAMPAIGN_LANGUAGE, CAMPAIGN_NAME, CAMPAIGN_PHONE, CAMPAIGN_SHOPPING,
+    CAMPAIGN_START, CAMPAIGN_TABLET, CAMPAIGN_WINNERS, MAX_CAMPAIGN_AD_GROUPS, SETTLE_DAYS,
+    START_LIVE, START_PAUSED, campaign_subject,
 };
 use timada_proposals::{KIND_ADS_CAMPAIGN, waiting_about};
 use timada_tenancy::{PERMISSION_ADS_MANAGE, PERMISSION_ORDERS_READ};
@@ -28,9 +39,10 @@ use topcoat::{
 
 use super::super::proposals::proposal_id;
 use super::super::{TenantAccess, TenantNav, require_tenant, slug};
-use crate::app::auth::Flash;
 use crate::auth::now;
-use crate::campaigns::{Check, field_label, held, is_long, kind_label, ready};
+use crate::campaigns::{
+    Check, countries_of, field_label, held, held_all, is_long, kind_label, ready,
+};
 use crate::components::alert::{AlertVariant, alert, alert_description};
 use crate::components::button::{ButtonSize, ButtonVariant, button, button_variants};
 use crate::components::field::{field, field_description, field_label as label};
@@ -47,13 +59,45 @@ use crate::ui::{
 struct CampaignsQuery {
     error: Option<String>,
     message: Option<String>,
+    /// The country shown: its two letters.
+    country: Option<String>,
 }
 
-/// The page, with a flash error code or message.
-pub fn campaigns_url(cx: &Cx, slug: &str, error: Option<&str>, message: Option<&str>) -> String {
+#[derive(serde::Serialize)]
+struct Shown<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    country: &'a str,
+}
+
+/// The page on `country` (the shop's home country when empty), with a
+/// flash error code or message.
+pub fn campaigns_url(
+    cx: &Cx,
+    slug: &str,
+    country: &str,
+    error: Option<&str>,
+    message: Option<&str>,
+) -> String {
     href!(index, slug: slug.to_owned())
-        .query(Flash { error, message })
+        .query(Shown {
+            error,
+            message,
+            country,
+        })
         .resolve(cx)
+}
+
+/// A country of the list the page is turned by.
+struct Country {
+    code: String,
+    /// How many campaigns it has.
+    campaigns: usize,
+    url: String,
+    shown: bool,
 }
 
 /// One setting of the form that prepares a campaign.
@@ -85,6 +129,20 @@ struct Created {
     held_paused: Option<String>,
     /// Why Google Ads did not take the host's pause: it may still run.
     pause_error: Option<String>,
+    /// A member asked for it to be paused and Google Ads was not told yet.
+    pause_asked: bool,
+    /// The feed it shows, by its label; empty for one that shows every
+    /// feed, and for a campaign on the shop's name.
+    feed_label: String,
+    /// The language of its ad; empty for a Shopping campaign.
+    language: String,
+    /// For one made before each country had its own: the countries it
+    /// shows in. Empty for a country's own campaign.
+    shows_in: Vec<String>,
+    /// The countries it is being taken out of.
+    leaving: Vec<String>,
+    /// The countries Google Ads did not take it out of, each with why.
+    leave_errors: Vec<(String, String)>,
 }
 
 /// One kind of campaign as the page shows it.
@@ -113,8 +171,13 @@ fn hint_of(field: &str, currency: &str) -> String {
             format!("In {currency}: what the campaign may spend in a day, on average.")
         }
         CAMPAIGN_BID => format!("In {currency}: the most a click is paid, to start with."),
-        CAMPAIGN_COUNTRIES => {
-            "Where the ads show: the two letters of each country, separated by commas.".to_owned()
+        CAMPAIGN_FEED_LABEL => {
+            "The label Merchant Center knows this country's feed under: the campaign shows that feed's products and no other. Add the country's feed in Merchant Center under this label first; the Shopping feed's page gives its address."
+                .to_owned()
+        }
+        CAMPAIGN_LANGUAGE => {
+            "The two letters of the language the ad is written in. It leads to the shop's pages in that language, so it is one the shop is read in."
+                .to_owned()
         }
         CAMPAIGN_PHONE | CAMPAIGN_TABLET => {
             "How much less (-55) or more (20) a click there is paid than on a computer. Empty for the same."
@@ -155,9 +218,43 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let db = context::<Db>(cx);
     let failed = topcoat::Error::from_anyhow;
     let now = now();
+    // The countries the shop delivers to, its home first, then the ones
+    // it no longer delivers to and still has a campaign in.
+    let all = held_all(&store, access.tenant_id()).await.map_err(failed)?;
+    let mut codes = countries_of(&store, access.tenant_id())
+        .await
+        .map_err(failed)?;
+    for (country, _) in &all {
+        if !codes.contains(country) {
+            codes.push(country.clone());
+        }
+    }
+    if codes.is_empty() {
+        codes.push(
+            crate::campaigns::home_country(&store, access.tenant_id())
+                .await
+                .map_err(failed)?,
+        );
+    }
+    let asked = query
+        .country
+        .as_deref()
+        .map(|country| country.trim().to_ascii_uppercase());
+    let country = asked
+        .filter(|asked| codes.contains(asked))
+        .unwrap_or_else(|| codes[0].clone());
+    let countries: Vec<Country> = codes
+        .iter()
+        .map(|code| Country {
+            campaigns: all.iter().filter(|(held, _)| held == code).count(),
+            url: campaigns_url(cx, &access.tenant.slug, code, None, None),
+            shown: *code == country,
+            code: code.clone(),
+        })
+        .collect();
     let mut cards = Vec::with_capacity(CAMPAIGN_KINDS.len());
     for kind in CAMPAIGN_KINDS {
-        let campaign = held(&store, access.tenant_id(), kind)
+        let campaign = held(&store, access.tenant_id(), kind, &country)
             .await
             .map_err(failed)?;
         // A tuning round proposes the winners' campaign: it has no form
@@ -165,9 +262,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         let proposed = kind == CAMPAIGN_WINNERS;
         let waiting = match campaign {
             Some(_) => None,
-            None => waiting_about(db, access.tenant_id(), KIND_ADS_CAMPAIGN, kind)
-                .await
-                .map_err(failed)?,
+            None => waiting_about(
+                db,
+                access.tenant_id(),
+                KIND_ADS_CAMPAIGN,
+                &campaign_subject(kind, &country),
+            )
+            .await
+            .map_err(failed)?,
         };
         if proposed && campaign.is_none() && waiting.is_none() {
             continue;
@@ -181,6 +283,23 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 .settles_at()
                 .filter(|until| now < *until)
                 .unwrap_or(0),
+            pause_asked: campaign.pause_requested,
+            feed_label: campaign.setting(CAMPAIGN_FEED_LABEL).to_owned(),
+            language: campaign.setting(CAMPAIGN_LANGUAGE).to_owned(),
+            shows_in: match campaign.country() {
+                "" => campaign
+                    .countries()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                _ => Vec::new(),
+            },
+            leaving: campaign
+                .leaving
+                .iter()
+                .map(|(country, _)| country.clone())
+                .collect(),
+            leave_errors: campaign.leave_errors.clone(),
             name: campaign.name,
             number: campaign.campaign_id,
             created_at: campaign.created_at,
@@ -196,13 +315,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             title: kind_label(kind),
             about: match kind {
                 CAMPAIGN_SHOPPING => {
-                    "Standard Shopping with manual bids: one ad group a category, told by the feed's label, the categories kept out of ads left out."
+                    "Standard Shopping with manual bids, for this country alone: it shows the country's feed, one ad group a category, the categories kept out of ads left out."
                 }
                 CAMPAIGN_WINNERS => {
-                    "A Shopping campaign for the products that sell well: it outranks the first one for them and bids higher. A tuning round proposes it."
+                    "A Shopping campaign for the products that sell well in this country: it outranks the country's Shopping campaign for them and bids higher. A tuning round proposes it."
                 }
                 _ => {
-                    "A small Search campaign on the shop's own name, so that whoever looks for the shop finds it first."
+                    "A small Search campaign on the shop's own name, in this country's language, so that whoever looks for the shop there finds it first."
                 }
             },
             created,
@@ -213,7 +332,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             notes: Vec::new(),
         };
         if card.created.is_none() && !proposed {
-            let ready = ready(&store, db, &access.tenant, kind)
+            let ready = ready(&store, db, &access.tenant, kind, &country)
                 .await
                 .map_err(failed)?;
             card.ready = ready.is_ready();
@@ -232,6 +351,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             card.settings = ready
                 .defaults
                 .iter()
+                // The country is the one the page is on.
+                .filter(|(field, _)| *field != CAMPAIGN_COUNTRY)
                 .map(|(field, value)| Setting {
                     field,
                     label: field_label(field),
@@ -251,6 +372,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let tuning_page = href!(super::tuning::index, slug: slug.clone()).resolve(cx);
     let prepare_url = href!(prepare::prepare, slug: slug.clone()).resolve(cx);
     let live_url = href!(live::live, slug: slug.clone()).resolve(cx);
+    let pause_url = href!(pause::pause, slug: slug.clone()).resolve(cx);
+    let leave_url = href!(leave::leave, slug: slug.clone()).resolve(cx);
+    let feed_page = href!(super::super::feed::index, slug: slug.clone()).resolve(cx);
     let settle_note = format!(
         "Leave it as it is for its first {SETTLE_DAYS} days: a change made on a few days of numbers is a guess."
     );
@@ -261,17 +385,42 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             shell: Shell::tenant(&tenant, &nav, "ads").follows("google proposals"),
             page_header(
                 title: "Campaigns",
-                subtitle: Some("What timada creates for you in Google Ads. You fill the settings, read the whole campaign as a proposal and approve it: nothing is sent to Google Ads before."),
+                subtitle: Some("What timada creates for you in Google Ads, a country at a time: each country has its own campaigns, with their own budget, bids and pause, in the one Google Ads account. You fill the settings, read the whole campaign as a proposal and approve it: nothing is sent to Google Ads before."),
                 <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(&tuning_page)>"Tuning"</a>
                 <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(&ads_page)>"Back to Google Ads"</a>
             )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
+            <nav aria-label="Countries" class="mb-6 flex flex-wrap gap-2" data-campaign-countries="">
+                for listed in &countries {
+                    <a
+                        class=(button_variants(if listed.shown { ButtonVariant::Primary } else { ButtonVariant::Outline }, ButtonSize::Sm))
+                        href=(&listed.url)
+                        aria-current=(listed.shown.then_some("page"))
+                        data-campaign-country=(&listed.code)
+                    >
+                        (&listed.code)
+                        <span class="ml-1 opacity-70">
+                            match listed.campaigns {
+                                0 => { "· no campaign" }
+                                1 => { "· 1 campaign" }
+                                n => { "· " (n) " campaigns" }
+                            }
+                        </span>
+                    </a>
+                }
+            </nav>
+            <p class="mb-6 text-sm text-muted-foreground">
+                "The countries are the ones the shop's shipping methods name. Each has its own "
+                <a class=(LINK) href=(&feed_page)>"feed"</a>
+                ", which its Shopping campaign shows."
+            </p>
+
             for card in &cards {
                 section_card(
                     title: Some(card.title),
                     description: Some(card.about),
-                    attrs: attributes! { data-campaign=(card.kind) },
+                    attrs: attributes! { data-campaign=(card.kind) data-country=(&country) },
                     if let Some(created) = &card.created {
                         facts(
                             fact(term: "Campaign", attrs: attributes! { data-campaign-name="" }, (&created.name) " · number " (&created.number))
@@ -282,11 +431,21 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 <a class=(LINK) href=(href!(proposal_id::index, slug: slug.clone(), proposal_id::proposal_id: created.proposal.clone()))>"as approved"</a>
                             )
                             fact(term: "Ad groups", (created.ad_groups))
+                            if !created.shows_in.is_empty() {
+                                fact(term: "Shows in", attrs: attributes! { data-campaign-shows-in="" }, (created.shows_in.join(", ")))
+                            } else if !created.feed_label.is_empty() {
+                                fact(term: "Feed", attrs: attributes! { data-campaign-feed="" }, "the one Merchant Center knows as « " (&created.feed_label) " »")
+                            } else if !created.language.is_empty() {
+                                fact(term: "Language", attrs: attributes! { data-campaign-language="" }, (&created.language))
+                            }
                             fact(
                                 term: "Status",
                                 if let Some(live_at) = created.live_at {
                                     status_badge(tone: Tone::Success, attrs: attributes! { data-campaign-status="live" }, "Live")
                                     " since " <time datetime=(live_at)>(format_time(live_at))</time>
+                                    if created.pause_asked {
+                                        " · " <span data-campaign-pausing="">"being paused"</span>
+                                    }
                                 } else if created.asked {
                                     status_badge(tone: Tone::Info, attrs: attributes! { data-campaign-status="asked" }, "Being set running")
                                 } else {
@@ -297,12 +456,40 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 }
                             )
                         )
+                        if created.shows_in.len() > 1 {
+                            <p class="mt-4 text-sm text-muted-foreground" data-campaign-first="">
+                                "Made before each country had its own campaign, it keeps its history and stands as " (&country) "'s. It shows in every country it was made for, on one budget, until a country gets a campaign of its own: it is then taken out of that country."
+                            </p>
+                        }
+                        if !created.leaving.is_empty() {
+                            <p class="mt-4 text-sm" data-campaign-leaving="">
+                                "Being taken out of " (created.leaving.join(", ")) " at Google Ads."
+                            </p>
+                        }
+                        for (left, error) in &created.leave_errors {
+                            alert(
+                                variant: AlertVariant::Destructive,
+                                attrs: attributes! { role="alert" class="mt-4" data-campaign-leave-error=(left) },
+                                icon(data: icons::WARNING)
+                                alert_description(
+                                    "It still shows in " (left) ", beside " (left) "'s own campaign: the two share the country. " (error)
+                                    if can_manage {
+                                        <form method="post" action=(&leave_url) class="mt-2">
+                                            <input type="hidden" name="kind" value=(card.kind) />
+                                            <input type="hidden" name="country" value=(&country) />
+                                            <input type="hidden" name="left" value=(left) />
+                                            button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Ask again")
+                                        </form>
+                                    }
+                                )
+                            )
+                        }
                         if let Some(error) = &created.pause_error {
                             alert(
                                 variant: AlertVariant::Destructive,
                                 attrs: attributes! { role="alert" class="mt-4" data-campaign-pause-error="" },
                                 icon(data: icons::WARNING)
-                                alert_description("It was not paused at Google Ads when the shop was asked to be deleted, and may still be spending. " (error) " Pause it in Google Ads.")
+                                alert_description("It was not paused at Google Ads, and may still be spending. " (error) " Pause it in Google Ads.")
                             )
                         }
                         if let Some(error) = &created.live_error {
@@ -326,9 +513,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         if created.live_at.is_none() && !created.asked && can_manage {
                             <form method="post" action=(&live_url) class="mt-4">
                                 <input type="hidden" name="kind" value=(card.kind) />
+                                <input type="hidden" name="country" value=(&country) />
                                 button(size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Set it running")
                             </form>
                             <p class="mt-2 text-sm text-muted-foreground">"Setting it running at Google Ads does as well: the daily read notices the first day it showed an ad."</p>
+                        }
+                        if created.live_at.is_some() && !created.pause_asked && can_manage {
+                            <form method="post" action=(&pause_url) class="mt-4">
+                                <input type="hidden" name="kind" value=(card.kind) />
+                                <input type="hidden" name="country" value=(&country) />
+                                button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Pause it")
+                            </form>
+                            <p class="mt-2 text-sm text-muted-foreground">"Paused, it shows no ad and spends nothing in " (&country) "; the other countries' campaigns run on. It keeps its settings and its history."</p>
                         }
                     } else {
                         <ul class="flex flex-col gap-2 text-sm" data-campaign-checks="">
@@ -360,6 +556,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         } else {
                             <form method="post" action=(&prepare_url) class="mt-6 flex max-w-3xl flex-col gap-4" data-campaign-form="">
                                 <input type="hidden" name="kind" value=(card.kind) />
+                                <input type="hidden" name="country" value=(&country) />
                                 for setting in &card.settings {
                                     field(
                                         label(attrs: attributes! { for=(format!("{}-{}", card.kind, setting.field)) }, (setting.label))

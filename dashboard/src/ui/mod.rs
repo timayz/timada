@@ -380,9 +380,20 @@ pub fn describe_error(code: &str) -> &'static str {
             "An amount reads 0.30, in the account's currency, above zero."
         }
         "google_bid_over_budget" => "The bid is more than the campaign may spend in a day.",
-        "google_invalid_countries" => {
-            "Countries read FR, BE: the two letters of each, among the ones Google Ads is told by here."
+        "google_invalid_country" => {
+            "A campaign is for one country: its two letters, among the ones Google Ads is told by here."
         }
+        "google_invalid_feed_label" => {
+            "A feed's label is one to 20 letters, digits, hyphens or underscores, as Merchant Center has it."
+        }
+        "google_invalid_language" => "A language is its two letters.",
+        "campaign_language" => {
+            "The shop's pages are not read in that language: the ad would lead to a page that is not there."
+        }
+        "google_invalid_left" => {
+            "The campaign does not show in that country, or it is the last one it shows in."
+        }
+        "google_campaign_not_live" => "The campaign does not run.",
         "google_invalid_adjustment" => {
             "An adjustment is a whole percentage between -90 and 900, or nothing."
         }
@@ -399,7 +410,9 @@ pub fn describe_error(code: &str) -> &'static str {
         "google_invalid_descriptions" => {
             "An ad takes two to four descriptions, a line each, of 90 characters at most."
         }
-        "google_campaign_exists" => "The campaign was created already: change it at Google Ads.",
+        "google_campaign_exists" => {
+            "The country has this campaign already: change it at Google Ads."
+        }
         "google_no_campaign" => "The campaign was not created yet.",
         "google_campaign_live" => "The campaign runs already.",
         "google_invalid_tuning" => {

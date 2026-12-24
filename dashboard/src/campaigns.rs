@@ -1,6 +1,16 @@
-//! The campaigns timada creates in a shop's Google Ads account: the first
-//! Shopping campaign, an ad group a category, and a small Search campaign
-//! on the shop's own name.
+//! The campaigns timada creates in a shop's Google Ads account, country by
+//! country: a Shopping campaign, an ad group a category, that shows the
+//! country's own feed, and a small Search campaign on the shop's own name,
+//! written in the country's language. One Google Ads account holds them
+//! all (its conversion history serves every country); each has its own
+//! daily budget, its own bids and its own pause, so a country that starts
+//! is not paid for by the others, nor hidden behind them.
+//!
+//! A shop's first campaigns were made one for all its countries. One of
+//! those keeps its history and stands as the campaign of the shop's home
+//! country ([`home_country`]); when another country gets its own
+//! campaign, it is asked to stop showing there (`LeaveRequested`), so the
+//! two never share a country.
 //!
 //! Nothing is sent to Google Ads by itself. A member fills a campaign's
 //! settings on its page; they are prepared as a proposal
@@ -18,7 +28,7 @@
 //! `LiveRequested` is the intent, and [`subscription`] tells Google Ads,
 //! then records since when it runs. One set running at Google Ads itself is
 //! noticed by the daily read ([`note_shown`]), on the first day it showed
-//! an ad.
+//! an ad. A running one is paused the same way (`PauseRequested`).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -28,15 +38,16 @@ use evento::{
     subscription::{Context, SubscriptionBuilder},
 };
 use timada_catalog::CategoryRow;
-use timada_google::aggregator::{CampaignAdGroup, LiveRequested};
+use timada_google::aggregator::{CampaignAdGroup, LeaveRequested, LiveRequested, PauseRequested};
 use timada_google::{
     ACCESS_ADS, ACCESS_MERCHANT_CENTER, AdsAccount, CAMPAIGN_AD_GROUPS, CAMPAIGN_BID,
-    CAMPAIGN_BRAND, CAMPAIGN_COUNTRIES, CAMPAIGN_DAILY_BUDGET, CAMPAIGN_DESCRIPTIONS,
-    CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS, CAMPAIGN_KINDS, CAMPAIGN_NAME, CAMPAIGN_PHONE,
-    CAMPAIGN_SHOPPING, CAMPAIGN_START, CAMPAIGN_TABLET, CampaignPlan, CampaignState,
-    ConnectionState, CreatedCampaign, DEFAULT_BID, DEFAULT_PHONE, DEFAULT_TABLET, GOOGLE_ACTOR,
-    GoogleError, MAX_ADS_NAME_LEN, MAX_CAMPAIGN_AD_GROUPS, MAX_CAMPAIGN_COUNTRIES,
-    MAX_HEADLINE_LEN, START_PAUSED, ad_group_line, geo_target_of, plan_of,
+    CAMPAIGN_BRAND, CAMPAIGN_COUNTRY, CAMPAIGN_DAILY_BUDGET, CAMPAIGN_DESCRIPTIONS,
+    CAMPAIGN_FEED_LABEL, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS, CAMPAIGN_LANGUAGE, CAMPAIGN_NAME,
+    CAMPAIGN_PHONE, CAMPAIGN_SHOPPING, CAMPAIGN_START, CAMPAIGN_TABLET, CampaignPlan,
+    CampaignState, ConnectionState, CreatedCampaign, DEFAULT_BID, DEFAULT_PHONE, DEFAULT_TABLET,
+    GOOGLE_ACTOR, GoogleError, MAX_AD_DESCRIPTION_LEN, MAX_ADS_NAME_LEN, MAX_CAMPAIGN_AD_GROUPS,
+    MAX_HEADLINE_LEN, START_PAUSED, ad_group_line, campaign_of_subject, campaign_subject,
+    geo_target_of, plan_of,
 };
 use timada_proposals::{KIND_ADS_CAMPAIGN, MAX_REASON_LEN, ProposalState, waiting_about};
 
@@ -65,7 +76,7 @@ fn connections(store: Executor) -> Connections {
 /// A kind of campaign's name for a person.
 pub fn kind_label(kind: &str) -> &'static str {
     match kind {
-        CAMPAIGN_SHOPPING => "First Shopping campaign",
+        CAMPAIGN_SHOPPING => "Shopping campaign",
         CAMPAIGN_BRAND => "Search campaign on the shop's name",
         timada_google::CAMPAIGN_WINNERS => "Campaign for the products that sell",
         _ => "Campaign",
@@ -78,7 +89,9 @@ pub fn field_label(field: &str) -> &'static str {
         CAMPAIGN_NAME => "Campaign name",
         CAMPAIGN_DAILY_BUDGET => "Daily budget",
         CAMPAIGN_BID => "Starting bid",
-        CAMPAIGN_COUNTRIES => "Countries",
+        CAMPAIGN_COUNTRY => "Country",
+        CAMPAIGN_FEED_LABEL => "Feed label",
+        CAMPAIGN_LANGUAGE => "Language",
         CAMPAIGN_PHONE => "Phones, in %",
         CAMPAIGN_TABLET => "Tablets, in %",
         CAMPAIGN_START => "Starts",
@@ -103,25 +116,194 @@ pub fn is_long(field: &str) -> bool {
     )
 }
 
-/// The shop's campaign of `kind` in the Google Ads account its connection
-/// names now; `None` before one was created there. A campaign of an
-/// account the shop left is not the shop's any more.
+/// The shop's home country: where the company it sells as is, France for
+/// one that has not said. The campaign made before each country had its
+/// own stands as this country's.
+pub async fn home_country(store: &Executor, tenant_id: &str) -> anyhow::Result<String> {
+    let tenancy = timada_tenancy::Command(store.clone());
+    let company = match tenancy.load_tenant_any(tenant_id).await? {
+        Some(tenant) => tenancy.load_company_of(&tenant).await?,
+        None => None,
+    };
+    Ok(company
+        .and_then(|company| company.identity)
+        .map(|identity| identity.country.trim().to_ascii_uppercase())
+        .filter(|country| geo_target_of(country).is_some())
+        .unwrap_or_else(|| timada_invoicing::tax::SELLER_COUNTRY.to_owned()))
+}
+
+/// The countries the shop sells in that Google Ads is told by here: the
+/// ones its shipping methods name, its home country first.
+pub async fn countries_of(store: &Executor, tenant_id: &str) -> anyhow::Result<Vec<String>> {
+    let home = home_country(store, tenant_id).await?;
+    let mut countries: Vec<String> = Vec::new();
+    for method in timada_orders::Command::new(store.clone(), tenant_id)
+        .shipping_methods()
+        .await?
+    {
+        for country in method.countries {
+            if geo_target_of(&country).is_some() && !countries.contains(&country) {
+                countries.push(country);
+            }
+        }
+    }
+    countries.sort_by_key(|country| (*country != home, country.clone()));
+    Ok(countries)
+}
+
+/// The Google Ads account the shop's connection names now.
+async fn account_of(store: &Executor, tenant_id: &str) -> anyhow::Result<Option<AdsAccount>> {
+    Ok(connections(store.clone())
+        .load_connection(tenant_id)
+        .await?
+        .and_then(|connection| connection.ads))
+}
+
+/// The shop's campaign of `kind` in `country`, in the Google Ads account
+/// its connection names now; `None` before one was created there. A
+/// campaign of an account the shop left is not the shop's any more.
 pub async fn held(
     store: &Executor,
     tenant_id: &str,
     kind: &str,
+    country: &str,
 ) -> anyhow::Result<Option<CampaignState>> {
-    let connections = connections(store.clone());
-    let Some(campaign) = connections.load_campaign(tenant_id, kind).await? else {
+    let home = home_country(store, tenant_id).await?;
+    let Some(campaign) = connections(store.clone())
+        .load_campaign(tenant_id, kind, country, &home)
+        .await?
+    else {
         return Ok(None);
     };
-    let account = connections
-        .load_connection(tenant_id)
-        .await?
-        .and_then(|connection| connection.ads);
+    let account = account_of(store, tenant_id).await?;
     Ok(Some(campaign).filter(|campaign| {
         account.is_some_and(|account| account.customer_id == campaign.customer_id)
     }))
+}
+
+/// The shop's campaign of `kind` in its home country: the one made before
+/// each country had its own, for a shop that has one.
+pub async fn held_at_home(
+    store: &Executor,
+    tenant_id: &str,
+    kind: &str,
+) -> anyhow::Result<Option<CampaignState>> {
+    let home = home_country(store, tenant_id).await?;
+    held(store, tenant_id, kind, &home).await
+}
+
+/// Every campaign of the shop in the Google Ads account its connection
+/// names now, each with the country it stands for.
+pub async fn held_all(
+    store: &Executor,
+    tenant_id: &str,
+) -> anyhow::Result<Vec<(String, CampaignState)>> {
+    let Some(account) = account_of(store, tenant_id).await? else {
+        return Ok(Vec::new());
+    };
+    let home = home_country(store, tenant_id).await?;
+    Ok(connections(store.clone())
+        .load_campaigns(tenant_id)
+        .await?
+        .into_iter()
+        .filter(|campaign| campaign.customer_id == account.customer_id)
+        .map(|campaign| (campaign.stands_for(&home).to_owned(), campaign))
+        .collect())
+}
+
+/// The language a country's ads are written in, when the shop's pages are
+/// read in it: the first of the country's own languages the shop has, the
+/// shop's main one otherwise. A shop that never chose its languages
+/// (`main` empty) is taken to speak the country's, English when none is
+/// known.
+pub fn language_for(country: &str, main: &str, others: &[String]) -> String {
+    let spoken: &[&str] = match country {
+        "FR" | "MC" | "GP" | "MQ" | "RE" | "SN" | "CI" | "CM" | "TN" | "MA" | "DZ" => &["fr"],
+        "BE" => &["nl", "fr", "de"],
+        "LU" => &["fr", "de"],
+        "CH" => &["de", "fr", "it"],
+        "DE" | "AT" | "LI" => &["de"],
+        "NL" => &["nl"],
+        "IT" => &["it"],
+        "ES" | "MX" | "AR" | "CL" | "CO" | "PE" => &["es"],
+        "PT" | "BR" => &["pt"],
+        "CA" => &["en", "fr"],
+        "GB" | "IE" | "US" | "AU" | "NZ" | "SG" | "ZA" | "IN" | "MT" => &["en"],
+        "SE" => &["sv"],
+        "DK" => &["da"],
+        "FI" => &["fi"],
+        "NO" => &["no"],
+        "PL" => &["pl"],
+        _ => &[],
+    };
+    spoken
+        .iter()
+        .find(|language| {
+            main.is_empty() || **language == main || others.iter().any(|other| other == *language)
+        })
+        .map(|language| (*language).to_owned())
+        .or_else(|| (!main.is_empty()).then(|| main.to_owned()))
+        .unwrap_or_else(|| "en".to_owned())
+}
+
+/// What the ad of a campaign on the shop's name says to start with, in
+/// `language`: two headlines beside the shop's name, then two
+/// descriptions. English for a language no text is kept in.
+pub fn brand_texts(language: &str, shop: &str) -> (Vec<String>, Vec<String>) {
+    let (official, order, is_official, delivered) = match language {
+        "fr" => (
+            "Boutique officielle",
+            "Commandez en ligne",
+            "la boutique officielle.",
+            "Commandez en ligne, livraison à domicile.",
+        ),
+        "de" => (
+            "Offizieller Shop",
+            "Online bestellen",
+            "der offizielle Shop.",
+            "Online bestellen, Lieferung nach Hause.",
+        ),
+        "nl" => (
+            "Officiële winkel",
+            "Bestel online",
+            "de officiële winkel.",
+            "Bestel online, thuisbezorgd.",
+        ),
+        "it" => (
+            "Negozio ufficiale",
+            "Ordina online",
+            "il negozio ufficiale.",
+            "Ordina online, consegna a domicilio.",
+        ),
+        "es" => (
+            "Tienda oficial",
+            "Compra online",
+            "la tienda oficial.",
+            "Compra online, entrega a domicilio.",
+        ),
+        _ => (
+            "Official shop",
+            "Order online",
+            "the official shop.",
+            "Order online, delivered to your door.",
+        ),
+    };
+    // French sets a space before a colon.
+    let colon = if language == "fr" { " :" } else { ":" };
+    (
+        vec![
+            cut(shop, MAX_HEADLINE_LEN),
+            official.to_owned(),
+            order.to_owned(),
+        ],
+        vec![
+            cut(
+                &format!("{shop}{colon} {is_official}"),
+                MAX_AD_DESCRIPTION_LEN,
+            ),
+            delivered.to_owned(),
+        ],
+    )
 }
 
 /// One thing a campaign waits for.
@@ -230,14 +412,15 @@ fn cut(text: &str, max: usize) -> String {
     }
 }
 
-/// Whether the shop is ready for its campaign of `kind`, and what the
-/// form to prepare it starts from. Read from what timada holds: nothing is
-/// asked of Google.
+/// Whether the shop is ready for its campaign of `kind` in `country`, and
+/// what the form to prepare it starts from. Read from what timada holds:
+/// nothing is asked of Google.
 pub async fn ready(
     store: &Executor,
     db: &Db,
     tenant: &timada_tenancy::TenantState,
     kind: &str,
+    country: &str,
 ) -> anyhow::Result<Ready> {
     let tenant_id = tenant.id.as_str();
     let connection = connections(store.clone())
@@ -271,15 +454,19 @@ pub async fn ready(
         }),
     ));
     let orders = timada_orders::Command::new(store.clone(), tenant_id);
-    let mut countries: Vec<String> = Vec::new();
-    for method in orders.shipping_methods().await? {
-        for country in method.countries {
-            if geo_target_of(&country).is_some() && !countries.contains(&country) {
-                countries.push(country);
-            }
-        }
-    }
-    countries.truncate(MAX_CAMPAIGN_COUNTRIES);
+    let delivered = countries_of(store, tenant_id)
+        .await?
+        .iter()
+        .any(|sold| sold == country);
+    checks.push(Check::of(
+        "country",
+        "The shop delivers there",
+        (!delivered).then(|| {
+            format!(
+                "No shipping method names {country}: a campaign shows where the shop delivers, and each country it delivers to has a feed."
+            )
+        }),
+    ));
     let mut ready = Ready {
         currency: account
             .as_ref()
@@ -292,7 +479,7 @@ pub async fn ready(
             (CAMPAIGN_NAME, name),
             (CAMPAIGN_DAILY_BUDGET, budget.to_owned()),
             (CAMPAIGN_BID, DEFAULT_BID.to_owned()),
-            (CAMPAIGN_COUNTRIES, countries.join(", ")),
+            (CAMPAIGN_COUNTRY, country.to_owned()),
         ]
     };
     match kind {
@@ -362,8 +549,9 @@ pub async fn ready(
                 }),
             ));
             ready.left_out = left_out;
-            ready.defaults = shared(format!("Shopping · {}", tenant.name), "10.00");
+            ready.defaults = shared(format!("Shopping · {} · {country}", tenant.name), "10.00");
             ready.defaults.extend([
+                (CAMPAIGN_FEED_LABEL, country.to_owned()),
                 (CAMPAIGN_PHONE, DEFAULT_PHONE.to_owned()),
                 (CAMPAIGN_TABLET, DEFAULT_TABLET.to_owned()),
                 (CAMPAIGN_START, START_PAUSED.to_owned()),
@@ -386,27 +574,22 @@ pub async fn ready(
                     .is_none()
                     .then(|| "Say where shoppers find the shop: the ad leads there.".to_owned()),
             ));
-            ready.defaults = shared(format!("{} · name", tenant.name), "2.00");
+            let languages = timada_pages::Command::new(store.clone(), tenant_id)
+                .languages()
+                .await?;
+            let language = match &languages {
+                Some(languages) => language_for(country, &languages.main, &languages.others),
+                // A shop that never chose its languages is read in one.
+                None => language_for(country, "", &[]),
+            };
+            let (headlines, descriptions) = brand_texts(&language, &tenant.name);
+            ready.defaults = shared(format!("{} · name · {country}", tenant.name), "2.00");
             ready.defaults.extend([
+                (CAMPAIGN_LANGUAGE, language),
                 (CAMPAIGN_START, START_PAUSED.to_owned()),
                 (CAMPAIGN_KEYWORDS, tenant.name.to_lowercase()),
-                (
-                    CAMPAIGN_HEADLINES,
-                    [
-                        cut(&tenant.name, MAX_HEADLINE_LEN),
-                        "Official shop".to_owned(),
-                        "Order online".to_owned(),
-                    ]
-                    .join("\n"),
-                ),
-                (
-                    CAMPAIGN_DESCRIPTIONS,
-                    [
-                        cut(&format!("{}: the official shop.", tenant.name), 90),
-                        "Order online, delivered to your door.".to_owned(),
-                    ]
-                    .join("\n"),
-                ),
+                (CAMPAIGN_HEADLINES, headlines.join("\n")),
+                (CAMPAIGN_DESCRIPTIONS, descriptions.join("\n")),
             ]);
         }
     }
@@ -423,6 +606,8 @@ pub enum NotDrafted {
     Waits(String),
     /// The settings do not make a campaign.
     Settings(GoogleError),
+    /// The shop's pages are not read in the language asked for the ad.
+    Language(String),
 }
 
 impl NotDrafted {
@@ -432,6 +617,7 @@ impl NotDrafted {
             Self::NotReady(_) => "campaign_not_ready",
             Self::Waits(_) => "campaign_waits",
             Self::Settings(err) => err.code().unwrap_or("google_invalid_campaign"),
+            Self::Language(_) => "campaign_language",
         }
     }
 }
@@ -451,26 +637,34 @@ impl std::fmt::Display for NotDrafted {
                 "this campaign is prepared already and waits for an answer (proposal {id})"
             ),
             Self::Settings(err) => err.fmt(f),
+            Self::Language(language) => write!(
+                f,
+                "the shop's pages are not read in « {language} »: the ad would lead to a page that is not there"
+            ),
         }
     }
 }
 
-/// The first campaign of `kind` as a proposal to prepare, with the
-/// settings `values` (each field of the kind with what was typed): what
-/// the campaigns page and an agent both prepare. Refused, with what is
-/// missing, while the shop is not ready, and while one waits already: a
-/// second would be approved into the first's place. `why` is said first
-/// in the proposal's reason, in place of the usual sentence.
+/// The campaign of `kind` in `country` as a proposal to prepare, with the
+/// settings `values` (each field of the kind with what was typed; the
+/// country is the one asked for, whatever was typed): what the campaigns
+/// page and an agent both prepare. Refused, with what is missing, while
+/// the shop is not ready, while one waits already (a second would be
+/// approved into the first's place) and once the country has one. `why`
+/// is said first in the proposal's reason, in place of the usual sentence.
 pub async fn draft(
     store: &Executor,
     db: &Db,
     tenant: &timada_tenancy::TenantState,
-    kind: &str,
-    values: Vec<(String, String)>,
+    (kind, country): (&str, &str),
+    mut values: Vec<(String, String)>,
     why: Option<&str>,
 ) -> anyhow::Result<Result<Draft, NotDrafted>> {
     let tenant_id = tenant.id.as_str();
-    let ready = ready(store, db, tenant, kind).await?;
+    if geo_target_of(country).is_none() {
+        return Ok(Err(NotDrafted::Settings(GoogleError::InvalidCountry)));
+    }
+    let ready = ready(store, db, tenant, kind, country).await?;
     if !ready.is_ready() {
         let missing = ready
             .checks
@@ -480,28 +674,40 @@ pub async fn draft(
             .collect();
         return Ok(Err(NotDrafted::NotReady(missing)));
     }
-    if let Some(id) = waiting_about(db, tenant_id, KIND_ADS_CAMPAIGN, kind).await? {
+    let subject_id = campaign_subject(kind, country);
+    if let Some(id) = waiting_about(db, tenant_id, KIND_ADS_CAMPAIGN, &subject_id).await? {
         return Ok(Err(NotDrafted::Waits(id)));
     }
+    if held(store, tenant_id, kind, country).await?.is_some() {
+        return Ok(Err(NotDrafted::Settings(GoogleError::CampaignExists)));
+    }
+    values.retain(|(field, _)| field != CAMPAIGN_COUNTRY);
+    values.push((CAMPAIGN_COUNTRY.to_owned(), country.to_owned()));
+    let plan = match plan_of(
+        kind,
+        values
+            .iter()
+            .map(|(field, value)| (field.as_str(), value.as_str())),
+    ) {
+        Ok(plan) => plan,
+        Err(err) => return Ok(Err(NotDrafted::Settings(err))),
+    };
     let mut reason = match (why, kind) {
         (Some(why), _) => why.trim().to_owned(),
-        (None, CAMPAIGN_SHOPPING) => "The shop's first campaign: Standard Shopping with manual bids, one ad group a category through the feed's label.".to_owned(),
-        (None, _) => "A Search campaign on the shop's own name.".to_owned(),
+        (None, CAMPAIGN_SHOPPING) => format!(
+            "The shop's Shopping campaign for {country}: Standard Shopping with manual bids, one ad group a category through the feed's label, showing the feed Merchant Center knows as « {} ».",
+            plan.feed_label
+        ),
+        (None, _) => format!(
+            "A Search campaign on the shop's own name for {country}, written in « {} ».",
+            plan.language
+        ),
     };
     if kind == CAMPAIGN_SHOPPING {
         // Only the shop's own categories that may be advertised: a line
         // typed by hand is not taken on trust.
         let categories = timada_catalog::categories_of_tenant(db, tenant_id).await?;
         let (allowed, left_out) = ad_groups_of(&categories);
-        let plan = match plan_of(
-            kind,
-            values
-                .iter()
-                .map(|(field, value)| (field.as_str(), value.as_str())),
-        ) {
-            Ok(plan) => plan,
-            Err(err) => return Ok(Err(NotDrafted::Settings(err))),
-        };
         if plan
             .ad_groups
             .iter()
@@ -516,16 +722,60 @@ pub async fn draft(
                 left_out.join(", ")
             ));
         }
+    } else if kind == CAMPAIGN_BRAND {
+        // The ad leads to the shop's pages in that language: they are
+        // there only in the ones the shop is read in.
+        let languages = timada_pages::Command::new(store.clone(), tenant_id)
+            .languages()
+            .await?;
+        if languages.is_some_and(|languages| {
+            languages.main != plan.language && !languages.others.contains(&plan.language)
+        }) {
+            return Ok(Err(NotDrafted::Language(plan.language)));
+        }
+    }
+    let mut warnings = Vec::new();
+    if let Some(first) = shared_with(store, tenant_id, kind, country).await? {
+        warnings.push(format!(
+            "« {} », made for {} together, shows in {country} today. Once this campaign is created, it is taken out of {country} at Google Ads, so the two do not share the country.",
+            first.name,
+            first.countries().join(", ")
+        ));
     }
     Ok(Ok(Draft {
         kind: KIND_ADS_CAMPAIGN.to_owned(),
-        subject_id: kind.to_owned(),
+        subject_id,
         values,
         reason: reason.chars().take(MAX_REASON_LEN).collect(),
         source: SOURCE.to_owned(),
         valid_until: None,
+        warnings,
+        name: Some(format!("{} · {country}", kind_label(kind))),
         ..Draft::default()
     }))
+}
+
+/// The shop's campaign of `kind` made before each country had its own,
+/// when it still shows in `country` and stands for another: the one a
+/// campaign for `country` would share the country with.
+pub async fn shared_with(
+    store: &Executor,
+    tenant_id: &str,
+    kind: &str,
+    country: &str,
+) -> anyhow::Result<Option<CampaignState>> {
+    let Some(account) = account_of(store, tenant_id).await? else {
+        return Ok(None);
+    };
+    let home = home_country(store, tenant_id).await?;
+    Ok(connections(store.clone())
+        .load_first_campaign(tenant_id, kind)
+        .await?
+        .filter(|first| {
+            first.customer_id == account.customer_id
+                && first.countries().contains(&country)
+                && first.stands_for(&home) != country
+        }))
 }
 
 /// How creating an approved campaign went.
@@ -636,7 +886,9 @@ pub async fn create(
     tenant_id: &str,
     proposal: &ProposalState,
 ) -> anyhow::Result<Made> {
-    let kind = proposal.subject_id.as_str();
+    let Some((kind, country)) = campaign_of_subject(&proposal.subject_id) else {
+        return refused("The campaign names no country: prepare it again.");
+    };
     let settings: Vec<(String, String)> = proposal
         .changes
         .iter()
@@ -648,7 +900,12 @@ pub async fn create(
             .iter()
             .map(|(field, value)| (field.as_str(), value.as_str())),
     ) {
-        Ok(plan) => plan,
+        Ok(plan) if plan.country == country => plan,
+        Ok(_) => {
+            return refused(
+                "The campaign is for another country than the one it was prepared for.",
+            );
+        }
         Err(err) => return refused(format!("The campaign cannot be created: {err}.")),
     };
     let connections = connections(store.clone());
@@ -688,7 +945,17 @@ pub async fn create(
         let Some(address) = address else {
             return refused("The shop has no address for the ad to lead to.");
         };
-        context.final_url = address;
+        // The shop's pages in the ad's language: under its two letters,
+        // but for the main one.
+        let main = timada_pages::Command::new(store.clone(), tenant_id)
+            .languages()
+            .await?
+            .is_none_or(|languages| languages.main == plan.language);
+        context.final_url = if main {
+            address
+        } else {
+            format!("{}/{}", address.trim_end_matches('/'), plan.language)
+        };
     }
     // A campaign of that name already there is this one, created by an
     // attempt that did not get to record it, or it is someone else's.
@@ -762,7 +1029,21 @@ pub async fn create(
         .await;
     match recorded {
         Ok(_) => {
-            tracing::info!(tenant = %tenant_id, %kind, campaign = %campaign_id, live = plan.live, "a campaign was created at Google Ads");
+            tracing::info!(tenant = %tenant_id, %kind, %country, campaign = %campaign_id, live = plan.live, "a campaign was created at Google Ads");
+            // The campaign made for every country no longer shows in this
+            // one: asked for under the same approval.
+            if let Some(first) = shared_with(store, tenant_id, kind, country).await? {
+                match connections
+                    .request_leave(&proposal.answered_by, &first.id, country)
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(err) if err.is_store_fault() => return Err(err.into()),
+                    Err(err) => {
+                        tracing::warn!(tenant = %tenant_id, %kind, %country, %err, "the first campaign was not asked to leave the country");
+                    }
+                }
+            }
             Ok(Made::Done)
         }
         Err(err) if err.is_store_fault() => Err(err.into()),
@@ -786,6 +1067,8 @@ pub fn subscription<E: evento::Executor>(
     SubscriptionBuilder::new(SUBSCRIPTION)
         .data(Parts { store, google })
         .handler(on_live_requested())
+        .handler(on_pause_requested())
+        .handler(on_leave_requested())
         .tenant("")
         .retry(5)
 }
@@ -797,6 +1080,138 @@ async fn on_live_requested<E: evento::Executor>(
 ) -> anyhow::Result<()> {
     let parts: Parts = context.extract();
     set_live(&parts.store, &parts.google, &event.aggregate_id).await
+}
+
+#[evento::subscription]
+async fn on_pause_requested<E: evento::Executor>(
+    context: &Context<'_, E>,
+    event: Event<PauseRequested>,
+) -> anyhow::Result<()> {
+    let parts: Parts = context.extract();
+    set_paused(&parts.store, &parts.google, &event.aggregate_id).await
+}
+
+#[evento::subscription]
+async fn on_leave_requested<E: evento::Executor>(
+    context: &Context<'_, E>,
+    event: Event<LeaveRequested>,
+) -> anyhow::Result<()> {
+    let parts: Parts = context.extract();
+    leave(
+        &parts.store,
+        &parts.google,
+        &event.aggregate_id,
+        &event.data.country,
+    )
+    .await
+}
+
+/// What a member's pause says on the campaign.
+pub const PAUSED_BY_MEMBER: &str = "Paused from the campaigns page.";
+
+/// Tells Google Ads to pause the campaign of the stream `id`, when a
+/// member asked and nobody answered yet, and records how it went.
+pub(crate) async fn set_paused(store: &Executor, google: &Google, id: &str) -> anyhow::Result<()> {
+    let connections = connections(store.clone());
+    let Some(campaign) = connections.load_campaign_by_id(id).await? else {
+        return Ok(());
+    };
+    // Another node answered.
+    if !campaign.pause_requested {
+        return Ok(());
+    }
+    let tenant_id = campaign.tenant_id.as_str();
+    let campaign_id = campaign.campaign_id.as_str();
+    let paused = match reach(store, tenant_id, &campaign.customer_id).await? {
+        Some((connection, account)) => asked(google, store, &connection, |access| {
+            let account = &account;
+            async move {
+                google
+                    .ads_pause_campaign(&access, account, campaign_id)
+                    .await
+            }
+        })
+        .await
+        .map_err(|fault| said(&fault)),
+        None => {
+            Err("The shop is no longer connected to the campaign's Google Ads account.".to_owned())
+        }
+    };
+    match paused {
+        Ok(()) => {
+            connections
+                .record_paused(
+                    &campaign.pause_requested_by,
+                    id,
+                    campaign_id,
+                    PAUSED_BY_MEMBER,
+                )
+                .await?;
+            tracing::info!(tenant = %tenant_id, kind = %campaign.kind, "a campaign was paused");
+        }
+        Err(reason) => {
+            tracing::info!(tenant = %tenant_id, kind = %campaign.kind, %reason, "a campaign was not paused");
+            connections
+                .record_pause_failure(GOOGLE_ACTOR, id, campaign_id, &reason)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Tells Google Ads to stop showing the campaign of the stream `id` in
+/// `country`, when it is asked to and nobody answered yet, and records
+/// how it went. A country Google Ads no longer shows it in is left all
+/// the same: someone took it out there.
+pub(crate) async fn leave(
+    store: &Executor,
+    google: &Google,
+    id: &str,
+    country: &str,
+) -> anyhow::Result<()> {
+    let connections = connections(store.clone());
+    let Some(campaign) = connections.load_campaign_by_id(id).await? else {
+        return Ok(());
+    };
+    // Another node answered.
+    if !campaign.is_leaving(country) {
+        return Ok(());
+    }
+    let tenant_id = campaign.tenant_id.as_str();
+    let campaign_id = campaign.campaign_id.as_str();
+    let left = match reach(store, tenant_id, &campaign.customer_id).await? {
+        Some((connection, account)) => asked(google, store, &connection, |access| {
+            let account = &account;
+            async move {
+                google
+                    .ads_leave_country(&access, account, campaign_id, country)
+                    .await
+            }
+        })
+        .await
+        .map_err(|fault| said(&fault)),
+        None => {
+            Err("The shop is no longer connected to the campaign's Google Ads account.".to_owned())
+        }
+    };
+    match left {
+        Ok(_) => {
+            let by = campaign
+                .leaving
+                .iter()
+                .find(|(asked, _)| asked == country)
+                .map_or(GOOGLE_ACTOR, |(_, by)| by.as_str());
+            connections.record_left(by, id, country).await?;
+            tracing::info!(tenant = %tenant_id, kind = %campaign.kind, %country, "a campaign no longer shows in a country that has its own");
+        }
+        Err(reason) => {
+            tracing::info!(tenant = %tenant_id, kind = %campaign.kind, %country, %reason, "a campaign was not taken out of a country");
+            connections
+                .record_leave_failure(GOOGLE_ACTOR, id, country, &reason)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// Tells Google Ads to run the campaign of the stream `id`, when a member
@@ -814,7 +1229,7 @@ pub(crate) async fn set_live(store: &Executor, google: &Google, id: &str) -> any
     let fail = async |reason: String| -> anyhow::Result<()> {
         tracing::info!(tenant = %tenant_id, %kind, %reason, "a campaign was not set running");
         connections
-            .record_live_failure(GOOGLE_ACTOR, tenant_id, kind, &reason)
+            .record_live_failure(GOOGLE_ACTOR, id, &reason)
             .await?;
         Ok(())
     };
@@ -838,8 +1253,7 @@ pub(crate) async fn set_live(store: &Executor, google: &Google, id: &str) -> any
             connections
                 .record_live(
                     &campaign.live_requested_by,
-                    tenant_id,
-                    kind,
+                    id,
                     &campaign.campaign_id,
                     crate::auth::now(),
                 )
@@ -868,10 +1282,7 @@ pub async fn note_shown(
         return Ok(());
     }
     let connections = connections(store.clone());
-    for kind in CAMPAIGN_KINDS {
-        let Some(campaign) = connections.load_campaign(tenant_id, kind).await? else {
-            continue;
-        };
+    for campaign in connections.load_campaigns(tenant_id).await? {
         if campaign.live_at.is_some() || campaign.customer_id != customer_id {
             continue;
         }
@@ -882,10 +1293,10 @@ pub async fn note_shown(
             continue;
         };
         let noted = connections
-            .record_live(GOOGLE_ACTOR, tenant_id, kind, &campaign.campaign_id, at)
+            .record_live(GOOGLE_ACTOR, &campaign.id, &campaign.campaign_id, at)
             .await?;
         if noted {
-            tracing::info!(tenant = %tenant_id, %kind, "a campaign was seen running at Google Ads");
+            tracing::info!(tenant = %tenant_id, kind = %campaign.kind, "a campaign was seen running at Google Ads");
         }
     }
     Ok(())

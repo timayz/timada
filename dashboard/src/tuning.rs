@@ -24,13 +24,14 @@ use evento::{
 };
 use timada_google::aggregator::{AdsChecked, RoundRequested};
 use timada_google::{
-    AdsLine, CAMPAIGN_BID, CAMPAIGN_COUNTRIES, CAMPAIGN_DAILY_BUDGET, CAMPAIGN_NAME,
-    CAMPAIGN_PRODUCTS, CAMPAIGN_SHOPPING, CAMPAIGN_START, CAMPAIGN_WINNERS, CampaignState,
-    DEVICE_PREFIX, DeviceFigures, EXCLUDED, GOOGLE_ACTOR, GROUP_PREFIX, GroupFigures, KEPT_OUT,
-    MAX_ADS_PRODUCT_ROWS, MAX_ADS_TERM_ROWS, MAX_CAMPAIGN_AD_GROUPS, PreparedRound, ProductFigures,
-    SHOWN, START_PAUSED, TUNED_ADJUSTMENT, TUNED_ADS, TUNED_BID, TUNED_DEVICES, TUNED_SEARCH,
-    TUNING_ACTOR, TermFigures, Within, ad_group_line, adjustment_percent, ads_within_campaign,
-    bid_cents, day_before, last_ads_day, shares_a_word, tune,
+    AdsLine, CAMPAIGN_BID, CAMPAIGN_COUNTRY, CAMPAIGN_DAILY_BUDGET, CAMPAIGN_FEED_LABEL,
+    CAMPAIGN_NAME, CAMPAIGN_PRODUCTS, CAMPAIGN_SHOPPING, CAMPAIGN_START, CAMPAIGN_WINNERS,
+    CampaignState, DEVICE_PREFIX, DeviceFigures, EXCLUDED, GOOGLE_ACTOR, GROUP_PREFIX,
+    GroupFigures, KEPT_OUT, MAX_ADS_PRODUCT_ROWS, MAX_ADS_TERM_ROWS, MAX_CAMPAIGN_AD_GROUPS,
+    PreparedRound, ProductFigures, SHOWN, START_PAUSED, TUNED_ADJUSTMENT, TUNED_ADS, TUNED_BID,
+    TUNED_DEVICES, TUNED_SEARCH, TUNING_ACTOR, TermFigures, Within, ad_group_line,
+    adjustment_percent, ads_within_campaign, bid_cents, campaign_subject, day_before, last_ads_day,
+    shares_a_word, tune,
 };
 use timada_proposals::aggregator::Change;
 use timada_proposals::{
@@ -38,7 +39,7 @@ use timada_proposals::{
     ProposalState, waiting_about,
 };
 
-use crate::campaigns::{Made, asked, held, reach, refused, said};
+use crate::campaigns::{Made, asked, held, held_at_home, home_country, reach, refused, said};
 use crate::cluster::Executor;
 use crate::db::Db;
 use crate::google::Google;
@@ -124,7 +125,7 @@ pub async fn subject(
             one(product.name, TUNED_ADS, held.to_owned())
         }));
     }
-    let Some(campaign) = held(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
+    let Some(campaign) = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
         return Ok(None);
     };
     Ok(match kind {
@@ -193,7 +194,7 @@ pub async fn apply(
             Err(err) => refused(format!("The shop refused it: {err}.")),
         };
     }
-    let Some(campaign) = held(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
+    let Some(campaign) = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
         return refused("The shop has no campaign to change.");
     };
     let Some((connection, account)) = reach(store, tenant_id, &campaign.customer_id).await? else {
@@ -255,8 +256,7 @@ pub async fn apply(
             connections
                 .record_bid(
                     actor,
-                    tenant_id,
-                    CAMPAIGN_SHOPPING,
+                    &campaign.id,
                     ad_group_id,
                     &change.after,
                     &proposal.id,
@@ -313,14 +313,7 @@ pub async fn apply(
                 }
             }
             connections
-                .record_adjustment(
-                    actor,
-                    tenant_id,
-                    CAMPAIGN_SHOPPING,
-                    device,
-                    &change.after,
-                    &proposal.id,
-                )
+                .record_adjustment(actor, &campaign.id, device, &change.after, &proposal.id)
                 .await
         }
         (KIND_ADS_NEGATIVE_TERM, TUNED_SEARCH) => {
@@ -340,13 +333,7 @@ pub async fn apply(
                 return refused(said(&fault));
             }
             connections
-                .record_excluded_term(
-                    actor,
-                    tenant_id,
-                    CAMPAIGN_SHOPPING,
-                    subject_id,
-                    &proposal.id,
-                )
+                .record_excluded_term(actor, &campaign.id, subject_id, &proposal.id)
                 .await
         }
         _ => return refused("Nothing applies this change."),
@@ -436,7 +423,7 @@ pub(crate) async fn ask_when_due(
     if !tuning.round_due(now) {
         return Ok(());
     }
-    let campaign = held(store, tenant_id, CAMPAIGN_SHOPPING).await?;
+    let campaign = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await?;
     if may_tune(campaign.as_ref(), now).is_err() {
         return Ok(());
     }
@@ -475,7 +462,7 @@ pub(crate) async fn prepare_round(
             .await?;
         Ok(())
     };
-    let Some(campaign) = held(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
+    let Some(campaign) = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
         return fail("The shop has no first campaign to tune.").await;
     };
     let Some((_, account)) = reach(store, tenant_id, &campaign.customer_id).await? else {
@@ -656,7 +643,12 @@ pub(crate) async fn prepare_round(
 
     // The products that sell well: a campaign of their own, proposed once.
     if !round.winners.is_empty() {
-        let has = held(store, tenant_id, CAMPAIGN_WINNERS).await?.is_some();
+        // The winners of a country go in that country's campaign.
+        let home = home_country(store, tenant_id).await?;
+        let country = campaign.stands_for(&home).to_owned();
+        let has = held(store, tenant_id, CAMPAIGN_WINNERS, &country)
+            .await?
+            .is_some();
         if has {
             for (_, name) in &round.winners {
                 round.flags.push(format!(
@@ -687,17 +679,26 @@ pub(crate) async fn prepare_round(
                 KIND_ADS_CAMPAIGN,
                 Draft {
                     kind: KIND_ADS_CAMPAIGN.to_owned(),
-                    subject_id: CAMPAIGN_WINNERS.to_owned(),
+                    subject_id: campaign_subject(CAMPAIGN_WINNERS, &country),
                     values: vec![
-                        (CAMPAIGN_NAME.to_owned(), format!("Winners · {shop}")),
+                        (
+                            CAMPAIGN_NAME.to_owned(),
+                            format!("Winners · {shop} · {country}"),
+                        ),
                         (
                             CAMPAIGN_DAILY_BUDGET.to_owned(),
                             campaign.setting(CAMPAIGN_DAILY_BUDGET).to_owned(),
                         ),
                         (CAMPAIGN_BID.to_owned(), timada_core::format_amount(bid)),
+                        (CAMPAIGN_COUNTRY.to_owned(), country.clone()),
                         (
-                            CAMPAIGN_COUNTRIES.to_owned(),
-                            campaign.setting(CAMPAIGN_COUNTRIES).to_owned(),
+                            CAMPAIGN_FEED_LABEL.to_owned(),
+                            // The first campaign showed every feed: its
+                            // country's is known by the country's letters.
+                            match campaign.setting(CAMPAIGN_FEED_LABEL) {
+                                "" => country.clone(),
+                                label => label.to_owned(),
+                            },
                         ),
                         (CAMPAIGN_START.to_owned(), START_PAUSED.to_owned()),
                         (CAMPAIGN_PRODUCTS.to_owned(), lines.join("\n")),

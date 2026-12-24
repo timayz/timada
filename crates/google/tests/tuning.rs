@@ -4,15 +4,21 @@ use common::*;
 use timada_google::aggregator::CampaignAdGroup;
 use timada_google::{
     CAMPAIGN_SHOPPING, CreatedCampaign, GOOGLE_ACTOR, GoogleError, PreparedRound, TUNING_ACTOR,
-    TUNING_EVERY_DAYS, TUNING_MIN_CLICKS, TUNING_STEP, TuningSettings,
+    TUNING_EVERY_DAYS, TUNING_MIN_CLICKS, TUNING_STEP, TuningSettings, country_campaign_id,
 };
+
+/// The stream of the shop's Shopping campaign in France.
+fn france() -> String {
+    country_campaign_id(SHOP, CAMPAIGN_SHOPPING, "FR")
+}
 
 async fn campaign(google: &Google) {
     let settings = [
         ("name", "Shopping · Acme"),
         ("daily_budget", "10"),
         ("bid", "0.30"),
-        ("countries", "FR"),
+        ("country", "FR"),
+        ("feed_label", "FR"),
         ("phone_adjustment", "-55"),
         ("start", "live"),
         ("ad_groups", "01CAT Arbres"),
@@ -169,14 +175,14 @@ async fn what_was_changed_at_google_ads_is_what_the_campaign_holds() {
     let google = command().await;
     assert!(matches!(
         google
-            .record_bid(ALICE, SHOP, CAMPAIGN_SHOPPING, "21", "0.32", "p1")
+            .record_bid(ALICE, &france(), "21", "0.32", "p1")
             .await,
         Err(GoogleError::NoCampaign)
     ));
     campaign(&google).await;
     let load = async || {
         google
-            .load_campaign(SHOP, CAMPAIGN_SHOPPING)
+            .load_campaign_by_id(&france())
             .await
             .unwrap()
             .unwrap()
@@ -190,52 +196,52 @@ async fn what_was_changed_at_google_ads_is_what_the_campaign_holds() {
 
     assert!(
         google
-            .record_bid(ALICE, SHOP, CAMPAIGN_SHOPPING, "21", "0,34", "p1")
+            .record_bid(ALICE, &france(), "21", "0,34", "p1")
             .await
             .unwrap()
     );
     assert!(
         !google
-            .record_bid(ALICE, SHOP, CAMPAIGN_SHOPPING, "21", "0.34", "p1")
+            .record_bid(ALICE, &france(), "21", "0.34", "p1")
             .await
             .unwrap()
     );
     assert!(matches!(
         google
-            .record_bid(ALICE, SHOP, CAMPAIGN_SHOPPING, "99", "0.34", "p1")
+            .record_bid(ALICE, &france(), "99", "0.34", "p1")
             .await,
         Err(GoogleError::InvalidTuned)
     ));
     assert!(
         google
-            .record_adjustment(ALICE, SHOP, CAMPAIGN_SHOPPING, "mobile", "-65", "p2")
+            .record_adjustment(ALICE, &france(), "mobile", "-65", "p2")
             .await
             .unwrap()
     );
     // Back to none is no adjustment at all.
     google
-        .record_adjustment(ALICE, SHOP, CAMPAIGN_SHOPPING, "desktop", "10", "p3")
+        .record_adjustment(ALICE, &france(), "desktop", "10", "p3")
         .await
         .unwrap();
     google
-        .record_adjustment(ALICE, SHOP, CAMPAIGN_SHOPPING, "desktop", "0", "p4")
+        .record_adjustment(ALICE, &france(), "desktop", "0", "p4")
         .await
         .unwrap();
     assert!(matches!(
         google
-            .record_adjustment(ALICE, SHOP, CAMPAIGN_SHOPPING, "tv", "10", "p3")
+            .record_adjustment(ALICE, &france(), "tv", "10", "p3")
             .await,
         Err(GoogleError::InvalidTuned)
     ));
     assert!(
         google
-            .record_excluded_term(ALICE, SHOP, CAMPAIGN_SHOPPING, " niche chien ", "p5")
+            .record_excluded_term(ALICE, &france(), " niche chien ", "p5")
             .await
             .unwrap()
     );
     assert!(
         !google
-            .record_excluded_term(ALICE, SHOP, CAMPAIGN_SHOPPING, "niche chien", "p5")
+            .record_excluded_term(ALICE, &france(), "niche chien", "p5")
             .await
             .unwrap()
     );

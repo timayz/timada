@@ -337,12 +337,59 @@ a member approved it. The page is `/t/{slug}/ads/campaigns`, reached from
 the Google Ads page; the code is `dashboard/src/campaigns.rs`, the
 aggregate `Campaign` in `crates/google`.
 
-Two campaigns are offered:
+### A campaign a country (#964)
+
+Each country the shop delivers to has its own campaigns, in the one Google
+Ads account (its conversion history serves every country). A country has
+its own cost of a click, its own conversion rate and its own costs, so it
+is steered alone: its campaign has its own daily budget, its own bids and
+its own pause, and a country that starts is not paid for by the others,
+nor hidden behind them.
+
+- The page shows a country at a time (`?country=DE`), the shop's home
+  country first: the country of the company it sells as, France for a shop
+  that has not said (`campaigns::home_country`). The countries are the ones
+  the shipping methods name.
+- A campaign's stream is made of the shop, the kind and the country
+  (`country_campaign_id`); the countries a shop has a campaign in are
+  listed on one stream of the shop (`CampaignBook`), written before the
+  campaign's own, so its campaigns are found again whatever it sells in
+  now (`load_campaigns`: the daily read, a deleted shop's pauses).
+- A Shopping campaign shows one feed: `shoppingSetting.feedLabel` carries
+  the label Merchant Center knows that country's feed under, the country's
+  two letters unless the member typed another. The merchant adds each
+  country's feed in Merchant Center under that label (the Shopping feed's
+  page gives the addresses, one a country and a language).
+- The ad of a campaign on the shop's name is written in the country's
+  language, among the ones the shop's pages are read in
+  (`campaigns::language_for`, `brand_texts`: English, French, German,
+  Dutch, Italian, Spanish), and leads to the shop's pages in that language.
+- No language is told to Google Ads. A Shopping campaign has the language
+  of its feed, and Google Ads refuses a language on a Search campaign from
+  January 2027 (`OPERATION_NOT_PERMITTED_FOR_CONTEXT`, read on its targeting
+  page on 2026-12-24).
+- A running campaign is paused from the page (`PauseRequested`, then the
+  saga tells Google Ads and records `Paused`), that country's alone.
+
+**The campaign made before each country had its own.** Until #964 a shop
+had one campaign of each kind for all its countries, on one budget. Such a
+campaign keeps its stream (`campaign_stream_id`), its number at Google Ads
+and its history, and stands as the campaign of the shop's home country
+(`CampaignState::stands_for`: the home country when it shows there, the
+first country it names otherwise). It goes on showing in every country it
+was made for until a country gets a campaign of its own: the approval that
+creates that campaign asks the first one to stop showing there
+(`LeaveRequested`), the saga takes the country out of its places at Google
+Ads (`CountryLeft`), and what Google Ads did not take is said on the page,
+where a member asks again (`LeaveFailed`). It never leaves its last
+country.
+
+Two campaigns are offered in each country:
 
 | Kind | What Google Ads gets |
 |---|---|
-| `shopping` | A Standard Shopping campaign with manual bids, priority 0, one ad group a category, the same starting bid on each |
-| `brand` | A Search campaign with manual bids on Google's own results, one ad group, the shop's name as phrase keywords, one responsive search ad that leads to the shop's address |
+| `shopping` | A Standard Shopping campaign with manual bids, priority 0, shown in the country alone, bound to its feed by the feed's label, one ad group a category, the same starting bid on each |
+| `brand` | A Search campaign with manual bids on Google's own results, shown in the country alone, one ad group, the shop's name as phrase keywords, one responsive search ad in the country's language that leads to the shop's pages in that language |
 
 ### What it waits for
 
@@ -353,6 +400,7 @@ check reads what timada already holds; none asks Google.
 |---|---|
 | A Google Ads account is chosen | the shop's connection |
 | The Google tag counts the sales | the tag has a Google Ads id and the label of its purchase conversion |
+| The shop delivers there | a shipping method names the country |
 | Merchant Center accepts every product (`shopping`) | the last read of Merchant Center (`merchant_standing().all_accepted_for_ads()`) |
 | The feed tells campaigns each product's category (`shopping`) | the feed's label for campaigns is chosen |
 | A category holds products to advertise (`shopping`) | a published category with products, not kept out of ads |
@@ -384,14 +432,16 @@ hundred ad groups at most.
 
 | Setting | Default | Limits |
 |---|---|---|
-| Campaign name | `Shopping · {shop}` / `{shop} · name` | no other campaign of the account bears it |
+| Campaign name | `Shopping · {shop} · {country}` / `{shop} · name · {country}` | no other campaign of the account bears it |
 | Daily budget | 10.00 / 2.00, in the account's currency | up to 10,000.00 |
 | Starting bid | 0.30 | not above the daily budget |
-| Countries | the ones the shipping methods name | 1 to 30, among those `geo_target_of` knows |
+| Country | the one the page is on | one, among those `geo_target_of` knows |
+| Feed label (`shopping`) | the country's two letters | 1 to 20 letters, digits, hyphens or underscores |
+| Language (`brand`) | the country's, among the ones the shop is read in; its main one otherwise | two letters, one the shop's pages are read in |
 | Phones, tablets (`shopping`) | -55 %, -40 % | -90 to 900, or nothing |
 | Starts | paused | paused or live |
 | Ad groups (`shopping`) | every category worth advertising | a line each: the category's id, then the ad group's name |
-| Searches, headlines, descriptions (`brand`) | the shop's name; three headlines; two descriptions, in English | 1 to 10 searches; 3 to 15 headlines of 30 characters; 2 to 4 descriptions of 90 |
+| Searches, headlines, descriptions (`brand`) | the shop's name; three headlines; two descriptions, in the campaign's language | 1 to 10 searches; 3 to 15 headlines of 30 characters; 2 to 4 descriptions of 90 |
 
 A country is told to Google Ads by its number there, which is 2,000 plus
 its ISO 3166-1 number (France is 2250). Google's list of geo targets
@@ -401,8 +451,9 @@ the rule.
 ### From the form to Google Ads
 
 1. **Prepared.** The form's values become a [proposal](proposals.md) of
-   kind `ads_campaign`, whose subject is the kind of campaign and whose
-   fields are the settings. Nothing is sent to Google Ads. While it waits,
+   kind `ads_campaign`, whose subject is the kind of campaign and the
+   country (`shopping@DE`) and whose fields are the settings. One prepared
+   before #964 names no country and is about nothing any more. Nothing is sent to Google Ads. While it waits,
    the page links to it in place of the form.
 2. **Approved.** A member with `proposals:approve` and `ads:manage` reads
    the whole of it, changes what they want and approves.
@@ -431,6 +482,9 @@ Either way `WentLive` is written once, with the moment. The
 [checkpoints](launch.md) count their days from it, and the page says to leave the campaign
 alone for its first 21 days.
 
+A running campaign is paused from the page the same way
+(`PauseRequested`, then `Paused`), and set running again.
+
 A campaign's structure is created, never changed, from timada: its bids
 are tuned by [rounds](#tuning-rounds-692), the rest by hand at Google Ads. A
 shop that moves to another Google Ads account may create its campaigns
@@ -450,6 +504,13 @@ again there.
   both write the category's id in small letters, so nothing depends on it.
 - Device adjustments on a Standard Shopping campaign with manual bids, sent
   when the campaign is created.
+- `shoppingSetting.feedLabel` sent beside `merchantId` on creation, and the
+  characters it takes (Google's reference page for it answered 404 on
+  2026-12-24).
+- Taking a place out of a campaign: the question
+  (`FROM campaign_criterion … type IN ('LOCATION')`) is the one Google's
+  location guide gives; the `remove` operation inside `googleAds:mutate` is
+  written from the guide's description, which shows no JSON.
 
 ## Tuning rounds (#692)
 

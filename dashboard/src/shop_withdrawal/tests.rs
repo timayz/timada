@@ -4,9 +4,9 @@ use evento::Evento;
 use serde_json::Value;
 use timada_google::aggregator::CampaignAdGroup;
 use timada_google::{
-    AdsAccount, CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_COUNTRIES, CAMPAIGN_DAILY_BUDGET,
-    CAMPAIGN_NAME, CAMPAIGN_PHONE, CAMPAIGN_SHOPPING, CAMPAIGN_START, CAMPAIGN_TABLET,
-    CreatedCampaign, START_LIVE,
+    AdsAccount, CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_COUNTRY, CAMPAIGN_DAILY_BUDGET,
+    CAMPAIGN_FEED_LABEL, CAMPAIGN_NAME, CAMPAIGN_PHONE, CAMPAIGN_SHOPPING, CAMPAIGN_START,
+    CAMPAIGN_TABLET, CreatedCampaign, START_LIVE,
 };
 use timada_tenancy::{CreateTenant, DELETION_DELAY_SECS, DeletionOutcome};
 
@@ -140,7 +140,8 @@ impl Rig {
             (CAMPAIGN_NAME, "Shopping · Acme"),
             (CAMPAIGN_DAILY_BUDGET, "10"),
             (CAMPAIGN_BID, "0.30"),
-            (CAMPAIGN_COUNTRIES, "FR"),
+            (CAMPAIGN_COUNTRY, "FR"),
+            (CAMPAIGN_FEED_LABEL, "FR"),
             (CAMPAIGN_PHONE, ""),
             (CAMPAIGN_TABLET, ""),
             (CAMPAIGN_START, START_LIVE),
@@ -226,7 +227,7 @@ async fn campaigns_pause_at_the_request_and_the_grant_goes_at_the_deletion() {
     );
     let campaign = rig
         .connections()
-        .load_campaign(&shop, CAMPAIGN_SHOPPING)
+        .load_campaign(&shop, CAMPAIGN_SHOPPING, "FR", "FR")
         .await
         .unwrap()
         .unwrap();
@@ -234,7 +235,7 @@ async fn campaigns_pause_at_the_request_and_the_grant_goes_at_the_deletion() {
     assert_eq!(
         paused_campaigns(&rig.store, &shop).await.unwrap(),
         [PausedCampaign {
-            label: "First Shopping campaign",
+            label: "Shopping campaign",
             name: "Shopping · Acme".to_owned(),
             error: None,
         }]
@@ -377,7 +378,7 @@ async fn what_google_refuses_is_recorded_and_given_up() {
     assert!(rig.tenancy().load_tenant(&shop).await.unwrap().is_none());
     let campaign = rig
         .connections()
-        .load_campaign(&shop, CAMPAIGN_SHOPPING)
+        .load_campaign(&shop, CAMPAIGN_SHOPPING, "FR", "FR")
         .await
         .unwrap()
         .unwrap();

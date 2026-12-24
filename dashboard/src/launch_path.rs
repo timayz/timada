@@ -26,7 +26,7 @@ use timada_launch::{
 use timada_proposals::{KIND_ADS_CAMPAIGN, waiting_about};
 use timada_tenancy::TenantState;
 
-use crate::campaigns::held;
+use crate::campaigns::{held_at_home, home_country};
 use crate::cluster::Executor;
 use crate::db::Db;
 
@@ -642,12 +642,16 @@ pub async fn path(store: &Executor, db: &Db, tenant: &TenantState) -> anyhow::Re
     );
 
     // Ads.
-    let campaign = held(store, tenant_id, CAMPAIGN_SHOPPING).await?;
+    let campaign = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await?;
     let waits = match campaign {
         Some(_) => false,
-        None => waiting_about(db, tenant_id, KIND_ADS_CAMPAIGN, CAMPAIGN_SHOPPING)
-            .await?
-            .is_some(),
+        None => {
+            let home = home_country(store, tenant_id).await?;
+            let subject = timada_google::campaign_subject(CAMPAIGN_SHOPPING, &home);
+            waiting_about(db, tenant_id, KIND_ADS_CAMPAIGN, &subject)
+                .await?
+                .is_some()
+        }
     };
     steps.push(
         checked(

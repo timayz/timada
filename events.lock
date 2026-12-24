@@ -193,12 +193,17 @@ event timada-google/AdsWatch::AdsChecked { tenant_id: String, customer_id: Strin
 event timada-google/Campaign::AdjustmentSet { device: String, percent: String, proposal_id: String, set_by: String }
 event timada-google/Campaign::BidSet { ad_group_id: String, bid: String, proposal_id: String, set_by: String }
 event timada-google/Campaign::CampaignCreated { tenant_id: String, customer_id: String, kind: String, campaign_id: String, name: String, settings: Vec<CampaignSetting>, ad_groups: Vec<CampaignAdGroup>, live: bool, proposal_id: String, created_by: String }
+event timada-google/Campaign::CountryLeft { country: String, left_by: String }
+event timada-google/Campaign::LeaveFailed { country: String, reason: String, failed_by: String }
+event timada-google/Campaign::LeaveRequested { country: String, requested_by: String }
 event timada-google/Campaign::LiveFailed { reason: String, failed_by: String }
 event timada-google/Campaign::LiveRequested { requested_by: String }
 event timada-google/Campaign::PauseFailed { reason: String, failed_by: String }
+event timada-google/Campaign::PauseRequested { requested_by: String }
 event timada-google/Campaign::Paused { reason: String, paused_by: String }
 event timada-google/Campaign::TermExcluded { term: String, proposal_id: String, excluded_by: String }
 event timada-google/Campaign::WentLive { at: u64, noticed_by: String }
+event timada-google/CampaignBook::CampaignListed { tenant_id: String, kind: String, country: String }
 event timada-google/Connection::AdsAccountChosen { customer_id: String, login_customer_id: Option<String>, name: String, currency: String, time_zone: String, chosen_by: String }
 event timada-google/Connection::Connected { tenant_id: String, refresh_token_sealed: Vec<u8>, account: String, accesses: Vec<String>, connected_by: String }
 event timada-google/Connection::Disconnected { disconnected_by: String }
