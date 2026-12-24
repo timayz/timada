@@ -4,27 +4,35 @@
 //! written in; each of the others has its translations beside them. Read
 //! from the tenant's own stream, so a change shows at once here; the
 //! storefront follows a moment later.
+//!
+//! Below the form, each of the other languages lists the pages the
+//! storefront shows that it does not say yet ([`crate::language_pages`]):
+//! a language is shown as soon as it is saved, whatever is left to write,
+//! so the list is the warning.
 
 pub mod set;
 
-use timada_core::languages::LANGUAGES;
+use timada_core::db::Db;
+use timada_core::languages::{LANGUAGES, language_name};
 use timada_pages::MAX_OTHER_LANGUAGES;
 use timada_tenancy::{PERMISSION_PAGES_MANAGE, PERMISSION_PAGES_READ};
 use topcoat::{
     Result,
-    context::Cx,
+    context::{Cx, context},
     router::{href, page, query_params},
     view::{View, attributes, view},
 };
 
 use super::announcements::pages;
+use super::pages::page_id::{page_id, translations};
 use super::{TenantAccess, TenantNav, require_tenant, slug};
 use crate::app::auth::Flash;
 use crate::components::button::button;
 use crate::components::checkbox::checkbox;
 use crate::components::field::{field, field_description, field_label};
 use crate::components::select::select;
-use crate::ui::{Shell, document, notice, page_header, section_card};
+use crate::language_pages::{self, ToWrite};
+use crate::ui::{LINK, Shell, Tone, document, notice, page_header, section_card, status_badge};
 
 #[topcoat::router::query_params(error = bad_request)]
 struct LanguagesQuery {
@@ -50,9 +58,6 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .languages()
         .await
         .map_err(topcoat::Error::from_anyhow)?;
-    let TenantAccess { tenant, .. } = access;
-    let slug = tenant.slug.clone();
-    let title = format!("Languages · {}", tenant.name);
     let state = if languages.is_some() { "set" } else { "none" };
     let main = languages
         .as_ref()
@@ -61,6 +66,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let others = languages
         .map(|languages| languages.others)
         .unwrap_or_default();
+    let pages_left = language_pages::to_write(
+        access.executor()?,
+        context::<Db>(cx),
+        access.tenant_id(),
+        &others,
+    )
+    .await
+    .map_err(topcoat::Error::from_anyhow)?;
+    let TenantAccess { tenant, .. } = access;
+    let slug = tenant.slug.clone();
+    let title = format!("Languages · {}", tenant.name);
     let limit = format!(
         "Up to {MAX_OTHER_LANGUAGES}. A language taken off keeps its translations for the day it comes back."
     );
@@ -114,6 +130,47 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     </fieldset>
                 </form>
             )
+
+            if !pages_left.is_empty() {
+                section_card(
+                    title: Some("Pages to write"),
+                    description: Some("A language is shown as soon as it is saved. Until a page is written in it, its visitors read the main language's text, or the placeholder a seed left, which says what to write and is no legal text. A country may ask for its own legal notice and terms of sale: in Germany, an Impressum and a Widerrufsbelehrung."),
+                    attrs: attributes! { data-pages-to-write="" },
+                    <div class="flex flex-col gap-5 px-6">
+                        for language in &pages_left {
+                            <div data-language-pages=(&language.language) data-pages-left=(language.to_write.len())>
+                                <h3 class="text-sm font-medium">(language_name(&language.language).unwrap_or(&language.language))</h3>
+                                if language.shown == 0 {
+                                    <p class="mt-1 text-sm text-muted-foreground">"Your storefront shows no page of yours yet."</p>
+                                } else if language.to_write.is_empty() {
+                                    <p class="mt-1 text-sm text-muted-foreground">
+                                        (if language.shown == 1 { "Its one page is written.".to_owned() } else { format!("Its {} pages are written.", language.shown) })
+                                    </p>
+                                } else {
+                                    <p class="mt-1 text-sm text-muted-foreground">
+                                        (format!("{} of {} still to write:", language.to_write.len(), language.shown))
+                                    </p>
+                                    <ul class="mt-2 flex flex-col gap-1.5">
+                                        for page in &language.to_write {
+                                            <li class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-page-to-write=(page.why.as_str())>
+                                                <a class=(LINK) lang=(&main) href=(format!(
+                                                    "{}#translation-{}",
+                                                    href!(translations::index, slug: slug.clone(), page_id: page.id.clone()).resolve(cx),
+                                                    language.language
+                                                ))>(&page.title)</a>
+                                                status_badge(
+                                                    tone: match page.why { ToWrite::Missing => Tone::Warning, ToWrite::Placeholder => Tone::Danger },
+                                                    (page.why.label())
+                                                )
+                                            </li>
+                                        }
+                                    </ul>
+                                }
+                            </div>
+                        }
+                    </div>
+                )
+            }
         )
     })
 }

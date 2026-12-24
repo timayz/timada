@@ -1343,6 +1343,11 @@ yet, so the texts are there the day the merchant opens it. `storefront/pages` ha
 in English, German, Dutch, Italian and Spanish. A page the shop does not have, and one
 already worded in the language, are left alone.
 
+What the command writes there is marked a placeholder, which the back office tells
+from the merchant's own text until the title or the content is written over. A
+translation an earlier run left unmarked, and that still reads as its file does, is
+marked by the next run.
+
 ### Before a language is shown
 
 Six pages are the merchant's own text, and a language shows the French one (the main
@@ -1357,6 +1362,12 @@ the back office under each page's "Translations", or in the seed files:
 | Refund policy | `politique-de-remboursement` | the 14 days to change one's mind, how to send back, when the money returns |
 | Shipping policy | `politique-de-livraison` | the countries served, the delays and the prices |
 | About us | `qui-sommes-nous` | who the shop is |
+
+The back office's Languages page (`/t/{slug}/languages`) lists, for each of the shop's
+other languages, the published pages still to write in it, each with a link to its
+translation: "No translation" where the main language's text is read, "Placeholder"
+where a seeded text still stands. A language is shown as soon as it is saved, whatever
+is left: saving names the languages that have pages to write.
 
 The seeded texts are placeholders that say what to write, not legal texts: none names a
 country's law. The shop's mails to shoppers are worded in the six languages already

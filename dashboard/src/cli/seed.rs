@@ -301,8 +301,13 @@ pub async fn seed(config: Config, args: SeedArgs) -> Result<()> {
         let pages = timada_pages::Command::new(executor.clone(), &tenant.id);
         let (created, skipped) = seed_pages(&pages, &owner.id, dir).await?;
         tracing::info!(created, skipped, "pages loaded");
-        let (translated, kept) = seed_page_translations(&pages, &owner.id, dir).await?;
-        tracing::info!(translated, kept, "pages worded in other languages");
+        let (translated, kept, marked) = seed_page_translations(&pages, &owner.id, dir).await?;
+        tracing::info!(
+            translated,
+            kept,
+            marked,
+            "pages worded in other languages, as placeholders to write over"
+        );
         if !args.no_catch_up {
             timada_pages::read_model_subscription::<Executor>(store_db.clone())
                 .run_once(&platform)
@@ -676,33 +681,44 @@ fn language_directories(dir: &std::path::Path) -> Result<Vec<(String, PathBuf)>>
 
 /// Words the pages of `dir` in each language it has a directory for, from
 /// the file of the same name there: ready for the day the shop is read in
-/// that language, which it need not be yet. A page the shop does not have,
-/// and one already worded in the language, are left alone: how many it
-/// worded, and left.
+/// that language, which it need not be yet. What it writes says what to
+/// write, and is marked a placeholder for the back office to tell from
+/// the merchant's own text. A page the shop does not have, and one already
+/// worded in the language, are left alone; one that still reads as the
+/// file does and is not marked (an earlier run's, from before the mark or
+/// stopped short of it) is marked. How many it worded, left, and marked
+/// among those left.
 async fn seed_page_translations(
     pages: &timada_pages::Command<Executor>,
     actor: &str,
     dir: &std::path::Path,
-) -> Result<(usize, usize)> {
-    let (mut translated, mut kept) = (0, 0);
+) -> Result<(usize, usize, usize)> {
+    let (mut translated, mut kept, mut marked) = (0, 0, 0);
+    let kind = timada_pages::TextKind::Page;
     for (language, dir) in language_directories(dir)? {
         for page in read_pages(&dir)? {
             let Some(held) = pages.load_page_by_slug(&page.slug).await? else {
                 kept += 1;
                 continue;
             };
-            if pages
-                .load_text_translation(timada_pages::TextKind::Page, &held.id, &language)
+            if let Some(worded) = pages
+                .load_text_translation(kind, &held.id, &language)
                 .await?
-                .is_some()
             {
+                if !worded.placeholder && reads_as_the_file(&worded, &page) {
+                    pages
+                        .mark_text_placeholder(actor, kind, &held.id, &language)
+                        .await?;
+                    marked += 1;
+                }
                 kept += 1;
                 continue;
             }
+            let slug = page.slug;
             pages
                 .translate_text(
                     actor,
-                    timada_pages::TextKind::Page,
+                    kind,
                     &held.id,
                     &language,
                     timada_pages::TextTranslation {
@@ -715,11 +731,22 @@ async fn seed_page_translations(
                     },
                 )
                 .await
-                .with_context(|| format!("the page {} in {language}", page.slug))?;
+                .with_context(|| format!("the page {slug} in {language}"))?;
+            pages
+                .mark_text_placeholder(actor, kind, &held.id, &language)
+                .await
+                .with_context(|| format!("the page {slug} in {language}"))?;
             translated += 1;
         }
     }
-    Ok((translated, kept))
+    Ok((translated, kept, marked))
+}
+
+/// Whether a translation still holds the title and the text of the seed
+/// file it came from, as the shop keeps them.
+fn reads_as_the_file(worded: &timada_pages::TextTranslationState, page: &SeedPage) -> bool {
+    worded.title == page.title.trim()
+        && timada_pages::normalize_body(&page.body).is_ok_and(|body| worded.body == body)
 }
 
 #[cfg(test)]
@@ -738,6 +765,88 @@ mod tests {
         assert!(keys("sk_test_b", "sk_test_b", "whsec_c").check().is_err());
         assert!(keys("pk_test_a", "pk_test_a", "whsec_c").check().is_err());
         assert!(keys("pk_test_a", "sk_test_b", "sk_test_b").check().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_seeded_translation_is_a_placeholder_until_it_is_written_over() {
+        let dir = std::env::temp_dir().join(format!("timada-seed-{}", ulid::Ulid::generate()));
+        let file = |path: &str, title: &str, body: &str| {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("---\ntitle: {title}\n---\n{body}\n")).unwrap();
+        };
+        file("mentions-legales.md", "Mentions légales", "Qui vend.");
+        file("cgv.md", "Conditions de vente", "Le contrat.");
+        file("de/mentions-legales.md", "Impressum", "Wer verkauft.");
+        file("de/cgv.md", "AGB", "Der Vertrag.");
+        let store = evento::Evento::new(evento::Turso::in_memory_concurrent().await.unwrap());
+        let pages = timada_pages::Command::new(store, "shop");
+        let kind = timada_pages::TextKind::Page;
+        seed_pages(&pages, "owner", &dir).await.unwrap();
+        let notice = pages
+            .load_page_by_slug("mentions-legales")
+            .await
+            .unwrap()
+            .unwrap();
+        let terms = pages.load_page_by_slug("cgv").await.unwrap().unwrap();
+        // One an earlier run wrote, before placeholders were marked, and
+        // one the merchant wrote over since.
+        let text = |title: &str, body: &str| timada_pages::TextTranslation {
+            title: title.to_owned(),
+            body: body.to_owned(),
+            ..Default::default()
+        };
+        pages
+            .translate_text(
+                "owner",
+                kind,
+                &notice.id,
+                "de",
+                text("Impressum", "Wer verkauft."),
+            )
+            .await
+            .unwrap();
+        pages
+            .translate_text(
+                "owner",
+                kind,
+                &terms.id,
+                "de",
+                text("AGB", "Muster GmbH verkauft."),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            seed_page_translations(&pages, "owner", &dir).await.unwrap(),
+            (0, 2, 1)
+        );
+        let held = async |id: &str| {
+            pages
+                .load_text_translation(kind, id, "de")
+                .await
+                .unwrap()
+                .unwrap()
+                .placeholder
+        };
+        assert!(held(&notice.id).await);
+        assert!(!held(&terms.id).await);
+        // Marked once.
+        assert_eq!(
+            seed_page_translations(&pages, "owner", &dir).await.unwrap(),
+            (0, 2, 0)
+        );
+
+        // A page with no wording yet is worded and marked at once.
+        pages
+            .drop_text_translation("owner", kind, &terms.id, "de")
+            .await
+            .unwrap();
+        assert_eq!(
+            seed_page_translations(&pages, "owner", &dir).await.unwrap(),
+            (1, 1, 0)
+        );
+        assert!(held(&terms.id).await);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

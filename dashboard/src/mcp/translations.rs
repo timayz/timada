@@ -150,6 +150,24 @@ pub async fn untranslated_list(
         else {
             return Ok(None);
         };
+        // A page a seed worded says what to write, not the shop's text:
+        // everything the main language says is still to translate.
+        if *kind == KIND_PAGE_TRANSLATION
+            && timada_pages::Command::new(store.clone(), tenant_id)
+                .load_text_translation(timada_pages::TextKind::Page, id, &language)
+                .await?
+                .is_some_and(|held| held.placeholder)
+        {
+            let missing: Vec<&str> = said
+                .iter()
+                .filter(|(_, text)| !text.trim().is_empty())
+                .map(|(field, _)| field.as_str())
+                .collect();
+            let mut row = listed(id_name, id, name, &said, &missing, with_texts);
+            row["untranslated"] = json!(false);
+            row["placeholder"] = json!(true);
+            return Ok(Some(row));
+        }
         let missing = untranslated(&said, &held);
         Ok((!missing.is_empty()).then(|| listed(id_name, id, name, &said, &missing, with_texts)))
     };

@@ -5,7 +5,8 @@ use timada_core::claim::claim_is_fresh;
 use timada_core::{FormerSlug, leave_slug};
 
 use crate::aggregator::translation::{
-    Claimed, Dropped, Noted, SeoSet, SlugLanguages, Translation, TranslationSlug, Written,
+    Claimed, Dropped, Noted, PlaceholderMarked, SeoSet, SlugLanguages, Translation,
+    TranslationSlug, Written,
 };
 use crate::error::PageError;
 use crate::value_object::{
@@ -58,6 +59,9 @@ pub struct TextTranslationState {
     /// Gone: the text is read in the main language. The former slugs stay,
     /// for an old address to be answered from.
     pub dropped: bool,
+    /// What it holds says what to write, and is not the merchant's text
+    /// yet: a seed's, until the title or the body is next written.
+    pub placeholder: bool,
     /// Unix seconds of the last event.
     pub updated_at: u64,
 }
@@ -74,6 +78,7 @@ pub fn text_translation_projection<E: Executor>() -> Projection<E, TextTranslati
         .handler(on_written())
         .handler(on_seo_set())
         .handler(on_dropped())
+        .handler(on_placeholder_marked())
         .strict()
 }
 
@@ -100,6 +105,7 @@ async fn on_written(event: Event<Written>, state: &mut TextTranslationState) -> 
     state.summary = event.data.summary.to_owned();
     state.body = event.data.body.to_owned();
     state.dropped = false;
+    state.placeholder = false;
     state.updated_at = event.timestamp;
     Ok(())
 }
@@ -124,6 +130,17 @@ async fn on_dropped(event: Event<Dropped>, state: &mut TextTranslationState) -> 
     state.meta_title.clear();
     state.meta_description.clear();
     state.dropped = true;
+    state.placeholder = false;
+    state.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_placeholder_marked(
+    event: Event<PlaceholderMarked>,
+    state: &mut TextTranslationState,
+) -> anyhow::Result<()> {
+    state.placeholder = true;
     state.updated_at = event.timestamp;
     Ok(())
 }
@@ -565,6 +582,38 @@ impl<E: Executor> Command<E> {
         }
         write
             .routing_key_opt(routing_key)
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(())
+    }
+
+    /// Marks what the text says in `language` as a placeholder: words that
+    /// say what to write there, as a seed file's, and not the merchant's
+    /// text yet. The next write of its title or its body ends that. One
+    /// that has no translation there, or is marked already, is a no-op.
+    pub async fn mark_text_placeholder(
+        &self,
+        actor: &str,
+        kind: TextKind,
+        subject_id: &str,
+        language: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), PageError> {
+        let language = normalize_language(language)?;
+        let Some(state) = self
+            .load_text_translation(kind, subject_id, &language)
+            .await?
+            .filter(|state| !state.placeholder)
+        else {
+            return Ok(());
+        };
+        state
+            .write()?
+            .routing_key_opt(routing_key)
+            .event(&PlaceholderMarked {
+                marked_by: actor.to_owned(),
+            })
             .tenant(&self.tenant)
             .commit(&self.executor)
             .await?;

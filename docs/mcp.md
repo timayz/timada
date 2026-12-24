@@ -377,7 +377,12 @@ writer, the agent wording each text itself (`draft_translation`, under
   `texts`, each comes with what the main language says in those fields
   (`source`), 25 a call, which is what a translation is written from: an
   article's text is read nowhere else. A call reads 100 things at most
-  from their own texts; `cursor` goes on.
+  from their own texts; `cursor` goes on. A page whose translation is
+  still the placeholder a seed left (words that say what to write) comes
+  with `placeholder` true and everything the main language says in
+  `missing`: none of it is the shop's text yet. A legal notice or terms of
+  sale an agent words are still a person's to check against the country's
+  law before approving.
 - `propose_translations` takes the language, a reason said once, and up
   to a hundred `translations`, each naming one thing (`product_id`,
   `category_id`, `page_id` or `article_id`) with the fields it words:

@@ -302,6 +302,10 @@ pub mod translation {
         /// The translation is gone, whole: the text is read in the main
         /// language again, and its slug in this one is free.
         Dropped { dropped_by: String },
+        /// What the translation holds is not the merchant's text yet: it
+        /// says what to write there, as a seed file does. It stays so
+        /// until the next `Written`, or until it is dropped.
+        PlaceholderMarked { marked_by: String },
     }
 
     /// The index `(language, slug) → article`: one stream per slug of a

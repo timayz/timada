@@ -461,6 +461,7 @@ event timada-pages/ShopWording::AnnouncementWorded { language: String, announcem
 event timada-pages/ShopWording::PopupWorded { language: String, title: String, text: String, worded_by: String }
 event timada-pages/SlugLanguages::Noted { language: String }
 event timada-pages/Translation::Dropped { dropped_by: String }
+event timada-pages/Translation::PlaceholderMarked { marked_by: String }
 event timada-pages/Translation::SeoSet { meta_title: String, meta_description: String, set_by: String }
 event timada-pages/Translation::Written { kind: String, subject_id: String, language: String, title: String, slug: String, summary: String, body: String, written_by: String }
 event timada-pages/TranslationSlug::Claimed { subject_id: String, version: u16 }
