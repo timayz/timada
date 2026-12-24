@@ -363,3 +363,50 @@ pub async fn ads_within_campaign(
     )
     .await
 }
+
+/// What one campaign cost on one day, every kind of device together.
+#[derive(Debug, Clone, FromRow, PartialEq, Eq)]
+pub struct CampaignDay {
+    /// The day, as the account counts it (`2026-11-20`).
+    pub day: String,
+    pub campaign_id: String,
+    /// In millionths of the account's currency.
+    pub cost_micros: i64,
+}
+
+/// The statement of [`ads_campaign_days`]: the whole of the account's
+/// rows, one range of the table's key.
+pub(super) const CAMPAIGN_DAYS: &str = "SELECT day, campaign_id,
+        SUM(cost_micros) AS cost_micros
+     FROM google_ads_campaigns
+     WHERE tenant_id = ?1 AND customer_id = ?2
+     GROUP BY day, campaign_id
+     ORDER BY day, campaign_id";
+
+/// What each campaign of the account cost each day, as far back as its
+/// numbers are kept ([`KEPT_DAYS`](crate::KEPT_DAYS)), the oldest day
+/// first: what a country's spend is added up from since it was opened.
+pub async fn ads_campaign_days(
+    db: &Db,
+    tenant_id: &str,
+    customer_id: &str,
+) -> Result<Vec<CampaignDay>> {
+    db.fetch_all(CAMPAIGN_DAYS, (tenant_id, customer_id)).await
+}
+
+/// The currency the account's numbers are in, as its last day read says;
+/// `None` before the first.
+pub async fn ads_currency_of(
+    db: &Db,
+    tenant_id: &str,
+    customer_id: &str,
+) -> Result<Option<String>> {
+    let currency: Option<(String,)> = db
+        .fetch_optional(
+            "SELECT currency FROM google_ads_days
+             WHERE tenant_id = ?1 AND customer_id = ?2 ORDER BY day DESC LIMIT 1",
+            (tenant_id, customer_id),
+        )
+        .await?;
+    Ok(currency.map(|(currency,)| currency))
+}

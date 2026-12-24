@@ -296,29 +296,30 @@ async fn sales_are_set_against_what_the_ads_that_brought_them_cost() {
         .await
         .unwrap();
     let lines: Vec<&str> = file.lines().collect();
-    assert_eq!(lines[0], "total,,,EUR,6,6,357.00,0.00,,100.00,3.57,,");
+    assert_eq!(lines[0], "total,,,EUR,6,6,357.00,0.00,,100.00,3.57,,,,");
     assert!(
-        lines.contains(&"source,google / cpc,,EUR,3,,218.00,0.00,,,,,"),
+        lines.contains(&"source,google / cpc,,EUR,3,,218.00,0.00,,,,,,,"),
         "{file}"
     );
     assert!(
-        lines.contains(&"channel,google-ads,Google Ads,EUR,3,,218.00,0.00,,100.00,2.18,,"),
+        lines.contains(&"channel,google-ads,Google Ads,EUR,3,,218.00,0.00,,100.00,2.18,,,,"),
         "{file}"
     );
     assert!(
-        lines.contains(&"channel,free,Without a paid click,EUR,2,,119.00,0.00,35.00,,,,"),
+        lines.contains(&"channel,free,Without a paid click,EUR,2,,119.00,0.00,35.00,,,,,,"),
         "{file}"
     );
     assert!(
-        lines.contains(&"product,01TREE,Cat tree,EUR,,2,198.00,,60.00,40.00,4.95,3.30,20.00"),
+        lines.contains(&"product,01TREE,Cat tree,EUR,,2,198.00,,60.00,40.00,4.95,3.30,20.00,,"),
         "{file}"
     );
     assert!(
-        lines.contains(&"product,01old,01old,EUR,,0,0.00,,,10.00,0.00,,-10.00"),
+        lines.contains(&"product,01old,01old,EUR,,0,0.00,,,10.00,0.00,,-10.00,,"),
         "{file}"
     );
     assert!(
-        lines.contains(&"category,cat-trees,Cat trees,EUR,,2,198.00,,60.00,40.00,4.95,3.30,20.00"),
+        lines
+            .contains(&"category,cat-trees,Cat trees,EUR,,2,198.00,,60.00,40.00,4.95,3.30,20.00,,"),
         "{file}"
     );
 }
@@ -398,7 +399,7 @@ async fn without_rates_sales_in_another_currency_are_left_out() {
         .unwrap();
     assert_eq!(
         file.lines().next(),
-        Some("total,,,EUR,1,1,99.00,0.00,30.00,,,,")
+        Some("total,,,EUR,1,1,99.00,0.00,30.00,,,,,,")
     );
 }
 
@@ -438,9 +439,9 @@ async fn the_file_tells_the_sales_by_state_of_the_united_states() {
     assert_eq!(
         states,
         vec![
-            "us_state,CA,California,USD,2,,75.00,5.00,,,,,",
-            "us_state,NY,New York,USD,1,,20.00,0.00,,,,,",
-            "us_state,,,USD,1,,10.00,0.00,,,,,",
+            "us_state,CA,California,USD,2,,75.00,5.00,,,,,,,",
+            "us_state,NY,New York,USD,1,,20.00,0.00,,,,,,,",
+            "us_state,,,USD,1,,10.00,0.00,,,,,,,",
         ]
     );
 }
@@ -598,9 +599,9 @@ async fn each_country_s_sales_are_set_against_what_its_own_campaigns_cost() {
     assert_eq!(
         lines,
         vec![
-            "country,FR,France,EUR,2,4,300.00,10.00,80.00,50.00,4.00,,30.00",
-            "country,BE,Belgium,EUR,2,4,70.00,0.00,,,,,",
-            "country,DE,Germany,EUR,1,2,50.00,0.00,15.00,25.00,2.00,,-10.00",
+            "country,FR,France,EUR,2,4,300.00,10.00,80.00,50.00,4.00,,30.00,,",
+            "country,BE,Belgium,EUR,2,4,70.00,0.00,,,,,,,",
+            "country,DE,Germany,EUR,1,2,50.00,0.00,15.00,25.00,2.00,,-10.00,,",
         ]
     );
 }
@@ -680,14 +681,15 @@ async fn sales_in_another_currency_are_counted_at_their_day_s_rate() {
     .await
     .unwrap();
     let lines: Vec<&str> = file.lines().collect();
-    assert_eq!(lines[0], "total,,,EUR,1,1,99.00,0.00,30.00,,,,");
+    assert_eq!(lines[0], "total,,,EUR,1,1,99.00,0.00,30.00,,,,,,");
     assert!(
-        lines
-            .contains(&"channel,google-ads,Google Ads,USD,1,,108.90,0.00,33.00,50.00,2.18,,-17.00"),
+        lines.contains(
+            &"channel,google-ads,Google Ads,USD,1,,108.90,0.00,33.00,50.00,2.18,,-17.00,,"
+        ),
         "{lines:?}"
     );
     assert!(
-        lines.contains(&"product,01TREE,Cat tree,USD,,1,108.90,,33.00,50.00,2.18,3.30,-17.00"),
+        lines.contains(&"product,01TREE,Cat tree,USD,,1,108.90,,33.00,50.00,2.18,3.30,-17.00,,"),
         "{lines:?}"
     );
 }
@@ -731,4 +733,166 @@ async fn each_country_s_sales_are_counted_in_the_report_s_currency() {
         .unwrap();
     assert_eq!(report.left_out, vec!["AED".to_owned(), "EUR".to_owned()]);
     assert!(report.row("DE").is_none_or(|row| row.orders == 0));
+}
+
+/// 2026-11-01, in days since 1970-01-01.
+const NOV_1: i64 = 20_758;
+
+/// An order delivered in `country` on the day `day`, in the morning.
+async fn delivered_on(
+    db: &Db,
+    id: &str,
+    (country, day): (&str, i64),
+    (currency, total_cents): (&str, i64),
+    profit_cents: Option<i64>,
+) {
+    db.execute(
+        "INSERT INTO orders_sales (tenant_id, order_id, placed_at, currency, counted,
+            total_cents, refunded_cents, item_count, profit_cents, source, country)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, 0, 1, ?6, NULL, ?7)",
+        params_from_iter([
+            timada_core::db::Value::from(SHOP),
+            timada_core::db::Value::from(id),
+            timada_core::db::Value::from(day * 86_400 + 9 * 3_600),
+            timada_core::db::Value::from(currency),
+            timada_core::db::Value::from(total_cents),
+            timada_core::db::Value::from(profit_cents),
+            timada_core::db::Value::from(country),
+        ]),
+    )
+    .await
+    .unwrap();
+}
+
+/// Each country since the first day its own campaigns cost something: what
+/// they cost and what its orders left since, and the day the two crossed.
+#[tokio::test]
+async fn a_country_is_read_since_the_day_it_was_opened() {
+    use opening::openings;
+
+    let db = shop().await;
+    spend(&db, "EUR", 100_000_000, &[]).await;
+    // France opened on the first: 30.00 that day, 10.00 the next on its
+    // brand campaign. Germany on the tenth: 20.00 a day for three days.
+    campaign_day(&db, "11", "2026-11-01", 30_000_000).await;
+    campaign_day(&db, "12", "2026-11-02", 10_000_000).await;
+    for day in ["2026-11-10", "2026-11-11", "2026-11-12"] {
+        campaign_day(&db, "21", day, 20_000_000).await;
+    }
+    // A campaign made at Google Ads itself opens no country.
+    campaign_day(&db, "99", "2026-10-01", 50_000_000).await;
+
+    // France: 30.00 left the day it opened.
+    delivered_on(&db, "fr-1", ("FR", NOV_1), ("EUR", 9_000), Some(3_000)).await;
+    // Germany: sold before it opened (not counted), 25.00 left on the
+    // eleventh, and 44.00 dollars on the twelfth, 40.00 euros that day.
+    delivered_on(&db, "de-0", ("DE", NOV_1 + 8), ("EUR", 9_000), Some(5_000)).await;
+    delivered_on(
+        &db,
+        "de-1",
+        ("DE", NOV_1 + 10),
+        ("EUR", 10_000),
+        Some(2_500),
+    )
+    .await;
+    delivered_on(
+        &db,
+        "de-2",
+        ("DE", NOV_1 + 11),
+        ("USD", 11_000),
+        Some(4_400),
+    )
+    .await;
+    // Belgium has no campaign: it was never opened.
+    delivered_on(&db, "be-1", ("BE", NOV_1 + 3), ("EUR", 4_000), Some(1_000)).await;
+    let mut rates = timada_invoicing::rates::RateTable::default();
+    rates.insert("2026-11-12", "USD", "1.1000");
+
+    let report = openings(&db, Some(&rates), &campaigns(), SHOP, "2026-11-30")
+        .await
+        .unwrap();
+    assert_eq!(report.currency, "EUR");
+    assert_eq!(report.converted, vec!["USD".to_owned()]);
+    assert!(report.left_out.is_empty());
+    // The country opened last first.
+    let keys: Vec<&str> = report.rows.iter().map(|row| row.country.as_str()).collect();
+    assert_eq!(keys, vec!["DE", "FR"]);
+
+    let germany = &report.rows[0];
+    assert_eq!(germany.opened_on, "2026-11-10");
+    assert!(!germany.or_earlier);
+    assert_eq!(germany.days, 21);
+    assert_eq!((germany.orders, germany.costed_orders), (2, 2));
+    assert_eq!(germany.revenue_cents, 20_000);
+    assert_eq!((germany.spend_cents, germany.margin_cents), (6_000, 6_500));
+    assert_eq!(germany.ahead_cents(), 500);
+    // 20.00 behind the first day, 15.00 the second, ahead the third.
+    assert_eq!(germany.deepest_cents, 2_000);
+    assert_eq!(germany.paid_back_on.as_deref(), Some("2026-11-12"));
+    assert_eq!(germany.paid_back_after_days, Some(2));
+
+    // France paid for itself the day it opened, and fell behind since.
+    let france = &report.rows[1];
+    assert_eq!(france.opened_on, "2026-11-01");
+    assert_eq!(france.days, 30);
+    assert_eq!((france.spend_cents, france.margin_cents), (4_000, 3_000));
+    assert_eq!(france.ahead_cents(), -1_000);
+    assert_eq!(france.deepest_cents, 1_000);
+    assert_eq!(france.paid_back_on.as_deref(), Some("2026-11-01"));
+    assert_eq!(france.paid_back_after_days, Some(0));
+
+    // Up to the eleventh, Germany had not caught up.
+    let earlier = openings(&db, Some(&rates), &campaigns(), SHOP, "2026-11-11")
+        .await
+        .unwrap();
+    let germany = &earlier.rows[0];
+    assert_eq!(germany.days, 2);
+    assert_eq!((germany.spend_cents, germany.margin_cents), (4_000, 2_500));
+    assert_eq!(germany.paid_back_on, None);
+    // Before any country cost anything: none was open.
+    let before = openings(&db, Some(&rates), &campaigns(), SHOP, "2026-10-31")
+        .await
+        .unwrap();
+    assert!(before.rows.is_empty());
+
+    // Without rates, the dollars are left out: Germany stays behind.
+    let bare = openings(&db, None, &campaigns(), SHOP, "2026-11-30")
+        .await
+        .unwrap();
+    assert_eq!(bare.left_out, vec!["USD".to_owned()]);
+    assert_eq!(bare.rows[0].margin_cents, 2_500);
+    assert_eq!(bare.rows[0].paid_back_on, None);
+
+    // A shop with no Google Ads account has opened none.
+    let none = openings(
+        &db,
+        Some(&rates),
+        &campaigns(),
+        "tenant-other",
+        "2026-11-30",
+    )
+    .await
+    .unwrap();
+    assert_eq!(none, opening::Openings::default());
+
+    // The file has a line a country, with the two days.
+    let file = sales_lines(&db, Some(&rates), &campaigns(), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
+    let lines: Vec<&str> = file
+        .lines()
+        .filter(|line| line.starts_with("since_opened,"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            "since_opened,DE,Germany,EUR,2,,200.00,,65.00,60.00,,,5.00,2026-11-10,2026-11-12",
+            "since_opened,FR,France,EUR,1,,90.00,,30.00,40.00,,,-10.00,2026-11-01,2026-11-01",
+        ]
+    );
+    // Every line has the file's fifteen columns.
+    assert!(
+        file.lines().all(|line| line.split(',').count() == 15),
+        "{file}"
+    );
 }

@@ -29,6 +29,7 @@ use crate::proposals::{Draft, Refusal, prepare_marked};
 use crate::sales_report::countries::{
     ads_by_country, campaign_countries, country_name, country_report,
 };
+use crate::sales_report::opening::openings;
 
 /// How many products, searches and pages a report names.
 const TOP: i64 = 50;
@@ -435,7 +436,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sales_report",
-        description: "What a shop sold over the last days, a row a currency: orders, revenue, refunds, profit where every sale says what it left, and what Google Ads cost over the same days. Then the same by the country the orders were delivered in (by_country), each beside what its own campaigns cost: the return on what the orders an ad brought there were paid, and what the country left once its ads are paid. By country, everything is in one currency (the Google Ads account's): a sale in another is counted in it at the euro reference rate of the day it was placed. A campaign timada did not create says no country (ad_spend_of_no_country).",
+        description: "What a shop sold over the last days, a row a currency: orders, revenue, refunds, profit where every sale says what it left, and what Google Ads cost over the same days. Then the same by the country the orders were delivered in (by_country), each beside what its own campaigns cost: the return on what the orders an ad brought there were paid, and what the country left once its ads are paid. By country, everything is in one currency (the Google Ads account's): a sale in another is counted in it at the euro reference rate of the day it was placed. A campaign timada did not create says no country (ad_spend_of_no_country). Then each country since the day it was opened, whatever the days asked for (since_opened): opened the first day one of its own campaigns cost something, what its campaigns cost since and what its orders left before ads since, how far ahead or behind it stands, the furthest it fell behind, and the first day what it left reached what it cost (paid_back_on), when it has.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
         arguments: &[SHOP, DAYS],
@@ -1860,10 +1861,41 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     })
                 })
                 .collect();
+            // Each country since the day it was opened, up to today.
+            let opened = openings(db, caller.deps.rates, &campaigns, tenant_id, &last).await?;
+            let since_opened: Vec<Value> = opened
+                .rows
+                .iter()
+                .map(|row| {
+                    json!({
+                        "country": row.country,
+                        "name": row.name(),
+                        // The first day one of its campaigns cost something.
+                        "opened_on": row.opened_on,
+                        "may_have_opened_earlier": row.or_earlier,
+                        "days_open": row.days,
+                        "orders": row.orders,
+                        "orders_without_costs": row.orders - row.costed_orders,
+                        "revenue": amount(row.revenue_cents),
+                        "ad_spend": amount(row.spend_cents),
+                        "left_before_ads": amount(row.margin_cents),
+                        "ahead_or_behind": amount(row.ahead_cents()),
+                        "furthest_behind": amount(row.deepest_cents),
+                        "paid_back_on": row.paid_back_on,
+                        "paid_back_after_days": row.paid_back_after_days,
+                    })
+                })
+                .collect();
             json!({
                 "days": days,
                 "sales": totals,
                 "google_ads": ads,
+                "since_opened": {
+                    "currency": opened.currency,
+                    "countries": since_opened,
+                    "currencies_counted_in_it": opened.converted,
+                    "currencies_left_out": opened.left_out,
+                },
                 "by_country": {
                     "currency": countries.currency,
                     "countries": by_country,

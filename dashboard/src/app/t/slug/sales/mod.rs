@@ -19,7 +19,10 @@
 //!
 //! The same sales are read by the country they were delivered in, each
 //! beside what its own campaigns cost (`crate::sales_report::countries`,
-//! #965): a country that was just opened is judged on its own.
+//! #965): a country that was just opened is judged on its own. Then each
+//! country since the day it was opened, up to the last day shown: what it
+//! cost against what it left, and the day the two crossed
+//! (`crate::sales_report::opening`).
 
 pub mod export;
 
@@ -49,6 +52,7 @@ use crate::components::table::{
 use crate::db::Db;
 use crate::export::{schedule_card, schedule_view};
 use crate::sales_report::countries::{campaign_countries, country_report};
+use crate::sales_report::opening::openings;
 use crate::sales_report::{ItemRow, Paid, Verdict, ad_report};
 use crate::sales_tax::{Thresholds, standings, threshold_label};
 use crate::ui::{
@@ -203,6 +207,23 @@ fn profit_label(profit_cents: i64, costed: i64, all: i64, currency: &str) -> Str
     }
 }
 
+/// How long a country has been open: `1 day`, `12 days`.
+fn days_label(days: i64) -> String {
+    match days {
+        1 => "1 day".to_owned(),
+        days => format!("{days} days"),
+    }
+}
+
+/// How long after its opening a country paid for itself.
+fn after_label(days: i64) -> String {
+    match days {
+        0 => "the day it opened".to_owned(),
+        1 => "1 day after it opened".to_owned(),
+        days => format!("{days} days after it opened"),
+    }
+}
+
 fn standing_key(standing: Standing) -> &'static str {
     match standing {
         Standing::Under => "under",
@@ -298,6 +319,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     )
     .await
     .map_err(topcoat::Error::from_anyhow)?;
+    let opened = openings(db, Some(rates.as_ref()), &campaigns, &tenant.id, &last)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
     let ads_page = href!(super::ads::index, slug: slug.clone()).resolve(cx);
     let campaigns_page = href!(super::ads::campaigns::index, slug: slug.clone()).resolve(cx);
     let free_share = ads
@@ -561,6 +585,72 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 }
             )
 
+            if !opened.rows.is_empty() {
+                section_card(
+                    title: Some("Since each country opened"),
+                    description: Some("A country is opened the first day one of its own campaigns cost something. From that day to the last day shown: what its campaigns cost, and what the orders delivered there left before ads (goods, shipping, fees and VAT taken off, their refunds too), for the orders that kept what their goods cost. It has paid for itself the first day what it left since the opening reached what it cost; where it stands now is told beside, and the furthest it fell behind, which is what opening it took."),
+                    attrs: attributes! { data-sales-opened=(&opened.currency) },
+                    table(
+                        table_header(
+                            table_row(
+                                table_head("Country")
+                                table_head("Opened")
+                                table_head(attrs: attributes! { class="text-right" }, "Orders")
+                                table_head(attrs: attributes! { class="text-right" }, "Ad spend")
+                                table_head(attrs: attributes! { class="text-right" }, "Left before ads")
+                                table_head(attrs: attributes! { class="text-right" }, "Ahead or behind")
+                                table_head(attrs: attributes! { class="text-right" }, "Furthest behind")
+                                table_head("Paid for itself")
+                            )
+                        )
+                        table_body(
+                            for row in &opened.rows {
+                                table_row(
+                                    attrs: attributes! { data-sales-opened-country=(&row.country) },
+                                    table_cell((row.name()) " " <span class="text-muted-foreground">(&row.country)</span>)
+                                    table_cell(
+                                        attrs: attributes! { data-opened-on=(&row.opened_on) },
+                                        <time datetime=(&row.opened_on)>(&row.opened_on)</time>
+                                        if row.or_earlier { " or earlier" }
+                                        <span class="block text-xs text-muted-foreground">(days_label(row.days))</span>
+                                    )
+                                    table_cell(
+                                        attrs: attributes! { class="text-right tabular-nums" data-orders=(row.orders) },
+                                        (row.orders)
+                                        if row.costed_orders < row.orders {
+                                            <span class="block text-xs text-muted-foreground">(row.orders - row.costed_orders) " without their costs"</span>
+                                        }
+                                    )
+                                    table_cell(attrs: attributes! { class="text-right tabular-nums" data-spend=(row.spend_cents) }, (money(row.spend_cents, &opened.currency)))
+                                    table_cell(attrs: attributes! { class="text-right tabular-nums" data-margin=(row.margin_cents) }, (signed_money(row.margin_cents, &opened.currency)))
+                                    table_cell(attrs: attributes! { class="text-right tabular-nums" data-ahead=(row.ahead_cents()) }, (signed_money(row.ahead_cents(), &opened.currency)))
+                                    table_cell(attrs: attributes! { class="text-right tabular-nums" data-deepest=(row.deepest_cents) }, (money(row.deepest_cents, &opened.currency)))
+                                    table_cell(
+                                        attrs: attributes! { data-paid-back=(row.paid_back_on.as_deref().unwrap_or("")) },
+                                        if let (Some(on), Some(after)) = (&row.paid_back_on, row.paid_back_after_days) {
+                                            status_badge(tone: Tone::Success, "Yes")
+                                            " on " <time datetime=(on)>(on)</time> ", " (after_label(after))
+                                        } else {
+                                            status_badge(tone: Tone::Neutral, "Not yet")
+                                        }
+                                    )
+                                )
+                            }
+                        )
+                    )
+                    if !opened.converted.is_empty() {
+                        <p class="mt-4 text-sm text-muted-foreground">
+                            "With the sales in " (opened.converted.join(", ")) ", each counted in " (&opened.currency) " at the euro reference rate of the day it was placed."
+                        </p>
+                    }
+                    if !opened.left_out.is_empty() {
+                        <p class="mt-4 text-sm text-muted-foreground">
+                            "Without the sales in " (opened.left_out.join(", ")) ": no rate read for them."
+                        </p>
+                    }
+                )
+            }
+
             if ads.connected {
                 for (name, title, head, rows) in [
                     ("products", "Ads by product", "Product", &ad_products),
@@ -789,7 +879,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             section_card(
                 title: Some("Export"),
                 attrs: attributes! { id="export" class="scroll-mt-20" },
-                description: Some("These days' report as a CSV file: the totals, each source, each kind of click, each product, each category, each country and each state of the United States, with what the ads cost."),
+                description: Some("These days' report as a CSV file: the totals, each source, each kind of click, each product, each category, each country, each country since it was opened and each state of the United States, with what the ads cost."),
                 <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(&export_url) data-sales-export="">"Export these days as CSV"</a>
             )
             schedule_card(
