@@ -126,6 +126,10 @@ pub struct ProductWording {
     pub slug: String,
     /// Empty where the main language's stands.
     pub description: String,
+    /// Whether a machine wrote the name in this language.
+    pub ai_name: bool,
+    /// Whether a machine wrote the description in this language.
+    pub ai_description: bool,
 }
 
 /// What the product says in `language`; `None` where it has no
@@ -138,7 +142,8 @@ pub async fn product_wording(
 ) -> Result<Option<ProductWording>> {
     db.fetch_optional(
         &format!(
-            "SELECT name, slug, description FROM catalog_translations INDEXED BY {TRANSLATIONS_KEY}
+            "SELECT name, slug, description, ai_name, ai_description
+             FROM catalog_translations INDEXED BY {TRANSLATIONS_KEY}
              WHERE tenant_id = ?1 AND kind = 'product' AND subject_id = ?2 AND language = ?3"
         ),
         (tenant_id, product_id, language),

@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use timada_catalog::{ImageAlt, TranslationKind, TranslationText};
+use timada_catalog::{ImageAlt, MachineWritten, TranslationKind, TranslationText};
 use timada_core::languages::language_name;
 use timada_pages::{TextKind, TextTranslation};
 use timada_proposals::aggregator::Change;
@@ -380,6 +380,32 @@ pub async fn apply(
                 })
             })
             .collect();
+        let translation_kind = if product {
+            TranslationKind::Product
+        } else {
+            TranslationKind::Category
+        };
+        let catalog = timada_catalog::Command::new(store.clone(), tenant_id);
+        // A name or a description the writer drafted, or an agent wrote, is
+        // declared as written by a machine, so the shopping feed of that
+        // language says so, as Merchant Center asks. In the write of the
+        // texts themselves: an approval seen twice finds both or neither.
+        // Any other proposal keeps what the translation says.
+        let by_a_machine = timada_writer::is_writer_source(&proposal.source)
+            || crate::mcp::is_agent_source(&proposal.source);
+        let changes_field = |field: &str| changes.iter().any(|change| change.field == field);
+        let by_machine = if product && by_a_machine {
+            let was = catalog
+                .load_translation(translation_kind, thing_id, language)
+                .await?;
+            Some(MachineWritten {
+                name: changes_field(FIELD_NAME) || was.as_ref().is_some_and(|was| was.ai_name),
+                description: changes_field(FIELD_DESCRIPTION)
+                    || was.as_ref().is_some_and(|was| was.ai_description),
+            })
+        } else {
+            None
+        };
         let text = TranslationText {
             name: ends(FIELD_NAME),
             slug,
@@ -389,13 +415,9 @@ pub async fn apply(
             body: ends(FIELD_BODY),
             questions: parse_questions(&ends(FIELD_QUESTIONS)),
             alts,
+            by_machine,
         };
-        let translation_kind = if product {
-            TranslationKind::Product
-        } else {
-            TranslationKind::Category
-        };
-        let written = timada_catalog::Command::new(store.clone(), tenant_id)
+        let written = catalog
             .translate(actor, translation_kind, thing_id, language, text)
             .await;
         return match written {

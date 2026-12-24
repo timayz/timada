@@ -6,8 +6,8 @@ use timada_core::languages::is_language;
 use timada_core::{FormerSlug, leave_slug};
 
 use crate::aggregator::translation::{
-    AltsSet, BodyWritten, Claimed, Described, Dropped, Named, Noted, QuestionsSet, SeoSet,
-    SlugLanguages, Translation, TranslationSlug,
+    AiWritingDeclared, AltsSet, BodyWritten, Claimed, Described, Dropped, Named, Noted,
+    QuestionsSet, SeoSet, SlugLanguages, Translation, TranslationSlug,
 };
 use crate::error::CatalogError;
 use crate::value_object::{
@@ -45,6 +45,17 @@ pub struct TranslationText {
     /// as the main language does, and one the product does not have is
     /// set aside.
     pub alts: Vec<ImageAlt>,
+    /// Whether a machine wrote a product's name and its description as
+    /// this write leaves them; `None` keeps what the translation says of
+    /// them. A category's says nothing.
+    pub by_machine: Option<MachineWritten>,
+}
+
+/// Which of a translation's texts a machine wrote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MachineWritten {
+    pub name: bool,
+    pub description: bool,
 }
 
 /// The write model of one translation, and what a storefront copies of it.
@@ -69,6 +80,12 @@ pub struct TranslationState {
     pub questions: Vec<CategoryQuestion>,
     /// What a product's pictures show, for the ones said in this language.
     pub alts: Vec<ImageAlt>,
+    /// Whether a machine wrote the name in this language, which a shopping
+    /// feed in it has to say. A product's only.
+    pub ai_name: bool,
+    /// Whether a machine wrote the description in this language; never
+    /// while it has none of its own.
+    pub ai_description: bool,
     /// Gone: the thing is read in the main language. The former slugs
     /// stay, for an old address to be answered from.
     pub dropped: bool,
@@ -91,6 +108,7 @@ pub fn translation_projection<E: Executor>() -> Projection<E, TranslationState> 
         .handler(on_seo_set())
         .handler(on_questions_set())
         .handler(on_alts_set())
+        .handler(on_ai_writing_declared())
         .handler(on_dropped())
         .strict()
 }
@@ -163,6 +181,17 @@ async fn on_alts_set(event: Event<AltsSet>, state: &mut TranslationState) -> any
 }
 
 #[evento::handler]
+async fn on_ai_writing_declared(
+    event: Event<AiWritingDeclared>,
+    state: &mut TranslationState,
+) -> anyhow::Result<()> {
+    state.ai_name = event.data.name;
+    state.ai_description = event.data.description;
+    state.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
 async fn on_dropped(event: Event<Dropped>, state: &mut TranslationState) -> anyhow::Result<()> {
     let slug = std::mem::take(&mut state.slug);
     leave_slug(&mut state.former_slugs, &slug, "", event.timestamp);
@@ -173,6 +202,8 @@ async fn on_dropped(event: Event<Dropped>, state: &mut TranslationState) -> anyh
     state.meta_description.clear();
     state.questions.clear();
     state.alts.clear();
+    state.ai_name = false;
+    state.ai_description = false;
     state.dropped = true;
     state.updated_at = event.timestamp;
     Ok(())
@@ -634,7 +665,10 @@ impl<E: Executor> Command<E> {
 impl<E: Executor> Command<E> {
     /// Words a product or a category in `language`, whole: what `text`
     /// leaves empty is read in the main language, and only what changed is
-    /// written. The thing has to be live. A language is one of the list,
+    /// written. Whether a machine wrote a product's name and description
+    /// there is said in the same write (`text.by_machine`), so a text
+    /// never lands without what is known of who wrote it. The thing has to
+    /// be live. A language is one of the list,
     /// whether the shop's storefront is read in it yet or not: a merchant
     /// may word a language before opening it. A slug claimed for a write
     /// that then fails is not given back: the next claim takes it over
@@ -738,6 +772,15 @@ impl<E: Executor> Command<E> {
         };
 
         let live = state.as_ref().filter(|state| !state.dropped);
+        // A product's only, and of a description only while the language
+        // has one of its own: the main language's answers for itself.
+        let said = text.by_machine.unwrap_or_else(|| MachineWritten {
+            name: live.is_some_and(|was| was.ai_name),
+            description: live.is_some_and(|was| was.ai_description),
+        });
+        let product = kind == TranslationKind::Product;
+        let ai_name = product && said.name;
+        let ai_description = product && said.description && !description.is_empty();
         let mut write = match &state {
             Some(state) => state.write()?,
             None => {
@@ -797,6 +840,16 @@ impl<E: Executor> Command<E> {
             write.event(&AltsSet {
                 alts,
                 set_by: actor.to_owned(),
+            });
+            changed = true;
+        }
+        if live.map_or(ai_name || ai_description, |was| {
+            was.ai_name != ai_name || was.ai_description != ai_description
+        }) {
+            write.event(&AiWritingDeclared {
+                name: ai_name,
+                description: ai_description,
+                declared_by: actor.to_owned(),
             });
             changed = true;
         }

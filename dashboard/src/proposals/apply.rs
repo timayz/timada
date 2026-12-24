@@ -1210,6 +1210,100 @@ mod tests {
         assert!(product.ai_title && product.ai_description);
     }
 
+    /// A translation the writer drafted, or an agent proposed, is declared
+    /// as machine-written in its language, text by text; what a member
+    /// proposes there keeps the marks as they are, and the product's own
+    /// are never touched.
+    #[tokio::test]
+    async fn a_translation_a_machine_wrote_is_declared_in_its_language() {
+        use timada_catalog::TranslationKind;
+        use timada_proposals::{KIND_PRODUCT_TRANSLATION, translation_subject};
+
+        let store = store().await;
+        let shop = shop(&store).await;
+        let product_id = product(&store, &shop).await;
+        timada_pages::Command::new(store.clone(), &shop)
+            .set_languages(ALICE, "fr", &["de".to_owned()])
+            .await
+            .unwrap();
+        let catalog = Catalog::new(store.clone(), &shop);
+        let subject = translation_subject(&product_id, "de");
+        let german = async || {
+            catalog
+                .load_translation(TranslationKind::Product, &product_id, "de")
+                .await
+                .unwrap()
+                .unwrap()
+        };
+
+        // A member names it in German: nothing is declared.
+        approved(
+            &store,
+            &shop,
+            draft(
+                KIND_PRODUCT_TRANSLATION,
+                &subject,
+                &[(FIELD_NAME, "Handschuhe")],
+            ),
+            &[],
+        )
+        .await;
+        pass(&store).await;
+        let said = german().await;
+        assert_eq!(said.name, "Handschuhe");
+        assert!(!said.ai_name && !said.ai_description);
+
+        // The writer drafts its description: that text alone is marked.
+        let mut drafted = draft(
+            KIND_PRODUCT_TRANSLATION,
+            &subject,
+            &[(FIELD_DESCRIPTION, "Leichte Handschuhe.")],
+        );
+        drafted.source = timada_writer::WRITER_SOURCE.to_owned();
+        let id = approved(&store, &shop, drafted, &[]).await;
+        pass(&store).await;
+        assert_eq!(
+            proposal(&store, &shop, &id).await.status,
+            ProposalStatus::Applied
+        );
+        let said = german().await;
+        assert_eq!(said.description, "Leichte Handschuhe.");
+        assert!(!said.ai_name && said.ai_description);
+
+        // A member's change to another text keeps what is said.
+        approved(
+            &store,
+            &shop,
+            draft(
+                KIND_PRODUCT_TRANSLATION,
+                &subject,
+                &[(FIELD_META_TITLE, "Handschuhe kaufen")],
+            ),
+            &[],
+        )
+        .await;
+        pass(&store).await;
+        let said = german().await;
+        assert_eq!(said.meta_title, "Handschuhe kaufen");
+        assert!(!said.ai_name && said.ai_description);
+
+        // A drafted name joins the description.
+        let mut drafted = draft(
+            KIND_PRODUCT_TRANSLATION,
+            &subject,
+            &[(FIELD_NAME, "Motorradhandschuhe")],
+        );
+        drafted.source = timada_writer::WRITER_SOURCE.to_owned();
+        approved(&store, &shop, drafted, &[]).await;
+        pass(&store).await;
+        let said = german().await;
+        assert!(said.ai_name && said.ai_description);
+
+        // The product itself, which a person wrote, says nothing.
+        let product = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert!(!product.ai_title && !product.ai_description);
+    }
+
     #[tokio::test]
     async fn a_category_is_created_once_as_a_draft() {
         let store = store().await;

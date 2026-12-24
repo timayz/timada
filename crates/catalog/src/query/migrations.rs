@@ -189,6 +189,13 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             "ALTER TABLE catalog_categories ADD COLUMN draft INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE catalog_categories ADD COLUMN out_of_ads INTEGER NOT NULL DEFAULT 0;",
         ),
+        // Whether a machine wrote a translation's name and its description,
+        // for a feed in that language to say so.
+        Migration::up(
+            "0003_translation_ai_writing",
+            "ALTER TABLE catalog_translations ADD COLUMN ai_name INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE catalog_translations ADD COLUMN ai_description INTEGER NOT NULL DEFAULT 0;",
+        ),
     ],
 );
 

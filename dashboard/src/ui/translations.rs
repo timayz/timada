@@ -4,7 +4,8 @@
 
 use timada_catalog::{
     CategoryQuestion, ImageAlt, MAX_ALT_LEN, MAX_CATEGORY_BODY_LEN, MAX_META_DESCRIPTION_LEN,
-    MAX_META_TITLE_LEN, MAX_SLUG_LEN, MAX_WORD_LEN, TranslationState, TranslationText,
+    MAX_META_TITLE_LEN, MAX_SLUG_LEN, MAX_WORD_LEN, MachineWritten, TranslationState,
+    TranslationText,
 };
 use timada_core::languages::language_name;
 use timada_pages::{TextTranslation, TextTranslationState};
@@ -16,8 +17,10 @@ use topcoat::{
 
 use super::page::section_card;
 use crate::components::button::{ButtonSize, ButtonVariant, button};
+use crate::components::checkbox::checkbox;
 use crate::components::field::{field, field_description, field_label};
 use crate::components::input::input;
+use crate::components::label::label;
 use crate::components::textarea::textarea;
 
 /// What the thing says in the shop's main language, for the fields to show
@@ -54,6 +57,10 @@ pub struct TranslationCard {
     /// What the product's pictures show, said in this language, by picture
     /// id.
     pub alts: std::collections::HashMap<String, String>,
+    /// Whether a machine wrote a product's name and its description in
+    /// this language.
+    pub ai_name: bool,
+    pub ai_description: bool,
     /// Whether the thing has a translation in this language.
     pub set: bool,
 }
@@ -91,6 +98,8 @@ impl TranslationCard {
                         .collect()
                 })
                 .unwrap_or_default(),
+            ai_name: translation.is_some_and(|t| t.ai_name),
+            ai_description: translation.is_some_and(|t| t.ai_description),
             set: translation.is_some(),
         }
     }
@@ -131,13 +140,22 @@ pub struct TranslationForm {
     pub body: String,
     #[serde(default)]
     pub questions: String,
-    /// The pictures' texts, among anything else posted.
+    /// The pictures' texts and the two boxes that say a machine wrote the
+    /// name or the description, among anything else posted. A box left
+    /// unticked is not posted.
     #[serde(flatten)]
     fields: std::collections::HashMap<String, String>,
 }
 
+/// The boxes of a product's card that say a machine wrote its name and its
+/// description in the language.
+pub const AI_NAME_FIELD: &str = "ai_name";
+pub const AI_DESCRIPTION_FIELD: &str = "ai_description";
+
 impl TranslationForm {
-    /// What the form words, for the catalog.
+    /// What the form words, for the catalog. The form is the card whole,
+    /// its two boxes with it: what they say is what the translation says
+    /// from then on.
     pub fn text(&self) -> TranslationText {
         TranslationText {
             name: self.name.clone(),
@@ -157,6 +175,10 @@ impl TranslationForm {
                     })
                 })
                 .collect(),
+            by_machine: Some(MachineWritten {
+                name: self.fields.contains_key(AI_NAME_FIELD),
+                description: self.fields.contains_key(AI_DESCRIPTION_FIELD),
+            }),
         }
     }
 }
@@ -536,6 +558,20 @@ pub async fn translation_cards(
                                 (&card.description)
                             )
                         )
+                        if main.category.is_none() {
+                            <fieldset class="flex flex-col gap-2" data-translation-ai-writing="">
+                                <legend class="text-sm font-medium">"Written by a machine"</legend>
+                                <p class="text-sm text-muted-foreground">"A shopping feed in this language has to say which texts generative AI wrote. Tick what applies to this translation as it reads today."</p>
+                                label(
+                                    checkbox(attrs: attributes! { name=(AI_NAME_FIELD) value="on" checked=(card.ai_name) })
+                                    "AI wrote this name"
+                                )
+                                label(
+                                    checkbox(attrs: attributes! { name=(AI_DESCRIPTION_FIELD) value="on" checked=(card.ai_description) })
+                                    "AI wrote this description"
+                                )
+                            </fieldset>
+                        }
                         if let Some((body, questions)) = &main.category {
                             field(
                                 field_label(attrs: attributes! { for=(format!("tr-{}-body", card.language)) }, "Translated buying guide")

@@ -493,8 +493,13 @@ test("a shop opens its shopping feed at a secret address, moves it and closes it
   await page.goto(`${mugUrl}?tab=translations`);
   const english = page.locator("[data-translation=en]");
   await english.getByLabel("Translated name").fill("Tea Mug");
+  // A machine translated the name: the card says so, for the English feeds.
+  await expect(english.getByLabel("AI wrote this name")).not.toBeChecked();
+  await english.getByLabel("AI wrote this name").check();
   await english.getByRole("button", { name: "Save translation" }).click();
   await expect(page.getByRole("status")).toContainText("Translation saved");
+  await expect(english.getByLabel("AI wrote this name")).toBeChecked();
+  await expect(english.getByLabel("AI wrote this description")).not.toBeChecked();
   await page.goto(`/t/${slug}/feed`);
   await expect(page.locator("[data-feed-market]")).toHaveCount(4);
   const market = (code: string, reader: string) =>
@@ -507,8 +512,13 @@ test("a shop opens its shopping feed at a secret address, moves it and closes it
     const answer = await request.get(belgian);
     expect(answer.status()).toBe(200);
     xml = await answer.text();
-    expect(xml).toContain("<g:title>Tea Mug</g:title>");
+    expect(xml).toContain("<g:content>Tea Mug</g:content>");
   }).toPass({ timeout: 15_000 });
+  // The name is declared as a machine's there, which the French one a
+  // person wrote is not; the description the translation leaves to the
+  // main language is declared as the product declares it.
+  expect(xml).toMatch(/<g:structured_title>\s*<g:digital_source_type>trained_algorithmic_media<\/g:digital_source_type>\s*<g:content>Tea Mug<\/g:content>/);
+  expect(xml).toContain("<g:structured_description>");
   expect(xml).toContain("<g:link>https://shop.example/en/mugs/tea-mug</g:link>");
   expect(xml).toContain("<g:country>BE</g:country>");
   expect(xml).not.toContain("<g:country>FR</g:country>");
