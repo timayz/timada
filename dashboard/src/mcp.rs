@@ -107,6 +107,8 @@ pub struct Deps<'a> {
     pub media: Option<&'a crate::media::Media>,
     /// What knows how far this node's read models are behind its store.
     pub live: Option<&'a crate::live::Hub>,
+    /// The euro reference rates, to count a sale in another currency.
+    pub rates: Option<&'a dyn crate::ecb::EuroRates>,
 }
 
 /// Who calls, and what a tool reads with.

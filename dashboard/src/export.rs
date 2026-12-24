@@ -10,6 +10,8 @@
 //! spreadsheet takes it for text: one that starts like a formula gets an
 //! apostrophe before it.
 
+use std::sync::Arc;
+
 use bytes::Bytes;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use timada_core::format_amount;
@@ -33,6 +35,7 @@ use crate::components::button::{ButtonSize, ButtonVariant, button};
 use crate::components::input::input;
 use crate::components::select::select;
 use crate::db::Db;
+use crate::ecb::EuroRates;
 use crate::feed::{Broken, Pages};
 use crate::ui::section_card;
 
@@ -267,7 +270,7 @@ fn download(parts: Parts) -> Body {
 /// The file of `kind` for `period`, whole, to post it somewhere: `None`
 /// once it grows past `limit` bytes.
 pub async fn file(
-    store: Executor,
+    from: SalesFrom,
     db: Db,
     tenant_id: String,
     kind: ExportKind,
@@ -279,7 +282,7 @@ pub async fn file(
         ExportKind::Orders => orders_parts(db, tenant_id, period),
         ExportKind::Customers => customers_parts(db, tenant_id, period),
         ExportKind::Newsletter => subscribers_parts(db, tenant_id, period),
-        ExportKind::Sales => sales_parts(store, db, tenant_id, period, days),
+        ExportKind::Sales => sales_parts(from, db, tenant_id, period, days),
     };
     let mut file = Vec::new();
     while let Some(part) = parts.recv().await {
@@ -329,20 +332,29 @@ fn orders_parts(db: Db, tenant_id: String, period: Period) -> Parts {
 /// The sales report of a tenant over `period`, with what its ads cost on
 /// `days` (the period's first and last, as the shop's clock has them):
 /// totals, sources, kinds of click, products, categories and countries,
-/// told apart by their first cell. `store` says which country each of the
-/// shop's campaigns is for.
+/// told apart by their first cell.
 pub fn sales_csv(
-    store: Executor,
+    from: SalesFrom,
     db: Db,
     tenant_id: String,
     period: Period,
     days: (Date, Date),
 ) -> Body {
-    download(sales_parts(store, db, tenant_id, period, days))
+    download(sales_parts(from, db, tenant_id, period, days))
+}
+
+/// What a sales file reads beyond the read models.
+#[derive(Clone)]
+pub struct SalesFrom {
+    /// The store: it says which country each of the shop's campaigns is
+    /// for.
+    pub store: Executor,
+    /// What a sale in another currency than the report's is counted by.
+    pub rates: Arc<dyn EuroRates>,
 }
 
 fn sales_parts(
-    store: Executor,
+    from: SalesFrom,
     db: Db,
     tenant_id: String,
     period: Period,
@@ -356,16 +368,23 @@ fn sales_parts(
         &crate::sales_report::SALES_COLUMNS,
         // A report is a few sums: one part, then the end.
         move |after: Option<()>| {
-            let (store, db, tenant) = (store.clone(), db.clone(), tenant.clone());
+            let (from, db, tenant) = (from.clone(), db.clone(), tenant.clone());
             let (first, last) = (first.clone(), last.clone());
             async move {
                 if after.is_some() {
                     return Ok(None);
                 }
                 let campaigns =
-                    crate::sales_report::countries::campaign_countries(&store, &tenant).await?;
+                    crate::sales_report::countries::campaign_countries(&from.store, &tenant)
+                        .await?;
                 let text = crate::sales_report::sales_lines(
-                    &db, &campaigns, &tenant, period, &first, &last,
+                    &db,
+                    Some(from.rates.as_ref()),
+                    &campaigns,
+                    &tenant,
+                    period,
+                    &first,
+                    &last,
                 )
                 .await?;
                 Ok(Some(((), text)))

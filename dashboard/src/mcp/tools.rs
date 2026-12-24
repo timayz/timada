@@ -435,7 +435,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sales_report",
-        description: "What a shop sold over the last days, a row a currency: orders, revenue, refunds, profit where every sale says what it left, and what Google Ads cost over the same days. Then the same by the country the orders were delivered in (by_country), each beside what its own campaigns cost: the return on what the orders an ad brought there were paid, and what the country left once its ads are paid. A campaign timada did not create says no country (ad_spend_of_no_country).",
+        description: "What a shop sold over the last days, a row a currency: orders, revenue, refunds, profit where every sale says what it left, and what Google Ads cost over the same days. Then the same by the country the orders were delivered in (by_country), each beside what its own campaigns cost: the return on what the orders an ad brought there were paid, and what the country left once its ads are paid. By country, everything is in one currency (the Google Ads account's): a sale in another is counted in it at the euro reference rate of the day it was placed. A campaign timada did not create says no country (ad_spend_of_no_country).",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
         arguments: &[SHOP, DAYS],
@@ -1828,8 +1828,15 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             };
             // Country by country, each beside what its own campaigns cost.
             let campaigns = campaign_countries(caller.store, tenant_id).await?;
-            let countries =
-                country_report(db, &campaigns, tenant_id, period, (&first, &last)).await?;
+            let countries = country_report(
+                db,
+                caller.deps.rates,
+                &campaigns,
+                tenant_id,
+                period,
+                (&first, &last),
+            )
+            .await?;
             let by_country: Vec<Value> = countries
                 .rows
                 .iter()
@@ -1861,6 +1868,10 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     "currency": countries.currency,
                     "countries": by_country,
                     "ad_spend_of_no_country": amount(countries.other_spend_cents),
+                    // Counted in the currency above, each sale at the
+                    // euro reference rate of its day.
+                    "currencies_counted_in_it": countries.converted,
+                    // No rate says what they are worth: not counted.
                     "currencies_left_out": countries.left_out,
                 },
             })

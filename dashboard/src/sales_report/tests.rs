@@ -210,7 +210,9 @@ async fn sales_are_set_against_what_the_ads_that_brought_them_cost() {
     )
     .await;
 
-    let report = ad_report(&db, SHOP, EVER, DAYS.0, DAYS.1).await.unwrap();
+    let report = ad_report(&db, None, SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
     assert!(report.connected);
     assert_eq!(report.currency, "EUR");
     assert_eq!((report.spend_cents, report.spend_days), (10_000, 1));
@@ -278,7 +280,7 @@ async fn sales_are_set_against_what_the_ads_that_brought_them_cost() {
     assert_eq!(report.categories[0].verdict(), Some(Verdict::Earns));
 
     // Days with no spend read: the same sales, nothing to set them against.
-    let before = ad_report(&db, SHOP, EVER, "2026-10-01", "2026-10-31")
+    let before = ad_report(&db, None, SHOP, EVER, "2026-10-01", "2026-10-31")
         .await
         .unwrap();
     assert_eq!((before.spend_cents, before.spend_days), (0, 0));
@@ -290,7 +292,7 @@ async fn sales_are_set_against_what_the_ads_that_brought_them_cost() {
     assert_eq!(before.products[0].verdict(), None);
 
     // The file says the same, a section a kind of row.
-    let file = sales_lines(&db, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+    let file = sales_lines(&db, None, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
         .await
         .unwrap();
     let lines: Vec<&str> = file.lines().collect();
@@ -342,7 +344,9 @@ async fn a_shop_without_an_ads_account_still_tells_paid_from_free() {
         Some(500),
     )
     .await;
-    let report = ad_report(&db, SHOP, EVER, DAYS.0, DAYS.1).await.unwrap();
+    let report = ad_report(&db, None, SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
     assert!(!report.connected);
     assert_eq!(report.currency, "EUR");
     let google = report.channel(Paid::GoogleAds).unwrap();
@@ -355,14 +359,16 @@ async fn a_shop_without_an_ads_account_still_tells_paid_from_free() {
     assert_eq!(report.products[0].verdict(), None);
 
     // Nothing sold, nothing spent.
-    let empty = ad_report(&db, "tenant-other", EVER, DAYS.0, DAYS.1)
+    let empty = ad_report(&db, None, "tenant-other", EVER, DAYS.0, DAYS.1)
         .await
         .unwrap();
     assert_eq!(empty, AdReport::default());
 }
 
+/// Without rates to count them by (a tuning round, a checkpoint), the
+/// sales in another currency than the account's are left out, and named.
 #[tokio::test]
-async fn spend_in_another_currency_is_not_set_against_the_sales() {
+async fn without_rates_sales_in_another_currency_are_left_out() {
     let db = shop().await;
     order(
         &db,
@@ -374,7 +380,9 @@ async fn spend_in_another_currency_is_not_set_against_the_sales() {
     )
     .await;
     spend(&db, "USD", 50_000_000, &[("01tree", 50_000_000)]).await;
-    let report = ad_report(&db, SHOP, EVER, DAYS.0, DAYS.1).await.unwrap();
+    let report = ad_report(&db, None, SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
     assert_eq!(report.currency, "USD");
     let google = report.channel(Paid::GoogleAds).unwrap();
     assert_eq!((google.orders, google.spend_cents), (0, Some(5_000)));
@@ -382,8 +390,10 @@ async fn spend_in_another_currency_is_not_set_against_the_sales() {
     let tree = &report.products[0];
     assert_eq!((tree.spend_cents, tree.sales_cents), (5_000, 0));
     assert_eq!(tree.verdict(), Some(Verdict::Costs));
+    assert_eq!(report.left_out, vec!["EUR".to_owned()]);
+    assert!(report.converted.is_empty());
     // The file's total, in euros, carries no spend.
-    let file = sales_lines(&db, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+    let file = sales_lines(&db, None, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
         .await
         .unwrap();
     assert_eq!(
@@ -398,7 +408,7 @@ async fn spend_in_another_currency_is_not_set_against_the_sales() {
 async fn the_file_tells_the_sales_by_state_of_the_united_states() {
     let db = shop().await;
     order(&db, "o1", None, ("01TREE", "Cat tree"), 9_900, None).await;
-    let file = sales_lines(&db, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+    let file = sales_lines(&db, None, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
         .await
         .unwrap();
     assert!(!file.contains("us_state"), "{file}");
@@ -418,7 +428,7 @@ async fn the_file_tells_the_sales_by_state_of_the_united_states() {
         .await
         .unwrap();
     }
-    let file = sales_lines(&db, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+    let file = sales_lines(&db, None, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
         .await
         .unwrap();
     let states: Vec<&str> = file
@@ -510,7 +520,7 @@ async fn each_country_s_sales_are_set_against_what_its_own_campaigns_cost() {
     // In dollars: left out of a report in euros.
     delivered(&db, "us-1", "US", None, ("USD", 9000, 0), Some(2000)).await;
 
-    let report = country_report(&db, &campaigns(), SHOP, EVER, DAYS)
+    let report = country_report(&db, None, &campaigns(), SHOP, EVER, DAYS)
         .await
         .unwrap();
     assert_eq!(report.currency, "EUR");
@@ -546,9 +556,16 @@ async fn each_country_s_sales_are_set_against_what_its_own_campaigns_cost() {
     assert_eq!(belgium.after_ads_cents(), None);
 
     // A country whose campaign cost nothing over the days still has one.
-    let quiet = country_report(&db, &campaigns(), SHOP, EVER, ("2026-09-01", "2026-09-30"))
-        .await
-        .unwrap();
+    let quiet = country_report(
+        &db,
+        None,
+        &campaigns(),
+        SHOP,
+        EVER,
+        ("2026-09-01", "2026-09-30"),
+    )
+    .await
+    .unwrap();
     assert_eq!(quiet.row("DE").unwrap().spend_cents, Some(0));
     assert_eq!(quiet.other_spend_cents, 0);
 
@@ -571,7 +588,7 @@ async fn each_country_s_sales_are_set_against_what_its_own_campaigns_cost() {
     assert_eq!(other.cost_cents(), 2000);
 
     // The file has a line a country, with what its campaigns cost.
-    let file = sales_lines(&db, &campaigns(), SHOP, EVER, DAYS.0, DAYS.1)
+    let file = sales_lines(&db, None, &campaigns(), SHOP, EVER, DAYS.0, DAYS.1)
         .await
         .unwrap();
     let lines: Vec<&str> = file
@@ -595,7 +612,7 @@ async fn a_shop_without_an_ads_account_still_reads_its_sales_by_country() {
     let db = shop().await;
     delivered(&db, "de-1", "DE", None, ("EUR", 5000, 0), Some(1500)).await;
     delivered(&db, "fr-1", "FR", None, ("EUR", 2000, 0), None).await;
-    let report = country_report(&db, &campaigns(), SHOP, EVER, DAYS)
+    let report = country_report(&db, None, &campaigns(), SHOP, EVER, DAYS)
         .await
         .unwrap();
     assert!(!report.connected);
@@ -606,4 +623,112 @@ async fn a_shop_without_an_ads_account_still_reads_its_sales_by_country() {
         .map(|row| (row.key(), row.revenue_cents, row.spend_cents))
         .collect();
     assert_eq!(rows, vec![("DE", 5000, None), ("FR", 2000, None)]);
+}
+
+/// The euro's rates on the day the tests' orders are placed (the first of
+/// 1970): a euro buys 1.10 dollars.
+fn rates() -> timada_invoicing::rates::RateTable {
+    let mut rates = timada_invoicing::rates::RateTable::default();
+    rates.insert("1970-01-01", "USD", "1.1000");
+    rates
+}
+
+/// A shop that sells in euros and pays its ads in dollars: its sales are
+/// set against the spend, each counted at the rate of its day.
+#[tokio::test]
+async fn sales_in_another_currency_are_counted_at_their_day_s_rate() {
+    let db = shop().await;
+    order(
+        &db,
+        "o1",
+        Some("google / cpc"),
+        ("01TREE", "Cat tree"),
+        9_900,
+        Some(3_000),
+    )
+    .await;
+    spend(&db, "USD", 50_000_000, &[("01tree", 50_000_000)]).await;
+    let rates = rates();
+    let report = ad_report(&db, Some(&rates), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
+    assert_eq!(report.currency, "USD");
+    assert_eq!(report.converted, vec!["EUR".to_owned()]);
+    assert!(report.left_out.is_empty());
+    // 99.00 euros are 108.90 dollars, and the 30.00 they left 33.00.
+    let google = report.channel(Paid::GoogleAds).unwrap();
+    assert_eq!((google.orders, google.revenue_cents), (1, 10_890));
+    assert_eq!(google.profit_cents, 3_300);
+    assert_eq!(google.return_hundredths(), Some(218));
+    assert_eq!(google.after_ads_cents(), Some(-1_700));
+    let tree = &report.products[0];
+    assert_eq!((tree.spend_cents, tree.sales_cents), (5_000, 10_890));
+    assert_eq!(tree.break_even_hundredths(), Some(330));
+    assert_eq!(tree.verdict(), Some(Verdict::Costs));
+
+    // The file's lines by kind of click and by product are in dollars; its
+    // total stays in the currency sold in.
+    let file = sales_lines(
+        &db,
+        Some(&rates),
+        &BTreeMap::new(),
+        SHOP,
+        EVER,
+        DAYS.0,
+        DAYS.1,
+    )
+    .await
+    .unwrap();
+    let lines: Vec<&str> = file.lines().collect();
+    assert_eq!(lines[0], "total,,,EUR,1,1,99.00,0.00,30.00,,,,");
+    assert!(
+        lines
+            .contains(&"channel,google-ads,Google Ads,USD,1,,108.90,0.00,33.00,50.00,2.18,,-17.00"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"product,01TREE,Cat tree,USD,,1,108.90,,33.00,50.00,2.18,3.30,-17.00"),
+        "{lines:?}"
+    );
+}
+
+/// By country too, and a currency no rate is published for is left out.
+#[tokio::test]
+async fn each_country_s_sales_are_counted_in_the_report_s_currency() {
+    use countries::country_report;
+
+    let db = shop().await;
+    spend(&db, "USD", 50_000_000, &[]).await;
+    delivered(&db, "us-1", "US", None, ("USD", 9000, 0), Some(2000)).await;
+    delivered(&db, "de-1", "DE", None, ("EUR", 5000, 1000), Some(1500)).await;
+    delivered(&db, "ae-1", "AE", None, ("AED", 1000, 0), None).await;
+    let rates = rates();
+    let report = country_report(&db, Some(&rates), &campaigns(), SHOP, EVER, DAYS)
+        .await
+        .unwrap();
+    assert_eq!(report.currency, "USD");
+    assert_eq!(report.converted, vec!["EUR".to_owned()]);
+    assert_eq!(report.left_out, vec!["AED".to_owned()]);
+    let rows: Vec<(&str, i64, i64, i64)> = report
+        .rows
+        .iter()
+        .filter(|row| row.orders > 0)
+        .map(|row| {
+            (
+                row.key(),
+                row.revenue_cents,
+                row.refunded_cents,
+                row.profit_cents,
+            )
+        })
+        .collect();
+    // Germany's 15.00 less the 10.00 given back, in dollars.
+    assert_eq!(rows, vec![("US", 9000, 0, 2000), ("DE", 5500, 1100, 550)]);
+
+    // Without rates, the euros are left out with the dirhams.
+    let report = country_report(&db, None, &campaigns(), SHOP, EVER, DAYS)
+        .await
+        .unwrap();
+    assert_eq!(report.left_out, vec!["AED".to_owned(), "EUR".to_owned()]);
+    assert!(report.row("DE").is_none_or(|row| row.orders == 0));
 }

@@ -9,7 +9,7 @@ use topcoat::{
 use super::{Days, SalesQuery};
 use crate::app::t::slug::require_tenant;
 use crate::db::Db;
-use crate::export::{download_headers, sales_csv};
+use crate::export::{SalesFrom, download_headers, sales_csv};
 
 /// The sales report of the days asked for (the last thirty without both)
 /// as a CSV file, with what the ads cost, for members with `orders:read`.
@@ -30,7 +30,10 @@ pub async fn export(cx: &Cx) -> Result<impl IntoResponse> {
     Ok((
         download_headers(&name),
         sales_csv(
-            access.executor()?.clone(),
+            SalesFrom {
+                store: access.executor()?.clone(),
+                rates: context::<std::sync::Arc<dyn crate::ecb::EuroRates>>(cx).clone(),
+            },
             context::<Db>(cx).clone(),
             access.tenant.id.clone(),
             days.period(&zone),
