@@ -34,6 +34,10 @@ use crate::db::Db;
 use crate::feed::Market;
 use crate::sales_report::countries::country_name;
 
+/// The step of a country's path that reads its last market check
+/// (`crate::market_check`): the page offers to run it there.
+pub const STEP_MARKET_CHECK: &str = "market_check";
+
 /// The methods the checkout can offer, each once it is turned on in the
 /// shop's Stripe account: the ones that can hold a payment.
 const OFFERED: [&str; 6] = [
@@ -563,6 +567,49 @@ pub async fn country_path(
             ),
         )
         .fix("Shopping feed", Fix::Section("feed"))
+        .before_ads(),
+    );
+
+    // Market: what the check found, the last time it was asked for.
+    let market = launch.and_then(|launch| launch.market.as_ref());
+    let asked = launch.is_some_and(|launch| launch.market_asked.is_some());
+    steps.push(
+        checked(
+            STEP_MARKET_CHECK,
+            "Market",
+            "The market answers as a shopper there finds it",
+            match market {
+                _ if asked => Some("Being checked: the page says what was found in a moment.".to_owned()),
+                None => Some(
+                    "Not checked yet. The check reads the country's feed, its currency, its delivery and its payments, and asks the storefront for every product and category at its address there."
+                        .to_owned(),
+                ),
+                Some(market) if !market.passed() => Some(format!(
+                    "Checked on {}. {}",
+                    timada_core::civil::format_date(market.checked_at),
+                    market
+                        .lines
+                        .iter()
+                        .filter(|(_, holds, _)| !holds)
+                        .map(|(_, _, found)| found.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )),
+                Some(_) => None,
+            },
+            &market.map_or_else(String::new, |market| {
+                format!(
+                    "Checked on {}. {}",
+                    timada_core::civil::format_date(market.checked_at),
+                    market
+                        .lines
+                        .iter()
+                        .map(|(_, _, found)| found.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            }),
+        )
         .before_ads(),
     );
 

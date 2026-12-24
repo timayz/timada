@@ -12,6 +12,7 @@
 //! are the ones the shop's shipping methods name and the ones it has a
 //! study for.
 
+pub mod check;
 pub mod confirm;
 pub mod targets;
 
@@ -31,7 +32,7 @@ use crate::components::button::{ButtonSize, ButtonVariant, button, button_varian
 use crate::components::field::{field, field_label as label};
 use crate::components::input::input;
 use crate::db::Db;
-use crate::launch_path::country::{countries, country_path};
+use crate::launch_path::country::{STEP_MARKET_CHECK, countries, country_path};
 use crate::launch_path::{Fix, State, path};
 use crate::sales_report::countries::country_name;
 use crate::ui::chrome::section_url;
@@ -255,6 +256,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         "What to get right between a shop with a name and a shop that is advertised, in its order. Each step reads what timada already knows, and asks you only where it cannot."
     };
     let confirm_url = href!(confirm::confirm, slug: slug.clone()).resolve(cx);
+    let check_url = href!(check::check, slug: slug.clone()).resolve(cx);
     let targets_url = href!(targets::targets, slug: slug.clone()).resolve(cx);
 
     Ok(view! {
@@ -323,6 +325,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                         } else {
                                             <a class=(LINK) href=(address)>(says)</a>
                                         }
+                                    }
+                                    if line.key == STEP_MARKET_CHECK && can_manage {
+                                        <form method="post" action=(&check_url) data-launch-check="">
+                                            <input type="hidden" name="country" value=(&country) />
+                                            button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, (if line.state == State::Done { "Check the market again" } else { "Check the market" }))
+                                        </form>
                                     }
                                     if line.confirms && can_manage && line.state != State::ToDo {
                                         <form method="post" action=(&confirm_url)>

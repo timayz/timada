@@ -32,6 +32,7 @@ mod mail;
 mod mail_fault;
 mod mailroom;
 mod margins;
+mod market_check;
 mod mcp;
 mod media;
 mod media_images;

@@ -4758,7 +4758,7 @@ async fn the_launch_path_is_read_for_a_country_the_shop_opens() {
     assert!(!refused, "{germany}");
     assert_eq!(germany["country"], "DE");
     assert_eq!(germany["shown_in"], Value::Null);
-    assert_eq!(keys(&germany).len(), 13);
+    assert_eq!(keys(&germany).len(), 14);
     assert_eq!(keys(&germany)[1], "language");
     let vat = germany["steps"]
         .as_array()

@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { registerWithEmail, uniqueEmail } from "./email";
 import { FakeGoogle } from "./google";
 import { productTab } from "./forms";
@@ -242,7 +244,7 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     await expect(page.getByRole("heading", { name: "Opening Germany" })).toBeVisible();
     const step = (key: string) => page.locator(`[data-launch-step=${key}]`);
     const found = (key: string) => step(key).locator("[data-launch-detail]");
-    await expect(page.locator("[data-launch-step]")).toHaveCount(13);
+    await expect(page.locator("[data-launch-step]")).toHaveCount(14);
     await expect(found("study")).toContainText("No study of Germany is linked to the shop");
     await expect(found("language")).toHaveText("The shop has not said which languages its storefront is read in.");
     await expect(step("shipping")).toHaveAttribute("data-launch-state", "done");
@@ -306,13 +308,50 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     await expect(found("country_vat")).toContainText("not registered with the One-Stop Shop");
     await expect(found("country_payments")).toContainText("Shoppers in Germany expect Klarna, PayPal.");
     await expect(found("country_feed")).toContainText("the feed « de-de »");
-    await expect(page.locator("[data-launch-waits]")).toHaveAttribute("data-launch-waits", "4");
+    await expect(page.locator("[data-launch-waits]")).toHaveAttribute("data-launch-waits", "5");
     for (const key of ["country_payments", "country_vat", "country_legal", "country_feed"]) {
       await page.goto(`/t/${shop.slug}/launch?country=DE`);
       await step(key).getByRole("button", { name: "I checked: it holds" }).click({ timeout: 15_000 });
       await expect(page.getByRole("status")).toContainText("Noted: it holds.");
       await expect(page).toHaveURL(/country=DE/);
       await expect(step(key)).toHaveAttribute("data-launch-state", "done");
+    }
+    // Last, the market as a shopper in Germany finds it. A storefront that
+    // answers nothing at the German addresses the feed names is told, one
+    // address at a time.
+    await expect(page.locator("[data-launch-waits]")).toHaveAttribute("data-launch-waits", "1");
+    await expect(found("market_check")).toContainText("Not checked yet.");
+    let speaksGerman = false;
+    const asked: string[] = [];
+    const storefront = createServer((request, response) => {
+      asked.push(request.url ?? "");
+      response.statusCode = speaksGerman ? 200 : 404;
+      response.end(speaksGerman ? '<script type="application/ld+json">{"offers":{"priceCurrency":"EUR"}}</script>' : "");
+    });
+    await new Promise<void>((resolve) => storefront.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (storefront.address() as AddressInfo).port;
+      await page.goto(`/t/${shop.slug}/api-keys`);
+      await page.getByLabel("Where shoppers find the shop").fill(`http://127.0.0.1:${port}`);
+      await page.getByRole("button", { name: "Save address" }).click();
+      await page.goto(`/t/${shop.slug}/launch?country=DE`);
+      await step("market_check").getByRole("button", { name: "Check the market" }).click();
+      await expect(page.getByRole("status")).toContainText("The market is being checked.");
+      // The page follows the check: what was found shows without a load.
+      await expect(found("market_check")).toContainText("2 of 2 addresses do not answer", { timeout: 30_000 });
+      await expect(found("market_check")).toContainText("/de/kratzbaume/kratzbaum (404)");
+      await expect(step("market_check")).toHaveAttribute("data-launch-state", "todo");
+      expect(asked.sort()).toEqual(["/de/kratzbaume", "/de/kratzbaume/kratzbaum"]);
+      // Released in German, the storefront answers: checked again, it holds.
+      speaksGerman = true;
+      await step("market_check").getByRole("button", { name: "Check the market" }).click();
+      await expect(page.getByRole("status")).toContainText("The market is being checked.");
+      await expect(step("market_check")).toHaveAttribute("data-launch-state", "done", { timeout: 30_000 });
+      await expect(found("market_check")).toContainText("All 2 addresses answer");
+      await expect(found("market_check")).toContainText("Every price and delivery is in EUR.");
+      await expect(step("market_check").getByRole("button", { name: "Check the market again" })).toBeVisible();
+    } finally {
+      storefront.close();
     }
     await expect(page.locator("[data-launch-waits]")).toHaveCount(0);
     await page.goto(`/t/${shop.slug}/ads/campaigns?country=DE`);

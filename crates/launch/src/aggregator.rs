@@ -11,6 +11,16 @@ pub struct Figure {
     pub value: String,
 }
 
+/// One thing a market check looked at: its name
+/// ([`MARKET_CHECKS`](crate::MARKET_CHECKS)), whether it holds, and what
+/// was found, in a sentence.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+pub struct MarketLine {
+    pub key: String,
+    pub holds: bool,
+    pub found: String,
+}
+
 /// A shop's launch: its target, its checkpoints and what was decided at
 /// each. One a shop ([`launch_id`](crate::launch_id)).
 #[evento::aggregate(name = "timada-launch/Launch")]
@@ -83,6 +93,22 @@ pub enum Launch {
     StepUnconfirmed {
         step: String,
         unconfirmed_by: String,
+    },
+    /// Someone asked for the market of a country to be checked as a
+    /// shopper there finds it: its feed, its currency, its delivery, its
+    /// payments, and every address the feed names. Written on the
+    /// country's stream; the host checks, and answers with
+    /// [`MarketChecked`](Launch::MarketChecked).
+    MarketCheckRequested {
+        /// Two letters, upper case.
+        country: String,
+        requested_by: String,
+    },
+    /// The market of a country was checked: each thing looked at, in the
+    /// order of [`MARKET_CHECKS`](crate::MARKET_CHECKS).
+    MarketChecked {
+        country: String,
+        lines: Vec<MarketLine>,
     },
     /// What the launch path holds the catalog to: how many products every
     /// category at the bottom of the tree is to hold, and how many the

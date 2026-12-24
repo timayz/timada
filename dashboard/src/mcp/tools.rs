@@ -476,6 +476,21 @@ pub const TOOLS: &[Tool] = &[
         arguments: &[SHOP, COUNTRY_OPENED],
     },
     Tool {
+        name: "check_market",
+        description: "Asks for the market of a country the shop opens to be checked as a shopper there finds it: the country's feed lists products, every price and delivery is in one currency (the country's), a delivery price is given for the country, a shopper can pay, every product and category the feed names answers at its address in the country's language, and the product pages say their prices in that currency. To run before ads start there, and again after a release of the storefront. The check fetches the storefront's pages and takes a moment: what it found is read with launch_path (the step market_check of that country), which also holds the country's campaign back until it passed. Refused while a check asked for is still running.",
+        permissions: &[PERMISSION_ORDERS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "country",
+                "string",
+                true,
+                "The country to check: its two letters, as DE.",
+            ),
+        ],
+    },
+    Tool {
         name: "checkpoints",
         description: "A shop's target and its checkpoints (days 21, 45, 90 and 120 of its first campaign): what each read, what its numbers say, what was decided, and which comes next. With country, the checkpoints of a country the shop opened beside the first: days 21, 45 and 90 of that country's own Shopping campaign, judged on the shop's thresholds; the target and the thirty days' profit are the shop's alone.",
         permissions: &[PERMISSION_ORDERS_READ],
@@ -2165,6 +2180,29 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 "steps": steps,
                 "other_countries": others,
             })
+        }
+        "check_market" => {
+            let country = timada_launch::normalize_country(needed(arguments, "country")?)
+                .ok_or_else(|| {
+                    Refused::Arguments("« country » is two letters, as DE.".to_owned())
+                })?;
+            match timada_launch::Command::new(store.clone(), tenant_id)
+                .request_market_check(caller.user_id, &country, caller.now)
+                .await
+            {
+                Ok(()) => json!({
+                    "country": country,
+                    "asked": true,
+                    "note": "The check runs now. Read launch_path with this country in a moment: the step market_check says what was found.",
+                }),
+                Err(timada_launch::LaunchError::MarketCheckRunning) => {
+                    return Err(Refused::Tool(
+                        "The market is being checked already: read launch_path with this country in a moment."
+                            .to_owned(),
+                    ));
+                }
+                Err(err) => return Err(anyhow::Error::from(err).into()),
+            }
         }
         "checkpoints" => {
             let home = crate::campaigns::home_country(store, tenant_id).await?;

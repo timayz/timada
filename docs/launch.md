@@ -96,6 +96,7 @@ where to start.
 | VAT | The VAT of a sale there is settled | the company is registered with the One-Stop Shop; a member's word otherwise | yes |
 | Legal | The legal pages and the return terms read in the language | a page is published, the return terms are set, no page is left to write, and a member's word | yes |
 | Feed | Merchant Center holds the country's feed and accepts it | the last read of Merchant Center, and a member's word | yes |
+| Market | The market answers as a shopper there finds it | the last [market check](#the-market-check-966) passed | yes |
 | Ads | The country's campaign is prepared | a proposal waits, or the country's own campaign exists (#964) | |
 | | The country's campaign runs | its live date | |
 
@@ -198,6 +199,40 @@ again, the last word stands and both stay in the stream.
 
 A "stop" is advice. Nothing is paused, unpublished or switched off by
 timada because of a checkpoint or a decision.
+
+## The market check (#966)
+
+A shop can read as ready on every page of the back office and still be
+broken where it is sold: a feed that answers and lists nothing, a feed in
+two currencies, twenty-eight pages of twenty-nine that answer 404 once the
+storefront speaks Italian. The market check looks at a country as a
+shopper there finds it. It is run before ads start there, and again after
+each release of the storefront: the button is on the country's path, and
+an agent has `check_market`. The code is `dashboard/src/market_check.rs`.
+
+| Looked at | Holds when |
+|---|---|
+| `feed` | the country's feed, in the language the country is shown in, lists a product |
+| `currency` | every price and every delivery price of that feed is in one currency, the country's |
+| `delivery` | the feed gives a delivery price for the country (without one, nothing reads as delivered there) |
+| `payments` | the shop takes payments |
+| `addresses` | every product and every category the feed names answers 200 at its address in the country's language |
+| `prices` | no product page says its price in another currency (read from what the page tells search engines, `priceCurrency`; a storefront that says none passes) |
+
+Asking is an event on the country's stream (`Launch::MarketCheckRequested`);
+a saga (`timada-dashboard/market-checks`) reads, and records what it found
+(`Launch::MarketChecked`), each line with a sentence. A check asked for is
+not asked again for ten minutes, unless it was answered.
+
+The addresses are fetched from the merchant's storefront, eight at a time,
+each waited on fifteen seconds, five thousand at most. A redirect is not
+followed: an address that moved does not answer 200, which is what the
+feed promises. The storefront has to be on the internet
+(`mail.allow_private_hosts` lifts that for development and tests, as for
+the other hosts a merchant names).
+
+What it does not do: place an order, or read which payment methods Stripe
+offers a shopper of the country (the path's payments step asks a member).
 
 ## The checkpoints of a country (#966)
 

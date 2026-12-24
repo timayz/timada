@@ -403,3 +403,98 @@ async fn a_countrys_checkpoints_are_its_own_judged_on_the_shops_thresholds() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn a_countrys_market_is_checked_when_asked_and_answered_once() {
+    use timada_launch::{MARKET_ADDRESSES, MARKET_FEED};
+    let launches = command().await;
+    let lines = |addresses: bool| {
+        vec![
+            // Given out of order, and with one the check does not know.
+            (
+                MARKET_ADDRESSES.to_owned(),
+                addresses,
+                "28 of 29 do not answer.".to_owned(),
+            ),
+            ("weather".to_owned(), true, String::new()),
+            (MARKET_FEED.to_owned(), true, "29 products.".to_owned()),
+        ]
+    };
+    // Nothing asked: nothing to answer.
+    assert!(
+        !launches
+            .record_market_check("DE", lines(true))
+            .await
+            .unwrap()
+    );
+    launches
+        .request_market_check(ALICE, "de", NOW)
+        .await
+        .unwrap();
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    // The asking is dated by its event.
+    let (by, asked_at) = germany.market_asked.clone().unwrap();
+    assert_eq!(by, ALICE);
+    assert!(matches!(
+        launches
+            .request_market_check("user-bob", "DE", asked_at + 60)
+            .await,
+        Err(LaunchError::MarketCheckRunning)
+    ));
+    assert_eq!(germany.market, None);
+
+    assert!(
+        launches
+            .record_market_check("DE", lines(false))
+            .await
+            .unwrap()
+    );
+    // Another node's answer to the same asking is left out.
+    assert!(
+        !launches
+            .record_market_check("DE", lines(true))
+            .await
+            .unwrap()
+    );
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert_eq!(germany.market_asked, None);
+    let market = germany.market.unwrap();
+    assert!(!market.passed());
+    assert_eq!(
+        market.lines,
+        vec![
+            (MARKET_FEED.to_owned(), true, "29 products.".to_owned()),
+            (
+                MARKET_ADDRESSES.to_owned(),
+                false,
+                "28 of 29 do not answer.".to_owned()
+            ),
+        ]
+    );
+
+    // Asked again after a release: the new answer stands.
+    launches
+        .request_market_check(ALICE, "DE", NOW)
+        .await
+        .unwrap();
+    assert!(
+        launches
+            .record_market_check("DE", lines(true))
+            .await
+            .unwrap()
+    );
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert!(germany.market.unwrap().passed());
+
+    // One asked for and never answered is asked again after a while.
+    launches
+        .request_market_check(ALICE, "DE", NOW)
+        .await
+        .unwrap();
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    let asked_at = germany.market_asked.unwrap().1;
+    launches
+        .request_market_check(ALICE, "DE", asked_at + 600)
+        .await
+        .unwrap();
+}
