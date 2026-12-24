@@ -99,7 +99,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches (with `country`, the ones of that country's Shopping campaign alone); the campaigns timada holds, each with its country; then that country's Shopping campaign: ad groups (ids, what a click is paid), devices and excluded searches | `orders:read` |
 | `search_console` | Clicks, impressions, position, top queries and pages | `pages:read` |
 | `merchant_center` | How many products Google accepts, looks at, refuses | `pages:read` |
-| `launch_path` | Every step of [the launch path](launch.md), with what was found | `orders:read` |
+| `launch_path` | Every step of [the launch path](launch.md), with what was found; with `country`, [the path for opening that country](launch.md#the-path-for-opening-a-country-966) | `orders:read` |
 | `checkpoints` | The target, the checkpoints read, the next one | `orders:read` |
 | `list_offers` | A shop's checkout offers, active or not, and how many orders took each | `discounts:read` |
 | `list_discounts` | A shop's discount codes, active or not, and how many orders used each | `discounts:read` |

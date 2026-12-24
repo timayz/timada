@@ -35,7 +35,7 @@ pub mod xml;
 use evento::WriteError;
 
 pub use codes::{CodeVerifier, HmacCodeVerifier, TokenDeriver, keyed_mark, new_nonce};
-pub use currency::{CURRENCIES, normalize_currency};
+pub use currency::{CURRENCIES, currency_of_country, normalize_currency};
 pub use email::{MAX_EMAIL_LEN, normalize_email};
 pub use keys::{Key, Keys};
 pub use money::{

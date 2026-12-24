@@ -2,8 +2,9 @@ import { expect, test } from "@playwright/test";
 import { registerWithEmail, uniqueEmail } from "./email";
 import { FakeGoogle } from "./google";
 import { productTab } from "./forms";
-import { addShippingMethod } from "./shop";
+import { addShippingMethod, connectStripe } from "./shop";
 import { publishProduct } from "./storefront";
+import { FakeStripe } from "./stripe";
 import { setLegalIdentity } from "./tenants";
 import { createTenant, uniqueTenant } from "./tenants";
 
@@ -13,7 +14,9 @@ import { createTenant, uniqueTenant } from "./tenants";
 // the whole of it as a proposal, changes a value and approves. Only then
 // is it created at Google Ads, paused, with an ad group a category, for
 // that country's feed alone. Set running from the page, it says since when
-// it runs and to leave it alone for three weeks. A second country gets a
+// it runs and to leave it alone for three weeks. A second country has a
+// path of its own to walk first (its language, what the catalog says in
+// it, a member's word on payments, VAT, legal pages and feed), then gets a
 // campaign of its own, with its own budget, and is paused alone.
 
 test("a shop prepares a campaign a country, approves each and runs or pauses each alone", async ({ page }) => {
@@ -102,6 +105,7 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     await expect(page.getByRole("status")).toContainText("Draft saved.");
     await page.getByRole("button", { name: "Publish" }).click();
     await expect(page.getByRole("status")).toContainText("Published");
+    const legalUrl = page.url().split("?")[0];
     // The path follows what it reads: the button shows once the page
     // published a moment ago counts, without a load. (Loading in a loop
     // around a click given a second lost the run whenever the click took
@@ -226,6 +230,93 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     await expect(page).toHaveURL(new RegExp(`/t/${shop.slug}/ads/campaigns\\?country=DE$`));
     await expect(shopping).toHaveAttribute("data-country", "DE");
     await expect(check("country")).toHaveAttribute("data-met", "true");
+
+    // Germany's campaign waits for Germany's own path: the language, what
+    // the catalog says in it, and a member's word where timada cannot know.
+    await expect(check("country_path")).toHaveAttribute("data-met", "false");
+    await expect(check("country_path")).toContainText("The storefront speaks the country's language");
+    await expect(form).toHaveCount(0);
+    await page.goto(`/t/${shop.slug}/launch`);
+    await page.locator("[data-launch-countries] [data-launch-country=DE]").click();
+    await expect(page).toHaveURL(new RegExp(`/t/${shop.slug}/launch\\?country=DE$`));
+    await expect(page.getByRole("heading", { name: "Opening Germany" })).toBeVisible();
+    const step = (key: string) => page.locator(`[data-launch-step=${key}]`);
+    const found = (key: string) => step(key).locator("[data-launch-detail]");
+    await expect(page.locator("[data-launch-step]")).toHaveCount(13);
+    await expect(found("study")).toContainText("No study of Germany is linked to the shop");
+    await expect(found("language")).toHaveText("The shop has not said which languages its storefront is read in.");
+    await expect(step("shipping")).toHaveAttribute("data-launch-state", "done");
+    await expect(found("shipping")).toHaveText("« Paket »: 6.90 €.");
+    await expect(step("currency")).toHaveAttribute("data-launch-state", "done");
+    await expect(found("country_payments")).toHaveText("The shop takes no payments yet.");
+    // The shop's own path is a click away, and says nothing of Germany.
+    await page.locator("[data-launch-countries] [data-launch-country='']").click();
+    await expect(page).toHaveURL(new RegExp(`/t/${shop.slug}/launch$`));
+    await expect(page.locator("[data-launch-step]")).toHaveCount(21);
+
+    // The storefront read in German, and the catalog worded in it.
+    await page.goto(`/t/${shop.slug}/languages`);
+    const languages = page.locator("form[data-shop-languages]");
+    await languages.getByLabel("Main language").selectOption("fr");
+    await languages.getByRole("checkbox", { name: "German" }).check();
+    await languages.getByRole("button", { name: "Save the languages" }).click();
+    await expect(page.getByRole("status")).toContainText("Languages saved");
+    await page.goto(`/t/${shop.slug}/launch?country=DE`);
+    await expect(found("language")).toHaveText("Germany is shown the storefront in German.");
+    await expect(found("products_translated")).toHaveText(
+      "Published products that say nothing in German yet: Arbre a chat.",
+    );
+    await expect(found("categories_translated")).toHaveText(
+      "Categories that say nothing in German yet: Arbres a chat.",
+    );
+    await expect(found("pages_translated")).toHaveText("Still to write in German: Mentions légales.");
+    await expect(found("country_legal")).toHaveText("Still to write in German: Mentions légales.");
+    const inGerman = page.locator("[data-translation=de]");
+    await page.goto(`${productUrl}?tab=translations`);
+    await inGerman.getByLabel("Translated name").fill("Kratzbaum");
+    await inGerman.getByRole("button", { name: "Save translation" }).click();
+    await expect(page.getByRole("status")).toContainText("Translation saved");
+    await page.goto(`/t/${shop.slug}/categories/${categoryId}/translations`);
+    await inGerman.getByLabel("Translated name").fill("Kratzbäume");
+    await inGerman.getByRole("button", { name: "Save translation" }).click();
+    await expect(page.getByRole("status")).toContainText("Translation saved");
+    await page.goto(`${legalUrl}/translations`);
+    await inGerman.getByLabel("Translated title", { exact: true }).fill("Impressum");
+    await inGerman.getByLabel("Translated content (Markdown)").fill("Acme, Musterstraße 1, Berlin.");
+    await inGerman.getByRole("button", { name: "Save translation" }).click();
+    await expect(page.getByRole("status")).toContainText("Translation saved");
+    // The shop takes payments (stripe.ts answers for Stripe).
+    const stripe = new FakeStripe();
+    await stripe.start();
+    try {
+      await connectStripe(page, shop.slug);
+    } finally {
+      await stripe.stop();
+    }
+    // The catalog's translations are read a moment behind.
+    await expect(async () => {
+      await page.goto(`/t/${shop.slug}/launch?country=DE`);
+      for (const key of ["products_translated", "categories_translated", "pages_translated"]) {
+        await expect(step(key)).toHaveAttribute("data-launch-state", "done", { timeout: 1_000 });
+      }
+    }).toPass({ timeout: 30_000 });
+    // What is left is a member's word, each kept for Germany alone. The
+    // company is not registered with the One-Stop Shop: the path says what
+    // that means for a sale to Germany.
+    await expect(found("country_vat")).toContainText("not registered with the One-Stop Shop");
+    await expect(found("country_payments")).toContainText("Shoppers in Germany expect Klarna, PayPal.");
+    await expect(found("country_feed")).toContainText("the feed « de-de »");
+    await expect(page.locator("[data-launch-waits]")).toHaveAttribute("data-launch-waits", "4");
+    for (const key of ["country_payments", "country_vat", "country_legal", "country_feed"]) {
+      await page.goto(`/t/${shop.slug}/launch?country=DE`);
+      await step(key).getByRole("button", { name: "I checked: it holds" }).click({ timeout: 15_000 });
+      await expect(page.getByRole("status")).toContainText("Noted: it holds.");
+      await expect(page).toHaveURL(/country=DE/);
+      await expect(step(key)).toHaveAttribute("data-launch-state", "done");
+    }
+    await expect(page.locator("[data-launch-waits]")).toHaveCount(0);
+    await page.goto(`/t/${shop.slug}/ads/campaigns?country=DE`);
+    await expect(check("country_path")).toHaveAttribute("data-met", "true", { timeout: 30_000 });
     await expect(form.getByLabel("Campaign name")).toHaveValue(`Shopping · ${shop.name} · DE`);
     await expect(form.getByLabel("Feed label")).toHaveValue("DE");
 

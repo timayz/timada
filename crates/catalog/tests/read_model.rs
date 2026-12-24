@@ -694,3 +694,99 @@ async fn a_draft_category_is_listed_in_the_back_office_and_has_no_address() {
         1
     );
 }
+
+#[tokio::test]
+async fn what_a_language_does_not_say_yet_is_listed_by_name() {
+    use timada_catalog::{
+        TranslationKind, TranslationText, categories_untranslated, products_untranslated,
+    };
+    let (executor, pool) = executor_with_pool().await;
+    let cmd = Command::new(executor.clone(), TENANT);
+    let tree = create_product(&cmd, "Arbre à chat").await;
+    let bowl = create_product(&cmd, "Gamelle").await;
+    // Not published: no shopper is shown it in any language.
+    create_product(&cmd, "Brouillon").await;
+    for product in [&tree, &bowl] {
+        cmd.price_product(ALICE, &product.id, 1250, "EUR")
+            .await
+            .unwrap();
+        cmd.publish_product(ALICE, &product.id).await.unwrap();
+    }
+    let cats = create_category(&cmd, "Chats").await;
+    create_category(&cmd, "Chiens").await;
+    let named = |name: &str| TranslationText {
+        name: name.to_owned(),
+        ..Default::default()
+    };
+    cmd.translate(
+        ALICE,
+        TranslationKind::Product,
+        &tree.id,
+        "de",
+        named("Kratzbaum"),
+    )
+    .await
+    .unwrap();
+    cmd.translate(
+        ALICE,
+        TranslationKind::Category,
+        &cats.id,
+        "de",
+        named("Katzen"),
+    )
+    .await
+    .unwrap();
+    catch_up(&executor, &pool).await;
+
+    assert_eq!(
+        products_untranslated(&pool, TENANT, "de").await.unwrap(),
+        vec!["Gamelle"]
+    );
+    assert_eq!(
+        categories_untranslated(&pool, TENANT, "de").await.unwrap(),
+        vec!["Chiens"]
+    );
+    // Another language says nothing yet; another shop has nothing to say.
+    assert_eq!(
+        products_untranslated(&pool, TENANT, "nl").await.unwrap(),
+        vec!["Arbre à chat", "Gamelle"]
+    );
+    assert!(
+        products_untranslated(&pool, "other", "de")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Both reads go by an index, whatever the shop's size.
+    for (sql, params) in [
+        (
+            "SELECT id, name FROM catalog_products
+             INDEXED BY catalog_products_status_changed
+             WHERE tenant_id = ?1 AND status = 'published'",
+            timada_core::db::params_from_iter(vec![timada_core::db::Value::from(TENANT)]),
+        ),
+        (
+            "SELECT subject_id FROM catalog_translations
+                INDEXED BY catalog_translations_language
+             WHERE tenant_id = ?1 AND language = ?2 AND kind = ?3",
+            timada_core::db::params_from_iter(vec![
+                timada_core::db::Value::from(TENANT),
+                timada_core::db::Value::from("de"),
+                timada_core::db::Value::from("product"),
+            ]),
+        ),
+    ] {
+        let plan: Vec<(i64, i64, i64, String)> = pool
+            .fetch_all(&format!("EXPLAIN QUERY PLAN {sql}"), params)
+            .await
+            .unwrap();
+        let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+        assert!(
+            plan.iter().any(|step| step.contains("SEARCH"))
+                && !plan.iter().any(|step| step.contains("SCAN")),
+            "{sql}\n{}",
+            plan.join("\n")
+        );
+    }
+}

@@ -434,6 +434,7 @@ pub fn describe_error(code: &str) -> &'static str {
         "too_many_agent_keys" => "Twenty keys at most: withdraw one first.",
         "agent_key_not_found" => "No such key.",
         "launch_unknown_step" => "No such step to confirm.",
+        "launch_invalid_country" => "A country is its two letters, like DE.",
         "launch_invalid_path_target" => "A number of products is between 1 and 100,000.",
         "launch_invalid_target" => {
             "A target is an amount above zero, in a currency of three letters."

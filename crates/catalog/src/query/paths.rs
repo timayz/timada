@@ -119,6 +119,69 @@ pub async fn category_paths_in(db: &Db, tenant_id: &str, language: &str) -> Resu
     Ok(CategoryPaths::of(&rows))
 }
 
+/// The published products that say nothing in `language`, by name: a
+/// shopper who reads it is shown the main language's words, at the main
+/// language's address.
+///
+/// Two reads joined here rather than by the database: a join through the
+/// language's index is searched by the tenant alone.
+pub async fn products_untranslated(
+    db: &Db,
+    tenant_id: &str,
+    language: &str,
+) -> Result<Vec<String>> {
+    let shown: Vec<(String, String)> = db.fetch_all(PUBLISHED_NAMES, (tenant_id,)).await?;
+    untranslated(db, tenant_id, "product", language, shown).await
+}
+
+/// The categories shoppers see that say nothing in `language`, by name.
+pub async fn categories_untranslated(
+    db: &Db,
+    tenant_id: &str,
+    language: &str,
+) -> Result<Vec<String>> {
+    let shown: Vec<(String, String)> = db
+        .fetch_all(
+            "SELECT id, name FROM catalog_categories
+             WHERE tenant_id = ?1 AND archived = 0 AND draft = 0",
+            (tenant_id,),
+        )
+        .await?;
+    untranslated(db, tenant_id, "category", language, shown).await
+}
+
+/// The published products of a tenant, each with its name.
+pub(crate) const PUBLISHED_NAMES: &str = "SELECT id, name FROM catalog_products
+     INDEXED BY catalog_products_status_changed
+     WHERE tenant_id = ?1 AND status = 'published'";
+
+/// The things of `kind` a language's translations name.
+pub(crate) const TRANSLATED_IDS: &str = "SELECT subject_id FROM catalog_translations
+        INDEXED BY catalog_translations_language
+     WHERE tenant_id = ?1 AND language = ?2 AND kind = ?3";
+
+/// The names among `shown` (id, name) that `language` has no translation
+/// of, in name order.
+async fn untranslated(
+    db: &Db,
+    tenant_id: &str,
+    kind: &str,
+    language: &str,
+    shown: Vec<(String, String)>,
+) -> Result<Vec<String>> {
+    let said: Vec<(String,)> = db
+        .fetch_all(TRANSLATED_IDS, (tenant_id, language, kind))
+        .await?;
+    let said: std::collections::HashSet<String> = said.into_iter().map(|(id,)| id).collect();
+    let mut names: Vec<String> = shown
+        .into_iter()
+        .filter(|(id, _)| !said.contains(id))
+        .map(|(_, name)| name)
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
 /// What a product says in another language, as a feed in it writes it.
 #[derive(Debug, Clone, PartialEq, Eq, timada_core::db::FromRow)]
 pub struct ProductWording {

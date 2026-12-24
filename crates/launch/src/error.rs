@@ -18,6 +18,8 @@ pub enum LaunchError {
     NoteTooLong,
     #[error("no such step to confirm")]
     UnknownStep,
+    #[error("a country is its two letters, like DE")]
+    InvalidCountry,
     #[error("a number of products is between 1 and 100,000")]
     InvalidPathTarget,
     #[error(transparent)]
@@ -59,6 +61,7 @@ impl LaunchError {
             Self::InvalidDecision => "launch_invalid_decision",
             Self::NoteTooLong => "launch_note_too_long",
             Self::UnknownStep => "launch_unknown_step",
+            Self::InvalidCountry => "launch_invalid_country",
             Self::InvalidPathTarget => "launch_invalid_path_target",
             Self::Write(err) => return timada_core::write_refusal(err),
             Self::Other(_) => return None,

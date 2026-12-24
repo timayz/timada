@@ -64,6 +64,12 @@ const COUNTRY_OF_CAMPAIGN: (&str, &str, bool, &str) = (
     false,
     "The country whose campaign it is about: its two letters, as DE. The shop's home country when left out.",
 );
+const COUNTRY_OPENED: (&str, &str, bool, &str) = (
+    "country",
+    "string",
+    false,
+    "A country the shop opens beside the one it started in: its two letters, as DE. The shop's own when left out.",
+);
 const REASON: (&str, &str, bool, &str) = (
     "reason",
     "string",
@@ -464,10 +470,10 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "launch_path",
-        description: "A shop's launch path: every step between a shop with a name and a shop that is advertised, each done, to do or not checked, with what was found and whether it must hold before ads.",
+        description: "A shop's launch path: every step between a shop with a name and a shop that is advertised, each done, to do or not checked, with what was found and whether it must hold before ads. With country, the path for opening that country beside the one the shop started in: its study, the language its storefront speaks there and what the catalog says in it, delivery, payments, VAT, legal pages, feed and campaign; its steps before ads must hold before that country's Shopping campaign is prepared. other_countries lists the countries the shop has such a path for (the ones its shipping methods name, and the ones it has a study for).",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
-        arguments: &[SHOP],
+        arguments: &[SHOP, COUNTRY_OPENED],
     },
     Tool {
         name: "checkpoints",
@@ -2121,8 +2127,25 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         }
         "launch_path" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
-            let steps: Vec<Value> = crate::launch_path::path(store, db, shop)
-                .await?
+            let home = crate::campaigns::home_country(store, tenant_id).await?;
+            let country = match text(arguments, "country") {
+                None => None,
+                Some(given) => Some(timada_launch::normalize_country(given).ok_or_else(|| {
+                    Refused::Arguments("« country » is two letters, as DE.".to_owned())
+                })?),
+            }
+            // The shop's own path is its home country's.
+            .filter(|country| *country != home);
+            let (steps, language) = match &country {
+                Some(country) => {
+                    let path =
+                        crate::launch_path::country::country_path(store, db, shop, country).await?;
+                    (path.steps, path.language)
+                }
+                None => (crate::launch_path::path(store, db, shop).await?, None),
+            };
+            let others = crate::launch_path::country::countries(store, db, tenant_id).await?;
+            let steps: Vec<Value> = steps
                 .iter()
                 .map(|step| {
                     json!({
@@ -2136,7 +2159,12 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     })
                 })
                 .collect();
-            json!({ "steps": steps })
+            json!({
+                "country": country.as_deref().unwrap_or(&home),
+                "shown_in": language,
+                "steps": steps,
+                "other_countries": others,
+            })
         }
         "checkpoints" => {
             let launch = timada_launch::Command::new(store.clone(), tenant_id)

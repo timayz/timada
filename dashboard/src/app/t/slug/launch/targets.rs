@@ -33,8 +33,10 @@ pub async fn targets(cx: &Cx, Form(form): Form<TargetsForm>) -> Result<SeeOther>
         .set_path_targets(&access.user_id, form.per_category, form.products)
         .await
     {
-        Ok(()) => Ok(see_other(launch_url(cx, slug, None, Some("Saved.")))),
-        Err(err) if err.is_user_facing() => Ok(see_other(launch_url(cx, slug, err.code(), None))),
+        Ok(()) => Ok(see_other(launch_url(cx, slug, "", None, Some("Saved.")))),
+        Err(err) if err.is_user_facing() => {
+            Ok(see_other(launch_url(cx, slug, "", err.code(), None)))
+        }
         Err(err) => Err(topcoat::Error::from_anyhow(err.into())),
     }
 }
