@@ -3,10 +3,21 @@
 //!
 //! A campaign is asked for through a proposal a member approves; the host
 //! then creates it at Google Ads and records here what Google Ads called
-//! it, the settings approved and the ad groups made, one stream a shop and
-//! a kind ([`campaign_stream_id`]). Nothing here says what the campaign
-//! costs or brings: that is read from Google Ads every day, with every
-//! other campaign of the account.
+//! it, the settings approved and the ad groups made, one stream a shop, a
+//! kind and a country ([`country_campaign_id`]): each country has its own
+//! budget, its own bids and its own pause, and shows that country's feed.
+//! Nothing here says what the campaign costs or brings: that is read from
+//! Google Ads every day, with every other campaign of the account.
+//!
+//! A shop's first campaigns were made one for all its countries
+//! ([`campaign_stream_id`]). One of those keeps its stream and its
+//! history and stands as the campaign of the shop's home country
+//! ([`CampaignState::stands_for`]); as another country gets its own
+//! campaign, it is asked to stop showing there (`LeaveRequested`).
+//!
+//! The countries a shop has a campaign in are listed on one stream of
+//! the shop ([`campaign_book_id`]), written before the campaign's own, so
+//! its campaigns are found again whatever it sells in now.
 //!
 //! A campaign created paused is set running by a member, here (the host
 //! then tells Google Ads) or at Google Ads itself (the daily read then
@@ -16,14 +27,16 @@
 use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Event};
 
 use crate::aggregator::{
-    AdjustmentSet, BidSet, Campaign, CampaignAdGroup, CampaignCreated, CampaignSetting, LiveFailed,
-    LiveRequested, PauseFailed, Paused, TermExcluded, WentLive,
+    AdjustmentSet, BidSet, Campaign, CampaignAdGroup, CampaignBook, CampaignCreated,
+    CampaignListed, CampaignSetting, CountryLeft, LeaveFailed, LeaveRequested, LiveFailed,
+    LiveRequested, PauseFailed, PauseRequested, Paused, TermExcluded, WentLive,
 };
 use crate::error::GoogleError;
 use crate::value_object::{
-    CAMPAIGN_BID, CAMPAIGN_KINDS, CAMPAIGN_PHONE, CAMPAIGN_TABLET, CampaignPlan, MAX_ADS_NAME_LEN,
-    MAX_KEYWORD_LEN, MAX_REASON_LEN, SETTLE_DAYS, TUNED_DEVICES, adjustment_percent, bid_cents,
-    campaign_fields, campaign_stream_id, normalize_campaign_field, normalize_customer_id, plan_of,
+    CAMPAIGN_BID, CAMPAIGN_COUNTRIES, CAMPAIGN_COUNTRY, CAMPAIGN_KINDS, CAMPAIGN_PHONE,
+    CAMPAIGN_TABLET, MAX_ADS_NAME_LEN, MAX_KEYWORD_LEN, MAX_REASON_LEN, SETTLE_DAYS, TUNED_DEVICES,
+    adjustment_percent, bid_cents, campaign_book_id, campaign_fields, campaign_stream_id,
+    country_campaign_id, geo_target_of, normalize_campaign_field, normalize_customer_id, plan_of,
 };
 
 use super::Command;
@@ -32,7 +45,7 @@ use super::Command;
 /// campaign's stream at the same moment.
 const ATTEMPTS: usize = 5;
 
-/// The write model of a shop's campaign of one kind.
+/// The write model of a shop's campaign of one kind in one country.
 #[evento::projection(id = id, name = "timada-google/CampaignState")]
 #[evento::snapshot(none)]
 #[derive(Debug, PartialEq, Eq)]
@@ -77,6 +90,19 @@ pub struct CampaignState {
     /// Why Google Ads did not take the host's pause, the last time: it may
     /// still run there.
     pub pause_error: Option<String>,
+    /// A member asked for it to be paused and Google Ads was not told yet.
+    pub pause_requested: bool,
+    /// Who asked.
+    pub pause_requested_by: String,
+    /// The countries it was made for and no longer shows in: each has a
+    /// campaign of its own.
+    pub left: Vec<String>,
+    /// The countries it is asked to stop showing in, Google Ads not told
+    /// yet, each with who asked.
+    pub leaving: Vec<(String, String)>,
+    /// The countries Google Ads did not take it out of, the last time,
+    /// each with why: it still shows there.
+    pub leave_errors: Vec<(String, String)>,
 }
 
 impl CampaignState {
@@ -94,14 +120,51 @@ impl CampaignState {
             .map_or("", |(_, value)| value.as_str())
     }
 
-    /// The campaign as it was asked of Google Ads.
-    pub fn plan(&self) -> Result<CampaignPlan, GoogleError> {
-        plan_of(
-            &self.kind,
-            self.settings
-                .iter()
-                .map(|(field, value)| (field.as_str(), value.as_str())),
-        )
+    /// The country it was made for; empty for one made before each
+    /// country had its own.
+    pub fn country(&self) -> &str {
+        self.setting(CAMPAIGN_COUNTRY)
+    }
+
+    /// Where it shows: its country, or, for one made before each country
+    /// had its own, the countries it was given less the ones it left.
+    pub fn countries(&self) -> Vec<&str> {
+        match self.country() {
+            "" => self
+                .setting(CAMPAIGN_COUNTRIES)
+                .split(", ")
+                .filter(|country| !country.is_empty() && !self.has_left(country))
+                .collect(),
+            country => vec![country],
+        }
+    }
+
+    /// Whether it no longer shows in `country`, which it was made for.
+    pub fn has_left(&self, country: &str) -> bool {
+        self.left.iter().any(|left| left == country)
+    }
+
+    /// Whether it is asked to stop showing in `country`.
+    pub fn is_leaving(&self, country: &str) -> bool {
+        self.leaving.iter().any(|(asked, _)| asked == country)
+    }
+
+    /// The country it is the campaign of, for a shop whose home country is
+    /// `home`: its own; for one made before each country had its own, the
+    /// shop's home when it shows there, the first country it shows in
+    /// otherwise.
+    pub fn stands_for<'a>(&'a self, home: &'a str) -> &'a str {
+        match self.country() {
+            "" => {
+                let countries = self.countries();
+                if countries.contains(&home) {
+                    home
+                } else {
+                    countries.first().copied().unwrap_or(home)
+                }
+            }
+            country => country,
+        }
     }
 
     /// What a click of the ad group `ad_group_id` is paid at most, as
@@ -163,6 +226,10 @@ pub fn campaign_projection<E: Executor>() -> Projection<E, CampaignState> {
         .handler(on_term_excluded())
         .handler(on_paused())
         .handler(on_pause_failed())
+        .handler(on_pause_requested())
+        .handler(on_leave_requested())
+        .handler(on_country_left())
+        .handler(on_leave_failed())
         .strict()
 }
 
@@ -276,6 +343,7 @@ async fn on_term_excluded(
 #[evento::handler]
 async fn on_paused(event: Event<Paused>, campaign: &mut CampaignState) -> anyhow::Result<()> {
     campaign.live_requested = false;
+    campaign.pause_requested = false;
     campaign.live_at = None;
     campaign.paused = Some((event.timestamp, event.data.reason.to_owned()));
     campaign.pause_error = None;
@@ -287,7 +355,97 @@ async fn on_pause_failed(
     event: Event<PauseFailed>,
     campaign: &mut CampaignState,
 ) -> anyhow::Result<()> {
+    campaign.pause_requested = false;
     campaign.pause_error = Some(event.data.reason.to_owned());
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_pause_requested(
+    event: Event<PauseRequested>,
+    campaign: &mut CampaignState,
+) -> anyhow::Result<()> {
+    campaign.pause_requested = true;
+    campaign.pause_requested_by = event.data.requested_by.to_owned();
+    campaign.pause_error = None;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_leave_requested(
+    event: Event<LeaveRequested>,
+    campaign: &mut CampaignState,
+) -> anyhow::Result<()> {
+    let country = &event.data.country;
+    campaign
+        .leave_errors
+        .retain(|(failed, _)| failed != country);
+    if !campaign.is_leaving(country) {
+        campaign
+            .leaving
+            .push((country.to_owned(), event.data.requested_by.to_owned()));
+    }
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_country_left(
+    event: Event<CountryLeft>,
+    campaign: &mut CampaignState,
+) -> anyhow::Result<()> {
+    let country = &event.data.country;
+    campaign.leaving.retain(|(asked, _)| asked != country);
+    campaign
+        .leave_errors
+        .retain(|(failed, _)| failed != country);
+    if !campaign.has_left(country) {
+        campaign.left.push(country.to_owned());
+    }
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_leave_failed(
+    event: Event<LeaveFailed>,
+    campaign: &mut CampaignState,
+) -> anyhow::Result<()> {
+    let country = &event.data.country;
+    campaign.leaving.retain(|(asked, _)| asked != country);
+    campaign
+        .leave_errors
+        .retain(|(failed, _)| failed != country);
+    campaign
+        .leave_errors
+        .push((country.to_owned(), event.data.reason.to_owned()));
+    Ok(())
+}
+
+/// The countries a shop has a campaign in, kind by kind.
+#[evento::projection(id = id, name = "timada-google/CampaignBookState")]
+#[evento::snapshot(none)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct CampaignBookState {
+    pub id: String,
+    /// A kind, then a country.
+    pub listed: Vec<(String, String)>,
+}
+
+pub fn campaign_book_projection<E: Executor>() -> Projection<E, CampaignBookState> {
+    Projection::new::<CampaignBook>()
+        .handler(on_campaign_listed())
+        .strict()
+}
+
+#[evento::handler]
+async fn on_campaign_listed(
+    event: Event<CampaignListed>,
+    book: &mut CampaignBookState,
+) -> anyhow::Result<()> {
+    book.id = event.aggregate_id.to_owned();
+    let line = (event.data.kind.to_owned(), event.data.country.to_owned());
+    if !book.listed.contains(&line) {
+        book.listed.push(line);
+    }
     Ok(())
 }
 
@@ -313,16 +471,14 @@ fn is_id(id: &str) -> bool {
 }
 
 impl<E: Executor> Command<E> {
-    /// A shop's campaign of `kind` as it stands; `None` before one was
-    /// created.
-    pub async fn load_campaign(
+    /// The campaign of `kind` a shop was given before each country had its
+    /// own; `None` for a shop that has none.
+    pub async fn load_first_campaign(
         &self,
         tenant_id: &str,
         kind: &str,
     ) -> anyhow::Result<Option<CampaignState>> {
-        campaign_projection()
-            .load(campaign_stream_id(tenant_id, kind))
-            .execute(&self.0)
+        self.load_campaign_by_id(&campaign_stream_id(tenant_id, kind))
             .await
     }
 
@@ -331,28 +487,115 @@ impl<E: Executor> Command<E> {
         campaign_projection().load(id).execute(&self.0).await
     }
 
-    /// Loads the campaign, lets `decide` say what to write, and writes it;
-    /// again when another write came in between. `decide` returns `false`
-    /// when there is nothing to write. Whether something was written.
-    async fn settle_campaign<F>(
+    /// A shop's campaign of `kind` in `country` as it stands, for a shop
+    /// whose home country is `home`: the one made for the country, or the
+    /// one made before each country had its own when it stands for that
+    /// country. `None` before one was created.
+    pub async fn load_campaign(
         &self,
         tenant_id: &str,
         kind: &str,
+        country: &str,
+        home: &str,
+    ) -> anyhow::Result<Option<CampaignState>> {
+        let own = self
+            .load_campaign_by_id(&country_campaign_id(tenant_id, kind, country))
+            .await?;
+        if own.is_some() {
+            return Ok(own);
+        }
+        Ok(self
+            .load_first_campaign(tenant_id, kind)
+            .await?
+            .filter(|first| first.stands_for(home) == country))
+    }
+
+    /// Every campaign recorded for a shop: the ones made before each
+    /// country had its own, then the ones its book lists.
+    pub async fn load_campaigns(&self, tenant_id: &str) -> anyhow::Result<Vec<CampaignState>> {
+        let mut campaigns = Vec::new();
+        for kind in CAMPAIGN_KINDS {
+            campaigns.extend(self.load_first_campaign(tenant_id, kind).await?);
+        }
+        let book = campaign_book_projection()
+            .load(campaign_book_id(tenant_id))
+            .execute(&self.0)
+            .await?;
+        for (kind, country) in book.map(|book| book.listed).unwrap_or_default() {
+            campaigns.extend(
+                self.load_campaign_by_id(&country_campaign_id(tenant_id, &kind, &country))
+                    .await?,
+            );
+        }
+        Ok(campaigns)
+    }
+
+    /// Lists `country` among the ones the shop has a campaign of `kind`
+    /// in, unless it is listed.
+    async fn list_campaign(
+        &self,
+        tenant_id: &str,
+        kind: &str,
+        country: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), GoogleError> {
+        let id = campaign_book_id(tenant_id);
+        for _ in 0..ATTEMPTS {
+            let book = campaign_book_projection()
+                .load(&id)
+                .execute(&self.0)
+                .await?;
+            let mut write = match &book {
+                Some(book) => {
+                    if book
+                        .listed
+                        .iter()
+                        .any(|(listed, there)| listed == kind && there == country)
+                    {
+                        return Ok(());
+                    }
+                    book.write()?
+                }
+                None => {
+                    let mut write = evento::append(&id);
+                    write.original_version(0);
+                    write
+                }
+            };
+            write.event(&CampaignListed {
+                tenant_id: tenant_id.to_owned(),
+                kind: kind.to_owned(),
+                country: country.to_owned(),
+            });
+            write.routing_key_opt(routing_key.clone());
+            match write.commit(&self.0).await {
+                Ok(_) => return Ok(()),
+                Err(WriteError::InvalidOriginalVersion) => continue,
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(WriteError::InvalidOriginalVersion.into())
+    }
+
+    /// Loads the campaign of the stream `id`, lets `decide` say what to
+    /// write, and writes it; again when another write came in between.
+    /// `decide` returns `false` when there is nothing to write. Whether
+    /// something was written.
+    async fn settle_campaign<F>(
+        &self,
+        id: &str,
         routing_key: Option<String>,
         decide: F,
     ) -> Result<bool, GoogleError>
     where
         F: Fn(Option<&CampaignState>, &mut evento::WriteBuilder) -> Result<bool, GoogleError>,
     {
-        if !CAMPAIGN_KINDS.contains(&kind) {
-            return Err(GoogleError::InvalidCampaign);
-        }
         for _ in 0..ATTEMPTS {
-            let loaded = self.load_campaign(tenant_id, kind).await?;
+            let loaded = self.load_campaign_by_id(id).await?;
             let mut write = match &loaded {
                 Some(campaign) => campaign.write()?,
                 None => {
-                    let mut write = evento::append(campaign_stream_id(tenant_id, kind));
+                    let mut write = evento::append(id);
                     write.original_version(0);
                     write
                 }
@@ -433,7 +676,11 @@ impl<E: Executor> Command<E> {
             proposal_id: created.proposal_id.clone(),
             created_by: actor.to_owned(),
         };
-        self.settle_campaign(tenant_id, &created.kind, routing_key, |campaign, write| {
+        // Listed first: a campaign is never there without its line.
+        self.list_campaign(tenant_id, &created.kind, &plan.country, routing_key.clone())
+            .await?;
+        let id = country_campaign_id(tenant_id, &created.kind, &plan.country);
+        self.settle_campaign(&id, routing_key, |campaign, write| {
             let recorded = campaign.is_some_and(|campaign| {
                 campaign.customer_id == event.customer_id
                     && campaign.campaign_id == event.campaign_id
@@ -447,17 +694,16 @@ impl<E: Executor> Command<E> {
         .await
     }
 
-    /// Asks for the shop's paused campaign of `kind` to run: the host then
+    /// Asks for the paused campaign of the stream `id` to run: the host then
     /// tells Google Ads. Asked again while the first is not answered is a
     /// no-op.
     pub async fn request_live(
         &self,
         actor_user_id: &str,
-        tenant_id: &str,
-        kind: &str,
+        id: &str,
         routing_key: Option<String>,
     ) -> Result<(), GoogleError> {
-        self.settle_campaign(tenant_id, kind, routing_key, |campaign, write| {
+        self.settle_campaign(id, routing_key, |campaign, write| {
             let campaign = campaign.ok_or(GoogleError::NoCampaign)?;
             if campaign.live_at.is_some() {
                 return Err(GoogleError::CampaignLive);
@@ -474,20 +720,19 @@ impl<E: Executor> Command<E> {
         Ok(())
     }
 
-    /// Records that the shop's campaign of `kind`, number `campaign_id` at
+    /// Records that the campaign of the stream `id`, number `campaign_id` at
     /// Google Ads, runs since `at` (unix seconds). Whether it was written:
     /// one that runs already, or another campaign than the one recorded,
     /// is left alone.
     pub async fn record_live(
         &self,
         actor: &str,
-        tenant_id: &str,
-        kind: &str,
+        id: &str,
         campaign_id: &str,
         at: u64,
         routing_key: Option<String>,
     ) -> Result<bool, GoogleError> {
-        self.settle_campaign(tenant_id, kind, routing_key, |campaign, write| {
+        self.settle_campaign(id, routing_key, |campaign, write| {
             let Some(campaign) = campaign.filter(|campaign| campaign.campaign_id == campaign_id)
             else {
                 return Ok(false);
@@ -511,13 +756,12 @@ impl<E: Executor> Command<E> {
     pub async fn record_live_failure(
         &self,
         actor: &str,
-        tenant_id: &str,
-        kind: &str,
+        id: &str,
         reason: &str,
         routing_key: Option<String>,
     ) -> Result<(), GoogleError> {
         let reason: String = reason.trim().chars().take(MAX_REASON_LEN).collect();
-        self.settle_campaign(tenant_id, kind, routing_key, |campaign, write| {
+        self.settle_campaign(id, routing_key, |campaign, write| {
             if !campaign.is_some_and(|campaign| campaign.live_requested) {
                 return Ok(false);
             }
@@ -531,21 +775,20 @@ impl<E: Executor> Command<E> {
         Ok(())
     }
 
-    /// Records that the host paused the shop's campaign of `kind`, number
+    /// Records that the host paused the campaign of the stream `id`, number
     /// `campaign_id` at Google Ads, and why. Whether it was written:
     /// another campaign than the one recorded, or one held paused already,
     /// is left alone.
     pub async fn record_paused(
         &self,
         actor: &str,
-        tenant_id: &str,
-        kind: &str,
+        id: &str,
         campaign_id: &str,
         reason: &str,
         routing_key: Option<String>,
     ) -> Result<bool, GoogleError> {
         let reason: String = reason.trim().chars().take(MAX_REASON_LEN).collect();
-        self.settle_campaign(tenant_id, kind, routing_key, |campaign, write| {
+        self.settle_campaign(id, routing_key, |campaign, write| {
             let Some(campaign) = campaign.filter(|campaign| campaign.campaign_id == campaign_id)
             else {
                 return Ok(false);
@@ -562,21 +805,20 @@ impl<E: Executor> Command<E> {
         .await
     }
 
-    /// Records that Google Ads did not take the host's pause of the shop's
-    /// campaign of `kind`, number `campaign_id`, and why. Whether it was
+    /// Records that Google Ads did not take the host's pause of the campaign
+    /// of the stream `id`, number `campaign_id`, and why. Whether it was
     /// written: another campaign than the one recorded, one held paused,
     /// or the same reason again, is left alone.
     pub async fn record_pause_failure(
         &self,
         actor: &str,
-        tenant_id: &str,
-        kind: &str,
+        id: &str,
         campaign_id: &str,
         reason: &str,
         routing_key: Option<String>,
     ) -> Result<bool, GoogleError> {
         let reason: String = reason.trim().chars().take(MAX_REASON_LEN).collect();
-        self.settle_campaign(tenant_id, kind, routing_key, |campaign, write| {
+        self.settle_campaign(id, routing_key, |campaign, write| {
             let Some(campaign) = campaign.filter(|campaign| campaign.campaign_id == campaign_id)
             else {
                 return Ok(false);
@@ -593,16 +835,15 @@ impl<E: Executor> Command<E> {
         .await
     }
 
-    /// Records that a click of the ad group `ad_group_id` of the shop's
-    /// campaign of `kind` is now paid `bid` at most (`0.32`), as Google
+    /// Records that a click of the ad group `ad_group_id` of the campaign
+    /// of the stream `id` is now paid `bid` at most (`0.32`), as Google
     /// Ads was told. Whether it was written: the same bid again is left
     /// alone.
     #[allow(clippy::too_many_arguments)]
     pub async fn record_bid(
         &self,
         actor: &str,
-        tenant_id: &str,
-        kind: &str,
+        id: &str,
         ad_group_id: &str,
         bid: &str,
         proposal_id: &str,
@@ -610,7 +851,7 @@ impl<E: Executor> Command<E> {
     ) -> Result<bool, GoogleError> {
         let cents = bid_cents(bid).ok_or(GoogleError::InvalidCampaignAmount)?;
         let bid = timada_core::money::format_amount(cents);
-        self.settle_campaign(tenant_id, kind, routing_key, |campaign, write| {
+        self.settle_campaign(id, routing_key, |campaign, write| {
             let campaign = campaign.ok_or(GoogleError::NoCampaign)?;
             if !campaign
                 .ad_groups
@@ -634,14 +875,13 @@ impl<E: Executor> Command<E> {
     }
 
     /// Records that a click on `device` is now paid `percent` hundredths
-    /// more or less by the shop's campaign of `kind` (empty for the
+    /// more or less by the campaign of the stream `id` (empty for the
     /// same), as Google Ads was told. Whether it was written.
     #[allow(clippy::too_many_arguments)]
     pub async fn record_adjustment(
         &self,
         actor: &str,
-        tenant_id: &str,
-        kind: &str,
+        id: &str,
         device: &str,
         percent: &str,
         proposal_id: &str,
@@ -654,7 +894,7 @@ impl<E: Executor> Command<E> {
             0 => String::new(),
             percent => percent.to_string(),
         };
-        self.settle_campaign(tenant_id, kind, routing_key, |campaign, write| {
+        self.settle_campaign(id, routing_key, |campaign, write| {
             let campaign = campaign.ok_or(GoogleError::NoCampaign)?;
             if campaign.adjustment_of(device) == percent {
                 return Ok(false);
@@ -670,13 +910,12 @@ impl<E: Executor> Command<E> {
         .await
     }
 
-    /// Records that the shop's campaign of `kind` no longer shows for the
+    /// Records that the campaign of the stream `id` no longer shows for the
     /// search `term`, as Google Ads was told. Whether it was written.
     pub async fn record_excluded_term(
         &self,
         actor: &str,
-        tenant_id: &str,
-        kind: &str,
+        id: &str,
         term: &str,
         proposal_id: &str,
         routing_key: Option<String>,
@@ -685,7 +924,7 @@ impl<E: Executor> Command<E> {
         if term.is_empty() || term.chars().count() > MAX_KEYWORD_LEN {
             return Err(GoogleError::InvalidTuned);
         }
-        self.settle_campaign(tenant_id, kind, routing_key, |campaign, write| {
+        self.settle_campaign(id, routing_key, |campaign, write| {
             let campaign = campaign.ok_or(GoogleError::NoCampaign)?;
             if campaign.excludes(term) {
                 return Ok(false);
@@ -694,6 +933,116 @@ impl<E: Executor> Command<E> {
                 term: term.to_owned(),
                 proposal_id: proposal_id.to_owned(),
                 excluded_by: actor.to_owned(),
+            });
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Asks for the running campaign of the stream `id` to be paused: the
+    /// host then tells Google Ads. Asked again while the first is not
+    /// answered is a no-op.
+    pub async fn request_pause(
+        &self,
+        actor_user_id: &str,
+        id: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), GoogleError> {
+        self.settle_campaign(id, routing_key, |campaign, write| {
+            let campaign = campaign.ok_or(GoogleError::NoCampaign)?;
+            if campaign.live_at.is_none() {
+                return Err(GoogleError::CampaignNotLive);
+            }
+            if campaign.pause_requested {
+                return Ok(false);
+            }
+            write.event(&PauseRequested {
+                requested_by: actor_user_id.to_owned(),
+            });
+            Ok(true)
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Asks for the campaign of the stream `id`, made before each country
+    /// had its own, to stop showing in `country`: the host then tells
+    /// Google Ads. Whether it was written: one that left it, or is asked
+    /// to already, is left alone. Refused for a country it does not show
+    /// in, and for the last one it shows in.
+    pub async fn request_leave(
+        &self,
+        actor: &str,
+        id: &str,
+        country: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, GoogleError> {
+        if geo_target_of(country).is_none() {
+            return Err(GoogleError::InvalidLeft);
+        }
+        self.settle_campaign(id, routing_key, |campaign, write| {
+            let campaign = campaign.ok_or(GoogleError::NoCampaign)?;
+            if campaign.has_left(country) || campaign.is_leaving(country) {
+                return Ok(false);
+            }
+            let countries = campaign.countries();
+            if !campaign.country().is_empty()
+                || !countries.contains(&country)
+                || countries.len() < 2
+            {
+                return Err(GoogleError::InvalidLeft);
+            }
+            write.event(&LeaveRequested {
+                country: country.to_owned(),
+                requested_by: actor.to_owned(),
+            });
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Records that the campaign of the stream `id` no longer shows in
+    /// `country`, as Google Ads was told. Whether it was written.
+    pub async fn record_left(
+        &self,
+        actor: &str,
+        id: &str,
+        country: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, GoogleError> {
+        self.settle_campaign(id, routing_key, |campaign, write| {
+            if !campaign.is_some_and(|campaign| campaign.is_leaving(country)) {
+                return Ok(false);
+            }
+            write.event(&CountryLeft {
+                country: country.to_owned(),
+                left_by: actor.to_owned(),
+            });
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Records that Google Ads did not take the campaign of the stream
+    /// `id` out of `country`, and why. Whether it was written: one nobody
+    /// asks to leave it any more is left alone.
+    pub async fn record_leave_failure(
+        &self,
+        actor: &str,
+        id: &str,
+        country: &str,
+        reason: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, GoogleError> {
+        let reason: String = reason.trim().chars().take(MAX_REASON_LEN).collect();
+        self.settle_campaign(id, routing_key, |campaign, write| {
+            if !campaign.is_some_and(|campaign| campaign.is_leaving(country)) {
+                return Ok(false);
+            }
+            write.event(&LeaveFailed {
+                country: country.to_owned(),
+                reason: reason.clone(),
+                failed_by: actor.to_owned(),
             });
             Ok(true)
         })

@@ -33,9 +33,19 @@ pub enum GoogleError {
     #[error("the bid is more than the campaign may spend in a day")]
     BidOverBudget,
     #[error(
-        "countries read FR, BE: the two letters of each, among the ones Google Ads is told by here"
+        "a campaign is for one country: its two letters, among the ones Google Ads is told by here"
     )]
-    InvalidCountries,
+    InvalidCountry,
+    #[error(
+        "a feed's label is one to 20 letters, digits, hyphens or underscores, as Merchant Center has it"
+    )]
+    InvalidFeedLabel,
+    #[error("a language is its two letters")]
+    InvalidLanguage,
+    #[error("the campaign does not show in that country, or it is the one it is for")]
+    InvalidLeft,
+    #[error("the campaign does not run")]
+    CampaignNotLive,
     #[error("an adjustment is a whole percentage between -90 and 900, or nothing")]
     InvalidAdjustment,
     #[error("a campaign starts paused or live")]
@@ -111,7 +121,11 @@ impl GoogleError {
             Self::InvalidCampaignName => "google_invalid_campaign_name",
             Self::InvalidCampaignAmount => "google_invalid_campaign_amount",
             Self::BidOverBudget => "google_bid_over_budget",
-            Self::InvalidCountries => "google_invalid_countries",
+            Self::InvalidCountry => "google_invalid_country",
+            Self::InvalidFeedLabel => "google_invalid_feed_label",
+            Self::InvalidLanguage => "google_invalid_language",
+            Self::InvalidLeft => "google_invalid_left",
+            Self::CampaignNotLive => "google_campaign_not_live",
             Self::InvalidAdjustment => "google_invalid_adjustment",
             Self::InvalidStart => "google_invalid_start",
             Self::InvalidAdGroups => "google_invalid_ad_groups",

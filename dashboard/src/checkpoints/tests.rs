@@ -62,7 +62,8 @@ async fn shop(turso: &Turso) -> (String, u64) {
         ("name", "Shopping · Acme"),
         ("daily_budget", "10"),
         ("bid", "0.30"),
-        ("countries", "FR"),
+        ("country", "FR"),
+        ("feed_label", "FR"),
         ("start", "live"),
         ("ad_groups", "01CAT Arbres"),
     ];
@@ -88,7 +89,7 @@ async fn shop(turso: &Turso) -> (String, u64) {
         )
         .await
         .unwrap();
-    let started = held(&store, &shop, CAMPAIGN_SHOPPING)
+    let started = held_at_home(&store, &shop, CAMPAIGN_SHOPPING)
         .await
         .unwrap()
         .unwrap()

@@ -28,7 +28,7 @@ use super::super::google::google;
 use super::super::{TenantAccess, TenantNav, require_tenant, slug};
 use crate::app::auth::Flash;
 use crate::auth::now;
-use crate::campaigns::held;
+use crate::campaigns::held_at_home;
 use crate::components::alert::{AlertVariant, alert, alert_description};
 use crate::components::button::{ButtonSize, ButtonVariant, button, button_variants};
 use crate::components::field::{field, field_description, field_label as label};
@@ -123,7 +123,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let nav = TenantNav::of(cx, &access).await?;
     let can_manage = access.can(cx, PERMISSION_ADS_MANAGE).await?;
     let failed = topcoat::Error::from_anyhow;
-    let campaign = held(access.executor()?, access.tenant_id(), CAMPAIGN_SHOPPING)
+    let campaign = held_at_home(access.executor()?, access.tenant_id(), CAMPAIGN_SHOPPING)
         .await
         .map_err(failed)?;
     // Why a round cannot be asked for yet, for the member.

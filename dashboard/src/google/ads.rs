@@ -498,6 +498,9 @@ pub fn campaign_operations(
     if shopping {
         created["shoppingSetting"] = json!({
             "merchantId": context.merchant_id,
+            // The feed of the campaign's country, and no other: what
+            // Germany's campaign shows is what Germany's feed says.
+            "feedLabel": plan.feed_label,
             // The winners' campaign outranks the first one for the
             // products both could show.
             "campaignPriority": if plan.kind == CAMPAIGN_WINNERS { 2 } else { 0 },
@@ -513,13 +516,14 @@ pub fn campaign_operations(
         });
     }
     operations.push(json!({ "campaignOperation": { "create": created } }));
-    for country in &plan.countries {
-        if let Some(number) = geo_target_of(country) {
-            operations.push(json!({ "campaignCriterionOperation": { "create": {
-                "campaign": campaign,
-                "location": { "geoTargetConstant": format!("geoTargetConstants/{number}") },
-            } } }));
-        }
+    // Its one country. No language is told: a Shopping campaign has the
+    // language of its feed, and Google Ads refuses a language on a Search
+    // campaign from January 2027.
+    if let Some(number) = geo_target_of(&plan.country) {
+        operations.push(json!({ "campaignCriterionOperation": { "create": {
+            "campaign": campaign,
+            "location": { "geoTargetConstant": format!("geoTargetConstants/{number}") },
+        } } }));
     }
     for (device, percent) in [
         ("MOBILE", plan.phone_percent),
@@ -939,6 +943,62 @@ impl Google {
         self.ads_mutate(access_token, account, vec![operation])
             .await?;
         Ok(())
+    }
+
+    /// Stops the campaign `campaign_id` of `account` showing in `country`
+    /// (two letters): the place is looked for among the ones the campaign
+    /// shows in, and taken out. Whether it was there: one taken out
+    /// already is `false`, and nothing is changed. One question, and one
+    /// operation when it was there.
+    pub async fn ads_leave_country(
+        &self,
+        access_token: &str,
+        account: &AdsAccount,
+        campaign_id: &str,
+        country: &str,
+    ) -> Result<bool, GoogleFault> {
+        let Some(number) = geo_target_of(country) else {
+            return Ok(false);
+        };
+        let place = format!("geoTargetConstants/{number}");
+        let rows = self
+            .ads_search(
+                access_token,
+                &account.customer_id,
+                account.login_customer_id.as_deref(),
+                &format!(
+                    "SELECT campaign_criterion.resource_name, \
+                     campaign_criterion.location.geo_target_constant, \
+                     campaign_criterion.negative \
+                     FROM campaign_criterion \
+                     WHERE campaign_criterion.campaign = 'customers/{}/campaigns/{campaign_id}' \
+                     AND campaign_criterion.type IN ('LOCATION')",
+                    account.customer_id
+                ),
+            )
+            .await?;
+        let shown: Vec<String> = rows
+            .iter()
+            .filter(|row| {
+                !row["campaignCriterion"]["negative"]
+                    .as_bool()
+                    .unwrap_or(false)
+            })
+            .filter(|row| {
+                text(row, &["campaignCriterion", "location", "geoTargetConstant"]) == place
+            })
+            .map(|row| text(row, &["campaignCriterion", "resourceName"]))
+            .filter(|name| !name.is_empty())
+            .collect();
+        if shown.is_empty() {
+            return Ok(false);
+        }
+        let operations = shown
+            .into_iter()
+            .map(|name| json!({ "campaignCriterionOperation": { "remove": name } }))
+            .collect();
+        self.ads_mutate(access_token, account, operations).await?;
+        Ok(true)
     }
 
     /// Sets the campaign `campaign_id` of `account` running. Asked of one

@@ -42,7 +42,7 @@
 
 use evento::metadata::Event;
 use evento::subscription::{Context, Fault, SubscriptionBuilder};
-use timada_google::{CAMPAIGN_KINDS, Command as Connections, ConnectionState};
+use timada_google::{Command as Connections, ConnectionState};
 use timada_tenancy::aggregator::{Deleted, DeletionRequested};
 
 use crate::campaigns::{asked, kind_label, reach};
@@ -153,10 +153,8 @@ fn not_paused(fault: &GoogleFault) -> String {
 async fn pause_campaigns(parts: &Parts, tenant_id: &str) -> anyhow::Result<Vec<String>> {
     let connections = Connections(parts.store.clone());
     let mut left = Vec::new();
-    for kind in CAMPAIGN_KINDS {
-        let Some(campaign) = connections.load_campaign(tenant_id, kind).await? else {
-            continue;
-        };
+    for campaign in connections.load_campaigns(tenant_id).await? {
+        let kind = campaign.kind.as_str();
         // Whether it is recorded as running or not: a member may have set
         // it running at Google Ads since the last daily read.
         if campaign.is_held_paused() {
@@ -188,8 +186,7 @@ async fn pause_campaigns(parts: &Parts, tenant_id: &str) -> anyhow::Result<Vec<S
                 let noted = connections
                     .record_paused(
                         SUBSCRIPTION,
-                        tenant_id,
-                        kind,
+                        &campaign.id,
                         &campaign.campaign_id,
                         PAUSE_REASON,
                     )
@@ -202,8 +199,7 @@ async fn pause_campaigns(parts: &Parts, tenant_id: &str) -> anyhow::Result<Vec<S
                 let noted = connections
                     .record_pause_failure(
                         SUBSCRIPTION,
-                        tenant_id,
-                        kind,
+                        &campaign.id,
                         &campaign.campaign_id,
                         &reason,
                     )
@@ -351,10 +347,8 @@ pub async fn paused_campaigns(
 ) -> anyhow::Result<Vec<PausedCampaign>> {
     let connections = Connections(store.clone());
     let mut campaigns = Vec::new();
-    for kind in CAMPAIGN_KINDS {
-        let Some(campaign) = connections.load_campaign(tenant_id, kind).await? else {
-            continue;
-        };
+    for campaign in connections.load_campaigns(tenant_id).await? {
+        let kind = campaign.kind.as_str();
         if campaign.is_held_paused() || campaign.pause_error.is_some() {
             campaigns.push(PausedCampaign {
                 label: kind_label(kind),

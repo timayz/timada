@@ -1,8 +1,9 @@
 use serde::Deserialize;
 use timada_google::{
-    CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_COUNTRIES, CAMPAIGN_DAILY_BUDGET,
-    CAMPAIGN_DESCRIPTIONS, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS, CAMPAIGN_NAME, CAMPAIGN_PHONE,
-    CAMPAIGN_START, CAMPAIGN_TABLET, campaign_fields,
+    CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_COUNTRY, CAMPAIGN_DAILY_BUDGET,
+    CAMPAIGN_DESCRIPTIONS, CAMPAIGN_FEED_LABEL, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS,
+    CAMPAIGN_LANGUAGE, CAMPAIGN_NAME, CAMPAIGN_PHONE, CAMPAIGN_START, CAMPAIGN_TABLET,
+    campaign_fields,
 };
 use timada_tenancy::PERMISSION_ADS_MANAGE;
 use topcoat::{
@@ -34,7 +35,11 @@ pub struct CampaignForm {
     #[serde(default)]
     bid: String,
     #[serde(default)]
-    countries: String,
+    country: String,
+    #[serde(default)]
+    feed_label: String,
+    #[serde(default)]
+    language: String,
     #[serde(default)]
     phone_adjustment: String,
     #[serde(default)]
@@ -57,7 +62,9 @@ impl CampaignForm {
             CAMPAIGN_NAME => &self.name,
             CAMPAIGN_DAILY_BUDGET => &self.daily_budget,
             CAMPAIGN_BID => &self.bid,
-            CAMPAIGN_COUNTRIES => &self.countries,
+            CAMPAIGN_COUNTRY => &self.country,
+            CAMPAIGN_FEED_LABEL => &self.feed_label,
+            CAMPAIGN_LANGUAGE => &self.language,
             CAMPAIGN_PHONE => &self.phone_adjustment,
             CAMPAIGN_TABLET => &self.tablet_adjustment,
             CAMPAIGN_START => &self.start,
@@ -70,7 +77,7 @@ impl CampaignForm {
     }
 }
 
-/// Prepares a campaign as a proposal, with the settings the member typed:
+/// Prepares a country's campaign as a proposal, with the settings the member typed:
 /// nothing is sent to Google Ads until a member approves it. Refused, with
 /// what is missing, while the shop is not ready.
 #[route(POST)]
@@ -85,12 +92,21 @@ pub async fn prepare(cx: &Cx, Form(form): Form<CampaignForm>) -> Result<SeeOther
     let store = access.executor()?;
     let db = context::<Db>(cx);
     let failed = topcoat::Error::from_anyhow;
-    let refused = |code: &str| Ok(see_other(campaigns_url(cx, slug, Some(code), None)));
+    let country = form.country.trim().to_ascii_uppercase();
+    let refused = |code: &str| {
+        Ok(see_other(campaigns_url(
+            cx,
+            slug,
+            &country,
+            Some(code),
+            None,
+        )))
+    };
     let values: Vec<(String, String)> = campaign_fields(kind)
         .iter()
         .map(|field| ((*field).to_owned(), form.value(field).to_owned()))
         .collect();
-    let draft = match draft(store, db, &access.tenant, kind, values, None)
+    let draft = match draft(store, db, &access.tenant, (kind, &country), values, None)
         .await
         .map_err(failed)?
     {

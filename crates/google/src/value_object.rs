@@ -103,9 +103,39 @@ pub const CAMPAIGN_WINNERS: &str = "winners";
 /// Every kind of campaign timada creates.
 pub const CAMPAIGN_KINDS: [&str; 3] = [CAMPAIGN_SHOPPING, CAMPAIGN_BRAND, CAMPAIGN_WINNERS];
 
-/// The stream of a shop's campaign of one kind.
+/// The stream of the campaign of one kind a shop was given before each
+/// country had its own: one campaign for every country the shop sold in.
+/// None is created there any more; the one that is there stands as the
+/// campaign of the shop's home country
+/// ([`CampaignState::stands_for`](crate::CampaignState::stands_for)).
 pub fn campaign_stream_id(tenant_id: &str, kind: &str) -> String {
     evento::hash_ids(vec!["google-campaign", tenant_id, kind])
+}
+
+/// The stream of a shop's campaign of one kind in one country (two
+/// letters, capitals).
+pub fn country_campaign_id(tenant_id: &str, kind: &str, country: &str) -> String {
+    evento::hash_ids(vec!["google-campaign", tenant_id, kind, country])
+}
+
+/// The stream that lists the countries a shop has a campaign in, kind by
+/// kind: what finds its campaigns again, whatever the shop sells in now.
+pub fn campaign_book_id(tenant_id: &str) -> String {
+    evento::hash_ids(vec!["google-campaign-book", tenant_id])
+}
+
+/// What a campaign's proposal is about: the kind, and the country.
+pub fn campaign_subject(kind: &str, country: &str) -> String {
+    format!("{kind}@{country}")
+}
+
+/// The kind and the country a campaign's proposal is about; `None` for
+/// what names no kind of campaign or no country Google Ads is told by
+/// here.
+pub fn campaign_of_subject(subject_id: &str) -> Option<(&'static str, &str)> {
+    let (kind, country) = subject_id.split_once('@')?;
+    let kind = CAMPAIGN_KINDS.into_iter().find(|known| *known == kind)?;
+    geo_target_of(country).map(|_| (kind, country))
 }
 
 /// What Google Ads calls the campaign.
@@ -114,8 +144,17 @@ pub const CAMPAIGN_NAME: &str = "name";
 pub const CAMPAIGN_DAILY_BUDGET: &str = "daily_budget";
 /// The most a click is paid, to start with (`0.30`).
 pub const CAMPAIGN_BID: &str = "bid";
-/// Where the ads show: two-letter countries (`FR, BE`).
+/// The country it is for and shows in: its two letters (`DE`).
+pub const CAMPAIGN_COUNTRY: &str = "country";
+/// Where a campaign made before each country had its own shows:
+/// two-letter countries (`FR, BE`). No campaign is given it any more.
 pub const CAMPAIGN_COUNTRIES: &str = "countries";
+/// The feed whose products a Shopping campaign shows, by the label
+/// Merchant Center knows that country's feed under (`DE`).
+pub const CAMPAIGN_FEED_LABEL: &str = "feed_label";
+/// The language the ad of a campaign on the shop's name is written in,
+/// and of the shop's pages it leads to: two letters (`de`).
+pub const CAMPAIGN_LANGUAGE: &str = "language";
 /// How much more or less a click on a phone is paid, in hundredths
 /// (`-55`); empty for the same.
 pub const CAMPAIGN_PHONE: &str = "phone_adjustment";
@@ -142,11 +181,12 @@ pub const START_PAUSED: &str = "paused";
 pub const START_LIVE: &str = "live";
 
 /// The settings of a Shopping campaign, in the order a page shows them.
-pub const SHOPPING_FIELDS: [&str; 8] = [
+pub const SHOPPING_FIELDS: [&str; 9] = [
     CAMPAIGN_NAME,
     CAMPAIGN_DAILY_BUDGET,
     CAMPAIGN_BID,
-    CAMPAIGN_COUNTRIES,
+    CAMPAIGN_COUNTRY,
+    CAMPAIGN_FEED_LABEL,
     CAMPAIGN_PHONE,
     CAMPAIGN_TABLET,
     CAMPAIGN_START,
@@ -154,11 +194,12 @@ pub const SHOPPING_FIELDS: [&str; 8] = [
 ];
 
 /// The settings of a campaign on the shop's name.
-pub const BRAND_FIELDS: [&str; 8] = [
+pub const BRAND_FIELDS: [&str; 9] = [
     CAMPAIGN_NAME,
     CAMPAIGN_DAILY_BUDGET,
     CAMPAIGN_BID,
-    CAMPAIGN_COUNTRIES,
+    CAMPAIGN_COUNTRY,
+    CAMPAIGN_LANGUAGE,
     CAMPAIGN_START,
     CAMPAIGN_KEYWORDS,
     CAMPAIGN_HEADLINES,
@@ -166,11 +207,12 @@ pub const BRAND_FIELDS: [&str; 8] = [
 ];
 
 /// The settings of a winners campaign.
-pub const WINNERS_FIELDS: [&str; 6] = [
+pub const WINNERS_FIELDS: [&str; 7] = [
     CAMPAIGN_NAME,
     CAMPAIGN_DAILY_BUDGET,
     CAMPAIGN_BID,
-    CAMPAIGN_COUNTRIES,
+    CAMPAIGN_COUNTRY,
+    CAMPAIGN_FEED_LABEL,
     CAMPAIGN_START,
     CAMPAIGN_PRODUCTS,
 ];
@@ -197,8 +239,8 @@ pub const SETTLE_DAYS: u64 = 21;
 
 /// How many ad groups a campaign is created with at most.
 pub const MAX_CAMPAIGN_AD_GROUPS: usize = 100;
-/// How many countries a campaign shows in at most.
-pub const MAX_CAMPAIGN_COUNTRIES: usize = 30;
+/// The longest label Merchant Center gives a feed.
+pub const MAX_FEED_LABEL_LEN: usize = 20;
 /// How many searches a campaign on the shop's name shows for at most.
 pub const MAX_CAMPAIGN_KEYWORDS: usize = 10;
 /// The longest search Google Ads takes as a keyword.
@@ -433,24 +475,31 @@ pub fn normalize_campaign_field(
                 .ok_or(GoogleError::InvalidCampaignAmount)?;
             Ok(timada_core::money::format_amount(cents))
         }
-        CAMPAIGN_COUNTRIES => {
-            let mut countries: Vec<String> = Vec::new();
-            for country in value.split([',', ' ', '\n', ';']) {
-                let country = country.trim().to_ascii_uppercase();
-                if country.is_empty() {
-                    continue;
-                }
-                if geo_target_of(&country).is_none() {
-                    return Err(GoogleError::InvalidCountries);
-                }
-                if !countries.contains(&country) {
-                    countries.push(country);
-                }
+        CAMPAIGN_COUNTRY => {
+            let country = value.trim().to_ascii_uppercase();
+            if geo_target_of(&country).is_none() {
+                return Err(GoogleError::InvalidCountry);
             }
-            if countries.is_empty() || countries.len() > MAX_CAMPAIGN_COUNTRIES {
-                return Err(GoogleError::InvalidCountries);
+            Ok(country)
+        }
+        CAMPAIGN_FEED_LABEL => {
+            let label = value.trim().to_ascii_uppercase();
+            if label.is_empty()
+                || label.len() > MAX_FEED_LABEL_LEN
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+            {
+                return Err(GoogleError::InvalidFeedLabel);
             }
-            Ok(countries.join(", "))
+            Ok(label)
+        }
+        CAMPAIGN_LANGUAGE => {
+            let language = value.trim().to_ascii_lowercase();
+            if language.len() != 2 || !language.bytes().all(|b| b.is_ascii_lowercase()) {
+                return Err(GoogleError::InvalidLanguage);
+            }
+            Ok(language)
         }
         CAMPAIGN_PHONE | CAMPAIGN_TABLET => {
             let typed = value.trim().trim_end_matches('%').trim();
@@ -510,8 +559,12 @@ pub struct CampaignPlan {
     /// In millionths of the account's currency, as Google Ads counts.
     pub daily_budget_micros: u64,
     pub bid_micros: u64,
-    /// Two-letter countries, each one [`geo_target_of`] knows.
-    pub countries: Vec<String>,
+    /// The country it shows in: two letters [`geo_target_of`] knows.
+    pub country: String,
+    /// Of a Shopping campaign: the label of the feed it shows.
+    pub feed_label: String,
+    /// Of a campaign on the shop's name: the language of its ad.
+    pub language: String,
     /// In hundredths; `None` for no adjustment.
     pub phone_percent: Option<i32>,
     pub tablet_percent: Option<i32>,
@@ -558,9 +611,9 @@ pub fn plan_of<'a>(
                 plan.daily_budget_micros = parse_cents(&value).unwrap_or(0) * 10_000;
             }
             CAMPAIGN_BID => plan.bid_micros = parse_cents(&value).unwrap_or(0) * 10_000,
-            CAMPAIGN_COUNTRIES => {
-                plan.countries = value.split(", ").map(str::to_owned).collect();
-            }
+            CAMPAIGN_COUNTRY => plan.country = value,
+            CAMPAIGN_FEED_LABEL => plan.feed_label = value,
+            CAMPAIGN_LANGUAGE => plan.language = value,
             CAMPAIGN_PHONE => plan.phone_percent = percent(),
             CAMPAIGN_TABLET => plan.tablet_percent = percent(),
             CAMPAIGN_START => plan.live = value == START_LIVE,
@@ -1031,7 +1084,8 @@ mod tests {
         assert_eq!(kept(CAMPAIGN_NAME, "  Shopping · Acme "), "Shopping · Acme");
         assert_eq!(kept(CAMPAIGN_BID, "0,3"), "0.30");
         assert_eq!(kept(CAMPAIGN_DAILY_BUDGET, "12"), "12.00");
-        assert_eq!(kept(CAMPAIGN_COUNTRIES, "fr,be ; FR\nlu"), "FR, BE, LU");
+        assert_eq!(kept(CAMPAIGN_COUNTRY, " de "), "DE");
+        assert_eq!(kept(CAMPAIGN_FEED_LABEL, " de-shop "), "DE-SHOP");
         assert_eq!(kept(CAMPAIGN_PHONE, " -55 % "), "-55");
         assert_eq!(kept(CAMPAIGN_TABLET, "+20"), "20");
         assert_eq!(kept(CAMPAIGN_TABLET, "0"), "");
@@ -1072,12 +1126,34 @@ mod tests {
             "google_invalid_campaign_amount"
         );
         assert_eq!(
-            refused(shopping, CAMPAIGN_COUNTRIES, ""),
-            "google_invalid_countries"
+            refused(shopping, CAMPAIGN_COUNTRY, ""),
+            "google_invalid_country"
+        );
+        // One country a campaign: what the first campaigns were given is
+        // no setting any more.
+        assert_eq!(
+            refused(shopping, CAMPAIGN_COUNTRY, "FR, BE"),
+            "google_invalid_country"
         );
         assert_eq!(
-            refused(shopping, CAMPAIGN_COUNTRIES, "FR, Mars"),
-            "google_invalid_countries"
+            refused(shopping, CAMPAIGN_COUNTRIES, "FR, BE"),
+            "google_invalid_campaign"
+        );
+        assert_eq!(
+            refused(shopping, CAMPAIGN_FEED_LABEL, ""),
+            "google_invalid_feed_label"
+        );
+        assert_eq!(
+            refused(shopping, CAMPAIGN_FEED_LABEL, "Deutschland und Österreich"),
+            "google_invalid_feed_label"
+        );
+        assert_eq!(
+            refused(shopping, CAMPAIGN_LANGUAGE, "de"),
+            "google_invalid_campaign"
+        );
+        assert_eq!(
+            refused(CAMPAIGN_BRAND, CAMPAIGN_LANGUAGE, "german"),
+            "google_invalid_language"
         );
         assert_eq!(
             refused(shopping, CAMPAIGN_PHONE, "-95"),
@@ -1124,6 +1200,7 @@ mod tests {
         let brand = |field: &str, value: &str| {
             normalize_campaign_field(CAMPAIGN_BRAND, field, value).unwrap()
         };
+        assert_eq!(brand(CAMPAIGN_LANGUAGE, " DE "), "de");
         assert_eq!(
             brand(CAMPAIGN_KEYWORDS, "acme\n Acme \nacme moto"),
             "acme\nacme moto"
@@ -1152,7 +1229,8 @@ mod tests {
             (CAMPAIGN_NAME, "Shopping · Acme"),
             (CAMPAIGN_DAILY_BUDGET, "10.00"),
             (CAMPAIGN_BID, "0.30"),
-            (CAMPAIGN_COUNTRIES, "FR, BE"),
+            (CAMPAIGN_COUNTRY, "DE"),
+            (CAMPAIGN_FEED_LABEL, "DE"),
             (CAMPAIGN_PHONE, "-55"),
             (CAMPAIGN_START, START_LIVE),
             (CAMPAIGN_AD_GROUPS, "01CAT Arbres à chat"),
@@ -1165,7 +1243,8 @@ mod tests {
                 name: "Shopping · Acme".into(),
                 daily_budget_micros: 10_000_000,
                 bid_micros: 300_000,
-                countries: vec!["FR".into(), "BE".into()],
+                country: "DE".into(),
+                feed_label: "DE".into(),
                 phone_percent: Some(-55),
                 // Left out: no adjustment.
                 tablet_percent: None,
@@ -1189,7 +1268,8 @@ mod tests {
         };
         assert_eq!(without(CAMPAIGN_NAME), "google_invalid_campaign_name");
         assert_eq!(without(CAMPAIGN_BID), "google_invalid_campaign_amount");
-        assert_eq!(without(CAMPAIGN_COUNTRIES), "google_invalid_countries");
+        assert_eq!(without(CAMPAIGN_COUNTRY), "google_invalid_country");
+        assert_eq!(without(CAMPAIGN_FEED_LABEL), "google_invalid_feed_label");
         assert_eq!(without(CAMPAIGN_START), "google_invalid_start");
         assert_eq!(without(CAMPAIGN_AD_GROUPS), "google_invalid_ad_groups");
         let mut dear = shopping;
@@ -1205,7 +1285,8 @@ mod tests {
                 (CAMPAIGN_NAME, "Acme · name"),
                 (CAMPAIGN_DAILY_BUDGET, "2.00"),
                 (CAMPAIGN_BID, "0.30"),
-                (CAMPAIGN_COUNTRIES, "FR"),
+                (CAMPAIGN_COUNTRY, "FR"),
+                (CAMPAIGN_LANGUAGE, "fr"),
                 (CAMPAIGN_START, START_PAUSED),
                 (CAMPAIGN_KEYWORDS, "acme"),
                 (CAMPAIGN_HEADLINES, "Acme\nOfficial shop\nOrder online"),
@@ -1221,10 +1302,28 @@ mod tests {
         assert_eq!(brand.headlines.len(), 3);
         assert_eq!(brand.descriptions.len(), 2);
         assert!(brand.ad_groups.is_empty());
+        assert_eq!(brand.language, "fr");
         assert_ne!(
             campaign_stream_id("shop", CAMPAIGN_SHOPPING),
             campaign_stream_id("shop", CAMPAIGN_BRAND)
         );
+        // A country's campaign has a stream of its own, and none is the
+        // one the shop's first campaign was given.
+        assert_ne!(
+            country_campaign_id("shop", CAMPAIGN_SHOPPING, "DE"),
+            country_campaign_id("shop", CAMPAIGN_SHOPPING, "FR")
+        );
+        assert_ne!(
+            country_campaign_id("shop", CAMPAIGN_SHOPPING, "FR"),
+            campaign_stream_id("shop", CAMPAIGN_SHOPPING)
+        );
+        assert_eq!(
+            campaign_of_subject(&campaign_subject(CAMPAIGN_BRAND, "DE")),
+            Some((CAMPAIGN_BRAND, "DE"))
+        );
+        for subject in ["brand", "brand@", "brand@Mars", "display@DE", "@DE"] {
+            assert_eq!(campaign_of_subject(subject), None, "{subject}");
+        }
     }
 
     #[test]

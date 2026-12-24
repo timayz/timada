@@ -33,7 +33,9 @@ use timada_catalog::{
 };
 use timada_core::money::format_amount;
 use timada_discounts::DiscountError;
-use timada_google::{GoogleError, campaign_fields, normalize_campaign_field, plan_of};
+use timada_google::{
+    GoogleError, campaign_fields, campaign_of_subject, normalize_campaign_field, plan_of,
+};
 use timada_proposals::aggregator::{Change, Fact};
 use timada_proposals::{
     ADS_KEPT_OUT, ADS_SHOWN, CATEGORY_FIELDS, FIELD_ADS, FIELD_BODY, FIELD_CATEGORIES,
@@ -231,7 +233,8 @@ pub fn normalized(
     value: &str,
 ) -> Result<String, Refusal> {
     if kind == KIND_ADS_CAMPAIGN {
-        return Ok(normalize_campaign_field(subject_id, field, value)?);
+        let (campaign, _) = campaign_of_subject(subject_id).ok_or(GoogleError::InvalidCampaign)?;
+        return Ok(normalize_campaign_field(campaign, field, value)?);
     }
     if matches!(
         kind,
@@ -494,13 +497,15 @@ pub async fn subject(
             crate::wording::subject(store, tenant_id, kind, subject_id, proposal_id).await
         }
         KIND_ADS_CAMPAIGN => {
-            let fields = campaign_fields(subject_id);
-            if fields.is_empty() {
+            // One prepared before each country had its own names none:
+            // it is about nothing any more.
+            let Some((campaign, country)) = campaign_of_subject(subject_id) else {
                 return Ok(None);
-            }
-            let held = crate::campaigns::held(store, tenant_id, subject_id).await?;
+            };
+            let fields = campaign_fields(campaign);
+            let held = crate::campaigns::held(store, tenant_id, campaign, country).await?;
             Ok(Some(Subject {
-                name: crate::campaigns::kind_label(subject_id).to_owned(),
+                name: format!("{} · {country}", crate::campaigns::kind_label(campaign)),
                 values: fields
                     .iter()
                     .map(|field| {
@@ -739,12 +744,18 @@ fn whole(kind: &str, subject_id: &str, changes: &[Change]) -> Result<(), Refusal
     if changes.iter().any(|change| !change.before.is_empty()) {
         return Err(GoogleError::CampaignExists.into());
     }
-    plan_of(
-        subject_id,
+    let (campaign, country) =
+        campaign_of_subject(subject_id).ok_or(GoogleError::InvalidCampaign)?;
+    let plan = plan_of(
+        campaign,
         changes
             .iter()
             .map(|change| (change.field.as_str(), change.after.as_str())),
     )?;
+    // The country is the one it was prepared for: another has its own.
+    if plan.country != country {
+        return Err(GoogleError::InvalidCountry.into());
+    }
     Ok(())
 }
 

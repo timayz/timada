@@ -43,7 +43,7 @@ use topcoat::context::Cx;
 
 use crate::app::t::slug::sales::period_of_days;
 use crate::app::t::slug::search_console::landing::{Landing, Landings};
-use crate::campaigns::{held, reach};
+use crate::campaigns::{held_at_home, reach};
 use crate::cluster::Executor;
 use crate::code_mails::claimant;
 use crate::db::Db;
@@ -291,7 +291,7 @@ pub(crate) async fn read_due(
     tenant_id: &str,
     now: u64,
 ) -> anyhow::Result<Option<u32>> {
-    let Some(campaign) = held(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
+    let Some(campaign) = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
         return Ok(None);
     };
     let Some(started) = campaign.live_at else {
@@ -561,7 +561,7 @@ pub async fn standing(
     now: u64,
 ) -> anyhow::Result<Standing> {
     let mut standing = Standing::default();
-    let Some(campaign) = held(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
+    let Some(campaign) = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
         return Ok(standing);
     };
     standing.started_at = campaign.live_at;

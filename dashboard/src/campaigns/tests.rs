@@ -3,8 +3,9 @@ use std::sync::{Arc, Mutex};
 use evento::Evento;
 use serde_json::{Value, json};
 use timada_google::{
-    CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_COUNTRIES, CAMPAIGN_DAILY_BUDGET, CAMPAIGN_NAME,
-    CAMPAIGN_PHONE, CAMPAIGN_START, CAMPAIGN_TABLET, GoogleError, MerchantAccount, START_LIVE,
+    CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_COUNTRIES, CAMPAIGN_COUNTRY, CAMPAIGN_DAILY_BUDGET,
+    CAMPAIGN_FEED_LABEL, CAMPAIGN_LANGUAGE, CAMPAIGN_NAME, CAMPAIGN_PHONE, CAMPAIGN_START,
+    CAMPAIGN_TABLET, GoogleError, MerchantAccount, START_LIVE, campaign_stream_id,
 };
 use timada_proposals::{KIND_ADS_CAMPAIGN, ProposalStatus};
 use timada_tenancy::CreateTenant;
@@ -31,6 +32,9 @@ struct Held {
     mutations: Vec<Vec<Value>>,
     /// What the next batches are answered with, in place of taking them.
     refusals: Vec<(u16, String)>,
+    /// Where each campaign shows, by its number: the place's name at
+    /// Google Ads (`geoTargetConstants/2250`).
+    places: Vec<(String, String)>,
 }
 
 fn answer(held: &Mutex<Held>, request: &Request) -> (u16, String) {
@@ -42,6 +46,28 @@ fn answer(held: &Mutex<Held>, request: &Request) -> (u16, String) {
     let body: Value = serde_json::from_str(&request.body).unwrap();
     if request.line.contains("googleAds:searchStream") {
         let query = body["query"].as_str().unwrap();
+        if query.contains("FROM campaign_criterion") {
+            assert!(
+                query.contains("campaign_criterion.type IN ('LOCATION')"),
+                "{query}"
+            );
+            let results: Vec<Value> = held
+                .places
+                .iter()
+                .filter(|(campaign, _)| query.contains(&format!("campaigns/{campaign}'")))
+                .map(|(campaign, place)| {
+                    json!({"campaignCriterion": {
+                        "resourceName": format!(
+                            "customers/{ACCOUNT}/campaignCriteria/{campaign}~{}",
+                            place.trim_start_matches("geoTargetConstants/")
+                        ),
+                        "location": {"geoTargetConstant": place},
+                        "negative": false,
+                    }})
+                })
+                .collect();
+            return (200, json!([{ "results": results }]).to_string());
+        }
         assert!(
             query.contains("FROM ad_group WHERE campaign.name = '"),
             "{query}"
@@ -73,7 +99,26 @@ fn answer(held: &Mutex<Held>, request: &Request) -> (u16, String) {
     let mut groups = Vec::new();
     let number = format!("{}", 501 + held.campaigns.len());
     let mut created = None;
+    let mut places = Vec::new();
     for operation in &operations {
+        if let Some(removed) = operation["campaignCriterionOperation"]["remove"].as_str() {
+            let (campaign, place) = removed
+                .rsplit('/')
+                .next()
+                .and_then(|name| name.split_once('~'))
+                .unwrap();
+            let place = format!("geoTargetConstants/{place}");
+            held.places
+                .retain(|held| *held != (campaign.to_owned(), place.clone()));
+            answers.push(json!({"campaignCriterionResult": {"resourceName": removed}}));
+            continue;
+        }
+        if let Some(place) =
+            operation["campaignCriterionOperation"]["create"]["location"]["geoTargetConstant"]
+                .as_str()
+        {
+            places.push(place.to_owned());
+        }
         if let Some(update) = operation["campaignOperation"].get("update") {
             let name = update["resourceName"].as_str().unwrap();
             for campaign in &mut held.campaigns {
@@ -105,6 +150,9 @@ fn answer(held: &Mutex<Held>, request: &Request) -> (u16, String) {
         }
     }
     if let Some((name, running)) = created {
+        for place in places {
+            held.places.push((number.clone(), place));
+        }
         held.campaigns.push((name, number, running, groups));
     }
     held.mutations.push(operations);
@@ -184,14 +232,24 @@ impl Rig {
     }
 
     fn shopping(start: &str) -> Draft {
+        Self::shopping_in("FR", start)
+    }
+
+    /// The Shopping campaign of `country`, as its page prepares it.
+    fn shopping_in(country: &str, start: &str) -> Draft {
+        let name = match country {
+            "FR" => "Shopping · Acme".to_owned(),
+            country => format!("Shopping · Acme · {country}"),
+        };
         Draft {
             kind: KIND_ADS_CAMPAIGN.to_owned(),
-            subject_id: CAMPAIGN_SHOPPING.to_owned(),
+            subject_id: campaign_subject(CAMPAIGN_SHOPPING, country),
             values: [
-                (CAMPAIGN_NAME, "Shopping · Acme"),
+                (CAMPAIGN_NAME, name.as_str()),
                 (CAMPAIGN_DAILY_BUDGET, "10"),
                 (CAMPAIGN_BID, "0.30"),
-                (CAMPAIGN_COUNTRIES, "FR, BE"),
+                (CAMPAIGN_COUNTRY, country),
+                (CAMPAIGN_FEED_LABEL, country),
                 (CAMPAIGN_PHONE, "-55"),
                 (CAMPAIGN_TABLET, "-40"),
                 (CAMPAIGN_START, start),
@@ -238,7 +296,11 @@ impl Rig {
     }
 
     async fn campaign(&self, kind: &str) -> Option<CampaignState> {
-        held(&self.store, &self.shop, kind).await.unwrap()
+        self.campaign_in(kind, "FR").await
+    }
+
+    async fn campaign_in(&self, kind: &str, country: &str) -> Option<CampaignState> {
+        held(&self.store, &self.shop, kind, country).await.unwrap()
     }
 
     fn mutations(&self) -> Vec<Vec<Value>> {
@@ -270,8 +332,8 @@ async fn an_approved_campaign_is_created_once_as_the_member_left_it() {
     rig.settle(&id).await;
     assert!(rig.stand_in.lines().is_empty());
     let waiting = rig.proposal(&id).await;
-    assert_eq!(waiting.subject_name, "First Shopping campaign");
-    assert_eq!(waiting.changes.len(), 8);
+    assert_eq!(waiting.subject_name, "Shopping campaign · FR");
+    assert_eq!(waiting.changes.len(), 9);
     assert!(
         waiting
             .changes
@@ -322,6 +384,8 @@ async fn an_approved_campaign_is_created_once_as_the_member_left_it() {
     assert_eq!(created["advertisingChannelType"], "SHOPPING");
     assert_eq!(created["status"], "PAUSED");
     assert_eq!(created["shoppingSetting"]["merchantId"], "5550001");
+    // France's feed, and no other country's.
+    assert_eq!(created["shoppingSetting"]["feedLabel"], "FR");
     assert_eq!(
         created["containsEuPoliticalAdvertising"],
         "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING"
@@ -332,7 +396,13 @@ async fn an_approved_campaign_is_created_once_as_the_member_left_it() {
             .iter()
             .filter_map(|criterion| criterion["location"]["geoTargetConstant"].as_str())
             .collect::<Vec<_>>(),
-        vec!["geoTargetConstants/2250", "geoTargetConstants/2056"]
+        vec!["geoTargetConstants/2250"]
+    );
+    // No language is told: Google Ads refuses one on some campaigns.
+    assert!(
+        criteria
+            .iter()
+            .all(|criterion| criterion.get("language").is_none())
     );
     // Phones at -55 %, and no word of the tablets.
     let devices: Vec<_> = criteria
@@ -506,12 +576,13 @@ async fn a_campaign_on_the_shops_name_is_a_search_campaign_with_one_ad() {
         .unwrap();
     let draft = Draft {
         kind: KIND_ADS_CAMPAIGN.to_owned(),
-        subject_id: CAMPAIGN_BRAND.to_owned(),
+        subject_id: campaign_subject(CAMPAIGN_BRAND, "FR"),
         values: [
             (CAMPAIGN_NAME, "Acme · name"),
             (CAMPAIGN_DAILY_BUDGET, "2"),
             (CAMPAIGN_BID, "0.30"),
-            (CAMPAIGN_COUNTRIES, "FR"),
+            (CAMPAIGN_COUNTRY, "FR"),
+            (CAMPAIGN_LANGUAGE, "fr"),
             (CAMPAIGN_START, START_PAUSED),
             (CAMPAIGN_KEYWORDS, "acme\nacme moto"),
             (CAMPAIGN_HEADLINES, "Acme\nOfficial shop\nOrder online"),
@@ -569,12 +640,13 @@ async fn a_winners_campaign_outranks_the_first_and_shows_the_products_named() {
     let rig = Rig::new().await;
     let draft = Draft {
         kind: KIND_ADS_CAMPAIGN.to_owned(),
-        subject_id: timada_google::CAMPAIGN_WINNERS.to_owned(),
+        subject_id: campaign_subject(timada_google::CAMPAIGN_WINNERS, "FR"),
         values: [
             (CAMPAIGN_NAME, "Winners · Acme"),
             (CAMPAIGN_DAILY_BUDGET, "10"),
             (CAMPAIGN_BID, "0.34"),
-            (CAMPAIGN_COUNTRIES, "FR"),
+            (CAMPAIGN_COUNTRY, "FR"),
+            (CAMPAIGN_FEED_LABEL, "FR"),
             (CAMPAIGN_START, START_PAUSED),
             (
                 timada_google::CAMPAIGN_PRODUCTS,
@@ -598,6 +670,7 @@ async fn a_winners_campaign_outranks_the_first_and_shows_the_products_named() {
     let created = creates(batch, "campaignOperation")[0];
     assert_eq!(created["advertisingChannelType"], "SHOPPING");
     assert_eq!(created["shoppingSetting"]["campaignPriority"], 2);
+    assert_eq!(created["shoppingSetting"]["feedLabel"], "FR");
     assert_eq!(created["shoppingSetting"]["merchantId"], "5550001");
     // One ad group: each item named, and no other.
     assert_eq!(creates(batch, "adGroupOperation").len(), 1);
@@ -628,10 +701,7 @@ async fn a_paused_campaign_is_set_running_when_a_member_asks() {
     assert_eq!(rig.mutations().len(), 1);
 
     // Google Ads refuses: the member reads why, and may ask again.
-    connections
-        .request_live(ALICE, &rig.shop, CAMPAIGN_SHOPPING)
-        .await
-        .unwrap();
+    connections.request_live(ALICE, &stream).await.unwrap();
     rig.held.lock().unwrap().refusals.push((
         400,
         r#"{"error":{"message":"Bad","details":[{"errors":[{"errorCode":{"campaignError":"CAMPAIGN_CANNOT_USE_SHARED_BUDGET"},"message":"The budget cannot be used."}]}]}}"#.into(),
@@ -647,10 +717,7 @@ async fn a_paused_campaign_is_set_running_when_a_member_asks() {
         )
     );
 
-    connections
-        .request_live(ALICE, &rig.shop, CAMPAIGN_SHOPPING)
-        .await
-        .unwrap();
+    connections.request_live(ALICE, &stream).await.unwrap();
     set_live(&rig.store, &rig.google, &stream).await.unwrap();
     let live = rig.campaign(CAMPAIGN_SHOPPING).await.unwrap();
     assert!(live.live_at.is_some());
@@ -710,6 +777,299 @@ async fn a_campaign_seen_showing_ads_is_recorded_as_running() {
         rig.campaign(CAMPAIGN_SHOPPING).await.unwrap().live_at,
         Some(live_at)
     );
+}
+
+/// Writes the campaign the shop was given before each country had its
+/// own, as Google Ads holds it: one for all its `countries`.
+async fn first_campaign(rig: &Rig, countries: &[&str]) -> String {
+    use timada_google::aggregator::{CampaignCreated, CampaignSetting};
+    let id = campaign_stream_id(&rig.shop, CAMPAIGN_SHOPPING);
+    let settings = [
+        (CAMPAIGN_NAME, "Shopping · Acme".to_owned()),
+        (CAMPAIGN_DAILY_BUDGET, "10.00".to_owned()),
+        (CAMPAIGN_BID, "0.30".to_owned()),
+        (CAMPAIGN_COUNTRIES, countries.join(", ")),
+        (CAMPAIGN_PHONE, "-55".to_owned()),
+        (CAMPAIGN_TABLET, String::new()),
+        (CAMPAIGN_START, START_LIVE.to_owned()),
+        (CAMPAIGN_AD_GROUPS, "01CAT Arbres à chat".to_owned()),
+    ];
+    let mut write = evento::append(&id);
+    write.original_version(0);
+    write.event(&CampaignCreated {
+        tenant_id: rig.shop.clone(),
+        customer_id: ACCOUNT.to_owned(),
+        kind: CAMPAIGN_SHOPPING.to_owned(),
+        campaign_id: "77".to_owned(),
+        name: "Shopping · Acme".to_owned(),
+        settings: settings
+            .into_iter()
+            .map(|(field, value)| CampaignSetting {
+                field: field.to_owned(),
+                value,
+            })
+            .collect(),
+        ad_groups: vec![CampaignAdGroup {
+            ad_group_id: "70".into(),
+            category_id: "01CAT".into(),
+            name: "Arbres à chat".into(),
+        }],
+        live: true,
+        proposal_id: "proposal-0".to_owned(),
+        created_by: ALICE.to_owned(),
+    });
+    write.commit(&rig.store).await.unwrap();
+    let mut held = rig.held.lock().unwrap();
+    held.campaigns.push((
+        "Shopping · Acme".to_owned(),
+        "77".to_owned(),
+        true,
+        vec![("70".to_owned(), "Arbres à chat".to_owned())],
+    ));
+    for country in countries {
+        let place = format!("geoTargetConstants/{}", geo_target_of(country).unwrap());
+        held.places.push(("77".to_owned(), place));
+    }
+    id
+}
+
+/// A shop whose first campaign shows in France, Belgium and Germany on
+/// one budget gives Germany its own: the first keeps its history as
+/// France's and no longer shows in Germany.
+#[tokio::test]
+async fn a_countrys_own_campaign_takes_the_country_from_the_first_one() {
+    let rig = Rig::new().await;
+    let first = first_campaign(&rig, &["FR", "BE", "DE"]).await;
+    // The first is France's, the shop's home: Germany has none yet.
+    assert_eq!(rig.campaign(CAMPAIGN_SHOPPING).await.unwrap().id, first);
+    assert!(rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.is_none());
+    // France has its campaign: a second is refused.
+    let again = prepare(&rig.store, &rig.shop, BOB, Rig::shopping(START_LIVE), now()).await;
+    assert!(matches!(
+        again,
+        Err(Refusal::Google(GoogleError::CampaignExists))
+    ));
+    assert_eq!(
+        shared_with(&rig.store, &rig.shop, CAMPAIGN_SHOPPING, "DE")
+            .await
+            .unwrap()
+            .map(|first| first.campaign_id),
+        Some("77".to_owned())
+    );
+    assert!(
+        shared_with(&rig.store, &rig.shop, CAMPAIGN_SHOPPING, "FR")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let id = rig
+        .approved(Rig::shopping_in("DE", START_PAUSED), &[])
+        .await;
+    rig.settle(&id).await;
+    assert_eq!(rig.proposal(&id).await.status, ProposalStatus::Applied);
+    let germany = rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.unwrap();
+    assert_ne!(germany.id, first);
+    assert_eq!(germany.country(), "DE");
+    let batch = rig.mutations().pop().unwrap();
+    let created = creates(&batch, "campaignOperation")[0];
+    assert_eq!(created["name"], "Shopping · Acme · DE");
+    assert_eq!(created["shoppingSetting"]["feedLabel"], "DE");
+    assert_eq!(
+        creates(&batch, "campaignCriterionOperation")
+            .iter()
+            .filter_map(|criterion| criterion["location"]["geoTargetConstant"].as_str())
+            .collect::<Vec<_>>(),
+        vec!["geoTargetConstants/2276"]
+    );
+    // Its own budget.
+    assert_eq!(creates(&batch, "campaignBudgetOperation").len(), 1);
+
+    // The first is asked to leave Germany, under the same approval.
+    let leaving = rig.campaign(CAMPAIGN_SHOPPING).await.unwrap();
+    assert_eq!(leaving.id, first);
+    assert_eq!(leaving.leaving, vec![("DE".to_owned(), ALICE.to_owned())]);
+
+    // Google Ads does not take it: it says so, and may be asked again.
+    rig.held.lock().unwrap().refusals.push((
+        400,
+        r#"{"error":{"message":"Bad","details":[{"errors":[{"errorCode":{"criterionError":"CANNOT_REMOVE"},"message":"Not now."}]}]}}"#.into(),
+    ));
+    leave(&rig.store, &rig.google, &first, "DE").await.unwrap();
+    let failed = rig.campaign(CAMPAIGN_SHOPPING).await.unwrap();
+    assert!(failed.leaving.is_empty());
+    assert_eq!(failed.leave_errors.len(), 1);
+    assert_eq!(failed.countries(), vec!["FR", "BE", "DE"]);
+
+    connections(rig.store.clone())
+        .request_leave(ALICE, &first, "DE")
+        .await
+        .unwrap();
+    leave(&rig.store, &rig.google, &first, "DE").await.unwrap();
+    let left = rig.campaign(CAMPAIGN_SHOPPING).await.unwrap();
+    assert_eq!(left.countries(), vec!["FR", "BE"]);
+    assert!(left.leave_errors.is_empty());
+    let removal = rig.mutations().pop().unwrap();
+    assert_eq!(
+        removal,
+        vec![json!({"campaignCriterionOperation": {
+            "remove": "customers/1234567890/campaignCriteria/77~2276",
+        }})]
+    );
+    // Germany's own campaign still shows in Germany, the first elsewhere.
+    let places = rig.held.lock().unwrap().places.clone();
+    assert_eq!(
+        places,
+        vec![
+            ("77".to_owned(), "geoTargetConstants/2250".to_owned()),
+            ("77".to_owned(), "geoTargetConstants/2056".to_owned()),
+            (
+                germany.campaign_id.clone(),
+                "geoTargetConstants/2276".to_owned()
+            ),
+        ]
+    );
+    // Delivered again: nothing more is asked.
+    let asked = rig.stand_in.lines().len();
+    leave(&rig.store, &rig.google, &first, "DE").await.unwrap();
+    assert_eq!(rig.stand_in.lines().len(), asked);
+    // Both are the shop's, each for its country.
+    let mut all: Vec<(String, String)> = held_all(&rig.store, &rig.shop)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(country, campaign)| (country, campaign.campaign_id))
+        .collect();
+    all.sort();
+    assert_eq!(
+        all,
+        vec![
+            ("DE".to_owned(), germany.campaign_id),
+            ("FR".to_owned(), "77".to_owned()),
+        ]
+    );
+}
+
+/// A place someone took out at Google Ads already is left all the same.
+#[tokio::test]
+async fn a_country_taken_out_at_google_ads_already_is_left() {
+    let rig = Rig::new().await;
+    let first = first_campaign(&rig, &["FR", "DE"]).await;
+    rig.held
+        .lock()
+        .unwrap()
+        .places
+        .retain(|(_, place)| place != "geoTargetConstants/2276");
+    connections(rig.store.clone())
+        .request_leave(ALICE, &first, "DE")
+        .await
+        .unwrap();
+    leave(&rig.store, &rig.google, &first, "DE").await.unwrap();
+    assert!(rig.mutations().is_empty());
+    assert_eq!(
+        rig.campaign(CAMPAIGN_SHOPPING).await.unwrap().countries(),
+        vec!["FR"]
+    );
+}
+
+#[tokio::test]
+async fn a_running_campaign_is_paused_alone_when_a_member_asks() {
+    let rig = Rig::new().await;
+    let france = rig.approved(Rig::shopping(START_LIVE), &[]).await;
+    rig.settle(&france).await;
+    let germany = rig.approved(Rig::shopping_in("DE", START_LIVE), &[]).await;
+    rig.settle(&germany).await;
+    let connections = connections(rig.store.clone());
+    let stream = rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.unwrap().id;
+    // Nobody asked: nothing is told to Google Ads.
+    set_paused(&rig.store, &rig.google, &stream).await.unwrap();
+    assert_eq!(rig.mutations().len(), 2);
+
+    connections.request_pause(ALICE, &stream).await.unwrap();
+    set_paused(&rig.store, &rig.google, &stream).await.unwrap();
+    let paused = rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.unwrap();
+    assert!(paused.is_held_paused());
+    assert_eq!(
+        paused.paused.as_ref().map(|(_, why)| why.as_str()),
+        Some(PAUSED_BY_MEMBER)
+    );
+    let update = &rig.mutations()[2][0]["campaignOperation"];
+    assert_eq!(
+        update["update"],
+        json!({"resourceName": "customers/1234567890/campaigns/502", "status": "PAUSED"})
+    );
+    // France's runs on.
+    assert!(
+        rig.campaign(CAMPAIGN_SHOPPING)
+            .await
+            .unwrap()
+            .live_at
+            .is_some()
+    );
+    let held = rig.held.lock().unwrap().campaigns.clone();
+    assert!(held[0].2);
+    assert!(!held[1].2);
+    drop(held);
+    // Delivered again: nothing more.
+    set_paused(&rig.store, &rig.google, &stream).await.unwrap();
+    assert_eq!(rig.mutations().len(), 3);
+
+    // Set running again from the page.
+    connections.request_live(ALICE, &stream).await.unwrap();
+    set_live(&rig.store, &rig.google, &stream).await.unwrap();
+    let live = rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.unwrap();
+    assert!(live.live_at.is_some());
+    assert!(!live.is_held_paused());
+}
+
+#[test]
+fn an_ad_on_the_shops_name_is_written_in_the_countrys_language() {
+    let others = ["de".to_owned(), "nl".to_owned()];
+    assert_eq!(language_for("DE", "fr", &others), "de");
+    assert_eq!(language_for("AT", "fr", &others), "de");
+    assert_eq!(language_for("BE", "fr", &others), "nl");
+    assert_eq!(language_for("BE", "fr", &[]), "fr");
+    // A country whose language the shop is not read in: its main one.
+    assert_eq!(language_for("IT", "fr", &others), "fr");
+    assert_eq!(language_for("JP", "fr", &others), "fr");
+    // A shop that never chose its languages.
+    assert_eq!(language_for("DE", "", &[]), "de");
+    assert_eq!(language_for("JP", "", &[]), "en");
+
+    let (headlines, descriptions) = brand_texts("de", "Acme");
+    assert_eq!(
+        headlines,
+        vec!["Acme", "Offizieller Shop", "Online bestellen"]
+    );
+    assert_eq!(descriptions[0], "Acme: der offizielle Shop.");
+    assert_eq!(
+        brand_texts("fr", "Acme").1[0],
+        "Acme : la boutique officielle."
+    );
+    assert_eq!(brand_texts("ja", "Acme").0[1], "Official shop");
+    // What Google Ads takes: 30 characters a headline, 90 a description.
+    for language in ["en", "fr", "de", "nl", "it", "es"] {
+        let (headlines, descriptions) = brand_texts(
+            language,
+            "A shop whose name is longer than a headline takes",
+        );
+        assert!(
+            headlines.iter().all(|line| line.chars().count() <= 30),
+            "{language}"
+        );
+        assert!(
+            descriptions.iter().all(|line| line.chars().count() <= 90),
+            "{language}"
+        );
+        let normal = |field: &str, lines: &[String]| {
+            timada_google::normalize_campaign_field(CAMPAIGN_BRAND, field, &lines.join("\n"))
+        };
+        assert!(normal(CAMPAIGN_HEADLINES, &headlines).is_ok(), "{language}");
+        assert!(
+            normal(CAMPAIGN_DESCRIPTIONS, &descriptions).is_ok(),
+            "{language}"
+        );
+    }
 }
 
 fn category(id: &str, name: &str, parent: Option<&str>) -> CategoryRow {

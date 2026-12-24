@@ -12,7 +12,7 @@ use topcoat::{
 use super::tuning_url;
 use crate::app::t::slug::google::google;
 use crate::app::t::slug::require_tenant;
-use crate::campaigns::held;
+use crate::campaigns::held_at_home;
 use crate::tuning::may_tune;
 
 /// Asks for a tuning round. The numbers are read and the proposals
@@ -23,7 +23,7 @@ pub async fn round(cx: &Cx) -> Result<SeeOther> {
     let access = require_tenant(cx).await?;
     access.require_permission(cx, PERMISSION_ADS_MANAGE).await?;
     let slug = access.tenant.slug.as_str();
-    let campaign = held(access.executor()?, access.tenant_id(), CAMPAIGN_SHOPPING)
+    let campaign = held_at_home(access.executor()?, access.tenant_id(), CAMPAIGN_SHOPPING)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
     if let Err(err) = may_tune(campaign.as_ref(), crate::auth::now()) {

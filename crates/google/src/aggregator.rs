@@ -421,9 +421,14 @@ pub struct CampaignAdGroup {
 }
 
 /// A campaign timada created in a shop's Google Ads account once a member
-/// approved it. Its id is made of the shop and the kind of campaign
-/// ([`campaign_stream_id`](crate::campaign_stream_id)), so a shop has one of
-/// each kind, and it lives in the platform's tenant.
+/// approved it. Its id is made of the shop, the kind of campaign and the
+/// country it is for
+/// ([`country_campaign_id`](crate::country_campaign_id)), so a shop has one
+/// of each kind in each country, each with its own budget, bids and pause;
+/// it lives in the platform's tenant. The campaign a shop was given before
+/// each country had its own keeps its stream
+/// ([`campaign_stream_id`](crate::campaign_stream_id)) and its history, and
+/// stands as its home country's.
 #[evento::aggregate(name = "timada-google/Campaign")]
 pub enum Campaign {
     /// Google Ads took the campaign.
@@ -488,6 +493,42 @@ pub enum Campaign {
     /// Google Ads did not take the pause, so the campaign may still run
     /// there; `reason` says why, for the member.
     PauseFailed { reason: String, failed_by: String },
+    /// A member asked for a running campaign to be paused: the host tells
+    /// Google Ads.
+    PauseRequested { requested_by: String },
+    /// A campaign that shows in several countries is asked to stop showing
+    /// in one, which has a campaign of its own now: the host tells Google
+    /// Ads.
+    LeaveRequested {
+        country: String,
+        requested_by: String,
+    },
+    /// The campaign no longer shows in the country, as Google Ads was
+    /// told.
+    CountryLeft { country: String, left_by: String },
+    /// Google Ads did not take it, so the campaign still shows in the
+    /// country, beside that country's own; `reason` says why, for the
+    /// member.
+    LeaveFailed {
+        country: String,
+        reason: String,
+        failed_by: String,
+    },
+}
+
+/// The countries a shop has a campaign in, kind by kind: what finds its
+/// campaigns again, whatever it sells in now. Its id is made of the shop's
+/// ([`campaign_book_id`](crate::campaign_book_id)), and it lives in the
+/// platform's tenant. A line is written before the campaign's own stream,
+/// so a campaign is never there without its line.
+#[evento::aggregate(name = "timada-google/CampaignBook")]
+pub enum CampaignBook {
+    /// A campaign of `kind` is being recorded for `country`.
+    CampaignListed {
+        tenant_id: String,
+        kind: String,
+        country: String,
+    },
 }
 
 /// How a shop's campaign is tuned: the thresholds its rounds decide on,

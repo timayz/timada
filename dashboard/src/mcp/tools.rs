@@ -911,7 +911,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_ads_campaign",
-        description: "Prepares the shop's first campaign for a person to approve: Standard Shopping with one ad group a category (kind shopping), or a small Search campaign on the shop's own name (kind brand). A setting left out takes what the dashboard's form starts from. Nothing is sent to Google Ads until it is approved. Refused, with what is missing, while the shop is not ready (launch_path says what holds), and while one waits already.",
+        description: "Prepares a campaign of the shop in one country for a person to approve: Standard Shopping with one ad group a category, showing that country's feed (kind shopping), or a small Search campaign on the shop's own name, written in the country's language (kind brand). Each country has its own campaign, with its own budget, bids and pause. A setting left out takes what the dashboard's form starts from. Nothing is sent to Google Ads until it is approved. Refused, with what is missing, while the shop is not ready (launch_path says what holds), while one waits already, and once the country has one.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
@@ -931,10 +931,22 @@ pub const TOOLS: &[Tool] = &[
                 "The most a click is paid, to start with, as 0.30.",
             ),
             (
-                "countries",
+                "country",
                 "string",
                 false,
-                "Where the ads show: two-letter countries, as FR, BE.",
+                "The country it is for and shows in: its two letters, as DE, among the ones the shop delivers to. The shop's home country when left out.",
+            ),
+            (
+                "feed_label",
+                "string",
+                false,
+                "Shopping only: the label Merchant Center knows that country's feed under. The country's two letters when left out.",
+            ),
+            (
+                "language",
+                "string",
+                false,
+                "Brand only: the two letters of the language the ad is written in, among the ones the shop's pages are read in. The country's own when left out.",
             ),
             (
                 "phone_adjustment",
