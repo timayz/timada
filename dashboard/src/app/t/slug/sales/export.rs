@@ -30,6 +30,7 @@ pub async fn export(cx: &Cx) -> Result<impl IntoResponse> {
     Ok((
         download_headers(&name),
         sales_csv(
+            access.executor()?.clone(),
             context::<Db>(cx).clone(),
             access.tenant.id.clone(),
             days.period(&zone),

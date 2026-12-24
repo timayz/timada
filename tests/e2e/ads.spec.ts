@@ -127,6 +127,11 @@ test("a shop chooses its Google Ads account and reads what its ads cost and brou
     await expect(page.locator('[data-sales-ad-table="categories"] [data-sales-ad-row="none"]')).toContainText(
       "In no category",
     );
+    // The campaign was made at Google Ads itself: it says no country, and
+    // its cost counts in none.
+    await expect(page.locator("[data-sales-countries]")).toHaveAttribute("data-sales-countries", "EUR");
+    await expect(page.locator("[data-sales-country]")).toHaveCount(0);
+    await expect(page.locator("[data-sales-other-spend]")).toHaveAttribute("data-sales-other-spend", "2400");
 
     // The same in the file.
     const downloading = page.waitForEvent("download");

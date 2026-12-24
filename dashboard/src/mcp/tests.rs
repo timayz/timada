@@ -290,6 +290,9 @@ async fn a_changed_key_answers_by_the_change_from_the_next_call_on() {
         .unwrap();
     let (refused, said) = sales().await;
     assert!(!refused, "{said}");
+    // Nothing sold yet: no country to tell, and no ad spend read.
+    assert_eq!(said["by_country"]["countries"], json!([]));
+    assert_eq!(said["by_country"]["ad_spend_of_no_country"], "0.00");
 
     // And takes them back.
     tenancy

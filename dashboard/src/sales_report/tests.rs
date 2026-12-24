@@ -290,7 +290,9 @@ async fn sales_are_set_against_what_the_ads_that_brought_them_cost() {
     assert_eq!(before.products[0].verdict(), None);
 
     // The file says the same, a section a kind of row.
-    let file = sales_lines(&db, SHOP, EVER, DAYS.0, DAYS.1).await.unwrap();
+    let file = sales_lines(&db, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
     let lines: Vec<&str> = file.lines().collect();
     assert_eq!(lines[0], "total,,,EUR,6,6,357.00,0.00,,100.00,3.57,,");
     assert!(
@@ -381,7 +383,9 @@ async fn spend_in_another_currency_is_not_set_against_the_sales() {
     assert_eq!((tree.spend_cents, tree.sales_cents), (5_000, 0));
     assert_eq!(tree.verdict(), Some(Verdict::Costs));
     // The file's total, in euros, carries no spend.
-    let file = sales_lines(&db, SHOP, EVER, DAYS.0, DAYS.1).await.unwrap();
+    let file = sales_lines(&db, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
     assert_eq!(
         file.lines().next(),
         Some("total,,,EUR,1,1,99.00,0.00,30.00,,,,")
@@ -394,7 +398,9 @@ async fn spend_in_another_currency_is_not_set_against_the_sales() {
 async fn the_file_tells_the_sales_by_state_of_the_united_states() {
     let db = shop().await;
     order(&db, "o1", None, ("01TREE", "Cat tree"), 9_900, None).await;
-    let file = sales_lines(&db, SHOP, EVER, DAYS.0, DAYS.1).await.unwrap();
+    let file = sales_lines(&db, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
     assert!(!file.contains("us_state"), "{file}");
 
     for (id, region, total_cents, refunded_cents) in [
@@ -412,7 +418,9 @@ async fn the_file_tells_the_sales_by_state_of_the_united_states() {
         .await
         .unwrap();
     }
-    let file = sales_lines(&db, SHOP, EVER, DAYS.0, DAYS.1).await.unwrap();
+    let file = sales_lines(&db, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
     let states: Vec<&str> = file
         .lines()
         .filter(|line| line.starts_with("us_state,"))
@@ -425,4 +433,177 @@ async fn the_file_tells_the_sales_by_state_of_the_united_states() {
             "us_state,,,USD,1,,10.00,0.00,,,,,",
         ]
     );
+}
+
+/// An order delivered in `country`, as the orders' read model keeps it.
+async fn delivered(
+    db: &Db,
+    id: &str,
+    country: &str,
+    source: Option<&str>,
+    (currency, total_cents, refunded_cents): (&str, i64, i64),
+    profit_cents: Option<i64>,
+) {
+    db.execute(
+        "INSERT INTO orders_sales (tenant_id, order_id, placed_at, currency, counted,
+            total_cents, refunded_cents, item_count, profit_cents, source, country)
+         VALUES (?1, ?2, 100, ?3, 1, ?4, ?5, 2, ?6, ?7, ?8)",
+        params_from_iter([
+            timada_core::db::Value::from(SHOP),
+            timada_core::db::Value::from(id),
+            timada_core::db::Value::from(currency),
+            timada_core::db::Value::from(total_cents),
+            timada_core::db::Value::from(refunded_cents),
+            timada_core::db::Value::from(profit_cents),
+            timada_core::db::Value::from(source),
+            timada_core::db::Value::from(country),
+        ]),
+    )
+    .await
+    .unwrap();
+}
+
+/// A day of one campaign, on computers.
+async fn campaign_day(db: &Db, campaign_id: &str, day: &str, cost_micros: i64) {
+    db.execute(
+        "INSERT INTO google_ads_campaigns (tenant_id, customer_id, day, campaign_id, device,
+            name, cost_micros, impressions, clicks, conversions_milli, value_micros)
+         VALUES (?1, ?2, ?3, ?4, 'desktop', 'Campaign', ?5, 100, 10, 1000, 50000000)",
+        (SHOP, ACCOUNT, day, campaign_id, cost_micros),
+    )
+    .await
+    .unwrap();
+}
+
+/// The campaigns timada holds: France's two and Germany's one.
+fn campaigns() -> BTreeMap<String, String> {
+    [("11", "FR"), ("12", "FR"), ("21", "DE")]
+        .into_iter()
+        .map(|(campaign, country)| (campaign.to_owned(), country.to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn each_country_s_sales_are_set_against_what_its_own_campaigns_cost() {
+    use countries::{ads_by_country, country_report};
+
+    let db = shop().await;
+    spend(&db, "EUR", 100_000_000, &[]).await;
+    // France: its Shopping and its brand campaign, 40.00 and 10.00.
+    campaign_day(&db, "11", "2026-11-20", 40_000_000).await;
+    campaign_day(&db, "12", "2026-11-21", 10_000_000).await;
+    // Germany: 30.00, of which 5.00 on a day outside the period.
+    campaign_day(&db, "21", "2026-11-20", 25_000_000).await;
+    campaign_day(&db, "21", "2026-10-20", 5_000_000).await;
+    // A campaign made at Google Ads itself: no country.
+    campaign_day(&db, "99", "2026-11-20", 20_000_000).await;
+
+    let ad = Some("google / cpc");
+    // France: an ad's order and a free one, both costed.
+    delivered(&db, "fr-1", "FR", ad, ("EUR", 20000, 0), Some(6000)).await;
+    delivered(&db, "fr-2", "FR", None, ("EUR", 10000, 1000), Some(3000)).await;
+    // Germany: one ad's order that left less than the ads cost.
+    delivered(&db, "de-1", "DE", ad, ("EUR", 5000, 0), Some(1500)).await;
+    // Belgium: sold with no campaign of its own, one order not costed.
+    delivered(&db, "be-1", "BE", ad, ("EUR", 4000, 0), Some(1000)).await;
+    delivered(&db, "be-2", "BE", None, ("EUR", 3000, 0), None).await;
+    // In dollars: left out of a report in euros.
+    delivered(&db, "us-1", "US", None, ("USD", 9000, 0), Some(2000)).await;
+
+    let report = country_report(&db, &campaigns(), SHOP, EVER, DAYS)
+        .await
+        .unwrap();
+    assert_eq!(report.currency, "EUR");
+    assert!(report.connected);
+    assert_eq!(report.other_spend_cents, 2000);
+    assert_eq!(report.left_out, vec!["USD".to_owned()]);
+    let keys: Vec<&str> = report.rows.iter().map(|row| row.key()).collect();
+    assert_eq!(keys, vec!["FR", "BE", "DE"]);
+
+    let france = report.row("FR").unwrap();
+    assert_eq!(france.name(), "France");
+    assert_eq!((france.orders, france.items), (2, 4));
+    assert_eq!((france.revenue_cents, france.refunded_cents), (30000, 1000));
+    // 60.00 and 30.00 less the 10.00 given back.
+    assert_eq!(france.profit_cents, 8000);
+    assert_eq!((france.ad_orders, france.ad_revenue_cents), (1, 20000));
+    assert_eq!(france.spend_cents, Some(5000));
+    // 200.00 an ad brought for 50.00 spent.
+    assert_eq!(france.return_hundredths(), Some(400));
+    assert_eq!(france.after_ads_cents(), Some(3000));
+
+    // Germany costs more than it leaves.
+    let germany = report.row("DE").unwrap();
+    assert_eq!(germany.spend_cents, Some(2500));
+    assert_eq!(germany.return_hundredths(), Some(200));
+    assert_eq!(germany.after_ads_cents(), Some(-1000));
+
+    // Belgium has no campaign: no spend, no return, and nothing left told.
+    let belgium = report.row("BE").unwrap();
+    assert_eq!((belgium.orders, belgium.costed_orders), (2, 1));
+    assert_eq!(belgium.spend_cents, None);
+    assert_eq!(belgium.return_hundredths(), None);
+    assert_eq!(belgium.after_ads_cents(), None);
+
+    // A country whose campaign cost nothing over the days still has one.
+    let quiet = country_report(&db, &campaigns(), SHOP, EVER, ("2026-09-01", "2026-09-30"))
+        .await
+        .unwrap();
+    assert_eq!(quiet.row("DE").unwrap().spend_cents, Some(0));
+    assert_eq!(quiet.other_spend_cents, 0);
+
+    // What Google Ads counted, by country.
+    let (spent, other) = ads_by_country(&db, &campaigns(), SHOP, ACCOUNT, DAYS)
+        .await
+        .unwrap();
+    let rows: Vec<(&str, i64, i64, usize)> = spent
+        .iter()
+        .map(|row| {
+            (
+                row.country.as_str(),
+                row.figures.cost_cents(),
+                row.figures.clicks,
+                row.campaigns.len(),
+            )
+        })
+        .collect();
+    assert_eq!(rows, vec![("FR", 5000, 20, 2), ("DE", 2500, 10, 1)]);
+    assert_eq!(other.cost_cents(), 2000);
+
+    // The file has a line a country, with what its campaigns cost.
+    let file = sales_lines(&db, &campaigns(), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
+    let lines: Vec<&str> = file
+        .lines()
+        .filter(|line| line.starts_with("country,"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            "country,FR,France,EUR,2,4,300.00,10.00,80.00,50.00,4.00,,30.00",
+            "country,BE,Belgium,EUR,2,4,70.00,0.00,,,,,",
+            "country,DE,Germany,EUR,1,2,50.00,0.00,15.00,25.00,2.00,,-10.00",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_shop_without_an_ads_account_still_reads_its_sales_by_country() {
+    use countries::country_report;
+
+    let db = shop().await;
+    delivered(&db, "de-1", "DE", None, ("EUR", 5000, 0), Some(1500)).await;
+    delivered(&db, "fr-1", "FR", None, ("EUR", 2000, 0), None).await;
+    let report = country_report(&db, &campaigns(), SHOP, EVER, DAYS)
+        .await
+        .unwrap();
+    assert!(!report.connected);
+    assert_eq!(report.currency, "EUR");
+    let rows: Vec<(&str, i64, Option<i64>)> = report
+        .rows
+        .iter()
+        .map(|row| (row.key(), row.revenue_cents, row.spend_cents))
+        .collect();
+    assert_eq!(rows, vec![("DE", 5000, None), ("FR", 2000, None)]);
 }

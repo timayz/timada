@@ -375,6 +375,7 @@ impl<D: Deliver + 'static> ScheduledExports<D> {
                 let period =
                     crate::app::t::slug::sales::period_of_days(zone, run.first_day, run.last_day);
                 let body = match crate::export::file(
+                    self.store.clone(),
                     self.db.clone(),
                     shop.id.clone(),
                     run.kind,

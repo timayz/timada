@@ -278,6 +278,58 @@ pub const SALES_BY_US_STATE: &str = "SELECT currency, region AS state,
         AND counted = 1
      GROUP BY currency, region ORDER BY revenue_cents DESC, region";
 
+/// What was delivered in one country over a period by the orders one
+/// channel brought, in one currency.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct CountrySales {
+    pub currency: String,
+    /// The country's two letters, as the delivery address writes them;
+    /// `None` gathers the orders written before the country was kept.
+    pub country: Option<String>,
+    /// `source / medium` ([`OrderSource::channel`](crate::OrderSource::channel));
+    /// `None` gathers the orders whose storefront did not say.
+    pub source: Option<String>,
+    pub orders: i64,
+    /// What they were paid, all together: goods, less discounts, plus
+    /// shipping, VAT included.
+    pub revenue_cents: i64,
+    /// What went back to their shoppers.
+    pub refunded_cents: i64,
+    /// How many things they sold.
+    pub items: i64,
+    /// How many of them know what they left.
+    pub costed_orders: i64,
+    /// What those left, their refunds taken off.
+    pub profit_cents: i64,
+}
+
+/// The sales of a tenant over `period` by the country they were delivered
+/// in, a row a channel that brought the shopper: what a country's ad spend
+/// is set against. The country that brought the most first.
+pub async fn sales_by_country(
+    db: &Db,
+    tenant_id: &str,
+    period: Period,
+) -> anyhow::Result<Vec<CountrySales>> {
+    db.fetch_all(SALES_BY_COUNTRY, (tenant_id, period.from, period.to))
+        .await
+}
+
+/// See [`sales_by_country`]. One range of the index on when a sale was
+/// placed: a shop's period, whatever the countries.
+pub const SALES_BY_COUNTRY: &str = "SELECT currency, country, source,
+        count(*) AS orders,
+        sum(total_cents) AS revenue_cents,
+        sum(refunded_cents) AS refunded_cents,
+        sum(item_count) AS items,
+        sum(CASE WHEN profit_cents IS NOT NULL THEN 1 ELSE 0 END) AS costed_orders,
+        sum(CASE WHEN profit_cents IS NOT NULL THEN profit_cents - refunded_cents ELSE 0 END)
+            AS profit_cents
+     FROM orders_sales INDEXED BY orders_sales_placed
+     WHERE tenant_id = ?1 AND placed_at >= ?2 AND placed_at < ?3 AND counted = 1
+     GROUP BY currency, country, source
+     ORDER BY revenue_cents DESC, country, source";
+
 /// The next shop, after `after` in the order of their ids, with a sale
 /// delivered in the United States since `from` (unix seconds; `""` starts
 /// from the first): one step of a walk over the shops whose sales are set
