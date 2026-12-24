@@ -1,13 +1,16 @@
 //! `POST /t/{slug}/languages/set`: the storefront's languages, the main one
-//! and any others, each a checkbox named `language:<code>`.
+//! and any others, each a checkbox named `language:<code>`. A language is
+//! saved whatever pages are left to write in it: the answer names the ones
+//! that have some.
 
 use std::collections::HashMap;
 
 use serde::Deserialize;
+use timada_core::db::Db;
 use timada_tenancy::PERMISSION_PAGES_MANAGE;
 use topcoat::{
     Result,
-    context::Cx,
+    context::{Cx, context},
     router::{
         content::Form,
         error::{SeeOther, see_other},
@@ -18,6 +21,7 @@ use topcoat::{
 use super::languages_url;
 use crate::app::t::slug::announcements::{error_code, pages};
 use crate::app::t::slug::require_tenant;
+use crate::language_pages;
 
 /// What the checkboxes of the other languages are named after.
 pub const LANGUAGE_FIELD_PREFIX: &str = "language:";
@@ -45,16 +49,38 @@ pub async fn set(cx: &Cx, Form(form): Form<LanguagesForm>) -> Result<SeeOther> {
         .filter_map(|key| key.strip_prefix(LANGUAGE_FIELD_PREFIX))
         .map(str::to_owned)
         .collect();
-    match pages(&access)?
+    let gateway = pages(&access)?;
+    match gateway
         .set_languages(&access.user_id, &form.main, &others)
         .await
     {
-        Ok(()) => Ok(see_other(languages_url(
-            cx,
-            slug,
-            None,
-            Some("Languages saved: the storefront follows in a moment."),
-        ))),
+        Ok(()) => {
+            // The languages as they were kept: the main one is not among
+            // the others, and each counts once.
+            let kept = gateway
+                .languages()
+                .await
+                .map_err(topcoat::Error::from_anyhow)?
+                .map(|languages| languages.others)
+                .unwrap_or_default();
+            let left = language_pages::to_write(
+                access.executor()?,
+                context::<Db>(cx),
+                access.tenant_id(),
+                &kept,
+            )
+            .await
+            .map_err(topcoat::Error::from_anyhow)?;
+            let left = language_pages::named(&left);
+            let message = if left.is_empty() {
+                "Languages saved: the storefront follows in a moment.".to_owned()
+            } else {
+                format!(
+                    "Languages saved: the storefront follows in a moment. Pages are still to write in {left}: see « Pages to write » below."
+                )
+            };
+            Ok(see_other(languages_url(cx, slug, None, Some(&message))))
+        }
         Err(err) if err.is_user_facing() => Ok(see_other(languages_url(
             cx,
             slug,

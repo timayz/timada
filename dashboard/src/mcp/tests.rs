@@ -3801,6 +3801,44 @@ async fn an_agent_lists_what_a_language_lacks_and_proposes_translations() {
         "La taille d'abord."
     );
 
+    // The page is said whole; once marked a seed's placeholder, all of it
+    // is to translate again.
+    let pages_listed = async || {
+        call(
+            "list_untranslated",
+            json!({ "language": "de", "what": "pages", "texts": true }),
+        )
+        .await
+        .1
+    };
+    assert_eq!(pages_listed().await["pages"], json!([]));
+    pages
+        .mark_text_placeholder("user-owner", TextKind::Page, &page, "de")
+        .await
+        .unwrap();
+    let listed = pages_listed().await;
+    assert_eq!(listed["pages"][0]["page_id"], page.as_str(), "{listed}");
+    assert_eq!(listed["pages"][0]["placeholder"], true, "{listed}");
+    assert_eq!(listed["pages"][0]["untranslated"], false, "{listed}");
+    assert_eq!(listed["pages"][0]["missing"], json!(["title", "text"]));
+    assert!(listed["pages"][0]["source"]["text"].is_string(), "{listed}");
+    // Written over, it is the shop's text again.
+    pages
+        .translate_text(
+            "user-owner",
+            TextKind::Page,
+            &page,
+            "de",
+            timada_pages::TextTranslation {
+                title: "Lieferung".to_owned(),
+                body: "In 48 Stunden, mit DHL.".to_owned(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(pages_listed().await["pages"], json!([]));
+
     // One more field later keeps what the translation holds, and a
     // corrected proposal stands in place of the first.
     let (refused, first) = call(

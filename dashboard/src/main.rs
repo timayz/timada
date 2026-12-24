@@ -25,6 +25,7 @@ mod invitation_mails;
 mod invoicing;
 mod key_vault;
 mod keywords;
+mod language_pages;
 mod launch_path;
 mod live;
 mod mail;

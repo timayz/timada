@@ -167,3 +167,67 @@ test("an owner words a page and an article in another language", async ({ page }
   await page.getByRole("link", { name: "Back to the article" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Choisir sa taille");
 });
+
+test("the languages page lists the pages still to write in each language", async ({ page }) => {
+  await registerWithEmail(page, uniqueEmail("owner"));
+  const { name, slug } = uniqueTenant("Notice Shop");
+  await createTenant(page, name);
+
+  // A published page and a draft, written before any other language.
+  await page.goto(`/t/${slug}/pages`);
+  await page.getByRole("link", { name: "New page" }).click();
+  await page.locator("#page-title").fill("Mentions légales");
+  await page.locator("#page-body").fill("Le site est édité par Acme.");
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await expect(page.getByRole("status")).toContainText("Draft saved.");
+  await page.getByRole("button", { name: "Publish" }).click();
+  await expect(page.getByRole("status")).toContainText("Published");
+  await page.goto(`/t/${slug}/pages`);
+  await page.getByRole("link", { name: "New page" }).click();
+  await page.locator("#page-title").fill("Brouillon");
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await expect(page.getByRole("status")).toContainText("Draft saved.");
+
+  // One language: nothing to write.
+  await page.goto(`/t/${slug}/languages`);
+  const form = page.locator("form[data-shop-languages]");
+  await form.getByLabel("Main language").selectOption("fr");
+  await form.getByRole("button", { name: "Save the languages" }).click();
+  await expect(page.getByRole("status")).toContainText("Languages saved");
+  await expect(page.getByRole("status")).not.toContainText("still to write");
+  await expect(page.locator("[data-pages-to-write]")).toHaveCount(0);
+
+  // German is shown at once, and the page it does not say is named. The
+  // list of pages is a moment behind: ask until it holds the page.
+  await form.getByRole("checkbox", { name: "German" }).check();
+  await form.getByRole("button", { name: "Save the languages" }).click();
+  await expect(page.getByRole("status")).toContainText("Languages saved");
+  const german = page.locator("[data-language-pages=de]");
+  await expect(async () => {
+    await page.goto(`/t/${slug}/languages`);
+    await expect(german).toHaveAttribute("data-pages-left", "1");
+  }).toPass();
+  await expect(german).toContainText("1 of 1 still to write");
+  const left = german.locator("[data-page-to-write]");
+  await expect(left).toHaveAttribute("data-page-to-write", "missing");
+  await expect(left).toContainText("No translation");
+  await expect(german).not.toContainText("Brouillon");
+
+  // Saving again says which language has pages left.
+  await form.getByRole("button", { name: "Save the languages" }).click();
+  await expect(page.getByRole("status")).toContainText("Pages are still to write in German");
+
+  // The link leads to the page's German card; once written, nothing is left.
+  await left.getByRole("link", { name: "Mentions légales" }).click();
+  await expect(page).toHaveURL(/\/translations#translation-de$/);
+  const card = page.locator("[data-translation=de]");
+  await card.getByLabel("Translated title", { exact: true }).fill("Impressum");
+  await card.getByLabel("Translated content (Markdown)").fill("Acme GmbH, Musterstraße 1, Berlin.");
+  await card.getByRole("button", { name: "Save translation" }).click();
+  await expect(page.getByRole("status")).toContainText("Translation saved");
+  await page.goto(`/t/${slug}/languages`);
+  await expect(german).toHaveAttribute("data-pages-left", "0");
+  await expect(german).toContainText("Its one page is written.");
+  await form.getByRole("button", { name: "Save the languages" }).click();
+  await expect(page.getByRole("status")).not.toContainText("still to write");
+});

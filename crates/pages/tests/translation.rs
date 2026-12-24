@@ -436,3 +436,109 @@ async fn a_main_slug_never_lands_on_another_articles_translation() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_placeholder_stays_one_until_its_text_is_written() {
+    let pages = command().await;
+    let notice = pages
+        .create_page(ALICE, draft("Mentions légales"))
+        .await
+        .unwrap();
+    let held = async || {
+        pages
+            .load_text_translation(PAGE, &notice, "de")
+            .await
+            .unwrap()
+    };
+    // Nothing to mark yet.
+    pages
+        .mark_text_placeholder(ALICE, PAGE, &notice, "de")
+        .await
+        .unwrap();
+    assert_eq!(held().await, None);
+
+    let seeded = TextTranslation {
+        body: "Geben Sie hier die rechtlichen Angaben an.".to_owned(),
+        ..titled("Impressum")
+    };
+    pages
+        .translate_text(ALICE, PAGE, &notice, "de", seeded.clone())
+        .await
+        .unwrap();
+    assert!(!held().await.unwrap().placeholder);
+    pages
+        .mark_text_placeholder(ALICE, PAGE, &notice, "de")
+        .await
+        .unwrap();
+    let marked = held().await.unwrap();
+    assert!(marked.placeholder);
+    assert_eq!(marked.body, seeded.body);
+    // Marked once.
+    let version = marked.aggregate_version().unwrap();
+    pages
+        .mark_text_placeholder(ALICE, PAGE, &notice, "de")
+        .await
+        .unwrap();
+    assert_eq!(held().await.unwrap().aggregate_version().unwrap(), version);
+
+    // Saved as it is, and what search engines show alone: still the
+    // seed's words.
+    pages
+        .translate_text(ALICE, PAGE, &notice, "de", seeded.clone())
+        .await
+        .unwrap();
+    pages
+        .translate_text(
+            ALICE,
+            PAGE,
+            &notice,
+            "de",
+            TextTranslation {
+                meta_title: "Impressum".to_owned(),
+                ..seeded.clone()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(held().await.unwrap().placeholder);
+
+    // The merchant's own text.
+    pages
+        .translate_text(
+            ALICE,
+            PAGE,
+            &notice,
+            "de",
+            TextTranslation {
+                body: "Muster GmbH, Musterstraße 1, 10115 Berlin.".to_owned(),
+                ..seeded.clone()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!held().await.unwrap().placeholder);
+
+    // A dropped one is no placeholder, nor the one written after it.
+    pages
+        .translate_text(ALICE, PAGE, &notice, "nl", seeded.clone())
+        .await
+        .unwrap();
+    pages
+        .mark_text_placeholder(ALICE, PAGE, &notice, "nl")
+        .await
+        .unwrap();
+    pages
+        .drop_text_translation(ALICE, PAGE, &notice, "nl")
+        .await
+        .unwrap();
+    pages
+        .translate_text(ALICE, PAGE, &notice, "nl", seeded)
+        .await
+        .unwrap();
+    let dutch = pages
+        .load_text_translation(PAGE, &notice, "nl")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!dutch.placeholder);
+}

@@ -245,6 +245,8 @@ pub struct TextCard {
     pub meta_description: String,
     /// Whether the text has a translation in this language.
     pub set: bool,
+    /// Whether that translation is still a seed's placeholder.
+    pub placeholder: bool,
 }
 
 /// The cards of `languages`, each with the translation among
@@ -266,6 +268,7 @@ pub fn text_cards_of(languages: &[String], translations: &[TextTranslationState]
                 meta_title: text(|t| &t.meta_title),
                 meta_description: text(|t| &t.meta_description),
                 set: translation.is_some(),
+                placeholder: translation.is_some_and(|t| t.placeholder),
             }
         })
         .collect()
@@ -319,12 +322,18 @@ pub async fn text_translation_cards(
         for card in cards {
             section_card(
                 title: Some(language_name(&card.language).unwrap_or(&card.language)),
-                description: Some(if card.set {
+                description: Some(if card.placeholder {
+                    "A placeholder that says what to write: visitors in this language read it as it stands. Write your own text over it."
+                } else if card.set {
                     "What is left empty is read in the main language."
                 } else {
                     "Not translated yet: visitors in this language read the main wording."
                 }),
-                attrs: attributes! { data-translation=(&card.language) data-translation-state=(if card.set { "set" } else { "none" }) },
+                attrs: attributes! {
+                    id=(format!("translation-{}", card.language))
+                    data-translation=(&card.language)
+                    data-translation-state=(if card.placeholder { "placeholder" } else if card.set { "set" } else { "none" })
+                },
                 <form method="post" action=(save) class="flex max-w-3xl flex-col gap-4">
                     <input type="hidden" name="language" value=(&card.language) />
                     <fieldset disabled=(!editable) class="contents">
