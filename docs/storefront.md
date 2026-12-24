@@ -1498,7 +1498,8 @@ let title = t!(cart_title).resolve(cx);
   sentence shows as the key itself.
 - **An amount** is written as the language writes it, by the pages and by the library's
   totals alike (`timada_storefront::write_money`, which `amounts` in `lang.rs` hands
-  over with the catalogue's word for free shipping):
+  over with the catalogue's word for free shipping), and by the shop's mails
+  (`docs/mail.md`): the function is `timada-core`'s, which the library re-exports:
 
   | Language | Euros | Another currency | A rate |
   | --- | --- | --- | --- |

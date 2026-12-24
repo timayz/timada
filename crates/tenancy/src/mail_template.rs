@@ -990,9 +990,10 @@ impl ShopMailKind {
     }
 
     /// Made-up variables for `shop`'s preview and test mail, every optional
-    /// part of the order filled in.
-    pub fn sample(self, shop: ShopVars) -> MailVars {
-        self.sample_with(shop, true)
+    /// part of the order filled in, the amounts written as `language`
+    /// writes them: as a mail in that language carries them.
+    pub fn sample(self, shop: ShopVars, language: &str) -> MailVars {
+        self.sample_with(shop, true, language)
     }
 
     /// Made-up variables for checking a template: with every optional part
@@ -1004,10 +1005,11 @@ impl ShopMailKind {
             accent: full.then(|| "#1a73e8".to_owned()),
             footer: full.then(|| "Sample shop · 12 rue des Lilas, Paris".to_owned()),
         };
-        self.sample_with(shop, full)
+        self.sample_with(shop, full, crate::DEFAULT_LANGUAGE)
     }
 
-    fn sample_with(self, shop: ShopVars, full: bool) -> MailVars {
+    fn sample_with(self, shop: ShopVars, full: bool, language: &str) -> MailVars {
+        let euros = |cents: u64| timada_core::write_money(language, cents, "EUR");
         match self {
             Self::ShopperCode => MailVars::ShopperCode(ShopperCodeVars {
                 shop,
@@ -1017,25 +1019,25 @@ impl ShopMailKind {
             Self::OrderConfirmation => {
                 MailVars::OrderConfirmation(Box::new(OrderConfirmationVars {
                     shop,
-                    order: sample_order(full),
+                    order: sample_order(full, language),
                     link: full.then(|| "https://shop.example.com/orders/A1B2C3".to_owned()),
                     payment_held: full,
                 }))
             }
             Self::OrderPaid => MailVars::OrderPaid(Box::new(OrderPaidVars {
                 shop,
-                order: sample_order(full),
+                order: sample_order(full, language),
                 link: full.then(|| "https://shop.example.com/orders/A1B2C3".to_owned()),
             })),
             Self::OrderCancelled => MailVars::OrderCancelled(Box::new(OrderCancelledVars {
                 shop,
-                order: sample_order(full),
+                order: sample_order(full, language),
                 link: full.then(|| "https://shop.example.com/orders/A1B2C3".to_owned()),
                 refunded: full,
             })),
             Self::OrderReplacement => MailVars::OrderReplacement(Box::new(OrderReplacementVars {
                 shop,
-                order: sample_order(full),
+                order: sample_order(full, language),
                 link: full.then(|| "https://shop.example.com/orders/A1B2C3".to_owned()),
                 replacements: vec![ReplacementVars {
                     name: "Linen cushion".to_owned(),
@@ -1045,13 +1047,13 @@ impl ShopMailKind {
                         ReplacementChoiceVars {
                             name: "Cotton cushion".to_owned(),
                             variant: full.then(|| "Sand".to_owned()),
-                            price: "19.00 €".to_owned(),
-                            back: full.then(|| "5.00 €".to_owned()),
+                            price: euros(1900),
+                            back: full.then(|| euros(500)),
                         },
                         ReplacementChoiceVars {
                             name: "Velvet cushion".to_owned(),
                             variant: None,
-                            price: "21.50 €".to_owned(),
+                            price: euros(2150),
                             back: None,
                         },
                     ],
@@ -1061,7 +1063,7 @@ impl ShopMailKind {
             })),
             Self::OrderShipped => MailVars::OrderShipped(Box::new(OrderShippedVars {
                 shop,
-                order: sample_order(full),
+                order: sample_order(full, language),
                 link: full.then(|| "https://shop.example.com/orders/A1B2C3".to_owned()),
                 tracking: full.then(|| "LP00123456FR".to_owned()),
                 tracking_url: full.then(|| {
@@ -1075,7 +1077,7 @@ impl ShopMailKind {
             | Self::ParcelUpdate => MailVars::ParcelNews(Box::new(ParcelNewsVars {
                 kind: self,
                 shop,
-                order: sample_order(full),
+                order: sample_order(full, language),
                 link: full.then(|| "https://shop.example.com/orders/A1B2C3".to_owned()),
                 parcel: ParcelVars {
                     number: "LP00123456FR".to_owned(),
@@ -1130,7 +1132,7 @@ impl ShopMailKind {
                         NewProductVars {
                             name: "Linen shirt".to_owned(),
                             url: "https://shop.example.com/p/linen-shirt".to_owned(),
-                            price: Some("49.00 €".to_owned()),
+                            price: Some(euros(4900)),
                             image_url: Some(
                                 "https://shop.example.com/media/linen-shirt.jpg".to_owned(),
                             ),
@@ -1148,7 +1150,7 @@ impl ShopMailKind {
             }),
             Self::AutomationOrder => MailVars::AutomationOrder(Box::new(AutomationOrderVars {
                 shop,
-                order: sample_order(full),
+                order: sample_order(full, language),
                 link: full.then(|| "https://shop.example.com/orders/A1B2C3".to_owned()),
                 unsubscribe_url: "https://shop.example.com/emails/opt-out/sample".to_owned(),
                 discount: full.then(sample_code),
@@ -1172,8 +1174,9 @@ fn sample_code() -> AutomationDiscountVars {
 }
 
 /// A made-up order: with every optional part filled in (`full`), or with
-/// none.
-fn sample_order(full: bool) -> OrderVars {
+/// none; its amounts as `language` writes them.
+fn sample_order(full: bool, language: &str) -> OrderVars {
+    let euros = |cents: u64| timada_core::write_money(language, cents, "EUR");
     let address = |name: &str| AddressVars {
         name: name.to_owned(),
         line1: "12 rue des Lilas".to_owned(),
@@ -1190,26 +1193,26 @@ fn sample_order(full: bool) -> OrderVars {
                 name: "Linen shirt".to_owned(),
                 variant: full.then(|| "Blue, M".to_owned()),
                 quantity: 2,
-                amount: "90.00 €".to_owned(),
+                amount: euros(9000),
             },
             LineVars {
                 name: "Canvas tote".to_owned(),
                 variant: None,
                 quantity: 1,
-                amount: "25.00 €".to_owned(),
+                amount: euros(2500),
             },
         ],
-        subtotal: "115.00 €".to_owned(),
+        subtotal: euros(11_500),
         discount: full.then(|| DiscountVars {
             code: "WELCOME10".to_owned(),
-            amount: "11.50 €".to_owned(),
+            amount: euros(1150),
         }),
         shipping_method: full.then(|| ShippingMethodVars {
             name: "Colissimo".to_owned(),
-            amount: "4.90 €".to_owned(),
+            amount: euros(490),
             free: false,
         }),
-        total: if full { "108.40 €" } else { "115.00 €" }.to_owned(),
+        total: euros(if full { 10_840 } else { 11_500 }),
         delivery: full.then_some(DeliveryVars {
             min_days: 8,
             max_days: 15,
@@ -1479,8 +1482,8 @@ pub struct NewProductVars {
     pub name: String,
     /// Its page on the storefront.
     pub url: String,
-    /// What it sells for, formatted (`49.00 €`, or a range); none when it
-    /// has no price.
+    /// What it sells for (`€49.00`, or a range), as the mail's language
+    /// writes it; none when it has no price.
     pub price: Option<String>,
     /// Its first picture, when it has one.
     pub image_url: Option<String>,
@@ -1510,7 +1513,7 @@ pub struct AutomationCustomerVars {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AutomationDiscountVars {
     pub code: String,
-    /// What it takes off (`10 %`, `5.00 €`).
+    /// What it takes off (`10 %`, `€5.00`).
     pub value: String,
     /// The last day it is valid.
     pub ends: String,
@@ -1997,7 +2000,7 @@ mod tests {
                 kind.default_subject(),
                 kind.default_html(),
                 None,
-                &kind.sample(ShopVars::named("Acme")),
+                &kind.sample(ShopVars::named("Acme"), "en"),
             )
             .unwrap();
             // Slashes come out escaped (`&#x2f;`).
@@ -2017,7 +2020,7 @@ mod tests {
             kind.default_subject(),
             kind.default_html(),
             None,
-            &kind.sample(ShopVars::named("Chez Léa")),
+            &kind.sample(ShopVars::named("Chez Léa"), "en"),
         )
         .unwrap();
         assert_eq!(mail.subject, "Your Chez Léa order A1B2C3");
@@ -2026,9 +2029,9 @@ mod tests {
             "Linen shirt · Blue, M",
             "× 2",
             "Discount WELCOME10",
-            "-11.50 €",
+            "-€11.50",
             "Shipping: Colissimo",
-            "108.40 €",
+            "€108.40",
             "Bâtiment B",
             "Martin &amp; Fils SARL",
             "Your note: Please leave it with the concierge.",
@@ -2043,12 +2046,38 @@ mod tests {
         assert!(!mail.html.contains("none"));
     }
 
+    /// A language's preview carries the amounts as a mail in it does.
+    #[test]
+    fn a_sample_writes_its_amounts_as_the_language_does() {
+        let kind = ShopMailKind::OrderReplacement;
+        for (language, total, price, back) in [
+            ("en", "€108.40", "€19.00", "€5.00"),
+            ("fr", "108,40€", "19,00€", "5,00€"),
+            ("de", "108,40\u{a0}€", "19,00\u{a0}€", "5,00\u{a0}€"),
+            ("nl", "€\u{a0}108,40", "€\u{a0}19,00", "€\u{a0}5,00"),
+        ] {
+            let MailVars::OrderReplacement(vars) = kind.sample(ShopVars::named("Acme"), language)
+            else {
+                unreachable!()
+            };
+            assert_eq!(vars.order.total, total, "{language}");
+            let choice = &vars.replacements[0].choices[0];
+            assert_eq!(choice.price, price, "{language}");
+            assert_eq!(choice.back.as_deref(), Some(back), "{language}");
+        }
+        // A template is checked against the amounts of the default language.
+        let MailVars::OrderPaid(vars) = ShopMailKind::OrderPaid.check_sample(true) else {
+            unreachable!()
+        };
+        assert_eq!(vars.order.total, "€108.40");
+    }
+
     /// One day is « 1 day », in each language: several days, a span that
     /// ends at several, keep the plural.
     #[test]
     fn the_order_mails_say_one_day_in_the_singular() {
         let said = |kind: ShopMailKind, language: &str, min_days: u16, max_days: u16| {
-            let mut vars = kind.sample(ShopVars::named("Chez Léa"));
+            let mut vars = kind.sample(ShopVars::named("Chez Léa"), "en");
             let order = match &mut vars {
                 MailVars::OrderConfirmation(vars) => &mut vars.order,
                 MailVars::OrderPaid(vars) => &mut vars.order,
@@ -2113,7 +2142,7 @@ mod tests {
                 kind.default_subject(),
                 kind.default_html(),
                 None,
-                &kind.sample_with(shop(), full),
+                &kind.sample_with(shop(), full, "en"),
             )
             .unwrap()
         };
@@ -2176,7 +2205,7 @@ mod tests {
                 kind.default_subject(),
                 kind.default_html(),
                 None,
-                &kind.sample_with(ShopVars::named("Chez Léa"), full),
+                &kind.sample_with(ShopVars::named("Chez Léa"), full, "en"),
             )
             .unwrap()
         };
@@ -2254,7 +2283,7 @@ mod tests {
             kind.default_subject(),
             kind.default_html(),
             None,
-            &kind.sample_with(ShopVars::named("Shop"), false),
+            &kind.sample_with(ShopVars::named("Shop"), false, "en"),
         )
         .unwrap();
         for text in [
@@ -2282,7 +2311,7 @@ mod tests {
                 kind.default_subject(),
                 kind.default_html(),
                 None,
-                &kind.sample(shop.clone()),
+                &kind.sample(shop.clone(), "en"),
             )
             .unwrap();
             for text in [
@@ -2302,7 +2331,7 @@ mod tests {
             plain.default_subject(),
             plain.default_html(),
             None,
-            &plain.sample(ShopVars::named("Shop")),
+            &plain.sample(ShopVars::named("Shop"), "en"),
         )
         .unwrap();
         for text in ["<img", "color:", "<hr"] {
@@ -2317,7 +2346,7 @@ mod tests {
             "Code for {{ shop.name }}",
             "<p>{{ shop.name }}</p>",
             None,
-            &kind.sample(ShopVars::named("<b>Bold</b> & co")),
+            &kind.sample(ShopVars::named("<b>Bold</b> & co"), "en"),
         )
         .unwrap();
         assert_eq!(mail.html, "<p>&lt;b&gt;Bold&lt;&#x2f;b&gt; &amp; co</p>");
@@ -2371,11 +2400,11 @@ mod tests {
             "News",
             html,
             None,
-            &ShopMailKind::Newsletter.sample(ShopVars::named("Acme")),
+            &ShopMailKind::Newsletter.sample(ShopVars::named("Acme"), "en"),
         )
         .unwrap();
         assert!(rendered.html.contains("Linen shirt"));
-        assert!(rendered.html.contains("49.00 €"));
+        assert!(rendered.html.contains("€49.00"));
         assert!(rendered.html.contains("linen-shirt"));
         // Any other link must still start with https://.
         let err = validate(
@@ -2463,7 +2492,7 @@ mod tests {
             "Code",
             "<{% if shop.name %}script{% endif %}>alert(1)</script>",
             None,
-            &kind.sample(ShopVars::named("Acme")),
+            &kind.sample(ShopVars::named("Acme"), "en"),
         )
         .unwrap_err();
         assert!(err.0.contains("<script>"), "{err}");
@@ -2473,10 +2502,13 @@ mod tests {
             "Code",
             "<img src=\"{{ shop.logo_url }}\" alt=\"\">",
             None,
-            &kind.sample(ShopVars {
-                logo_url: Some("https://media.example.com/t1/LOGO.png".to_owned()),
-                ..ShopVars::named("Acme")
-            }),
+            &kind.sample(
+                ShopVars {
+                    logo_url: Some("https://media.example.com/t1/LOGO.png".to_owned()),
+                    ..ShopVars::named("Acme")
+                },
+                "en",
+            ),
         )
         .unwrap();
         assert!(mail.html.contains("&#x2f;"), "{}", mail.html);
@@ -2522,7 +2554,7 @@ mod tests {
             "x",
             "{% for i in range(100000) %}{% for j in range(100000) %}.{% endfor %}{% endfor %}",
             None,
-            &ShopMailKind::ShopperCode.sample(ShopVars::named("Shop")),
+            &ShopMailKind::ShopperCode.sample(ShopVars::named("Shop"), "en"),
         )
         .unwrap_err();
         assert!(err.0.starts_with("Body"), "{err}");
@@ -2535,7 +2567,7 @@ mod tests {
             "Code",
             "<p>{{ code }}</p>",
             Some("Hello from {{ shop.name }}: {{ code }}"),
-            &kind.sample(ShopVars::named("Martin & <Fils>")),
+            &kind.sample(ShopVars::named("Martin & <Fils>"), "en"),
         )
         .unwrap();
         assert_eq!(
@@ -2546,7 +2578,7 @@ mod tests {
             "Code",
             "<p>{{ code }}</p>",
             None,
-            &kind.sample(ShopVars::named("Shop")),
+            &kind.sample(ShopVars::named("Shop"), "en"),
         )
         .unwrap();
         assert_eq!(derived.text, None);

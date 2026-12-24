@@ -837,7 +837,9 @@ impl<E: Store> Runner<E> {
                     cents: *cents,
                     currency: currency.clone(),
                 },
-                timada_catalog::format_money(*cents, currency),
+                // As the scenario's mail, written once by the merchant,
+                // writes its other amounts.
+                timada_core::write_money(tenant.mail_default_language(), *cents, currency),
             ),
         };
         let discounts = timada_discounts::Command::new(self.store.clone(), &tenant.id);

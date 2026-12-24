@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use timada_core::Rendition;
+use timada_core::{Rendition, write_money};
 
 use anyhow::Context as _;
 use topcoat::{
@@ -17,7 +17,6 @@ use topcoat::{
     view::{Unescaped, view},
 };
 
-use timada_catalog::format_money;
 use timada_newsletter::CONFIRM_TTL_SECS;
 use timada_orders::wire::ParcelAnswer;
 use timada_orders::{OrderState, ParcelState};
@@ -651,9 +650,11 @@ fn address_vars(
 }
 
 /// An order as the order confirmation's template sees it, its amounts
-/// worded with the currency.
-fn order_vars(order: &OrderState) -> OrderVars {
+/// written with the currency as `language`, the one the mail goes out in,
+/// writes them: as the storefront wrote them when the shopper ordered.
+fn order_vars(order: &OrderState, language: &str) -> OrderVars {
     let currency = &order.currency;
+    let format_money = |cents: u64, currency: &str| write_money(language, cents, currency);
     let ship = &order.shipping;
     OrderVars {
         reference: order.reference.clone(),
@@ -719,7 +720,10 @@ pub async fn send_order_confirmation(
 ) -> Result<()> {
     let vars = MailVars::OrderConfirmation(Box::new(OrderConfirmationVars {
         shop: shop_vars(cx, shop),
-        order: order_vars(order),
+        order: order_vars(
+            order,
+            order_mail_language(shop, ShopMailKind::OrderConfirmation, order),
+        ),
         link: link.map(str::to_owned),
         payment_held: order.supplier.is_some() && !order.is_paid(),
     }));
@@ -736,7 +740,10 @@ pub async fn send_order_paid(
 ) -> Result<()> {
     let vars = MailVars::OrderPaid(Box::new(OrderPaidVars {
         shop: shop_vars(cx, shop),
-        order: order_vars(order),
+        order: order_vars(
+            order,
+            order_mail_language(shop, ShopMailKind::OrderPaid, order),
+        ),
         link: link.map(str::to_owned),
     }));
     send_order_mail(cx, shop, order, &vars).await
@@ -752,7 +759,10 @@ pub async fn send_order_cancelled(
 ) -> Result<()> {
     let vars = MailVars::OrderCancelled(Box::new(OrderCancelledVars {
         shop: shop_vars(cx, shop),
-        order: order_vars(order),
+        order: order_vars(
+            order,
+            order_mail_language(shop, ShopMailKind::OrderCancelled, order),
+        ),
         link: link.map(str::to_owned),
         refunded: order.refunded_cents > 0,
     }));
@@ -770,12 +780,9 @@ pub async fn send_order_replacement(
     offers: &[&timada_orders::ReplacementOffer],
     link: Option<&str>,
 ) -> Result<()> {
-    let language = order
-        .language
-        .as_deref()
-        .filter(|language| shop.mails_in(language))
-        .unwrap_or_else(|| shop.mail_default_language());
+    let language = order_mail_language(shop, ShopMailKind::OrderReplacement, order);
     let currency = &order.currency;
+    let format_money = |cents: u64, currency: &str| write_money(language, cents, currency);
     let replacements = offers
         .iter()
         .filter_map(|offer| {
@@ -832,7 +839,7 @@ pub async fn send_order_replacement(
         .unwrap_or_default();
     let vars = MailVars::OrderReplacement(Box::new(OrderReplacementVars {
         shop: shop_vars(cx, shop),
-        order: order_vars(order),
+        order: order_vars(order, language),
         link: link.map(str::to_owned),
         replacements,
         answer_before: long_date(answer_before, language),
@@ -852,7 +859,10 @@ pub async fn send_order_shipped(
 ) -> Result<()> {
     let vars = MailVars::OrderShipped(Box::new(OrderShippedVars {
         shop: shop_vars(cx, shop),
-        order: order_vars(order),
+        order: order_vars(
+            order,
+            order_mail_language(shop, ShopMailKind::OrderShipped, order),
+        ),
         link: link.map(str::to_owned),
         tracking: order.tracking.clone(),
         tracking_url: order.tracking_url.clone(),
@@ -978,11 +988,7 @@ pub async fn send_parcel_news(
     parcel: &ParcelState,
     link: Option<&str>,
 ) -> Result<()> {
-    let language = order
-        .language
-        .as_deref()
-        .filter(|language| shop.mails_in(language))
-        .unwrap_or_else(|| shop.mail_default_language());
+    let language = order_mail_language(shop, kind, order);
     let told = ParcelAnswer::from(parcel.clone());
     let news = told
         .steps
@@ -992,7 +998,7 @@ pub async fn send_parcel_news(
     let vars = MailVars::ParcelNews(Box::new(ParcelNewsVars {
         kind,
         shop: shop_vars(cx, shop),
-        order: order_vars(order),
+        order: order_vars(order, language),
         link: link.map(str::to_owned),
         parcel: ParcelVars {
             number: parcel.number.clone(),
@@ -1011,6 +1017,16 @@ pub async fn send_parcel_news(
         },
     }));
     send_order_mail(cx, shop, order, &vars).await
+}
+
+/// The language `kind` goes out in for `order`: its wording's, so the
+/// amounts and the days written out read as the sentences around them do.
+fn order_mail_language<'a>(
+    shop: &'a TenantState,
+    kind: ShopMailKind,
+    order: &'a OrderState,
+) -> &'a str {
+    shop.mail_language_for(kind, order.language.as_deref())
 }
 
 /// Sends one of the order's mails to its shopper, in their language.
@@ -1200,12 +1216,15 @@ pub fn automation_vars(
     unsubscribe_url: &str,
     discount: Option<AutomationDiscountVars>,
 ) -> MailVars {
+    // The merchant wrote the mail once, for every shopper: its amounts
+    // are written as the shop's own language writes them.
+    let language = shop.mail_default_language();
     let shop = shop_vars(cx, shop);
     let unsubscribe_url = unsubscribe_url.to_owned();
     match order {
         Some((order, link)) => MailVars::AutomationOrder(Box::new(AutomationOrderVars {
             shop,
-            order: order_vars(order),
+            order: order_vars(order, language),
             link,
             unsubscribe_url,
             discount,
@@ -1673,6 +1692,98 @@ mod tests {
                 "Your Acme Tea order K7Q4-MZP2",
             ]
         );
+    }
+
+    #[test]
+    fn an_order_s_amounts_follow_the_language() {
+        let mut order = paid_order();
+        order.shipping_charge = Some(timada_orders::OrderShipping {
+            method_id: "m1".into(),
+            name: "Colissimo".into(),
+            amount_cents: 490,
+        });
+        for (language, line, discount, shipping, total) in [
+            ("en", "€25.00", "€2.50", "€4.90", "€22.50"),
+            ("fr", "25,00€", "2,50€", "4,90€", "22,50€"),
+            (
+                "de",
+                "25,00\u{a0}€",
+                "2,50\u{a0}€",
+                "4,90\u{a0}€",
+                "22,50\u{a0}€",
+            ),
+            (
+                "nl",
+                "€\u{a0}25,00",
+                "€\u{a0}2,50",
+                "€\u{a0}4,90",
+                "€\u{a0}22,50",
+            ),
+        ] {
+            let vars = order_vars(&order, language);
+            assert_eq!(vars.lines[0].amount, line, "{language}");
+            assert_eq!(vars.subtotal, line, "{language}");
+            assert_eq!(vars.discount.unwrap().amount, discount, "{language}");
+            assert_eq!(vars.shipping_method.unwrap().amount, shipping, "{language}");
+            assert_eq!(vars.total, total, "{language}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mail_writes_its_amounts_as_the_language_it_goes_out_in() {
+        let transport = MemoryTransport::new();
+        let cx = Cx::new()
+            .with(Mailer::new(transport.clone()))
+            .with(MailSender("Timada <no-reply@example.com>".parse().unwrap()))
+            .with(ShopMail::new(None, false));
+        let mut shop = acme();
+        shop.mail_languages = Some(timada_tenancy::MailLanguages {
+            default: "en".into(),
+            others: vec!["de".into(), "nl".into()],
+            ..Default::default()
+        });
+        let in_language = |language: Option<&str>| {
+            let mut order = paid_order();
+            order.language = language.map(str::to_owned);
+            order
+        };
+        let kind = ShopMailKind::OrderConfirmation;
+
+        // The built-in wording: the shopper's language when the shop mails
+        // in it, the shop's default otherwise.
+        for language in [Some("de"), Some("it"), None] {
+            send_order_confirmation(&cx, &shop, &in_language(language), None)
+                .await
+                .unwrap();
+        }
+        // The merchant worded the default language only: that wording goes
+        // to a German reader too, its amounts written as it is.
+        let total = "Total {{ order.total }}";
+        shop.mail_templates.insert(
+            (kind.key().into(), "en".into()),
+            worded(total, "<p>Thanks</p>"),
+        );
+        send_order_confirmation(&cx, &shop, &in_language(Some("de")), None)
+            .await
+            .unwrap();
+        // Worded in Dutch as well.
+        shop.mail_templates.insert(
+            (kind.key().into(), "nl".into()),
+            worded(total, "<p>Bedankt</p>"),
+        );
+        send_order_confirmation(&cx, &shop, &in_language(Some("nl")), None)
+            .await
+            .unwrap();
+
+        let sent = transport.sent();
+        // The text derived from the HTML holds plain spaces.
+        let text = |mail: usize| sent[mail].text().unwrap_or_default().replace('\u{a0}', " ");
+        assert!(text(0).contains("22,50 €"), "{}", text(0));
+        assert!(text(1).contains("€22.50"), "{}", text(1));
+        assert!(text(2).contains("€22.50"), "{}", text(2));
+        assert_eq!(sent[3].subject(), "Total €22.50");
+        // A subject keeps no non-breaking space.
+        assert_eq!(sent[4].subject(), "Total € 22,50");
     }
 
     #[tokio::test]

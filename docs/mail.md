@@ -228,7 +228,12 @@ product picture: copied to a majority of nodes before it is recorded. The other 
 fetch it as they follow the platform's stream. The accent colour is `#rrggbb`. The
 footer is plain text of at most 500 characters, and its line breaks are kept.
 
-Amounts are already worded with their currency, for example `12.50 €`.
+Amounts are already written with their currency, the way the language the mail goes
+out in writes them: `€12.50` in English, `12,50€` in French, `12,50 €` in German,
+`€ 12,50` in Dutch (the table in `docs/storefront.md`, "An amount"). It is how the
+storefront wrote them when the shopper ordered. A template of your own receives them
+the same way, so write no currency sign beside `{{ order.total }}`. The preview and the
+test mail of a language's editor show that language's amounts.
 
 On save, a template is refused with the reason, and nothing is recorded, when:
 
@@ -292,8 +297,12 @@ writes them.
 Each wording holds the same blocks, variables and markup as the English one, which a
 test checks (`the_shopper_mails_are_worded_in_each_language_and_validate`); another
 language is its twelve files and its arms in `default_subject_in` and
-`default_html_in`. An amount in a mail is written one way in every language
-(`12.50 €`).
+`default_html_in`. An amount in a mail is written as the language it goes out in
+writes it (`timada_core::write_money`, the storefront's own): the language of the
+wording picked, so a merchant's wording in the default language alone carries the
+default language's amounts to every reader. A campaign's product prices follow the
+language of the subscribers it goes to, the shop's default when it goes to everyone;
+an automation's mail, written once, follows the shop's default.
 
 "Mails to shoppers" then lists each mail once per language, each with its own editor at
 `/t/{slug}/mail/templates/{kind}/{language}` (the address without a language opens the
