@@ -13,7 +13,8 @@
 //! tells its spend is one more [`Paid`] kind and one more row.
 //!
 //! The same sales are read country by country, each beside what its own
-//! campaigns cost ([`countries`]).
+//! campaigns cost ([`countries`]), and each country since the day it was
+//! opened: what it cost against what it left ([`opening`]).
 //!
 //! The break-even of a product or a category is what the period's own
 //! sales say: what was sold for each 1 it left before ads, from the lines
@@ -21,6 +22,7 @@
 
 pub mod convert;
 pub mod countries;
+pub mod opening;
 
 use std::collections::BTreeMap;
 
@@ -479,7 +481,7 @@ pub async fn ad_report(
 }
 
 /// The columns of the sales file.
-pub const SALES_COLUMNS: [&str; 13] = [
+pub const SALES_COLUMNS: [&str; 15] = [
     "section",
     "key",
     "name",
@@ -493,7 +495,17 @@ pub const SALES_COLUMNS: [&str; 13] = [
     "return_on_ad_spend",
     "break_even",
     "after_ads",
+    "opened_on",
+    "paid_back_on",
 ];
+
+/// One line of the sales file: `cells`, then the columns it does not fill
+/// left empty.
+fn line(out: &mut String, cells: &[String]) {
+    let mut cells = cells.to_vec();
+    cells.resize(SALES_COLUMNS.len(), String::new());
+    csv_line(out, &cells);
+}
 
 /// A ratio in hundredths as a file writes it: `3.45`.
 fn decimal(hundredths: Option<i64>) -> String {
@@ -519,7 +531,11 @@ fn signed(cents: i64) -> String {
 /// name, with what its own campaigns cost, `campaigns` saying which those
 /// are) and each state of the United States something was delivered in
 /// (`us_state`: its two letters, empty when the address does not tell,
-/// then its name), told apart by their first cell. A profit is left empty
+/// then its name), then each country since it was opened, up to the
+/// period's last day (`since_opened`: what its campaigns cost and what its
+/// orders left since `opened_on`, the day it first cost something, and
+/// `paid_back_on`, the first day the second reached the first; see
+/// [`opening`]), told apart by their first cell. A profit is left empty
 /// where not every sale says what it left. The kinds of click, the
 /// products, the categories and the countries are in one currency: with
 /// `rates`, the sales in another are counted in it, each at its day's rate.
@@ -545,7 +561,7 @@ pub async fn sales_lines(
     for total in sales_totals(db, tenant_id, period).await? {
         let spend =
             (total.currency == report.currency && report.connected).then_some(report.spend_cents);
-        csv_line(
+        line(
             &mut out,
             &[
                 "total".to_owned(),
@@ -568,7 +584,7 @@ pub async fn sales_lines(
         );
     }
     for source in sales_by_source(db, tenant_id, period).await? {
-        csv_line(
+        line(
             &mut out,
             &[
                 "source".to_owned(),
@@ -588,7 +604,7 @@ pub async fn sales_lines(
         );
     }
     for row in &report.channels {
-        csv_line(
+        line(
             &mut out,
             &[
                 "channel".to_owned(),
@@ -612,7 +628,7 @@ pub async fn sales_lines(
         ("category", &report.categories),
     ] {
         for row in rows {
-            csv_line(
+            line(
                 &mut out,
                 &[
                     section.to_owned(),
@@ -638,7 +654,7 @@ pub async fn sales_lines(
     let by_country =
         countries::country_report(db, rates, campaigns, tenant_id, period, (first, last)).await?;
     for row in &by_country.rows {
-        csv_line(
+        line(
             &mut out,
             &[
                 "country".to_owned(),
@@ -660,9 +676,33 @@ pub async fn sales_lines(
             ],
         );
     }
+    let opened = opening::openings(db, rates, campaigns, tenant_id, last).await?;
+    for row in &opened.rows {
+        line(
+            &mut out,
+            &[
+                "since_opened".to_owned(),
+                row.country.clone(),
+                row.name().to_owned(),
+                opened.currency.clone(),
+                row.orders.to_string(),
+                String::new(),
+                cents(row.revenue_cents),
+                String::new(),
+                // What the orders that kept their costs left.
+                signed(row.margin_cents),
+                cents(row.spend_cents),
+                String::new(),
+                String::new(),
+                signed(row.ahead_cents()),
+                row.opened_on.clone(),
+                row.paid_back_on.clone().unwrap_or_default(),
+            ],
+        );
+    }
     for state in sales_by_us_state(db, tenant_id, period).await? {
         let code = state.state.as_deref().unwrap_or("");
-        csv_line(
+        line(
             &mut out,
             &[
                 "us_state".to_owned(),

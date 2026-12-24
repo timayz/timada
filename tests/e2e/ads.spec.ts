@@ -132,6 +132,8 @@ test("a shop chooses its Google Ads account and reads what its ads cost and brou
     await expect(page.locator("[data-sales-countries]")).toHaveAttribute("data-sales-countries", "EUR");
     await expect(page.locator("[data-sales-country]")).toHaveCount(0);
     await expect(page.locator("[data-sales-other-spend]")).toHaveAttribute("data-sales-other-spend", "2400");
+    // And opens none.
+    await expect(page.locator("[data-sales-opened]")).toHaveCount(0);
 
     // The same in the file.
     const downloading = page.waitForEvent("download");
@@ -141,6 +143,7 @@ test("a shop chooses its Google Ads account and reads what its ads cost and brou
     const href = await page.getByRole("link", { name: "Export these days as CSV" }).getAttribute("href");
     const file = await (await page.request.get(href!)).text();
     expect(file).toContain("section,key,name,currency,orders,quantity,revenue,refunds,profit,ad_spend,");
+    expect(file).toContain(",break_even,after_ads,opened_on,paid_back_on\r\n");
     expect(file).toContain("channel,google-ads,Google Ads,EUR,0,,0.00,0.00,,24.00,0.00,,-24.00");
     expect(file).toContain(`product,${productId},Arbre a chat,EUR,,0,0.00,,,16.00,0.00,,-16.00`);
   } finally {

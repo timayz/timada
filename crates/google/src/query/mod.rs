@@ -187,6 +187,13 @@ mod tests {
             totals.iter().all(|step| step.starts_with("SEARCH")),
             "{totals:#?}"
         );
+        let days = plan(&db, super::ads::CAMPAIGN_DAYS, ("shop", "1234567890")).await;
+        assert!(
+            days.iter()
+                .filter(|step| !step.starts_with("USE SORTER"))
+                .all(|step| step.starts_with("SEARCH")),
+            "{days:#?}"
+        );
         use super::ads::{By, by_statement};
         for by in [By::Campaign, By::Device, By::AdGroup] {
             let plan = plan(&db, &by_statement(by), account).await;
