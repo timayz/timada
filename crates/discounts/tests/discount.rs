@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use timada_discounts::{
-    CreateDiscount, DiscountError, DiscountStatus, DiscountValue, MIN_CHARGE_CENTS,
+    CreateDiscount, DiscountError, DiscountStatus, DiscountValue, min_charge_cents,
 };
 
 #[tokio::test]
@@ -110,14 +110,16 @@ async fn what_a_code_takes_off() {
     // Never below what a card payment takes.
     assert_eq!(
         five.amount_off(300, "EUR", 0).unwrap(),
-        300 - MIN_CHARGE_CENTS
+        300 - min_charge_cents("EUR")
     );
     assert_eq!(five.amount_off(40, "EUR", 0).unwrap(), 0);
     let all = create(&cmd, percent("FREE", 10_000)).await;
     assert_eq!(
         all.amount_off(1000, "EUR", 0).unwrap(),
-        1000 - MIN_CHARGE_CENTS
+        1000 - min_charge_cents("EUR")
     );
+    // A krona order keeps the three kronor its payment takes at least.
+    assert_eq!(all.amount_off(1000, "SEK", 0).unwrap(), 700);
 }
 
 #[tokio::test]

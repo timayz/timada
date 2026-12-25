@@ -1,7 +1,11 @@
 //! The currencies a shop prices in.
 
-/// ISO-4217 codes, uppercase.
-pub const CURRENCIES: &[&str] = &["EUR", "USD", "GBP", "CHF"];
+/// ISO-4217 codes, uppercase. Every one of them has two minor digits, which
+/// the amounts in minor units rely on everywhere: a currency without cents
+/// (JPY, HUF as it is charged) is not one to add here.
+pub const CURRENCIES: &[&str] = &[
+    "EUR", "USD", "GBP", "CHF", "CAD", "AUD", "SEK", "DKK", "NOK", "PLN",
+];
 
 /// Uppercases a code and checks it is one of [`CURRENCIES`]; `None`
 /// otherwise.
@@ -36,6 +40,19 @@ pub fn currency_of_country(country: &str) -> Option<&'static str> {
     })
 }
 
+/// The smallest amount a card payment takes in `currency`, in minor units,
+/// as the payment service has it (read 2026-12-25): 0.50 in most, 0.30 GBP,
+/// 2.00 PLN, 2.50 DKK, 3.00 SEK and NOK.
+pub fn min_charge_cents(currency: &str) -> u64 {
+    match currency {
+        "GBP" => 30,
+        "PLN" => 200,
+        "DKK" => 250,
+        "SEK" | "NOK" => 300,
+        _ => 50,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,6 +60,7 @@ mod tests {
     #[test]
     fn a_currency_is_one_the_shops_price_in() {
         assert_eq!(normalize_currency(" eur ").as_deref(), Some("EUR"));
+        assert_eq!(normalize_currency("sek").as_deref(), Some("SEK"));
         assert_eq!(normalize_currency("JPY"), None);
         assert_eq!(normalize_currency(""), None);
     }
@@ -53,5 +71,26 @@ mod tests {
         assert_eq!(currency_of_country("GB"), Some("GBP"));
         assert_eq!(currency_of_country("SE"), Some("SEK"));
         assert_eq!(currency_of_country("ZZ"), None);
+    }
+
+    #[test]
+    fn every_country_listed_with_two_minor_digits_is_priced_in() {
+        for country in ["GB", "CH", "US", "SE", "DK", "NO", "PL", "CA", "AU"] {
+            let currency = currency_of_country(country).unwrap();
+            assert!(
+                CURRENCIES.contains(&currency),
+                "{country} pays in {currency}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_smallest_charge_follows_the_currency() {
+        assert_eq!(min_charge_cents("EUR"), 50);
+        assert_eq!(min_charge_cents("GBP"), 30);
+        assert_eq!(min_charge_cents("SEK"), 300);
+        for currency in CURRENCIES {
+            assert!(min_charge_cents(currency) >= 30);
+        }
     }
 }
