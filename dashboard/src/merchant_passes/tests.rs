@@ -183,12 +183,21 @@ async fn a_connected_shop_is_read_once_a_day() {
     rig.catch_up().await;
     // The products, then the account.
     assert_eq!(rig.asked(), 2);
-    let standing = merchant_standing(&rig.db, &rig.shop, ACCOUNT)
+    let standing = merchant_standing(&rig.db, &rig.shop, ACCOUNT, None)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(standing.products(), 3);
     assert!(standing.all_accepted_for_ads());
+    // The same in France, the one country Google lists them for.
+    for (country, accepted) in [("FR", true), ("DE", false)] {
+        let there = merchant_standing(&rig.db, &rig.shop, ACCOUNT, Some(country))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(there.products(), 3);
+        assert_eq!(there.all_accepted_for_ads(), accepted, "{country}");
+    }
     let watch = rig.watch().await;
     assert_eq!(watch.products, 3);
     assert_eq!(watch.next_at, watch.checked_at + CHECK_EVERY_SECS);
@@ -205,7 +214,8 @@ async fn a_connected_shop_is_read_once_a_day() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(feed.aggregate_version, 2);
+    // Two events a read: the countries together, then one at a time.
+    assert_eq!(feed.aggregate_version, 4);
     let problems = merchant_problems(&rig.db, &rig.shop, ACCOUNT, 10)
         .await
         .unwrap();
@@ -225,7 +235,7 @@ async fn a_connected_shop_is_read_once_a_day() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(feed.aggregate_version, 2);
+    assert_eq!(feed.aggregate_version, 4);
     assert_eq!(rig.watch().await.aggregate_version, 3);
     // The access held served every pass.
     assert_eq!(rig.stand_in.renewals(), 1);
@@ -282,7 +292,7 @@ async fn two_nodes_record_a_read_once_and_each_reads_its_part() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(feed.aggregate_version, 1);
+    assert_eq!(feed.aggregate_version, 2);
 }
 
 /// A pass Google does not answer is recorded with its reason and tried

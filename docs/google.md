@@ -401,7 +401,7 @@ check reads what timada already holds; none asks Google.
 | A Google Ads account is chosen | the shop's connection |
 | The Google tag counts the sales | the tag has a Google Ads id and the label of its purchase conversion |
 | The shop delivers there | a shipping method names the country |
-| Merchant Center accepts every product (`shopping`) | the last read of Merchant Center (`merchant_standing().all_accepted_for_ads()`) |
+| Merchant Center accepts every product there (`shopping`) | the last read of Merchant Center, in the campaign's country (`merchant_standing(…, Some(country)).all_accepted_for_ads()`) |
 | The feed tells campaigns each product's category (`shopping`) | the feed's label for campaigns is chosen |
 | A category holds products to advertise (`shopping`) | a published category with products, not kept out of ads |
 | The launch path's steps before ads hold (`shopping`) | every step of [the launch path](launch.md#the-launch-path-696) marked "before ads" |
@@ -705,6 +705,28 @@ What moved since the read before is recorded on the shop's feed
 accepted ones up to 5,000 in all (the rest are counted). A read that says the same is
 not recorded again.
 
+### A country at a time (#1017)
+
+Google answers a country at a time (`approvedCountries`, `pendingCountries`,
+`disapprovedCountries` of each place), and a shop with a feed a country sends the same
+offer id once a feed: Merchant Center lists the product once a feed. The read puts a
+product's listings together (where two disagree on a country, the worse stands) and
+keeps, beside the standing above, where the product stands in each country it is
+listed for. That is a second event of the same write, `MerchantCountriesRead`: the
+countries Google accepts, still looks at and refuses the product in, for Shopping ads
+and for the free listings, and what the accepted products left out count for in each
+country. A read keeps 60 countries at most, the ones most products are listed for.
+
+`merchant_standing(db, shop, account, Some("DE"))` counts one country: a product the
+account holds and does not list for Germany is **not sent** there, so a country whose
+feed was never added reads as nothing accepted, whatever France accepts. `None` reads
+the countries together, as before. The page shows either (`?country=DE`, among the
+countries the read names), and so does the `merchant_center` tool (`country`).
+
+A feed read before #1017 holds no country: a country's standing reads as "not read
+yet" until the next read, which is written even when nothing else moved. The notice
+to the owners stays about the countries together.
+
 ### What turns for the worse
 
 The read's event says what turned since the one before: the products refused that
@@ -718,7 +740,9 @@ left is not told.
 
 `merchant_standing(…).all_accepted_for_ads()` is what "all products accepted" reads:
 every product Merchant Center holds accepted for Shopping ads, none pending, refused
-or not sent there.
+or not sent there. It is read a country at a time: the shop's own path reads its home
+country (the countries together for a shop no shipping method of which names its
+home), a country's path and a country's campaign read that country.
 
 Not confirmed against a real account: the exact wording and status of the
 "not registered" answer, and that `offerId` comes back in the case the feed gave it

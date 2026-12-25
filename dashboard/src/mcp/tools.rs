@@ -463,10 +463,18 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "merchant_center",
-        description: "Where a shop's products stand in Merchant Center as of its last read: how many are accepted, still looked at, refused or not sent, for Shopping ads and for the free listings.",
+        description: "Where a shop's products stand in Merchant Center as of its last read: how many are accepted, still looked at, refused or not sent, for Shopping ads and for the free listings. With country, where they stand in that country alone (a product the account holds and does not list for it counts as not sent): what the country's campaign waits for. Without, its countries together, where a product refused in one country is refused. countries lists the ones the read names.",
         permissions: &[PERMISSION_PAGES_READ],
         writes: false,
-        arguments: &[SHOP],
+        arguments: &[
+            SHOP,
+            (
+                "country",
+                "string",
+                false,
+                "A country the products are listed for: its two letters, as DE. Every country together when left out.",
+            ),
+        ],
     },
     Tool {
         name: "launch_path",
@@ -2118,12 +2126,21 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     "Merchant Center is not connected for the shop.".to_owned(),
                 ));
             };
-            let Some(standing) = merchant_standing(db, tenant_id, &account.account_id).await?
+            let country = match text(arguments, "country") {
+                None => None,
+                Some(given) => Some(timada_launch::normalize_country(given).ok_or_else(|| {
+                    Refused::Arguments("« country » is two letters, as DE.".to_owned())
+                })?),
+            };
+            let Some(standing) =
+                merchant_standing(db, tenant_id, &account.account_id, country.as_deref()).await?
             else {
                 return Err(Refused::Tool(
                     "Merchant Center was not read yet.".to_owned(),
                 ));
             };
+            let countries =
+                timada_google::merchant_countries(db, tenant_id, &account.account_id).await?;
             let tally = |tally: timada_google::MerchantTally| {
                 json!({
                     "accepted": tally.accepted,
@@ -2134,6 +2151,8 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             };
             json!({
                 "account": account.account_id,
+                "country": country,
+                "countries": countries,
                 "read_at": standing.read_at,
                 "shopping_ads": tally(standing.ads),
                 "free_listings": tally(standing.listings),

@@ -213,6 +213,7 @@ event timada-google/Connection::SiteChosen { site: String, chosen_by: String }
 event timada-google/Connection::WithdrawalLeft { reason: String, left_by: String }
 event timada-google/Connection::WithdrawalRequested { requested_by: String }
 event timada-google/Connection::Withdrawn { withdrawn_by: String }
+event timada-google/MerchantFeed::MerchantCountriesRead { tenant_id: String, account_id: String, products: Vec<MerchantProductCountries>, more: Vec<MerchantCountryMore>, read_by: String }
 event timada-google/MerchantFeed::MerchantRead { tenant_id: String, account_id: String, products: Vec<MerchantProductRow>, more: u32, account_issues: Vec<MerchantAccountIssue>, newly_refused: Vec<String>, new_account_issues: Vec<String>, read_by: String }
 event timada-google/MerchantNotice::MailClaimed { by: String, until: u64 }
 event timada-google/MerchantNotice::MailDeferred { retry_at: u64, attempts: u32, reason: String }
@@ -674,7 +675,10 @@ type timada_google::aggregator::AdsTermRow { term: String, campaign_id: String, 
 type timada_google::aggregator::CampaignAdGroup { ad_group_id: String, category_id: String, name: String }
 type timada_google::aggregator::CampaignSetting { field: String, value: String }
 type timada_google::aggregator::MerchantAccountIssue { title: String, severity: String, detail: String, documentation: String }
+type timada_google::aggregator::MerchantCountries { accepted: Vec<String>, pending: Vec<String>, refused: Vec<String> }
+type timada_google::aggregator::MerchantCountryMore { country: String, ads: u32, listings: u32 }
 type timada_google::aggregator::MerchantIssue { code: String, severity: String, attribute: String, context: String, description: String, detail: String, documentation: String }
+type timada_google::aggregator::MerchantProductCountries { item_id: String, ads: MerchantCountries, listings: MerchantCountries }
 type timada_google::aggregator::MerchantProductRow { item_id: String, ads: String, listings: String, issues: Vec<MerchantIssue> }
 type timada_google::aggregator::PageQueryRow { page: String, query: String, clicks: u64, impressions: u64, position_milli: u32 }
 type timada_google::aggregator::SearchRow { key: String, clicks: u64, impressions: u64, position_milli: u32 }

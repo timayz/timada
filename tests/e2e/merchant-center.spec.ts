@@ -50,7 +50,7 @@ test("a shop chooses its Merchant Center account and reads where its products st
         ],
       },
       { offerId: "01OTHER", ads: "pending", listings: "pending" },
-      { offerId: "01FINE", ads: "approved", listings: "approved" },
+      { offerId: "01FINE", ads: "approved", listings: "approved", countries: ["FR", "DE"] },
     ];
     google.merchantIssues = [
       {
@@ -97,6 +97,25 @@ test("a shop chooses its Merchant Center account and reads where its products st
     const listings = page.locator('[data-merchant-counts="listings"]');
     await expect(listings.locator("[data-accepted]")).toHaveAttribute("data-accepted", "2");
     await expect(listings.locator("[data-refused]")).toHaveAttribute("data-refused", "0");
+
+    // A country at a time: Germany is sent one product of the three, and
+    // takes it; France refuses one and still looks at another.
+    const choices = page.locator("[data-merchant-countries]");
+    await expect(choices.locator("[data-merchant-choice]")).toHaveCount(3);
+    await choices.getByRole("link", { name: "Germany" }).click();
+    await expect(page).toHaveURL(new RegExp(`/t/${shop.slug}/merchant-center\\?country=DE$`));
+    await expect(page.locator("[data-merchant-country]")).toHaveAttribute("data-merchant-country", "DE");
+    await expect(ads.locator("[data-accepted]")).toHaveAttribute("data-accepted", "1");
+    await expect(ads.locator("[data-refused]")).toHaveAttribute("data-refused", "0");
+    await expect(ads.locator("[data-absent]")).toHaveAttribute("data-absent", "2");
+    await expect(page.locator("[data-merchant-all-accepted]")).toHaveAttribute("data-merchant-all-accepted", "no");
+    await expect(page.locator("[data-merchant-problem]")).toHaveCount(0);
+    await choices.getByRole("link", { name: "France" }).click();
+    await expect(ads.locator("[data-refused]")).toHaveAttribute("data-refused", "1");
+    await expect(ads.locator("[data-absent]")).toHaveAttribute("data-absent", "0");
+    await expect(page.locator("[data-merchant-problem]")).toHaveCount(2);
+    await choices.getByRole("link", { name: "Every country" }).click();
+    await expect(page).toHaveURL(new RegExp(`/t/${shop.slug}/merchant-center$`));
 
     // What Google holds against the account.
     const held = page.locator("[data-merchant-account-issue]");

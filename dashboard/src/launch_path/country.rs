@@ -6,7 +6,8 @@
 //! Like the shop's own path, a step reads what timada already holds: the
 //! study linked to the shop for that country, the languages its storefront
 //! is read in and what its catalog says in them, its shipping methods, its
-//! company, its connections to Google, the country's campaign. Where
+//! company, its connections to Google and where Merchant Center has its
+//! products in that country, the country's campaign. Where
 //! timada cannot know (which payment methods the shopper is offered, what
 //! the country asks of a seller from abroad, what a legal page says), the
 //! step asks a member to say so, and keeps who did on the country's own
@@ -530,16 +531,28 @@ pub async fn country_path(
         .filter(|connection| connection.reads(ACCESS_MERCHANT_CENTER))
         .and_then(|connection| connection.merchant.clone());
     let standing = match &merchant {
-        Some(merchant) => merchant_standing(db, tenant_id, &merchant.account_id).await?,
+        Some(merchant) => {
+            merchant_standing(db, tenant_id, &merchant.account_id, Some(country)).await?
+        }
         None => None,
     };
     let market = language.as_ref().map(|language| Market {
         country: country.to_owned(),
         language: language.clone(),
     });
+    // Which feed to add, for a country Merchant Center is sent nothing or
+    // not everything of.
+    let to_add = format!(
+        "Add the feed « {} » (on the Shopping feed's page) for {name}{} in Merchant Center.",
+        market.as_ref().map(Market::code).unwrap_or_default(),
+        if in_language.is_empty() {
+            String::new()
+        } else {
+            format!(" in {in_language}")
+        }
+    );
     steps.push(
-        confirmed(
-            launch,
+        checked(
             STEP_COUNTRY_FEED,
             "Feed",
             "Merchant Center holds the country's feed and accepts it",
@@ -550,21 +563,23 @@ pub async fn country_path(
                 )),
                 (_, None, _) => Some("Merchant Center is not connected.".to_owned()),
                 (_, _, None) => Some("Merchant Center was not read yet.".to_owned()),
+                (_, _, Some(standing)) if standing.ads.absent == standing.products() => Some(
+                    format!("Merchant Center lists no product for {name}. {to_add}"),
+                ),
                 (_, _, Some(standing)) if !standing.all_accepted_for_ads() => Some(format!(
-                    "{} refused, {} still looked at, {} not sent there.",
-                    standing.ads.refused, standing.ads.pending, standing.ads.absent
+                    "For {name}: {} refused, {} still looked at, {} not sent there{}",
+                    standing.ads.refused,
+                    standing.ads.pending,
+                    standing.ads.absent,
+                    if standing.ads.absent > 0 {
+                        format!(". {to_add}")
+                    } else {
+                        ".".to_owned()
+                    }
                 )),
                 _ => None,
             },
-            &format!(
-                "Merchant Center accepts every product it holds, its countries together: timada does not read them a country at a time. See there that the feed « {} » (on the Shopping feed's page) is added for {name}{}, and that its products are accepted.",
-                market.as_ref().map(Market::code).unwrap_or_default(),
-                if in_language.is_empty() {
-                    String::new()
-                } else {
-                    format!(" in {in_language}")
-                }
-            ),
+            &format!("Every product is accepted for Shopping ads in {name}."),
         )
         .fix("Shopping feed", Fix::Section("feed"))
         .before_ads(),

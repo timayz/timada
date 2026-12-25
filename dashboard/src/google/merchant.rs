@@ -1,8 +1,9 @@
 //! What is read from Merchant Center under a shop's access.
 //!
 //! Three things, through Google's Merchant API: the accounts the grant
-//! reaches, the products of one with where each stands (a page of a
-//! thousand at a time), and what Google holds against the account itself.
+//! reaches, the products of one with where each stands in each country it
+//! is listed for (a page of a thousand at a time), and what Google holds
+//! against the account itself.
 //!
 //! Before any of it works, the platform's Cloud project has to be
 //! registered once with a Merchant Center account of the operator's
@@ -10,8 +11,13 @@
 //! Google answers that the project is not registered, which is told as a
 //! refusal in its words rather than as a grant to renew.
 
+use std::collections::HashMap;
+
 use serde::Deserialize;
-use timada_google::aggregator::{MerchantAccountIssue, MerchantIssue, MerchantProductRow};
+use timada_google::aggregator::{
+    MerchantAccountIssue, MerchantCountries, MerchantIssue, MerchantProductCountries,
+    MerchantProductRow,
+};
 use timada_google::{
     MERCHANT_ABSENT, MERCHANT_ACCEPTED, MERCHANT_PENDING, MERCHANT_REFUSED, MerchantAccount,
     MerchantReport,
@@ -135,34 +141,39 @@ fn context(named: &str) -> Option<&'static str> {
     }
 }
 
+/// One listing of a product, as Google gave it: a product sent in a feed a
+/// country is listed once a feed, under the same offer id.
+pub struct Listed {
+    item_id: String,
+    ads: MerchantCountries,
+    listings: MerchantCountries,
+    issues: Vec<MerchantIssue>,
+}
+
 impl Product {
-    /// Where the product stands in `place`: refused as soon as one country
-    /// refuses it, still looked at while one has not answered, accepted
-    /// otherwise; not there at all when Google does not name the place.
-    fn standing(&self, place: &str) -> &'static str {
-        let Some(found) = self
+    /// The countries Google names for the product in `place`, by what it
+    /// answered there.
+    fn countries(&self, place: &str) -> MerchantCountries {
+        let mut countries = MerchantCountries::default();
+        for found in self
             .status
             .destinations
             .iter()
-            .find(|destination| context(&destination.context) == Some(place))
-        else {
-            return MERCHANT_ABSENT;
-        };
-        if !found.disapproved.is_empty() {
-            MERCHANT_REFUSED
-        } else if !found.pending.is_empty() {
-            MERCHANT_PENDING
-        } else if !found.approved.is_empty() {
-            MERCHANT_ACCEPTED
-        } else {
-            MERCHANT_ABSENT
+            .filter(|destination| context(&destination.context) == Some(place))
+        {
+            countries.add(MerchantCountries {
+                accepted: found.approved.clone(),
+                pending: found.pending.clone(),
+                refused: found.disapproved.clone(),
+            });
         }
+        countries
     }
 
-    fn row(self) -> MerchantProductRow {
-        MerchantProductRow {
-            ads: self.standing("ads").to_owned(),
-            listings: self.standing("listings").to_owned(),
+    fn listed(self) -> Listed {
+        Listed {
+            ads: self.countries("ads"),
+            listings: self.countries("listings"),
             issues: self
                 .status
                 .issues
@@ -188,6 +199,63 @@ impl Product {
             item_id: self.offer_id,
         }
     }
+}
+
+/// Where a product stands in a place, its countries together: refused as
+/// soon as one country refuses it, still looked at while one has not
+/// answered, accepted otherwise; not there at all when Google names no
+/// country.
+fn together(countries: &MerchantCountries) -> &'static str {
+    if !countries.refused.is_empty() {
+        MERCHANT_REFUSED
+    } else if !countries.pending.is_empty() {
+        MERCHANT_PENDING
+    } else if !countries.accepted.is_empty() {
+        MERCHANT_ACCEPTED
+    } else {
+        MERCHANT_ABSENT
+    }
+}
+
+/// The listings as a read: each product once, its listings put together
+/// (where two disagree on a country, the worse stands), in the order
+/// Google first named them.
+fn report_of(listings: Vec<Listed>) -> MerchantReport {
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut products: Vec<Listed> = Vec::new();
+    for listed in listings {
+        match at.get(&listed.item_id) {
+            Some(found) => {
+                let product = &mut products[*found];
+                product.ads.add(listed.ads);
+                product.listings.add(listed.listings);
+                for issue in listed.issues {
+                    if !product.issues.contains(&issue) {
+                        product.issues.push(issue);
+                    }
+                }
+            }
+            None => {
+                at.insert(listed.item_id.clone(), products.len());
+                products.push(listed);
+            }
+        }
+    }
+    let mut report = MerchantReport::default();
+    for product in products {
+        report.products.push(MerchantProductRow {
+            item_id: product.item_id.clone(),
+            ads: together(&product.ads).to_owned(),
+            listings: together(&product.listings).to_owned(),
+            issues: product.issues,
+        });
+        report.countries.push(MerchantProductCountries {
+            item_id: product.item_id,
+            ads: product.ads,
+            listings: product.listings,
+        });
+    }
+    report
 }
 
 /// Opens what the Merchant API answered. A project not registered with a
@@ -264,14 +332,15 @@ impl Google {
         Ok(accounts)
     }
 
-    /// One page of the account's products, each with where it stands, and
-    /// what asks for the next page (`None` after the last).
+    /// One page of the account's listings, each with where it stands a
+    /// country at a time, and what asks for the next page (`None` after
+    /// the last).
     pub async fn merchant_products(
         &self,
         access_token: &str,
         account_id: &str,
         page_token: Option<&str>,
-    ) -> Result<(Vec<MerchantProductRow>, Option<String>), GoogleFault> {
+    ) -> Result<(Vec<Listed>, Option<String>), GoogleFault> {
         let size = PRODUCTS_A_PAGE.to_string();
         let mut query = vec![("pageSize", size.as_str())];
         if let Some(token) = page_token {
@@ -285,7 +354,7 @@ impl Google {
             )
             .await?;
         Ok((
-            page.products.into_iter().map(Product::row).collect(),
+            page.products.into_iter().map(Product::listed).collect(),
             Some(page.next_page_token).filter(|token| !token.is_empty()),
         ))
     }
@@ -324,7 +393,7 @@ impl Google {
         connection: &timada_google::ConnectionState,
         account_id: &str,
     ) -> Result<MerchantReport, GoogleFault> {
-        let mut report = MerchantReport::default();
+        let mut listings = Vec::new();
         let mut next: Option<String> = None;
         for page in 0.. {
             if page == MAX_PRODUCT_PAGES {
@@ -343,12 +412,13 @@ impl Google {
                     }
                 })
                 .await?;
-            report.products.extend(products);
+            listings.extend(products);
             match following {
                 Some(token) => next = Some(token),
                 None => break,
             }
         }
+        let mut report = report_of(listings);
         report.account_issues = self
             .read(store, connection, |access| async move {
                 self.merchant_account_issues(&access, account_id).await
@@ -413,7 +483,7 @@ mod tests {
                 // The last page: no token for another.
                 return (
                     200,
-                    r#"{"products":[{"offerId":"01BOWL","productStatus":{"destinationStatuses":[{"reportingContext":"SHOPPING_ADS","pendingCountries":["FR"]},{"reportingContext":"DISPLAY_ADS","disapprovedCountries":["FR"]}]}},{"offerId":"01BED"}]}"#.into(),
+                    r#"{"products":[{"offerId":"01BOWL","productStatus":{"destinationStatuses":[{"reportingContext":"SHOPPING_ADS","pendingCountries":["FR"]},{"reportingContext":"DISPLAY_ADS","disapprovedCountries":["FR"]}]}},{"offerId":"01BED"},{"name":"accounts/5550001/products/de~DE~01TREE","offerId":"01TREE","productStatus":{"destinationStatuses":[{"reportingContext":"SHOPPING_ADS","approvedCountries":["DE"],"pendingCountries":["BE"]}],"itemLevelIssues":[{"code":"missing_gtin","severity":"DEMOTED","attribute":"gtin","description":"Limited performance due to missing identifiers"}]}}]}"#.into(),
                 );
             }
             assert_eq!(
@@ -480,6 +550,22 @@ mod tests {
             (bed.ads.as_str(), bed.listings.as_str()),
             (MERCHANT_ABSENT, MERCHANT_ABSENT)
         );
+        // The tree is listed twice, once a feed: one product, each country
+        // as its listings have it, the worse where two disagree (Belgium).
+        let tree = &report.countries[0];
+        assert_eq!(tree.item_id, "01TREE");
+        for (country, ads, listings) in [
+            ("FR", MERCHANT_REFUSED, MERCHANT_ACCEPTED),
+            ("BE", MERCHANT_PENDING, MERCHANT_ACCEPTED),
+            ("DE", MERCHANT_ACCEPTED, MERCHANT_ABSENT),
+            ("IT", MERCHANT_ABSENT, MERCHANT_ABSENT),
+        ] {
+            assert_eq!(
+                (tree.ads.standing(country), tree.listings.standing(country)),
+                (ads, listings),
+                "{country}"
+            );
+        }
         assert_eq!(
             report.account_issues,
             vec![MerchantAccountIssue {

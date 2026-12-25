@@ -7,6 +7,8 @@
 //! the same transaction drops what is older than the history kept, so the
 //! tables stay bounded without a sweep of their own.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use evento::{
     Executor,
     metadata::{Event, RawEvent},
@@ -15,14 +17,15 @@ use evento::{
 use timada_core::db::{Db, Value, execute, params_from_iter};
 
 use crate::aggregator::{
-    AdsDayFetched, AdsNumbers, AdsWatch, Connection, DayFetched, MerchantRead, MerchantWatch,
-    PageQueryRow, SearchRow, SearchWatch,
+    AdsDayFetched, AdsNumbers, AdsWatch, Connection, DayFetched, MerchantCountriesRead,
+    MerchantRead, MerchantWatch, PageQueryRow, SearchRow, SearchWatch,
 };
 use crate::command::{
     ads_watch_projection, connection_projection, merchant_watch_projection, search_watch_projection,
 };
 use crate::value_object::{
-    ACCESS_ADS, ACCESS_MERCHANT_CENTER, ACCESS_SEARCH_CONSOLE, KEPT_DAYS, KEPT_ROW_DAYS, day_before,
+    ACCESS_ADS, ACCESS_MERCHANT_CENTER, ACCESS_SEARCH_CONSOLE, KEPT_DAYS, KEPT_ROW_DAYS,
+    MERCHANT_PENDING, MERCHANT_REFUSED, day_before,
 };
 
 /// The cursor identity of the read-model subscription, in the store.
@@ -45,6 +48,7 @@ pub fn read_model_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(on_ads_day_fetched())
         .handler(on_merchant_watch_event())
         .handler(on_merchant_read())
+        .handler(on_merchant_countries_read())
         .any_routing_key()
         .tenant("")
 }
@@ -689,9 +693,11 @@ async fn on_merchant_read<E: Executor>(
             }
             execute(
                 tx,
-                "INSERT OR REPLACE INTO google_merchant_feeds
+                "INSERT INTO google_merchant_feeds
                     (tenant_id, account_id, read_at, more)
-                 VALUES (?1, ?2, ?3, ?4)",
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (tenant_id, account_id) DO UPDATE SET
+                    read_at = excluded.read_at, more = excluded.more",
                 (key.0, key.1, read_at, i64::from(read.more)),
             )
             .await?;
@@ -764,6 +770,103 @@ async fn on_merchant_read<E: Executor>(
                         ]
                     })
                     .collect(),
+            )
+            .await?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// The same read a country at a time replaces what the one before said of
+/// the account's countries, whole.
+#[evento::subscription]
+async fn on_merchant_countries_read<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<MerchantCountriesRead>,
+) -> anyhow::Result<()> {
+    let db: Db = context.extract();
+    db.write(&event.data, |tx, read| {
+        Box::pin(async move {
+            let key = (read.tenant_id.as_str(), read.account_id.as_str());
+            for table in [
+                "google_merchant_countries",
+                "google_merchant_country_products",
+            ] {
+                execute(
+                    tx,
+                    &format!("DELETE FROM {table} WHERE tenant_id = ?1 AND account_id = ?2"),
+                    key,
+                )
+                .await?;
+            }
+            execute(
+                tx,
+                "UPDATE google_merchant_feeds SET by_country = 1
+                 WHERE tenant_id = ?1 AND account_id = ?2",
+                key,
+            )
+            .await?;
+            // Every country the read names, with what the left-out
+            // products count for there.
+            let mut countries: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
+            let mut rows = Vec::new();
+            for product in &read.products {
+                let named: BTreeSet<&String> = product
+                    .ads
+                    .named()
+                    .chain(product.listings.named())
+                    .collect();
+                for country in named {
+                    countries.entry(country).or_default();
+                    let ads = product.ads.standing(country);
+                    let listings = product.listings.standing(country);
+                    let rank = if ads == MERCHANT_REFUSED || listings == MERCHANT_REFUSED {
+                        0
+                    } else if ads == MERCHANT_PENDING || listings == MERCHANT_PENDING {
+                        1
+                    } else {
+                        3
+                    };
+                    rows.push(vec![
+                        Value::from(key.0),
+                        Value::from(key.1),
+                        Value::from(country.as_str()),
+                        Value::from(product.item_id.as_str()),
+                        Value::from(rank),
+                        Value::from(ads),
+                        Value::from(listings),
+                    ]);
+                }
+            }
+            for more in &read.more {
+                *countries.entry(&more.country).or_default() = (more.ads, more.listings);
+            }
+            insert_wide(
+                tx,
+                "google_merchant_countries",
+                "tenant_id, account_id, country, more_ads, more_listings",
+                5,
+                countries
+                    .into_iter()
+                    .map(|(country, (ads, listings))| {
+                        vec![
+                            Value::from(key.0),
+                            Value::from(key.1),
+                            Value::from(country),
+                            Value::from(i64::from(ads)),
+                            Value::from(i64::from(listings)),
+                        ]
+                    })
+                    .collect(),
+            )
+            .await?;
+            insert_wide(
+                tx,
+                "google_merchant_country_products",
+                "tenant_id, account_id, country, item_id, rank, ads, listings",
+                7,
+                rows,
             )
             .await?;
             Ok(())

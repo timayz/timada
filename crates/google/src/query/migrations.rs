@@ -34,6 +34,11 @@ pub const MIGRATION_APP: &str = "google";
 /// sorting the ones to look at first (0 refused, 1 pending, 2 shown with an
 /// issue, 3 fine); `google_merchant_issues`: what Google holds against
 /// each; `google_merchant_account_issues`: against the account.
+/// `google_merchant_countries`: the countries the last read names, with
+/// what the accepted products it left out count for there;
+/// `google_merchant_country_products`: where each product stands in each
+/// country it is listed for (`rank`: 0 refused, 1 still looked at, 3
+/// fine); `google_merchant_feeds.by_country` says the read gave them.
 /// `google_grants`: one row per shop that holds a grant, with the Google
 /// account that gave it (its address, lower-cased): Google withdraws a
 /// grant per account, so a deleted shop's is withdrawn only when no other
@@ -247,6 +252,30 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         );
         CREATE INDEX google_grants_account ON google_grants (account, tenant_id);",
         ),
+        Migration::up(
+            "0006_merchant_countries",
+            "ALTER TABLE google_merchant_feeds ADD COLUMN by_country INTEGER NOT NULL DEFAULT 0;
+            CREATE TABLE google_merchant_countries (
+                tenant_id TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                country TEXT NOT NULL,
+                more_ads INTEGER NOT NULL,
+                more_listings INTEGER NOT NULL,
+                PRIMARY KEY (tenant_id, account_id, country)
+            );
+            CREATE TABLE google_merchant_country_products (
+                tenant_id TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                country TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                rank INTEGER NOT NULL,
+                ads TEXT NOT NULL,
+                listings TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, account_id, country, item_id)
+            );
+            CREATE INDEX google_merchant_country_products_rank
+                ON google_merchant_country_products (tenant_id, account_id, country, rank, item_id);",
+        ),
     ],
 );
 
@@ -273,5 +302,7 @@ pub const TABLES: &[&str] = &[
     "google_merchant_products",
     "google_merchant_issues",
     "google_merchant_account_issues",
+    "google_merchant_countries",
+    "google_merchant_country_products",
     "google_grants",
 ];

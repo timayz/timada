@@ -173,6 +173,31 @@ mod tests {
                 "{statement}: {plan:#?}"
             );
         }
+        for statement in [super::merchant::TALLY_IN] {
+            let plan = plan(&db, statement, ("shop", "123", "DE")).await;
+            assert!(
+                plan.iter()
+                    .filter(|step| !step.starts_with("USE SORTER FOR GROUP BY"))
+                    .all(|step| step.starts_with("SEARCH")),
+                "{statement}: {plan:#?}"
+            );
+        }
+        let countries = plan(&db, super::merchant::COUNTRIES, ("shop", "123")).await;
+        assert!(
+            countries.iter().all(|step| step.starts_with("SEARCH")),
+            "{countries:#?}"
+        );
+        let problems = plan(
+            &db,
+            super::merchant::PROBLEMS_IN,
+            ("shop", "123", "DE", 100),
+        )
+        .await;
+        assert!(
+            problems.iter().all(|step| step.starts_with("SEARCH")
+                && step.contains("google_merchant_country_products_rank")),
+            "{problems:#?}"
+        );
         let problems = plan(&db, super::merchant::PROBLEMS, ("shop", "123", 100)).await;
         assert!(
             problems

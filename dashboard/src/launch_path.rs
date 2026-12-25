@@ -30,9 +30,10 @@ use timada_launch::{
 use timada_proposals::{KIND_ADS_CAMPAIGN, waiting_about};
 use timada_tenancy::TenantState;
 
-use crate::campaigns::{held_at_home, home_country};
+use crate::campaigns::{countries_of, held_at_home, home_country};
 use crate::cluster::Executor;
 use crate::db::Db;
+use crate::sales_report::countries::country_name;
 
 /// How many feed products one read takes when the margins are looked at.
 const MARGIN_PAGE: i64 = 500;
@@ -623,10 +624,22 @@ pub async fn path(store: &Executor, db: &Db, tenant: &TenantState) -> anyhow::Re
         .as_ref()
         .filter(|connection| connection.reads(ACCESS_MERCHANT_CENTER))
         .and_then(|connection| connection.merchant.clone());
+    // The shop's own path is its home country's: what another country
+    // refuses is told on that country's path. A shop that does not deliver
+    // at home is read its countries together.
+    let home = home_country(store, tenant_id).await?;
+    let at_home = countries_of(store, tenant_id)
+        .await?
+        .contains(&home)
+        .then_some(home.as_str());
     let standing = match &merchant {
-        Some(merchant) => merchant_standing(db, tenant_id, &merchant.account_id).await?,
+        Some(merchant) => merchant_standing(db, tenant_id, &merchant.account_id, at_home).await?,
         None => None,
     };
+    let there = at_home.map_or_else(
+        || "there".to_owned(),
+        |home| format!("to {}", country_name(home)),
+    );
     steps.push(
         checked(
             "feed",
@@ -636,12 +649,18 @@ pub async fn path(store: &Executor, db: &Db, tenant: &TenantState) -> anyhow::Re
                 (None, _) => Some("Merchant Center is not connected.".to_owned()),
                 (_, None) => Some("Merchant Center was not read yet.".to_owned()),
                 (_, Some(standing)) if !standing.all_accepted_for_ads() => Some(format!(
-                    "{} refused, {} still looked at, {} not sent there.",
+                    "{} refused, {} still looked at, {} not sent {there}.",
                     standing.ads.refused, standing.ads.pending, standing.ads.absent
                 )),
                 _ => None,
             },
-            "Every product is accepted for Shopping ads.",
+            &match at_home {
+                Some(home) => format!(
+                    "Every product is accepted for Shopping ads in {}.",
+                    country_name(home)
+                ),
+                None => "Every product is accepted for Shopping ads.".to_owned(),
+            },
         )
         .fix("Merchant Center", Fix::Section("merchant_center"))
         .before_ads(),
@@ -652,7 +671,6 @@ pub async fn path(store: &Executor, db: &Db, tenant: &TenantState) -> anyhow::Re
     let waits = match campaign {
         Some(_) => false,
         None => {
-            let home = home_country(store, tenant_id).await?;
             let subject = timada_google::campaign_subject(CAMPAIGN_SHOPPING, &home);
             waiting_about(db, tenant_id, KIND_ADS_CAMPAIGN, &subject)
                 .await?

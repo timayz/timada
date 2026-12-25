@@ -302,20 +302,38 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
         await expect(step(key)).toHaveAttribute("data-launch-state", "done", { timeout: 1_000 });
       }
     }).toPass({ timeout: 30_000 });
-    // What is left is a member's word, each kept for Germany alone. The
-    // company is not registered with the One-Stop Shop: the path says what
-    // that means for a sale to Germany.
+    // Three of what is left are a member's word, each kept for Germany
+    // alone. The company is not registered with the One-Stop Shop: the path
+    // says what that means for a sale to Germany.
     await expect(found("country_vat")).toContainText("not registered with the One-Stop Shop");
     await expect(found("country_payments")).toContainText("Shoppers in Germany expect Klarna, PayPal.");
-    await expect(found("country_feed")).toContainText("the feed « de-de »");
+    // Merchant Center accepts the product in France, and lists nothing for
+    // Germany: no member's word makes up for it.
+    await expect(found("country_feed")).toContainText(
+      "Merchant Center lists no product for Germany. Add the feed « de-de »",
+    );
+    await expect(step("country_feed").getByRole("button", { name: "I checked: it holds" })).toHaveCount(0);
     await expect(page.locator("[data-launch-waits]")).toHaveAttribute("data-launch-waits", "5");
-    for (const key of ["country_payments", "country_vat", "country_legal", "country_feed"]) {
+    for (const key of ["country_payments", "country_vat", "country_legal"]) {
       await page.goto(`/t/${shop.slug}/launch?country=DE`);
       await step(key).getByRole("button", { name: "I checked: it holds" }).click({ timeout: 15_000 });
       await expect(page.getByRole("status")).toContainText("Noted: it holds.");
       await expect(page).toHaveURL(/country=DE/);
       await expect(step(key)).toHaveAttribute("data-launch-state", "done");
     }
+    // Germany's feed is added in Merchant Center and its product accepted
+    // there: read again, the step holds by itself.
+    google.merchantProducts = [
+      { offerId: productId, ads: "approved", listings: "approved", countries: ["FR", "DE"] },
+    ];
+    await page.goto(`/t/${shop.slug}/merchant-center`);
+    await page.getByRole("button", { name: "Read now" }).click();
+    await expect(page.getByRole("status")).toContainText("Merchant Center read: 1 products.");
+    await expect(async () => {
+      await page.goto(`/t/${shop.slug}/launch?country=DE`);
+      await expect(step("country_feed")).toHaveAttribute("data-launch-state", "done", { timeout: 1_000 });
+    }).toPass({ timeout: 30_000 });
+    await expect(found("country_feed")).toHaveText("Every product is accepted for Shopping ads in Germany.");
     // Last, the market as a shopper in Germany finds it. A storefront that
     // answers nothing at the German addresses the feed names is told, one
     // address at a time.
