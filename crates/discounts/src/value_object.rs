@@ -67,6 +67,70 @@ pub fn round_amount(converted_cents: u64) -> u64 {
     (converted_cents.saturating_add(50) / 100).max(1) * 100
 }
 
+/// What an offer costs in a country the shop prices apart, as worked out
+/// from the offer's price by the country's rule, with what it came from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+pub struct OfferCountryPrice {
+    /// ISO 3166-1 alpha-2, upper case.
+    pub country: String,
+    /// The currency the country's shoppers pay in.
+    pub currency: String,
+    pub price_cents: u64,
+    /// The offer's minimum for the rest of the cart, in `currency`; `None`
+    /// for an offer without one.
+    pub min_subtotal_cents: Option<u64>,
+    /// The market's rule it came from.
+    pub multiplier_bps: u32,
+    pub ending: String,
+    /// Units of `currency` for one of the offer's own, in millionths.
+    pub rate_micros: u64,
+    /// The day the rate was published; empty between a currency and itself.
+    pub rate_day: String,
+}
+
+impl OfferCountryPrice {
+    /// Whether it came from the rule `market` has now: worked out from
+    /// the same, a price does not follow the rate.
+    pub fn by_rule_of(&self, market: &timada_catalog::Market) -> bool {
+        self.currency == market.currency
+            && self.multiplier_bps == market.multiplier_bps
+            && self.ending == market.ending.as_str()
+    }
+}
+
+/// What an offer costs in one country the shop prices apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OfferCountry {
+    pub country: String,
+    /// Worked out by the country's rule, and kept.
+    pub worked: Option<OfferCountryPrice>,
+    /// Typed by a person, in `by_hand_currency`: it stands before the one
+    /// worked out while the country still pays in that currency.
+    pub by_hand: Option<u64>,
+    pub by_hand_currency: String,
+}
+
+impl OfferCountry {
+    /// The price worked out, while the country pays in `currency`.
+    pub fn worked_in(&self, currency: &str) -> Option<&OfferCountryPrice> {
+        self.worked
+            .as_ref()
+            .filter(|worked| worked.currency == currency)
+    }
+
+    /// The price typed, while the country pays in `currency`.
+    pub fn by_hand_in(&self, currency: &str) -> Option<u64> {
+        self.by_hand.filter(|_| self.by_hand_currency == currency)
+    }
+
+    /// What the one unit costs shoppers of the country who pay in
+    /// `currency`.
+    pub fn price_in(&self, currency: &str) -> Option<u64> {
+        self.by_hand_in(currency)
+            .or(self.worked_in(currency).map(|worked| worked.price_cents))
+    }
+}
+
 impl Default for DiscountValue {
     fn default() -> Self {
         Self::Percent(0)

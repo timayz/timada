@@ -223,6 +223,9 @@ pub fn describe_error(code: &str) -> &'static str {
         "offer_not_found" => "This offer does not exist any more.",
         "offer_product_not_found" => "This product does not exist any more.",
         "offer_variant" => "Choose one of the product's variants for the offer.",
+        "offer_country" => {
+            "The shop does not price this country apart: its shoppers get the offer's own price."
+        }
         "invalid_offer_price" => {
             "Enter the offer price as a number above 0 and below the product's price, like 12.00."
         }

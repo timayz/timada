@@ -193,6 +193,8 @@ event timada-discounts/Offers::OfferArchived { offer_id: String, archived_by: St
 event timada-discounts/Offers::OfferCreated { offer_id: String, product_id: String, variant_id: Option<String>, price_cents: u64, currency: String, title: Option<String>, requires_product_id: Option<String>, min_subtotal_cents: Option<u64>, starts_at: Option<u64>, ends_at: Option<u64>, created_by: String }
 event timada-discounts/Offers::OfferDeactivated { offer_id: String, deactivated_by: String }
 event timada-discounts/Offers::OfferReactivated { offer_id: String, reactivated_by: String }
+event timada-discounts/Offers::OfferSetByHand { offer_id: String, country: String, currency: String, price_cents: Option<u64>, set_by: String }
+event timada-discounts/Offers::OfferWorkedOut { offer_id: String, prices: Vec<crate::value_object::OfferCountryPrice>, worked_by: String }
 event timada-google/AdsDay::AdsDayFetched { tenant_id: String, customer_id: String, day: String, currency: String, campaigns: Vec<AdsCampaignRow>, ad_groups: Vec<AdsAdGroupRow>, products: Vec<AdsProductRow>, terms: Vec<AdsTermRow>, fetched_by: String }
 event timada-google/AdsWatch::AdsCheckFailed { tenant_id: String, customer_id: String, reason: String, attempts: u32, calls: u32, failed_by: String }
 event timada-google/AdsWatch::AdsChecked { tenant_id: String, customer_id: String, first: String, last: String, behind: bool, calls: u32, checked_by: String }
@@ -676,6 +678,7 @@ type timada_core::picture::Picture { width: u32, height: u32, listing: Rendition
 type timada_core::picture::RenditionFile { width: u32, height: u32, size: u64, sha256: [u8;32] }
 type timada_discounts::value_object::CarriedReservation { cart_id: String, expires_at: u64 }
 type timada_discounts::value_object::CarriedUse { cart_id: String, order_id: String, returned: bool }
+type timada_discounts::value_object::OfferCountryPrice { country: String, currency: String, price_cents: u64, min_subtotal_cents: Option<u64>, multiplier_bps: u32, ending: String, rate_micros: u64, rate_day: String }
 type timada_google::aggregator::AdsAdGroupRow { campaign_id: String, ad_group_id: String, name: String, numbers: AdsNumbers }
 type timada_google::aggregator::AdsCampaignRow { campaign_id: String, name: String, device: String, numbers: AdsNumbers }
 type timada_google::aggregator::AdsNumbers { cost_micros: u64, impressions: u64, clicks: u64, conversions_milli: u64, value_micros: u64 }

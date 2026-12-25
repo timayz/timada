@@ -7,9 +7,13 @@ use evento::{Executor, Projection, ProjectionAggregate, metadata::Event};
 use timada_catalog::{MAX_AMOUNT_CENTS, product_projection};
 use ulid::Ulid;
 
-use crate::aggregator::{OfferArchived, OfferCreated, OfferDeactivated, OfferReactivated};
+use crate::aggregator::{
+    OfferArchived, OfferCreated, OfferDeactivated, OfferReactivated, OfferSetByHand, OfferWorkedOut,
+};
 use crate::error::DiscountError;
-use crate::value_object::{MAX_OFFER_TITLE_LEN, MAX_OFFERS, normalize_currency, offers_id};
+use crate::value_object::{
+    MAX_OFFER_TITLE_LEN, MAX_OFFERS, OfferCountry, OfferCountryPrice, normalize_currency, offers_id,
+};
 
 /// What a merchant gives to create an offer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -53,6 +57,9 @@ pub struct Offer {
     pub created_by: String,
     /// Unix seconds of `OfferCreated`.
     pub created_at: u64,
+    /// What it costs in the countries the shop prices apart, in the order
+    /// they were first priced.
+    pub countries: Vec<OfferCountry>,
 }
 
 /// One line of a cart, as an offer looks at it.
@@ -66,6 +73,50 @@ pub struct OfferItem<'a> {
 }
 
 impl Offer {
+    /// What is held of the offer for `country`.
+    pub fn country(&self, country: &str) -> Option<&OfferCountry> {
+        self.countries.iter().find(|held| held.country == country)
+    }
+
+    fn country_mut(&mut self, country: &str) -> &mut OfferCountry {
+        let at = match self
+            .countries
+            .iter()
+            .position(|held| held.country == country)
+        {
+            Some(at) => at,
+            None => {
+                self.countries.push(OfferCountry {
+                    country: country.to_owned(),
+                    ..OfferCountry::default()
+                });
+                self.countries.len() - 1
+            }
+        };
+        &mut self.countries[at]
+    }
+
+    /// The offer as shoppers of `country` get it, a country the shop
+    /// prices apart and whose shoppers pay in `currency`: at the price
+    /// typed or worked out for it there, its minimum in that currency.
+    /// `None` while it has no price there, or no minimum where it needs
+    /// one: like a product, an offer without a price in a market is not
+    /// made there, rather than at the shop's own price.
+    pub fn sold_in(&self, country: &str, currency: &str) -> Option<Offer> {
+        let held = self.country(country)?;
+        let price_cents = held.price_in(currency)?;
+        let min_subtotal_cents = match self.min_subtotal_cents {
+            Some(_) => Some(held.worked_in(currency)?.min_subtotal_cents?),
+            None => None,
+        };
+        Some(Offer {
+            price_cents,
+            currency: currency.to_owned(),
+            min_subtotal_cents,
+            ..self.clone()
+        })
+    }
+
     /// Whether shoppers are offered it at `now` (unix seconds): active, and
     /// inside its window.
     pub fn is_live_at(&self, now: u64) -> bool {
@@ -111,6 +162,21 @@ pub struct OffersState {
 impl OffersState {
     pub fn offer(&self, offer_id: &str) -> Option<&Offer> {
         self.offers.iter().find(|offer| offer.id == offer_id)
+    }
+
+    /// The offers as shoppers of `country` get them, a country the shop
+    /// prices apart and whose shoppers pay in `currency`
+    /// ([`Offer::sold_in`]): those without a price there are left out.
+    pub fn sold_in(&self, country: &str, currency: &str) -> OffersState {
+        OffersState {
+            id: self.id.clone(),
+            offers: self
+                .offers
+                .iter()
+                .filter_map(|offer| offer.sold_in(country, currency))
+                .collect(),
+            ..Default::default()
+        }
     }
 
     /// For each of `items`, the offer one of its units is priced at at
@@ -229,7 +295,45 @@ pub fn offers_projection<E: Executor>() -> Projection<E, OffersState> {
         .handler(on_offer_deactivated())
         .handler(on_offer_reactivated())
         .handler(on_offer_archived())
+        .handler(on_offer_worked_out())
+        .handler(on_offer_set_by_hand())
         .strict()
+}
+
+#[evento::handler]
+async fn on_offer_worked_out(
+    event: Event<OfferWorkedOut>,
+    state: &mut OffersState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    if let Some(offer) = state
+        .offers
+        .iter_mut()
+        .find(|offer| offer.id == event.data.offer_id)
+    {
+        for price in &event.data.prices {
+            offer.country_mut(&price.country).worked = Some(price.clone());
+        }
+    }
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_offer_set_by_hand(
+    event: Event<OfferSetByHand>,
+    state: &mut OffersState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    if let Some(offer) = state
+        .offers
+        .iter_mut()
+        .find(|offer| offer.id == event.data.offer_id)
+    {
+        let held = offer.country_mut(&event.data.country);
+        held.by_hand = event.data.price_cents;
+        held.by_hand_currency = event.data.currency.to_owned();
+    }
+    Ok(())
 }
 
 #[evento::handler]
@@ -253,6 +357,7 @@ async fn on_offer_created(
         active: true,
         created_by: data.created_by.clone(),
         created_at: event.timestamp,
+        countries: Vec::new(),
     });
     Ok(())
 }
@@ -570,6 +675,123 @@ impl<E: Executor> super::Command<E> {
             .await?;
         Ok(())
     }
+
+    /// Keeps what the offer costs in countries the shop prices apart, as
+    /// worked out by each country's rule. A country whose price held came
+    /// from the same rule keeps it: a price does not follow the rate.
+    /// `false` when nothing was written: no such offer, or nothing new.
+    pub async fn keep_worked_offer_prices(
+        &self,
+        actor: &str,
+        offer_id: &str,
+        prices: Vec<OfferCountryPrice>,
+        routing_key: Option<String>,
+    ) -> Result<bool, DiscountError> {
+        let Some(state) = self.load_offers().await? else {
+            return Ok(false);
+        };
+        let Some(offer) = state.offer(offer_id) else {
+            return Ok(false);
+        };
+        let prices: Vec<OfferCountryPrice> = prices
+            .into_iter()
+            .filter(|price| {
+                offer
+                    .country(&price.country)
+                    .and_then(|held| held.worked.as_ref())
+                    .is_none_or(|held| {
+                        held.currency != price.currency
+                            || held.multiplier_bps != price.multiplier_bps
+                            || held.ending != price.ending
+                    })
+            })
+            .collect();
+        if prices.is_empty() {
+            return Ok(false);
+        }
+        if prices.iter().any(|price| {
+            price.price_cents == 0
+                || price.price_cents > MAX_AMOUNT_CENTS
+                || price
+                    .min_subtotal_cents
+                    .is_some_and(|min| min == 0 || min > MAX_AMOUNT_CENTS)
+        }) {
+            return Err(DiscountError::InvalidOfferPrice);
+        }
+        state
+            .write()?
+            .routing_key_opt(routing_key)
+            .event(&OfferWorkedOut {
+                offer_id: offer_id.to_owned(),
+                prices,
+                worked_by: actor.to_owned(),
+            })
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(true)
+    }
+
+    /// Sets what the offer costs in a country the shop prices apart, in
+    /// the currency its shoppers pay in, which stands before the price
+    /// worked out; `None` goes back to that one. The price is more than 0
+    /// and below what the item costs there, where that is known.
+    pub async fn set_offer_country_price(
+        &self,
+        actor: &str,
+        offer_id: &str,
+        country: &str,
+        price_cents: Option<u64>,
+        routing_key: Option<String>,
+    ) -> Result<(), DiscountError> {
+        let (state, offer) = self.require_offer(offer_id).await?;
+        let country = country.trim().to_ascii_uppercase();
+        let markets = timada_catalog::load_markets(&self.executor, &self.tenant).await?;
+        let market = markets
+            .iter()
+            .find(|market| market.country == country)
+            .ok_or(DiscountError::OfferCountry)?;
+        if let Some(price_cents) = price_cents {
+            if price_cents == 0 || price_cents > MAX_AMOUNT_CENTS {
+                return Err(DiscountError::InvalidOfferPrice);
+            }
+            let there = timada_catalog::load_country_prices(
+                &self.executor,
+                &self.tenant,
+                &offer.product_id,
+                &country,
+            )
+            .await?
+            .and_then(|prices| {
+                prices
+                    .amount_of(offer.variant_id.as_deref())
+                    .map(|amount| amount.amount_cents)
+            });
+            if there.is_some_and(|there| price_cents >= there) {
+                return Err(DiscountError::InvalidOfferPrice);
+            }
+        }
+        let held = offer
+            .country(&country)
+            .and_then(|held| held.by_hand_in(&market.currency));
+        if held == price_cents {
+            return Ok(());
+        }
+        state
+            .write()?
+            .routing_key_opt(routing_key)
+            .event(&OfferSetByHand {
+                offer_id: offer_id.to_owned(),
+                country,
+                currency: market.currency.clone(),
+                price_cents,
+                set_by: actor.to_owned(),
+            })
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -602,6 +824,79 @@ mod tests {
             offers,
             ..Default::default()
         }
+    }
+
+    fn worked(country: &str, currency: &str, price_cents: u64, min: Option<u64>) -> OfferCountry {
+        OfferCountry {
+            country: country.to_owned(),
+            worked: Some(OfferCountryPrice {
+                country: country.to_owned(),
+                currency: currency.to_owned(),
+                price_cents,
+                min_subtotal_cents: min,
+                multiplier_bps: 10_000,
+                ending: "99".to_owned(),
+                rate_micros: 867_100,
+                rate_day: "2026-06-15".to_owned(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_country_priced_apart_gets_the_offer_at_its_own_price() {
+        let tracker = Offer {
+            countries: vec![worked("GB", "GBP", 1099, None)],
+            ..offer("o1", "tracker", 1200)
+        };
+        let there = tracker.sold_in("GB", "GBP").unwrap();
+        assert_eq!((there.price_cents, there.currency.as_str()), (1099, "GBP"));
+        // No price in the country, or one in a currency it no longer pays
+        // in: the offer is not made there.
+        assert_eq!(tracker.sold_in("SE", "SEK"), None);
+        assert_eq!(tracker.sold_in("GB", "EUR"), None);
+
+        // A typed price stands before the one worked out, in its currency.
+        let mut typed = tracker.clone();
+        typed.countries[0].by_hand = Some(999);
+        typed.countries[0].by_hand_currency = "GBP".to_owned();
+        assert_eq!(typed.sold_in("GB", "GBP").unwrap().price_cents, 999);
+        typed.countries[0].by_hand_currency = "EUR".to_owned();
+        assert_eq!(typed.sold_in("GB", "GBP").unwrap().price_cents, 1099);
+
+        // A minimum is the one worked out in the country's currency, and
+        // an offer that needs one has none without it.
+        let with_min = Offer {
+            min_subtotal_cents: Some(5000),
+            countries: vec![worked("GB", "GBP", 1099, Some(4400))],
+            ..offer("o2", "tracker", 1200)
+        };
+        assert_eq!(
+            with_min.sold_in("GB", "GBP").unwrap().min_subtotal_cents,
+            Some(4400)
+        );
+        let without = Offer {
+            min_subtotal_cents: Some(5000),
+            countries: vec![OfferCountry {
+                country: "GB".to_owned(),
+                by_hand: Some(999),
+                by_hand_currency: "GBP".to_owned(),
+                ..Default::default()
+            }],
+            ..offer("o3", "tracker", 1200)
+        };
+        assert_eq!(without.sold_in("GB", "GBP"), None);
+
+        let offers = state(vec![tracker, with_min, without]).sold_in("GB", "GBP");
+        let ids: Vec<&str> = offers
+            .offers
+            .iter()
+            .map(|offer| offer.id.as_str())
+            .collect();
+        assert_eq!(ids, ["o1", "o2"]);
+        let cart = [item("bowl", 1, 1800), item("tracker", 1, 2599)];
+        let applied = offers.applied(&cart, "GBP", 0);
+        assert_eq!(applied[1].map(|offer| offer.price_cents), Some(1099));
     }
 
     #[test]

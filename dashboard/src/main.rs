@@ -49,6 +49,7 @@ mod newsletter;
 mod newsletter_confirmations;
 mod newsletter_keys;
 mod newsletter_sends;
+mod offer_prices;
 mod order_mails;
 mod payments;
 mod peer_port;

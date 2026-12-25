@@ -6,7 +6,9 @@ import { createTenant, uniqueTenant } from "./tenants";
 // Markets: an owner prices a country apart under /t/{slug}/markets. A
 // product's price there is worked out from the shop's by the country's rule
 // (a saga, a moment behind), or typed on the product's "Prices by country"
-// tab. Germany is priced in euros here, so no exchange rate is read.
+// tab. Germany is priced in euros here, so no exchange rate is read. A
+// checkout offer gets a price of its own there the same way, on the Offers
+// page.
 
 /// Creates a product priced at `amount` and returns its address.
 async function pricedProduct(page: Page, slug: string, name: string, amount: string): Promise<string> {
@@ -95,4 +97,69 @@ test("an owner prices a country apart, and types a product's price there", async
   await expect(
     page.getByRole("navigation", { name: "Product sections" }).getByRole("link", { name: "Prices by country" }),
   ).toHaveCount(0);
+});
+
+test("an offer costs a price of its own in a country priced apart", async ({ page }) => {
+  await registerWithEmail(page, uniqueEmail("owner"));
+  const { name, slug } = uniqueTenant("Offer Market Shop");
+  await createTenant(page, name);
+  await pricedProduct(page, slug, "Tracker", "30,00");
+
+  // One tracker at 12 €, while the rest of the cart is worth 50 €.
+  // The picker lists the product once its read model has it, priced.
+  await expect(async () => {
+    await page.goto(`/t/${slug}/offers`);
+    await expect(page.getByLabel("Item").locator("option", { hasText: "Tracker (30.00 €)" })).toHaveCount(1, {
+      timeout: 1000,
+    });
+  }).toPass({ timeout: 15_000 });
+  await page.getByLabel("Item").selectOption({ label: "Tracker (30.00 €)" });
+  await page.getByLabel("Offer price").fill("12");
+  await page.getByLabel("Only when the rest of the cart is worth at least (optional)").fill("50");
+  await page.getByRole("button", { name: "Create offer" }).click();
+  await expect(page.getByRole("status")).toContainText("Offer created.");
+  // No market: the offer costs the same everywhere.
+  await expect(page.locator("[data-offer-countries]")).toHaveCount(0);
+
+  // Germany, a tenth dearer, on whole prices, in its own currency.
+  await page.goto(`/t/${slug}/markets`);
+  await page.getByLabel("Country").selectOption("DE");
+  await page.getByLabel("Multiplier").fill("1,10");
+  await page.getByLabel("Prices end").selectOption("whole");
+  await page.getByRole("button", { name: "Price this country apart" }).click();
+  await expect(page.getByRole("status")).toContainText("Country priced apart.");
+
+  // 12 € a tenth dearer is 13.20 €, sold 14 €, from 55 €: worked out a
+  // moment later.
+  await page.goto(`/t/${slug}/offers`);
+  const row = page.locator('[data-offer-country="Tracker:DE"]');
+  await expect(async () => {
+    await page.reload();
+    await expect(row.locator("[data-offer-country-price]")).toHaveText("14.00 €");
+  }).toPass({ timeout: 20_000 });
+  await expect(row).toContainText("Germany");
+  await expect(row).toContainText("55.00 €");
+  await expect(row.locator("[data-offer-country-set]")).toHaveText("By the rule");
+
+  // A price that is none is refused.
+  const typed = page.getByLabel("Price of the offer on Tracker in Germany (EUR)");
+  const save = page.getByRole("button", { name: "Save the price of the offer on Tracker in Germany" });
+  await typed.fill("0");
+  await save.click();
+  await expect(page.getByRole("alert")).toContainText("Enter the offer price as a number above 0");
+
+  // A typed price stands before the one worked out.
+  await typed.fill("12,50");
+  await save.click();
+  await expect(page.getByRole("status")).toContainText("Offer price saved.");
+  await expect(row.locator("[data-offer-country-price]")).toHaveText("12.50 €");
+  await expect(row.locator("[data-offer-country-set]")).toHaveText("By hand");
+  await expect(typed).toHaveValue("12.50");
+
+  // Left empty, it goes back to the rule's.
+  await typed.fill("");
+  await save.click();
+  await expect(page.getByRole("status")).toContainText("Offer price saved.");
+  await expect(row.locator("[data-offer-country-price]")).toHaveText("14.00 €");
+  await expect(row.locator("[data-offer-country-set]")).toHaveText("By the rule");
 });

@@ -2,6 +2,7 @@
 //! back to the list, which shows every offer whole.
 
 pub mod archive;
+pub mod country;
 pub mod deactivate;
 pub mod reactivate;
 

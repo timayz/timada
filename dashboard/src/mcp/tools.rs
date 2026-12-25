@@ -581,7 +581,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_offers",
-        description: "A shop's checkout offers, active or not: the product (and variant) one unit of which each prices, at what price, what the cart must hold, its first and last day, whether shoppers are offered it now, and how many orders took it (the orders that count: a cancelled one does not; an order placed before orders named their offers is not counted).",
+        description: "A shop's checkout offers, active or not: the product (and variant) one unit of which each prices, at what price, what the cart must hold, what it costs in each country the shop prices apart (« countries »: no price there means shoppers of that country are not offered it), its first and last day, whether shoppers are offered it now, and how many orders took it (the orders that count: a cancelled one does not; an order placed before orders named their offers is not counted).",
         permissions: &[PERMISSION_DISCOUNTS_READ],
         writes: false,
         arguments: &[SHOP],
