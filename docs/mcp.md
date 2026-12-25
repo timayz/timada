@@ -149,7 +149,7 @@ with the right to approve does.
 
 | Tool | Proposes | Needs |
 |---|---|---|
-| `propose_product_change` | A product's name, description, search engines' title and description, price, the category it moves to, the facts of its table and what its pictures show | `proposals:prepare`, `products:read` |
+| `propose_product_change` | A product's name, description, search engines' title and description, price, the category it moves to, the facts of its table and what its pictures show. With `country`: the price typed for a country the shop prices apart | `proposals:prepare`, `products:read` |
 | `propose_product_changes` | The same for many products in one call, a hundred at most: prices (a variant's too), search engines' title and description, the category each moves to, and facts | `proposals:prepare`, `products:read` |
 | `withdraw_proposal` | Takes back a waiting proposal this key prepared | `proposals:prepare` |
 | `propose_product_removal` | A product archived for good, or only the variants named removed from it | `proposals:prepare`, `products:read` |
@@ -168,7 +168,7 @@ with the right to approve does.
 | `propose_shipping_method` | A way to ship: name, price, countries, the worth from which it is free | `proposals:prepare`, `shipping:manage` |
 | `propose_return_terms` | The shop's return terms: days, and who pays for the way back | `proposals:prepare`, `shipping:manage` |
 | `propose_shop_name` | The shop's name (its address stays) | `proposals:prepare` |
-| `propose_pricing_rule` | The rule that prices what the shop imports, whole: its cost bands and the rule above them | `proposals:prepare`, `aliexpress:manage` |
+| `propose_pricing_rule` | The rule that prices what the shop imports, whole: its cost bands and the rule above them. With `country`: how that country is priced apart (currency, multiplier, ending), see [markets](markets.md#proposed) | `proposals:prepare`, and `aliexpress:manage` for the import rule, `products:read` for a country's |
 | `propose_translations` | What products, categories, pages or articles say in one of the shop's other languages, a hundred things a call at most | `proposals:prepare`; `products:read` for products and categories, `pages:read` for pages and articles |
 | `propose_words` | What one of the shop's other languages reads for the words its products share (option names and values, facts), a hundred a call | `proposals:prepare`, `products:read` |
 | `propose_shipping_names` | What one of the shop's other languages calls its shipping methods | `proposals:prepare`, `shipping:manage` |

@@ -35,6 +35,7 @@ mod mail_fault;
 mod mailroom;
 mod margins;
 mod market_check;
+mod market_proposals;
 mod mcp;
 mod media;
 mod media_images;

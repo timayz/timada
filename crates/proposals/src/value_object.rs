@@ -65,6 +65,15 @@ pub const KIND_PAGE: &str = "page";
 pub const KIND_PRICING_RULE: &str = "pricing_rule";
 /// What a proposal about the shop itself is about.
 pub const SUBJECT_SHOP: &str = "shop";
+/// How the shop prices a country apart: its subject is the country's two
+/// letters, its fields the market's currency, multiplier and ending. A
+/// country that is no market yet is opened as one.
+pub const KIND_MARKET: &str = "market";
+/// What a product costs in a country the shop prices apart, typed: its
+/// subject is the product then the country (`{product id}:{country}`), its
+/// fields `price`, or `price:{variant id}` for each variant; an empty
+/// value leaves the thing to the country's rule.
+pub const KIND_COUNTRY_PRICE: &str = "country_price";
 
 /// What a product says in one of the shop's other languages: its subject
 /// is the product and the language ([`translation_subject`]), its fields
@@ -141,7 +150,7 @@ pub fn translated(subject_id: &str) -> Option<(&str, &str)> {
 }
 
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 26] = [
+pub const KINDS: [&str; 28] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -161,6 +170,8 @@ pub const KINDS: [&str; 26] = [
     KIND_NEW_PAGE,
     KIND_PAGE,
     KIND_PRICING_RULE,
+    KIND_MARKET,
+    KIND_COUNTRY_PRICE,
     KIND_PRODUCT_TRANSLATION,
     KIND_CATEGORY_TRANSLATION,
     KIND_PAGE_TRANSLATION,
@@ -320,6 +331,7 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
             CATEGORY_FIELDS.contains(&field) || CATEGORY_STRUCTURE_FIELDS.contains(&field)
         }
         KIND_NEW_CATEGORY => NEW_CATEGORY_FIELDS.contains(&field),
+        KIND_COUNTRY_PRICE => field == FIELD_PRICE || priced_variant(field).is_some(),
         KIND_STUDY_LINK => field == FIELD_LINK,
         KIND_WORDS => worded(field).is_some_and(|term| term.chars().count() <= MAX_WORD_LEN),
         KIND_SHIPPING_NAMES => named_method(field).is_some_and(|id| id.len() <= MAX_FIELD_LEN),
@@ -337,6 +349,7 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
         | KIND_NEW_PAGE
         | KIND_PAGE
         | KIND_PRICING_RULE
+        | KIND_MARKET
         | KIND_PRODUCT_TRANSLATION
         | KIND_CATEGORY_TRANSLATION
         | KIND_PAGE_TRANSLATION

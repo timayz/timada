@@ -4807,3 +4807,193 @@ async fn the_launch_path_is_read_for_a_country_the_shop_opens() {
         "« country » is two letters, as DE."
     );
 }
+
+#[tokio::test]
+async fn an_agent_proposes_a_countrys_rule_and_a_price_typed_there() {
+    let rig = Rig::new().await;
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    let google = crate::google::Google::new(None, &Default::default());
+    // Alice approves what `prepared` names, and the saga makes it: twice,
+    // as two nodes would.
+    let approved = async |prepared: &Value| {
+        let id = prepared["proposal_id"].as_str().unwrap().to_owned();
+        let waiting = proposals.load_proposal(&id).await.unwrap().unwrap();
+        crate::proposals::approve(&rig.store, &rig.shop, ALICE, &waiting, Vec::new(), rig.now)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            crate::proposals::apply::settle(&rig.store, &google, &rig.shop, &id)
+                .await
+                .unwrap();
+        }
+        let settled = proposals.load_proposal(&id).await.unwrap().unwrap();
+        assert_eq!(settled.status, ProposalStatus::Applied, "{}", settled.note);
+        waiting
+    };
+    let call = async |name: &str, mut arguments: Value| {
+        arguments["shop"] = json!("acme-moto");
+        rig.call(name, arguments).await
+    };
+
+    // Arguments that do not fit the tool are the protocol's to refuse.
+    let unfit = async |name: &str, mut arguments: Value| {
+        arguments["shop"] = json!("acme-moto");
+        let answer = rig
+            .ask(
+                Some(&rig.token),
+                json!({
+                    "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments },
+                }),
+            )
+            .await;
+        answer.body.unwrap()["error"]["code"] == -32602
+    };
+
+    // A price in a country the shop does not price apart is told where to
+    // start.
+    let (refused, why) = call(
+        "propose_product_change",
+        json!({ "product_id": rig.product, "country": "gb", "price": "17.99", "reason": "x" }),
+    )
+    .await;
+    assert!(refused, "{why}");
+    assert!(why.to_string().contains("propose_pricing_rule"), "{why}");
+
+    // The import rule's arguments are not a country's, and a rule that is
+    // none prepares nothing.
+    for arguments in [
+        json!({ "country": "GB", "above": { "multiplier": 2 }, "reason": "x" }),
+        json!({ "country": "Britain", "reason": "x" }),
+    ] {
+        assert!(
+            unfit("propose_pricing_rule", arguments.clone()).await,
+            "{arguments}"
+        );
+    }
+    for arguments in [
+        json!({ "country": "GB", "multiplier": "9", "reason": "x" }),
+        json!({ "country": "GB", "ending": "95", "reason": "x" }),
+    ] {
+        let (refused, why) = call("propose_pricing_rule", arguments.clone()).await;
+        assert!(refused, "{arguments}: {why}");
+    }
+    // Without a country it is the import rule, which this key may not
+    // propose.
+    let (refused, why) = call(
+        "propose_pricing_rule",
+        json!({ "above": { "multiplier": 2 }, "reason": "x" }),
+    )
+    .await;
+    assert!(refused, "{why}");
+    assert!(why.to_string().contains("aliexpress:manage"), "{why}");
+
+    // The United Kingdom, in its own currency by default, a tenth dearer.
+    let (refused, prepared) = call(
+        "propose_pricing_rule",
+        json!({ "country": "gb", "multiplier": 1.1, "ending": "99", "reason": "Returns cost more from there." }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    assert!(catalog.load_markets().await.unwrap().is_empty());
+    let waiting = approved(&prepared).await;
+    assert_eq!(
+        (waiting.kind.as_str(), waiting.subject_id.as_str()),
+        ("market", "GB")
+    );
+    assert_eq!(waiting.change("market_currency").unwrap().after, "GBP");
+    assert_eq!(waiting.change("market_multiplier").unwrap().before, "");
+    let markets = catalog.load_markets().await.unwrap();
+    assert_eq!(
+        markets,
+        vec![timada_catalog::Market {
+            country: "GB".to_owned(),
+            currency: "GBP".to_owned(),
+            multiplier_bps: 11_000,
+            ending: timada_catalog::PriceEnding::NinetyNine,
+        }]
+    );
+
+    // Changed: what is left out stays.
+    let (refused, prepared) = call(
+        "propose_pricing_rule",
+        json!({ "country": "GB", "ending": "whole", "reason": "Whole pounds read better." }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    let waiting = approved(&prepared).await;
+    assert_eq!(waiting.changes.len(), 1, "{:?}", waiting.changes);
+    assert_eq!(waiting.change("market_ending").unwrap().before, "99");
+    let market = catalog.load_markets().await.unwrap().remove(0);
+    assert_eq!(
+        (market.multiplier_bps, market.ending),
+        (11_000, timada_catalog::PriceEnding::Whole)
+    );
+
+    // A price typed there: alone, for a product sold as is.
+    for arguments in [
+        json!({ "product_id": rig.product, "country": "GB", "price": "17.99", "name": "Gloves", "reason": "x" }),
+        json!({ "product_id": rig.product, "country": "GB", "price": "17.99", "variant_id": "v1", "reason": "x" }),
+        json!({ "product_id": rig.product, "country": "GB", "reason": "x" }),
+    ] {
+        assert!(
+            unfit("propose_product_change", arguments.clone()).await,
+            "{arguments}"
+        );
+    }
+    let (refused, why) = call(
+        "propose_product_change",
+        json!({ "product_id": rig.product, "country": "GB", "price": "free", "reason": "x" }),
+    )
+    .await;
+    assert!(refused, "{why}");
+    let (refused, prepared) = call(
+        "propose_product_change",
+        json!({ "product_id": rig.product, "country": "GB", "price": "17,99", "reason": "What the two shops beside it charge." }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    let waiting = approved(&prepared).await;
+    assert_eq!(waiting.kind, "country_price");
+    assert_eq!(waiting.subject_id, format!("{}:GB", rig.product));
+    let change = waiting.change("price").unwrap();
+    assert_eq!(
+        (change.before.as_str(), change.after.as_str()),
+        ("", "17.99")
+    );
+    assert!(
+        waiting
+            .facts
+            .iter()
+            .any(|fact| fact.label == "Shop's price" && fact.value == "19.90 €"),
+        "{:?}",
+        waiting.facts
+    );
+    let held = catalog
+        .load_country_price(&rig.product, "GB")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(held.is_by_hand(None));
+    assert_eq!(held.amount_of(None).unwrap().amount_cents, 1799);
+    // The shop's own price is untouched.
+    let product = catalog.load_product(&rig.product).await.unwrap().unwrap();
+    assert_eq!(product.price.unwrap().amount_cents, 1990);
+
+    // Left to the rule again.
+    let (refused, prepared) = call(
+        "propose_product_change",
+        json!({ "product_id": rig.product, "country": "GB", "price": "", "reason": "The rule's price is the right one now." }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    let waiting = approved(&prepared).await;
+    assert_eq!(waiting.change("price").unwrap().before, "17.99");
+    let held = catalog
+        .load_country_price(&rig.product, "GB")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!held.is_by_hand(None));
+}
