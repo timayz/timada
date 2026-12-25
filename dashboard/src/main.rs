@@ -15,6 +15,7 @@ mod components;
 mod config;
 mod country_prices;
 mod db;
+mod discount_amounts;
 mod disk;
 mod ecb;
 mod export;

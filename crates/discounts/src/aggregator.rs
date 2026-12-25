@@ -34,6 +34,26 @@ pub enum Discount {
     Archived {
         archived_by: String,
     },
+    /// What a fixed amount is worth in another currency, worked out once
+    /// from the amount at a day's rate and kept: it does not follow the
+    /// rate after.
+    AmountWorkedOut {
+        currency: String,
+        amount_cents: u64,
+        /// Units of `currency` for one of the discount's own, in millionths.
+        rate_micros: u64,
+        /// The day the rate was published.
+        rate_day: String,
+        worked_by: String,
+    },
+    /// What a person says a fixed amount is worth in another currency,
+    /// which stands before the one worked out; `None` goes back to that
+    /// one.
+    AmountSetByHand {
+        currency: String,
+        amount_cents: Option<u64>,
+        set_by: String,
+    },
 }
 
 /// The index `code → discount`: one stream per code, with the deterministic

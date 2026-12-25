@@ -216,6 +216,10 @@ pub fn describe_error(code: &str) -> &'static str {
         "invalid_max_uses" => "A limited code serves 1 to 10000 orders.",
         "discount_not_found" => "This discount does not exist.",
         "discount_archived" => "This discount is archived.",
+        "discount_not_an_amount" => {
+            "Only a fixed amount is worth something else in another currency: a percentage is the same everywhere."
+        }
+        "discount_own_currency" => "This is the currency the discount is in already.",
         "offer_not_found" => "This offer does not exist any more.",
         "offer_product_not_found" => "This product does not exist any more.",
         "offer_variant" => "Choose one of the product's variants for the offer.",

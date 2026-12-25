@@ -30,11 +30,14 @@ use crate::aggregator::usage::{
     Consumed, DiscountUsagePointer, Opened, Released as UsageReleased, Reserved,
     Returned as UsageReturned, Rolled,
 };
-use crate::aggregator::{Archived, Claimed, Created, Deactivated, Reactivated, Released};
+use crate::aggregator::{
+    AmountSetByHand, AmountWorkedOut, Archived, Claimed, Created, Deactivated, Reactivated,
+    Released,
+};
 use crate::error::DiscountError;
 use crate::value_object::{
-    DiscountValue, RECENT_USES, discount_buyer_id, discount_code_id, discount_spend_id,
-    min_charge_cents,
+    AmountIn, DiscountValue, RECENT_USES, WorkedAmount, discount_buyer_id, discount_code_id,
+    discount_spend_id, min_charge_cents,
 };
 
 /// The command gateway. Cheap to clone when `E` is.
@@ -129,6 +132,9 @@ pub struct DiscountState {
     pub id: String,
     pub code: String,
     pub value: DiscountValue,
+    /// What a fixed amount is worth in the currencies that are not its
+    /// own, in the order they were first given.
+    pub amounts: Vec<AmountIn>,
     /// Unix seconds; `None` is from the start.
     pub starts_at: Option<u64>,
     /// Unix seconds, excluded; `None` is no end.
@@ -156,8 +162,44 @@ impl DiscountState {
             && self.ends_at.is_none_or(|end| now < end)
     }
 
+    /// What a fixed amount is worth in `currency`, when that is not its
+    /// own and an amount was worked out or typed for it.
+    pub fn amount_in(&self, currency: &str) -> Option<&AmountIn> {
+        self.amounts
+            .iter()
+            .find(|amount| amount.currency.eq_ignore_ascii_case(currency))
+    }
+
+    /// The currency of a fixed amount; `None` for a percentage.
+    pub fn currency(&self) -> Option<&str> {
+        match &self.value {
+            DiscountValue::Percent(_) => None,
+            DiscountValue::Amount { currency, .. } => Some(currency),
+        }
+    }
+
+    fn amount_in_mut(&mut self, currency: &str) -> &mut AmountIn {
+        let at = match self
+            .amounts
+            .iter()
+            .position(|amount| amount.currency == currency)
+        {
+            Some(at) => at,
+            None => {
+                self.amounts.push(AmountIn {
+                    currency: currency.to_owned(),
+                    ..AmountIn::default()
+                });
+                self.amounts.len() - 1
+            }
+        };
+        &mut self.amounts[at]
+    }
+
     /// What it takes off an items subtotal in `currency` at `now`: refused
-    /// when it cannot be used now, or is an amount in another currency.
+    /// when it cannot be used now, or is an amount worth nothing in that
+    /// currency (neither its own, nor one an amount was worked out or typed
+    /// for).
     /// Never more than leaves the smallest charge of `currency` to pay
     /// ([`min_charge_cents`]).
     pub fn amount_off(
@@ -172,6 +214,7 @@ impl DiscountState {
         let off = self
             .value
             .off(subtotal_cents, currency)
+            .or_else(|| self.amount_in(currency).and_then(AmountIn::cents))
             .ok_or(DiscountError::Currency)?;
         Ok(off.min(subtotal_cents.saturating_sub(min_charge_cents(currency))))
     }
@@ -183,7 +226,35 @@ pub fn discount_projection<E: Executor>() -> Projection<E, DiscountState> {
         .handler(on_deactivated())
         .handler(on_reactivated())
         .handler(on_archived())
+        .handler(on_amount_worked_out())
+        .handler(on_amount_set_by_hand())
         .strict()
+}
+
+#[evento::handler]
+async fn on_amount_worked_out(
+    event: Event<AmountWorkedOut>,
+    discount: &mut DiscountState,
+) -> anyhow::Result<()> {
+    let data = &event.data;
+    discount.amount_in_mut(&data.currency).worked = Some(WorkedAmount {
+        currency: data.currency.to_owned(),
+        amount_cents: data.amount_cents,
+        rate_micros: data.rate_micros,
+        rate_day: data.rate_day.to_owned(),
+    });
+    discount.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_amount_set_by_hand(
+    event: Event<AmountSetByHand>,
+    discount: &mut DiscountState,
+) -> anyhow::Result<()> {
+    discount.amount_in_mut(&event.data.currency).by_hand = event.data.amount_cents;
+    discount.updated_at = event.timestamp;
+    Ok(())
 }
 
 #[evento::handler]

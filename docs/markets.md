@@ -125,9 +125,38 @@ charged a total they did not see.
 
 Not yet per country, and said on the pull requests of #967: the price
 filter and the sort by price of a listing go by the shop's own prices; an
-offer or a fixed-amount discount in the shop's currency does not apply to a
-cart in another; a sale in another currency than the shop's costs records
-no profit (#970).
+offer priced in the shop's currency does not apply to a cart in another; a
+sale in another currency than the shop's costs records no profit (#970).
+
+## A discount code in another currency
+
+A percentage is the same in every currency. A fixed amount ("5 € off") is
+in one, and is worth an amount of its own in each other currency the shop
+sells in, kept in the discount's stream (`timada-discounts/Discount`):
+
+| Event | What it says |
+|---|---|
+| `AmountWorkedOut` | What the amount is worth in `currency`, with the rate it came from and its day |
+| `AmountSetByHand` | What a person says it is worth there, or `None` to go back to the one worked out |
+
+The saga `timada-dashboard/discount-amounts`
+(`dashboard/src/discount_amounts.rs`) hears a discount created and a
+market opened. For each currency of the shop's markets that is not the
+discount's own and has no amount worked out yet, it converts the amount at
+the euro reference rate of the day and rounds it to the nearest whole unit,
+one at least (`round_amount`): 5 € is 4 £, 56 kr. A discount's own amount
+never changes, so an amount is worked out once for a currency and stays,
+whatever the rate does after. The amount follows the currency, not a
+country: a market's multiplier and ending do not touch it.
+
+A typed amount stands before the one worked out (`AmountIn::cents`). The
+discount's page lists the currencies under "In other currencies", with
+where each amount comes from and a field to type one.
+
+A cart in a currency the discount has no amount for (no rate published and
+nothing typed, or a market opened a moment ago) refuses the code with
+`discount_currency`, as before. What is taken off never leaves less than
+the currency's smallest card charge (`min_charge_cents`).
 
 ## A country's feed
 
