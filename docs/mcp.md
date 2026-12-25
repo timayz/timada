@@ -98,7 +98,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `sales_report` | Orders, revenue, refunds, profit and Google Ads cost over the last days | `orders:read` |
 | `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches (with `country`, the ones of that country's Shopping campaign alone); the campaigns timada holds, each with its country; then that country's Shopping campaign: ad groups (ids, what a click is paid), devices and excluded searches | `orders:read` |
 | `search_console` | Clicks, impressions, position, top queries and pages | `pages:read` |
-| `merchant_center` | How many products Google accepts, looks at, refuses | `pages:read` |
+| `merchant_center` | How many products Google accepts, looks at, refuses; with `country`, in that country alone | `pages:read` |
 | `launch_path` | Every step of [the launch path](launch.md), with what was found; with `country`, [the path for opening that country](launch.md#the-path-for-opening-a-country-966) | `orders:read` |
 | `check_market` | Asks for [the market check](launch.md#the-market-check-966) of a country; what it found is the step `market_check` of `launch_path` for that country | `orders:read` |
 | `checkpoints` | The target, the checkpoints read, the next one; with `country`, [that country's](launch.md#the-checkpoints-of-a-country-966) | `orders:read` |

@@ -879,6 +879,10 @@ pub const MERCHANT_ACCOUNT_SEVERITIES: [&str; 3] = ["critical", "error", "sugges
 /// first, then the accepted ones up to this.
 pub const MAX_MERCHANT_PRODUCT_ROWS: usize = 5_000;
 
+/// How many countries a read keeps the products' standing in: the ones
+/// most products are listed for.
+pub const MAX_MERCHANT_COUNTRIES: usize = 60;
+
 /// How many issues are kept of a product, and of an account.
 pub const MAX_MERCHANT_ISSUES: usize = 10;
 

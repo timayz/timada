@@ -245,7 +245,9 @@ fn owner_of(aggregate_type: &str) -> Option<Owner> {
         }
         "timada-google/AdsDay" => shop_named_by!(google::AdsDayFetched),
         "timada-google/AdsWatch" => shop_named_by!(google::AdsChecked, google::AdsCheckFailed),
-        "timada-google/MerchantFeed" => shop_named_by!(google::MerchantRead),
+        "timada-google/MerchantFeed" => {
+            shop_named_by!(google::MerchantRead, google::MerchantCountriesRead)
+        }
         "timada-google/MerchantWatch" => {
             shop_named_by!(google::MerchantChecked, google::MerchantCheckFailed)
         }

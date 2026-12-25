@@ -6,7 +6,9 @@
 //! ([`merchant_feed_id`]), written only when something moved since the one
 //! before: a product's standing, an issue, something held against the
 //! account. The products live in the event, so a rebuilt read model and
-//! every node of a cluster hold the same. The event also says what turned
+//! every node of a cluster hold the same. A read is two events, written
+//! together: where each product stands its countries together
+//! (`MerchantRead`), then a country at a time (`MerchantCountriesRead`). The event also says what turned
 //! for the worse since the read before (a product refused that was not, a
 //! new issue on the account): that is decided here, against the stream,
 //! and a subscription mails the owners from it.
@@ -14,23 +16,24 @@
 //! The read itself leaves one small event a pass on the shop's watch
 //! ([`merchant_watch_id`]), which says when the next one is due.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Event};
 use timada_core::{Claim, Claimant, LEASE_SECS, MailOutcome, MailRecord, Sending};
 
 use crate::aggregator::{
     MailClaimed, MailDeferred, MailFailed, MailSent, MailUndeliverable, MerchantAccountIssue,
-    MerchantCheckFailed, MerchantChecked, MerchantFeed, MerchantIssue, MerchantNotice,
+    MerchantCheckFailed, MerchantChecked, MerchantCountries, MerchantCountriesRead,
+    MerchantCountryMore, MerchantFeed, MerchantIssue, MerchantNotice, MerchantProductCountries,
     MerchantProductRow, MerchantRead, MerchantWatch, Owed,
 };
 use crate::error::GoogleError;
 use crate::value_object::{
-    CHECK_EVERY_SECS, MAX_MERCHANT_ISSUES, MAX_MERCHANT_PRODUCT_ROWS, MAX_MERCHANT_TEXT_LEN,
-    MAX_REASON_LEN, MERCHANT_ABSENT, MERCHANT_ACCEPTED, MERCHANT_ACCOUNT_SEVERITIES,
-    MERCHANT_CONTEXTS, MERCHANT_PENDING, MERCHANT_REFUSED, MERCHANT_SEVERITIES, MERCHANT_STATUSES,
-    merchant_feed_id, merchant_notice_id, merchant_watch_id, normalize_merchant_account,
-    retry_delay_secs,
+    CHECK_EVERY_SECS, MAX_MERCHANT_COUNTRIES, MAX_MERCHANT_ISSUES, MAX_MERCHANT_PRODUCT_ROWS,
+    MAX_MERCHANT_TEXT_LEN, MAX_REASON_LEN, MERCHANT_ABSENT, MERCHANT_ACCEPTED,
+    MERCHANT_ACCOUNT_SEVERITIES, MERCHANT_CONTEXTS, MERCHANT_PENDING, MERCHANT_REFUSED,
+    MERCHANT_SEVERITIES, MERCHANT_STATUSES, merchant_feed_id, merchant_notice_id,
+    merchant_watch_id, normalize_merchant_account, retry_delay_secs,
 };
 
 use super::Command;
@@ -69,11 +72,92 @@ impl MerchantProductRow {
     }
 }
 
+impl MerchantCountries {
+    /// Where the product stands in `country`: one of
+    /// [`MERCHANT_STATUSES`](crate::MERCHANT_STATUSES).
+    pub fn standing(&self, country: &str) -> &'static str {
+        let names = |countries: &[String]| countries.iter().any(|named| named == country);
+        if names(&self.refused) {
+            MERCHANT_REFUSED
+        } else if names(&self.pending) {
+            MERCHANT_PENDING
+        } else if names(&self.accepted) {
+            MERCHANT_ACCEPTED
+        } else {
+            MERCHANT_ABSENT
+        }
+    }
+
+    /// Every country it names, whatever Google answered there.
+    pub fn named(&self) -> impl Iterator<Item = &String> {
+        self.refused
+            .iter()
+            .chain(&self.pending)
+            .chain(&self.accepted)
+    }
+
+    /// Adds what another listing of the same product says: where the two
+    /// disagree on a country, the worse stands.
+    pub fn add(&mut self, other: Self) {
+        self.refused.extend(other.refused);
+        self.pending.extend(other.pending);
+        self.accepted.extend(other.accepted);
+    }
+
+    /// The countries as they are kept: two letters, upper case, each once
+    /// and under the worst Google said of it, in their order.
+    fn kept(self) -> Self {
+        let clean = |countries: Vec<String>, worse: &[&[String]]| {
+            let mut countries: Vec<String> = countries
+                .iter()
+                .map(|country| country.trim().to_ascii_uppercase())
+                .filter(|country| {
+                    country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase())
+                })
+                .filter(|country| !worse.iter().any(|worse| worse.contains(country)))
+                .collect();
+            countries.sort();
+            countries.dedup();
+            countries
+        };
+        let refused = clean(self.refused, &[]);
+        let pending = clean(self.pending, &[&refused]);
+        let accepted = clean(self.accepted, &[&refused, &pending]);
+        Self {
+            accepted,
+            pending,
+            refused,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.accepted.is_empty() && self.pending.is_empty() && self.refused.is_empty()
+    }
+
+    fn only(&mut self, countries: &HashSet<String>) {
+        for list in [&mut self.accepted, &mut self.pending, &mut self.refused] {
+            list.retain(|country| countries.contains(country));
+        }
+    }
+}
+
 /// What a read of Merchant Center gave.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MerchantReport {
     pub products: Vec<MerchantProductRow>,
+    /// Where the products stand a country at a time: the ones Google lists
+    /// for a country.
+    pub countries: Vec<MerchantProductCountries>,
     pub account_issues: Vec<MerchantAccountIssue>,
+}
+
+/// A read as it is kept, with what was cut from it.
+struct Kept {
+    report: MerchantReport,
+    /// How many accepted products were left out.
+    more: u32,
+    /// What they add to each country.
+    more_in: Vec<MerchantCountryMore>,
 }
 
 /// A text of Google's, short enough to keep.
@@ -93,8 +177,9 @@ fn one_of(value: &str, known: &[&str], other: &str) -> String {
 impl MerchantReport {
     /// The read as it is kept: each product once, the ones that need
     /// looking at first (then by id, so two nodes keep the same), the
-    /// accepted ones cut past what a read keeps; how many were cut.
-    fn kept(mut self) -> (Self, u32) {
+    /// accepted ones cut past what a read keeps; how many were cut, and
+    /// what they count for in each country.
+    fn kept(mut self) -> Kept {
         self.products.retain(|row| !row.item_id.trim().is_empty());
         for row in &mut self.products {
             row.item_id = row.item_id.trim().chars().take(200).collect();
@@ -116,11 +201,70 @@ impl MerchantReport {
         self.products
             .sort_by(|a, b| (a.rank(), &a.item_id).cmp(&(b.rank(), &b.item_id)));
         self.products.dedup_by(|b, a| a.item_id == b.item_id);
-        let more = self
+        let cut: HashSet<String> = self
             .products
-            .len()
-            .saturating_sub(MAX_MERCHANT_PRODUCT_ROWS) as u32;
-        self.products.truncate(MAX_MERCHANT_PRODUCT_ROWS);
+            .drain(self.products.len().min(MAX_MERCHANT_PRODUCT_ROWS)..)
+            .map(|row| row.item_id)
+            .collect();
+        let more = cut.len() as u32;
+
+        let held: HashSet<&str> = self
+            .products
+            .iter()
+            .map(|row| row.item_id.as_str())
+            .collect();
+        let mut countries: Vec<MerchantProductCountries> = self
+            .countries
+            .into_iter()
+            .map(|row| MerchantProductCountries {
+                item_id: row.item_id.trim().chars().take(200).collect(),
+                ads: row.ads.kept(),
+                listings: row.listings.kept(),
+            })
+            .filter(|row| !(row.ads.is_empty() && row.listings.is_empty()))
+            .collect();
+        countries.sort_by(|a, b| a.item_id.cmp(&b.item_id));
+        countries.dedup_by(|b, a| a.item_id == b.item_id);
+        // The left-out ones are accepted wherever they are listed: a count
+        // a country stands for them.
+        let mut more_in: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+        for row in countries.iter().filter(|row| cut.contains(&row.item_id)) {
+            for country in &row.ads.accepted {
+                more_in.entry(country.clone()).or_default().0 += 1;
+            }
+            for country in &row.listings.accepted {
+                more_in.entry(country.clone()).or_default().1 += 1;
+            }
+        }
+        countries.retain(|row| held.contains(row.item_id.as_str()));
+        // A read keeps so many countries: the ones most products are
+        // listed for.
+        let mut listed: HashMap<&String, u32> = HashMap::new();
+        for row in &countries {
+            let named: HashSet<&String> = row.ads.named().chain(row.listings.named()).collect();
+            for country in named {
+                *listed.entry(country).or_default() += 1;
+            }
+        }
+        for (country, (ads, listings)) in &more_in {
+            *listed.entry(country).or_default() += (*ads).max(*listings);
+        }
+        if listed.len() > MAX_MERCHANT_COUNTRIES {
+            let mut by_products: Vec<(&String, u32)> = listed.into_iter().collect();
+            by_products.sort_by(|a, b| (b.1, a.0).cmp(&(a.1, b.0)));
+            let most: HashSet<String> = by_products
+                .into_iter()
+                .take(MAX_MERCHANT_COUNTRIES)
+                .map(|(country, _)| country.clone())
+                .collect();
+            for row in &mut countries {
+                row.ads.only(&most);
+                row.listings.only(&most);
+            }
+            countries.retain(|row| !(row.ads.is_empty() && row.listings.is_empty()));
+            more_in.retain(|country, _| most.contains(country));
+        }
+        self.countries = countries;
 
         self.account_issues
             .retain(|issue| !issue.title.trim().is_empty());
@@ -135,7 +279,18 @@ impl MerchantReport {
         }
         self.account_issues.sort_by(|a, b| a.title.cmp(&b.title));
         self.account_issues.dedup_by(|b, a| a.title == b.title);
-        (self, more)
+        Kept {
+            report: self,
+            more,
+            more_in: more_in
+                .into_iter()
+                .map(|(country, (ads, listings))| MerchantCountryMore {
+                    country,
+                    ads,
+                    listings,
+                })
+                .collect(),
+        }
     }
 }
 
@@ -149,6 +304,11 @@ pub struct MerchantFeedState {
     pub last: MerchantReport,
     /// How many accepted products the last read left out.
     pub more: u32,
+    /// What they add to each country.
+    pub more_in: Vec<MerchantCountryMore>,
+    /// Whether the last read says where the products stand a country at a
+    /// time: `false` for one written before #1017.
+    pub by_country: bool,
     /// Unix seconds of the last read that moved something.
     pub read_at: u64,
 }
@@ -156,6 +316,7 @@ pub struct MerchantFeedState {
 pub fn merchant_feed_projection<E: Executor>() -> Projection<E, MerchantFeedState> {
     Projection::new::<MerchantFeed>()
         .handler(on_merchant_read())
+        .handler(on_merchant_countries_read())
         .strict()
 }
 
@@ -165,12 +326,27 @@ async fn on_merchant_read(
     feed: &mut MerchantFeedState,
 ) -> anyhow::Result<()> {
     feed.id = event.aggregate_id.to_owned();
+    // The countries come in the event that follows.
     feed.last = MerchantReport {
         products: event.data.products.to_owned(),
+        countries: Vec::new(),
         account_issues: event.data.account_issues.to_owned(),
     };
     feed.more = event.data.more;
+    feed.more_in = Vec::new();
+    feed.by_country = false;
     feed.read_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_merchant_countries_read(
+    event: Event<MerchantCountriesRead>,
+    feed: &mut MerchantFeedState,
+) -> anyhow::Result<()> {
+    feed.last.countries = event.data.products.to_owned();
+    feed.more_in = event.data.more.to_owned();
+    feed.by_country = true;
     Ok(())
 }
 
@@ -472,7 +648,11 @@ impl<E: Executor> Command<E> {
         routing_key: Option<String>,
     ) -> Result<MerchantRecorded, GoogleError> {
         let account_id = normalize_merchant_account(account_id)?;
-        let (report, more) = report.kept();
+        let Kept {
+            report,
+            more,
+            more_in,
+        } = report.kept();
         let id = merchant_feed_id(tenant_id, &account_id);
         for _ in 0..ATTEMPTS {
             let loaded = merchant_feed_projection()
@@ -481,7 +661,12 @@ impl<E: Executor> Command<E> {
                 .await?;
             let (mut newly_refused, mut new_account_issues) = (Vec::new(), Vec::new());
             let mut write = match &loaded {
-                Some(feed) if feed.last == report && feed.more == more => {
+                Some(feed)
+                    if feed.by_country
+                        && feed.last == report
+                        && feed.more == more
+                        && feed.more_in == more_in =>
+                {
                     return Ok(MerchantRecorded::default());
                 }
                 Some(feed) => {
@@ -538,6 +723,13 @@ impl<E: Executor> Command<E> {
                     account_issues: report.account_issues.clone(),
                     newly_refused,
                     new_account_issues,
+                    read_by: actor.to_owned(),
+                })
+                .event(&MerchantCountriesRead {
+                    tenant_id: tenant_id.to_owned(),
+                    account_id: account_id.clone(),
+                    products: report.countries.clone(),
+                    more: more_in.clone(),
                     read_by: actor.to_owned(),
                 });
             match write.commit(&self.0).await {

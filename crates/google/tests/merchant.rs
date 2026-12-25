@@ -3,14 +3,17 @@ mod common;
 use common::*;
 use timada_core::db::Db;
 use timada_core::{Claimant, Sending};
-use timada_google::aggregator::{MerchantAccountIssue, MerchantIssue, MerchantProductRow};
+use timada_google::aggregator::{
+    MerchantAccountIssue, MerchantCountries, MerchantCountryMore, MerchantIssue,
+    MerchantProductCountries, MerchantProductRow, MerchantRead,
+};
 use timada_google::{
     ACCESS_MERCHANT_CENTER, ACCESS_SEARCH_CONSOLE, CHECK_EVERY_SECS, Connect, DueMerchant,
     GOOGLE_ACTOR, GoogleError, MAX_MERCHANT_PRODUCT_ROWS, MERCHANT_ABSENT, MERCHANT_ACCEPTED,
     MERCHANT_PENDING, MERCHANT_REFUSED, MerchantAccount, MerchantRecorded, MerchantReport,
-    merchant_account_issues, merchant_account_of, merchant_due, merchant_issues,
-    merchant_issues_of, merchant_problems, merchant_product, merchant_standing,
-    read_model_subscription,
+    merchant_account_issues, merchant_account_of, merchant_countries, merchant_due,
+    merchant_feed_id, merchant_issues, merchant_issues_of, merchant_problems, merchant_problems_in,
+    merchant_product, merchant_standing, read_model_subscription,
 };
 
 const ACCOUNT: &str = "5550001";
@@ -66,6 +69,7 @@ fn issue(code: &str, attribute: &str) -> MerchantIssue {
 fn report(products: Vec<MerchantProductRow>) -> MerchantReport {
     MerchantReport {
         products,
+        countries: Vec::new(),
         account_issues: Vec::new(),
     }
 }
@@ -174,7 +178,7 @@ async fn a_read_is_recorded_when_something_moved_and_says_what_turned_for_the_wo
     assert_eq!(record(same).await, MerchantRecorded::default());
 
     catch_up(&executor, &db).await;
-    let standing = merchant_standing(&db, SHOP, ACCOUNT)
+    let standing = merchant_standing(&db, SHOP, ACCOUNT, None)
         .await
         .unwrap()
         .unwrap();
@@ -197,7 +201,10 @@ async fn a_read_is_recorded_when_something_moved_and_says_what_turned_for_the_wo
     );
     assert!(!standing.all_accepted_for_ads());
     assert!(standing.read_at > 0);
-    assert_eq!(merchant_standing(&db, SHOP, OTHER).await.unwrap(), None);
+    assert_eq!(
+        merchant_standing(&db, SHOP, OTHER, None).await.unwrap(),
+        None
+    );
 
     // The ones to look at, the refused first.
     let problems = merchant_problems(&db, SHOP, ACCOUNT, 10).await.unwrap();
@@ -256,7 +263,8 @@ async fn a_read_is_recorded_when_something_moved_and_says_what_turned_for_the_wo
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(feed.aggregate_version, 2);
+    // A read is two events: the countries together, then one at a time.
+    assert_eq!(feed.aggregate_version, 4);
     // A severity that is not one of the three reads as the mildest.
     assert_eq!(feed.last.account_issues[0].severity, "suggestion");
     catch_up(&executor, &db).await;
@@ -287,7 +295,7 @@ async fn a_read_is_recorded_when_something_moved_and_says_what_turned_for_the_wo
         }
     );
     catch_up(&executor, &db).await;
-    let standing = merchant_standing(&db, SHOP, ACCOUNT)
+    let standing = merchant_standing(&db, SHOP, ACCOUNT, None)
         .await
         .unwrap()
         .unwrap();
@@ -300,6 +308,249 @@ async fn a_read_is_recorded_when_something_moved_and_says_what_turned_for_the_wo
             .await,
         Err(GoogleError::InvalidMerchantAccount)
     ));
+}
+
+/// Where a product stands for Shopping ads, by country, and the same for
+/// the free listings: `"FR+ DE? BE-"` is accepted in France, still looked
+/// at in Germany, refused in Belgium.
+fn countries(item_id: &str, ads: &str, listings: &str) -> MerchantProductCountries {
+    let read = |said: &str| {
+        let mut countries = MerchantCountries::default();
+        for word in said.split_whitespace() {
+            let (country, answer) = word.split_at(word.len() - 1);
+            match answer {
+                "+" => countries.accepted.push(country.to_owned()),
+                "?" => countries.pending.push(country.to_owned()),
+                _ => countries.refused.push(country.to_owned()),
+            }
+        }
+        countries
+    };
+    MerchantProductCountries {
+        item_id: item_id.to_owned(),
+        ads: read(ads),
+        listings: read(listings),
+    }
+}
+
+#[tokio::test]
+async fn a_read_tells_where_the_products_stand_a_country_at_a_time() {
+    let (executor, db) = executor_with_pool().await;
+    let google = timada_google::Command(executor.clone());
+    let mut first = report(vec![
+        product("01POST", MERCHANT_ACCEPTED, MERCHANT_ACCEPTED),
+        product("01TREE", MERCHANT_REFUSED, MERCHANT_ACCEPTED),
+        product("01BOWL", MERCHANT_PENDING, MERCHANT_ABSENT),
+        // Held by the account, sent nowhere yet.
+        product("01BED", MERCHANT_ABSENT, MERCHANT_ABSENT),
+    ]);
+    first.countries = vec![
+        countries("01POST", "FR+ DE+", "FR+"),
+        // Lower case, twice, and under two answers: the worse stands.
+        countries("01TREE", "fr+ FR+ DE- DE+", "FR+ DE+"),
+        countries("01BOWL", "FR+ DE?", ""),
+        // Not a country, and a product the read does not hold.
+        countries("01BED", "FRA+ 1Z+", ""),
+        countries("01GONE", "FR+", ""),
+    ];
+    let recorded = google
+        .record_merchant_read(GOOGLE_ACTOR, SHOP, ACCOUNT, first.clone())
+        .await
+        .unwrap();
+    assert!(recorded.written);
+    let feed = google
+        .load_merchant_feed(SHOP, ACCOUNT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(feed.by_country);
+    assert_eq!(
+        feed.last.countries,
+        vec![
+            countries("01BOWL", "FR+ DE?", ""),
+            countries("01POST", "DE+ FR+", "FR+"),
+            countries("01TREE", "FR+ DE-", "DE+ FR+"),
+        ]
+    );
+    // The same again is left as it is.
+    assert_eq!(
+        google
+            .record_merchant_read(GOOGLE_ACTOR, SHOP, ACCOUNT, first.clone())
+            .await
+            .unwrap(),
+        MerchantRecorded::default()
+    );
+
+    catch_up(&executor, &db).await;
+    assert_eq!(
+        merchant_countries(&db, SHOP, ACCOUNT).await.unwrap(),
+        vec!["DE", "FR"]
+    );
+    // France takes the three it is sent; Germany refuses one and still
+    // looks at another. The bed is sent to neither.
+    let france = merchant_standing(&db, SHOP, ACCOUNT, Some("FR"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(france.products(), 4);
+    assert_eq!(
+        (
+            france.ads.accepted,
+            france.ads.pending,
+            france.ads.refused,
+            france.ads.absent
+        ),
+        (3, 0, 0, 1)
+    );
+    assert_eq!((france.listings.accepted, france.listings.absent), (2, 2));
+    assert!(!france.all_accepted_for_ads());
+    let germany = merchant_standing(&db, SHOP, ACCOUNT, Some("DE"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            germany.ads.accepted,
+            germany.ads.pending,
+            germany.ads.refused,
+            germany.ads.absent
+        ),
+        (1, 1, 1, 1)
+    );
+    // A country the read does not name is sent nothing.
+    let italy = merchant_standing(&db, SHOP, ACCOUNT, Some("IT"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((italy.products(), italy.ads.absent), (4, 4));
+    // Its countries together, as before.
+    let together = merchant_standing(&db, SHOP, ACCOUNT, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((together.ads.accepted, together.ads.refused), (1, 1));
+    let read: Vec<(String, i64, String)> = merchant_problems_in(&db, SHOP, ACCOUNT, "DE", 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.item_id, row.rank, row.ads))
+        .collect();
+    assert_eq!(
+        read,
+        vec![
+            ("01TREE".to_owned(), 0, MERCHANT_REFUSED.to_owned()),
+            ("01BOWL".to_owned(), 1, MERCHANT_PENDING.to_owned()),
+        ]
+    );
+    assert!(
+        merchant_problems_in(&db, SHOP, ACCOUNT, "FR", 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Germany takes everything it is sent: the read is written.
+    let mut second = report(vec![
+        product("01POST", MERCHANT_ACCEPTED, MERCHANT_ACCEPTED),
+        product("01TREE", MERCHANT_ACCEPTED, MERCHANT_ACCEPTED),
+        product("01BOWL", MERCHANT_ACCEPTED, MERCHANT_ABSENT),
+    ]);
+    second.countries = vec![
+        countries("01POST", "FR+ DE+", "FR+"),
+        countries("01TREE", "FR+ DE+", "FR+ DE+"),
+        countries("01BOWL", "FR+ DE+", ""),
+    ];
+    assert!(
+        google
+            .record_merchant_read(GOOGLE_ACTOR, SHOP, ACCOUNT, second.clone())
+            .await
+            .unwrap()
+            .written
+    );
+    // Belgium takes the bowl: nothing moved for the countries together,
+    // and the read is written all the same.
+    let mut third = second.clone();
+    third.countries[2] = countries("01BOWL", "FR+ DE+ BE+", "");
+    assert!(
+        google
+            .record_merchant_read(GOOGLE_ACTOR, SHOP, ACCOUNT, third)
+            .await
+            .unwrap()
+            .written
+    );
+    catch_up(&executor, &db).await;
+    assert_eq!(
+        merchant_countries(&db, SHOP, ACCOUNT).await.unwrap(),
+        vec!["BE", "DE", "FR"]
+    );
+    let germany = merchant_standing(&db, SHOP, ACCOUNT, Some("DE"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(germany.all_accepted_for_ads());
+    // Belgium is sent one product of three: ads there wait for the rest.
+    let belgium = merchant_standing(&db, SHOP, ACCOUNT, Some("BE"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((belgium.ads.accepted, belgium.ads.absent), (1, 2));
+    assert!(!belgium.all_accepted_for_ads());
+}
+
+#[tokio::test]
+async fn a_read_written_before_the_countries_were_kept_is_read_again() {
+    let (executor, db) = executor_with_pool().await;
+    let google = timada_google::Command(executor.clone());
+    let products = vec![product("01POST", MERCHANT_ACCEPTED, MERCHANT_ACCEPTED)];
+    // What a read wrote before #1017: its countries together, alone.
+    let mut write = evento::append(merchant_feed_id(SHOP, ACCOUNT));
+    write.original_version(0);
+    write.event(&MerchantRead {
+        tenant_id: SHOP.to_owned(),
+        account_id: ACCOUNT.to_owned(),
+        products: products.clone(),
+        more: 0,
+        account_issues: Vec::new(),
+        newly_refused: Vec::new(),
+        new_account_issues: Vec::new(),
+        read_by: GOOGLE_ACTOR.to_owned(),
+    });
+    write.commit(&executor).await.unwrap();
+    catch_up(&executor, &db).await;
+    assert!(
+        merchant_standing(&db, SHOP, ACCOUNT, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // Nothing says where it stands in France yet.
+    assert_eq!(
+        merchant_standing(&db, SHOP, ACCOUNT, Some("FR"))
+            .await
+            .unwrap(),
+        None
+    );
+    // The next read says the same of the countries together: it is
+    // written all the same, for the countries, and turns nothing.
+    let mut read = report(products);
+    read.countries = vec![countries("01POST", "FR+", "FR+")];
+    assert_eq!(
+        google
+            .record_merchant_read(GOOGLE_ACTOR, SHOP, ACCOUNT, read)
+            .await
+            .unwrap(),
+        MerchantRecorded {
+            written: true,
+            newly_refused: 0,
+            new_account_issues: 0
+        }
+    );
+    catch_up(&executor, &db).await;
+    let france = merchant_standing(&db, SHOP, ACCOUNT, Some("FR"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(france.all_accepted_for_ads());
 }
 
 #[tokio::test]
@@ -317,8 +568,25 @@ async fn a_large_feed_keeps_what_needs_looking_at_and_counts_the_rest() {
         .collect();
     // The last one, by id, is refused: it is kept all the same.
     products.last_mut().unwrap().ads = MERCHANT_REFUSED.to_owned();
+    let mut read = report(products.clone());
+    read.countries = products
+        .iter()
+        .map(|row| {
+            let mut ads = MerchantCountries::default();
+            if row.ads == MERCHANT_REFUSED {
+                ads.refused.push("FR".to_owned());
+            } else {
+                ads.accepted.push("FR".to_owned());
+            }
+            MerchantProductCountries {
+                item_id: row.item_id.clone(),
+                ads,
+                listings: MerchantCountries::default(),
+            }
+        })
+        .collect();
     google
-        .record_merchant_read(GOOGLE_ACTOR, SHOP, ACCOUNT, report(products.clone()))
+        .record_merchant_read(GOOGLE_ACTOR, SHOP, ACCOUNT, read)
         .await
         .unwrap();
     let feed = google
@@ -333,12 +601,36 @@ async fn a_large_feed_keeps_what_needs_looking_at_and_counts_the_rest() {
         products.last().unwrap().item_id
     );
     catch_up(&executor, &db).await;
-    let standing = merchant_standing(&db, SHOP, ACCOUNT)
+    let standing = merchant_standing(&db, SHOP, ACCOUNT, None)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(standing.products(), MAX_MERCHANT_PRODUCT_ROWS as i64 + 20);
     assert_eq!(standing.ads.refused, 1);
+
+    // A country stands for the ones left out too, where they are listed.
+    assert_eq!(
+        feed.more_in,
+        vec![MerchantCountryMore {
+            country: "FR".to_owned(),
+            ads: 20,
+            listings: 0,
+        }]
+    );
+    assert_eq!(feed.last.countries.len(), MAX_MERCHANT_PRODUCT_ROWS);
+    let france = merchant_standing(&db, SHOP, ACCOUNT, Some("FR"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(france.products(), MAX_MERCHANT_PRODUCT_ROWS as i64 + 20);
+    assert_eq!(
+        (france.ads.accepted, france.ads.refused, france.ads.absent),
+        (MAX_MERCHANT_PRODUCT_ROWS as i64 + 19, 1, 0)
+    );
+    assert_eq!(
+        france.listings.absent,
+        MAX_MERCHANT_PRODUCT_ROWS as i64 + 20
+    );
 
     // One of the accepted ones left out is refused: it was accepted before.
     products[MAX_MERCHANT_PRODUCT_ROWS + 10].ads = MERCHANT_REFUSED.to_owned();

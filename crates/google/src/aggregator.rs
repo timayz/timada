@@ -304,6 +304,40 @@ pub struct MerchantProductRow {
     pub issues: Vec<MerchantIssue>,
 }
 
+/// The countries a product is listed for in one place (Shopping ads, or the
+/// free listings), by what Google answered there. A country in none of the
+/// three is one the product is not sent to. Two letters, upper case, in
+/// their order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+pub struct MerchantCountries {
+    pub accepted: Vec<String>,
+    /// Still looked at.
+    pub pending: Vec<String>,
+    pub refused: Vec<String>,
+}
+
+/// Where one product of the feed stands, a country at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+pub struct MerchantProductCountries {
+    /// The feed's item id, as Merchant Center keeps it.
+    pub item_id: String,
+    /// For Shopping ads.
+    pub ads: MerchantCountries,
+    /// For the free listings.
+    pub listings: MerchantCountries,
+}
+
+/// How many of the accepted products a read left out are accepted in one
+/// country.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+pub struct MerchantCountryMore {
+    pub country: String,
+    /// For Shopping ads.
+    pub ads: u32,
+    /// For the free listings.
+    pub listings: u32,
+}
+
 /// Something Merchant Center holds against the account itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
 pub struct MerchantAccountIssue {
@@ -337,6 +371,18 @@ pub enum MerchantFeed {
         /// The titles of the account's issues that the read before did not
         /// have.
         new_account_issues: Vec<String>,
+        read_by: String,
+    },
+    /// The same read, a country at a time (#1017): written with
+    /// `MerchantRead`, right after it, and about the same products.
+    MerchantCountriesRead {
+        tenant_id: String,
+        account_id: String,
+        /// The products `MerchantRead` keeps that Google lists for a
+        /// country, by item id.
+        products: Vec<MerchantProductCountries>,
+        /// What the accepted products left out add to each country.
+        more: Vec<MerchantCountryMore>,
         read_by: String,
     },
 }

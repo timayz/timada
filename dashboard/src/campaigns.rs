@@ -496,13 +496,19 @@ pub async fn ready(
                 .and_then(|connection| connection.merchant.clone());
             let standing = match &merchant {
                 Some(merchant) => {
-                    timada_google::merchant_standing(db, tenant_id, &merchant.account_id).await?
+                    timada_google::merchant_standing(
+                        db,
+                        tenant_id,
+                        &merchant.account_id,
+                        Some(country),
+                    )
+                    .await?
                 }
                 None => None,
             };
             checks.push(Check::of(
                 "products",
-                "Merchant Center accepts every product",
+                "Merchant Center accepts every product there",
                 match (&merchant, &standing) {
                     (None, _) => Some(
                         "Connect Google with Merchant Center turned on, and choose the shop's Merchant Center account."
@@ -513,7 +519,7 @@ pub async fn ready(
                             .to_owned(),
                     ),
                     (_, Some(standing)) if !standing.all_accepted_for_ads() => Some(format!(
-                        "Merchant Center does not accept every product for Shopping ads yet: {} refused, {} still looked at, {} not sent there.",
+                        "Merchant Center does not accept every product for Shopping ads in {country} yet: {} refused, {} still looked at, {} not sent there.",
                         standing.ads.refused, standing.ads.pending, standing.ads.absent
                     )),
                     _ => None,

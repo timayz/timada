@@ -39,6 +39,8 @@ export type MerchantProduct = {
   offerId: string;
   ads?: "approved" | "pending" | "disapproved";
   listings?: "approved" | "pending" | "disapproved";
+  /// The countries it is listed for; France alone unless a test says.
+  countries?: string[];
   issues?: { code: string; attribute?: string; description: string; detail?: string }[];
 };
 
@@ -477,15 +479,15 @@ export class FakeGoogle {
       }
       if (/^\/merchant\/products\/v1\/accounts\/\d+\/products$/.test(url.pathname)) {
         this.merchantReads += 1;
-        const place = (context: string, standing?: string) =>
-          standing ? [{ reportingContext: context, [`${standing}Countries`]: ["FR"] }] : [];
+        const place = (context: string, countries: string[], standing?: string) =>
+          standing ? [{ reportingContext: context, [`${standing}Countries`]: countries }] : [];
         const products = this.merchantProducts.map((product) => ({
           name: `accounts/1/products/fr~FR~${product.offerId}`,
           offerId: product.offerId,
           productStatus: {
             destinationStatuses: [
-              ...place("SHOPPING_ADS", product.ads),
-              ...place("FREE_LISTINGS", product.listings),
+              ...place("SHOPPING_ADS", product.countries ?? ["FR"], product.ads),
+              ...place("FREE_LISTINGS", product.countries ?? ["FR"], product.listings),
             ],
             itemLevelIssues: (product.issues ?? []).map((issue) => ({
               code: issue.code,

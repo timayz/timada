@@ -68,16 +68,14 @@ pub const STEP_COUNTRY_VAT: &str = "country_vat";
 /// The legal pages and the return terms read in the country's language,
 /// and say what is true of a sale there.
 pub const STEP_COUNTRY_LEGAL: &str = "country_legal";
-/// Merchant Center holds the country's feed, and accepts it.
+/// Merchant Center holds the country's feed, and accepts it. A member's
+/// word until the read told the countries apart (#1017): a stream may
+/// still hold one, which nothing reads.
 pub const STEP_COUNTRY_FEED: &str = "country_feed";
 
 /// The steps of a country's path a member confirms: timada cannot know.
-pub const CONFIRMED_COUNTRY_STEPS: [&str; 4] = [
-    STEP_COUNTRY_PAYMENTS,
-    STEP_COUNTRY_VAT,
-    STEP_COUNTRY_LEGAL,
-    STEP_COUNTRY_FEED,
-];
+pub const CONFIRMED_COUNTRY_STEPS: [&str; 3] =
+    [STEP_COUNTRY_PAYMENTS, STEP_COUNTRY_VAT, STEP_COUNTRY_LEGAL];
 
 /// A market check: the country's feed lists products.
 pub const MARKET_FEED: &str = "feed";

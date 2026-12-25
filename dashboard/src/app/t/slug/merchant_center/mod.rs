@@ -2,7 +2,9 @@
 //! products, for members with `pages:read`: how many Google accepts, still
 //! looks at or refuses, for Shopping ads and for the free listings, what it
 //! holds against the account, and the products it does not simply accept,
-//! each with Google's reason and the field of the feed it names. Read once
+//! each with Google's reason and the field of the feed it names. Its
+//! countries together, or one of the countries the read names
+//! (`?country=DE`): what that country's campaign waits for. Read once
 //! a day through the shop's Google connection (`crate::merchant_passes`),
 //! and when a member with `pages:manage` asks. Read from the read model;
 //! where the daily read stands is the watch's own stream.
@@ -14,8 +16,8 @@ use std::collections::HashMap;
 use timada_catalog::feed_items;
 use timada_google::{
     ACCESS_MERCHANT_CENTER, MERCHANT_ACCEPTED, MERCHANT_PENDING, MERCHANT_REFUSED,
-    MerchantIssueRow, MerchantTally, merchant_account_issues, merchant_issues, merchant_problems,
-    merchant_standing,
+    MerchantIssueRow, MerchantTally, merchant_account_issues, merchant_countries, merchant_issues,
+    merchant_problems, merchant_problems_in, merchant_standing,
 };
 use timada_tenancy::{PERMISSION_PAGES_MANAGE, PERMISSION_PAGES_READ};
 use topcoat::{
@@ -34,6 +36,7 @@ use crate::components::table::{
     table, table_body, table_cell, table_head, table_header, table_row,
 };
 use crate::db::Db;
+use crate::sales_report::countries::country_name;
 use crate::ui::{
     LINK, Shell, Tone, document, empty_row, fact, facts, format_time, icons, notice, page_header,
     section_card, status_badge,
@@ -46,6 +49,8 @@ const LISTED: i64 = 200;
 struct MerchantQuery {
     error: Option<String>,
     message: Option<String>,
+    /// One of the countries the read names; its countries together without.
+    country: Option<String>,
 }
 
 /// How a standing reads, and the colour it wears.
@@ -167,18 +172,33 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let mut held = None;
     let mut account_issues = Vec::new();
     let mut problems = Vec::new();
+    let mut countries = Vec::new();
+    let mut country = None;
     if let Some(account) = &account {
         let account_id = account.account_id.as_str();
+        countries = merchant_countries(db, &tenant_id, account_id)
+            .await
+            .map_err(failed)?;
+        // A country the read does not name shows the countries together.
+        country = query
+            .country
+            .as_deref()
+            .and_then(timada_launch::normalize_country)
+            .filter(|country| countries.contains(country));
         // What a lapsed connection read before stays readable.
-        held = merchant_standing(db, &tenant_id, account_id)
+        held = merchant_standing(db, &tenant_id, account_id, country.as_deref())
             .await
             .map_err(failed)?;
         account_issues = merchant_account_issues(db, &tenant_id, account_id)
             .await
             .map_err(failed)?;
-        let rows = merchant_problems(db, &tenant_id, account_id, LISTED)
-            .await
-            .map_err(failed)?;
+        let rows = match &country {
+            Some(country) => {
+                merchant_problems_in(db, &tenant_id, account_id, country, LISTED).await
+            }
+            None => merchant_problems(db, &tenant_id, account_id, LISTED).await,
+        }
+        .map_err(failed)?;
         if !rows.is_empty() {
             let mut issues: HashMap<String, Vec<MerchantIssueRow>> = HashMap::new();
             for issue in merchant_issues(db, &tenant_id, account_id)
@@ -258,9 +278,46 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             )
         })
         .collect();
-    let problems_note = format!(
-        "The products Google does not simply accept, the refused ones first, {LISTED} at most. A product refused in one country reads as refused. The field is the feed's own name for what Google points at."
-    );
+    let problems_note = match &country {
+        Some(country) => format!(
+            "The products Google refuses or still looks at in {}, the refused ones first, {LISTED} at most, each as it stands there. What Google says of a product is said of every country it is listed for.",
+            country_name(country)
+        ),
+        None => format!(
+            "The products Google does not simply accept, the refused ones first, {LISTED} at most. A product refused in one country reads as refused. The field is the feed's own name for what Google points at."
+        ),
+    };
+    let stand_note = match &country {
+        Some(country) => format!(
+            "In {name} alone: ads there wait for every product to be accepted for Shopping ads in {name}. A product the account holds and does not list for {name} counts as not sent.",
+            name = country_name(country)
+        ),
+        None => "The countries together: a product refused in one country reads as refused. Ads in a country wait for every product to be accepted for Shopping ads there.".to_owned(),
+    };
+    // The countries to choose from, the ones together first.
+    let page_of = |country: Option<&str>| {
+        let page = href!(index, slug: slug.clone()).resolve(cx);
+        match country {
+            Some(country) => format!("{page}?country={country}"),
+            None => page,
+        }
+    };
+    let choices: Vec<(String, String, String, bool)> = std::iter::once((
+        String::new(),
+        "Every country".to_owned(),
+        page_of(None),
+        country.is_none(),
+    ))
+    .chain(countries.iter().map(|listed| {
+        (
+            listed.clone(),
+            country_name(listed).to_owned(),
+            page_of(Some(listed)),
+            country.as_ref() == Some(listed),
+        )
+    }))
+    .collect();
+    let shown = country.clone().unwrap_or_default();
 
     Ok(view! {
         document(
@@ -358,8 +415,19 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if held.is_some() {
                 section_card(
                     title: Some("Where the products stand"),
-                    description: Some("Ads wait for every product to be accepted for Shopping ads."),
-                    attrs: attributes! { data-merchant-all-accepted=(if all_accepted { "yes" } else { "no" }) },
+                    description: Some(&stand_note),
+                    attrs: attributes! { data-merchant-all-accepted=(if all_accepted { "yes" } else { "no" }) data-merchant-country=(&shown) },
+                    if choices.len() > 1 {
+                        <nav aria-label="Country" class="mb-4 flex flex-wrap gap-x-4 gap-y-1 text-sm" data-merchant-countries="">
+                            for (code, name, href, current) in &choices {
+                                if *current {
+                                    <a href=(href) aria-current="page" class="font-medium" data-merchant-choice=(code)>(name)</a>
+                                } else {
+                                    <a href=(href) class=(LINK) data-merchant-choice=(code)>(name)</a>
+                                }
+                            }
+                        </nav>
+                    }
                     <div class="grid gap-6 sm:grid-cols-2">
                         for place in &counts {
                             <div data-merchant-counts=(place.key)>

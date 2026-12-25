@@ -52,7 +52,8 @@ pub struct MerchantTally {
     pub absent: i64,
 }
 
-/// Where a shop's products stand in Merchant Center, as of its last read.
+/// Where a shop's products stand in Merchant Center, as of its last read:
+/// its countries together, or in one country.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MerchantStanding {
     /// Unix seconds of the last read that moved something.
@@ -60,7 +61,7 @@ pub struct MerchantStanding {
     pub ads: MerchantTally,
     pub listings: MerchantTally,
     /// The accepted products the read did not keep one by one: they count
-    /// as accepted in both places.
+    /// as accepted in both places (in a country, where they are listed).
     pub more: i64,
 }
 
@@ -88,21 +89,101 @@ pub(super) const TALLY: &str = "SELECT ads, listings, COUNT(*) AS products
      WHERE tenant_id = ?1 AND account_id = ?2
      GROUP BY ads, listings";
 
-/// Where the shop's products stand in the account; `None` before the
-/// first read.
+/// The statement of [`merchant_standing`]'s counts in one country: every
+/// product listed for it, off its key.
+pub(super) const TALLY_IN: &str = "SELECT ads, listings, COUNT(*) AS products
+     FROM google_merchant_country_products
+     WHERE tenant_id = ?1 AND account_id = ?2 AND country = ?3
+     GROUP BY ads, listings";
+
+/// The statement of [`merchant_countries`].
+pub(super) const COUNTRIES: &str = "SELECT country FROM google_merchant_countries
+     WHERE tenant_id = ?1 AND account_id = ?2
+     ORDER BY country";
+
+/// The countries the last read lists a product for, in their order. None
+/// before a read that tells the countries apart.
+pub async fn merchant_countries(db: &Db, tenant_id: &str, account_id: &str) -> Result<Vec<String>> {
+    let rows: Vec<(String,)> = db.fetch_all(COUNTRIES, (tenant_id, account_id)).await?;
+    Ok(rows.into_iter().map(|(country,)| country).collect())
+}
+
+/// Where the shop's products stand in the account: in `country` (two
+/// letters, upper case), or its countries together for `None`, where a
+/// product refused in one country is refused. A product the account holds
+/// and does not list for the country counts as not sent there. `None`
+/// before the first read, and for a country before the first read that
+/// tells the countries apart.
 pub async fn merchant_standing(
     db: &Db,
     tenant_id: &str,
     account_id: &str,
+    country: Option<&str>,
 ) -> Result<Option<MerchantStanding>> {
-    let feed: Option<(i64, i64)> = db
+    let Some(together) = standing_together(db, tenant_id, account_id).await? else {
+        return Ok(None);
+    };
+    let Some(country) = country else {
+        return Ok(Some(together.0));
+    };
+    let (together, by_country) = together;
+    if !by_country {
+        return Ok(None);
+    }
+    let mut standing = MerchantStanding {
+        read_at: together.read_at,
+        ..MerchantStanding::default()
+    };
+    let rows: Vec<(String, String, i64)> = db
+        .fetch_all(TALLY_IN, (tenant_id, account_id, country))
+        .await?;
+    for (ads, listings, products) in rows {
+        add(&mut standing.ads, &ads, products);
+        add(&mut standing.listings, &listings, products);
+    }
+    let more: Option<(i64, i64)> = db
         .fetch_optional(
-            "SELECT read_at, more FROM google_merchant_feeds
+            "SELECT more_ads, more_listings FROM google_merchant_countries
+             WHERE tenant_id = ?1 AND account_id = ?2 AND country = ?3",
+            (tenant_id, account_id, country),
+        )
+        .await?;
+    let (more_ads, more_listings) = more.unwrap_or_default();
+    standing.ads.accepted += more_ads;
+    standing.listings.accepted += more_listings;
+    standing.more = more_ads.max(more_listings);
+    // What the account holds and the country is not sent.
+    let held = together.products();
+    for tally in [&mut standing.ads, &mut standing.listings] {
+        tally.absent = (held - tally.accepted - tally.pending - tally.refused).max(0);
+    }
+    Ok(Some(standing))
+}
+
+fn add(tally: &mut MerchantTally, status: &str, products: i64) {
+    match status {
+        MERCHANT_ACCEPTED => tally.accepted += products,
+        MERCHANT_PENDING => tally.pending += products,
+        MERCHANT_REFUSED => tally.refused += products,
+        _ => tally.absent += products,
+    }
+}
+
+/// The account's standing, its countries together, and whether its last
+/// read tells them apart.
+async fn standing_together(
+    db: &Db,
+    tenant_id: &str,
+    account_id: &str,
+) -> Result<Option<(MerchantStanding, bool)>> {
+    let feed: Option<(i64, i64, i64)> = db
+        .fetch_optional(
+            "SELECT read_at, more, by_country FROM google_merchant_feeds
              WHERE tenant_id = ?1 AND account_id = ?2",
             (tenant_id, account_id),
         )
         .await?;
-    let Some((read_at, more)) = feed else {
+    let Some((read_at, more, by_country)) = feed else {
         return Ok(None);
     };
     let mut standing = MerchantStanding {
@@ -111,19 +192,13 @@ pub async fn merchant_standing(
         ..MerchantStanding::default()
     };
     let rows: Vec<(String, String, i64)> = db.fetch_all(TALLY, (tenant_id, account_id)).await?;
-    let add = |tally: &mut MerchantTally, status: &str, products: i64| match status {
-        MERCHANT_ACCEPTED => tally.accepted += products,
-        MERCHANT_PENDING => tally.pending += products,
-        MERCHANT_REFUSED => tally.refused += products,
-        _ => tally.absent += products,
-    };
     for (ads, listings, products) in rows {
         add(&mut standing.ads, &ads, products);
         add(&mut standing.listings, &listings, products);
     }
     standing.ads.accepted += more;
     standing.listings.accepted += more;
-    Ok(Some(standing))
+    Ok(Some((standing, by_country != 0)))
 }
 
 /// One product of the feed as Merchant Center has it.
@@ -154,6 +229,27 @@ pub async fn merchant_problems(
     limit: i64,
 ) -> Result<Vec<MerchantProduct>> {
     db.fetch_all(PROBLEMS, (tenant_id, account_id, limit)).await
+}
+
+/// The statement of [`merchant_problems_in`]: read in the order of the
+/// index made for it.
+pub(super) const PROBLEMS_IN: &str = "SELECT item_id, rank, ads, listings
+     FROM google_merchant_country_products INDEXED BY google_merchant_country_products_rank
+     WHERE tenant_id = ?1 AND account_id = ?2 AND country = ?3 AND rank < 3
+     ORDER BY rank, item_id
+     LIMIT ?4";
+
+/// The products Merchant Center refuses or still looks at in `country`,
+/// the refused ones first, `limit` at most, each as it stands there.
+pub async fn merchant_problems_in(
+    db: &Db,
+    tenant_id: &str,
+    account_id: &str,
+    country: &str,
+    limit: i64,
+) -> Result<Vec<MerchantProduct>> {
+    db.fetch_all(PROBLEMS_IN, (tenant_id, account_id, country, limit))
+        .await
 }
 
 /// One item of the feed in Merchant Center; `None` for one it does not

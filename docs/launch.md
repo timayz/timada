@@ -44,7 +44,7 @@ hold.
 | Measured | The Google tag is set and counts the sales | its Google Ads id and purchase label | yes |
 | | A real test order went through, its purchase counted | a member's word | yes |
 | Speed | The home, a category and a product pass Core Web Vitals on a phone | a member's word, with a link to PageSpeed Insights | |
-| Feed | Merchant Center accepts every product | the last read of Merchant Center | yes |
+| Feed | Merchant Center accepts every product | the last read of Merchant Center, in the shop's home country when it delivers there (#1017) | yes |
 | Ads | The first campaign is prepared | a proposal waits, or the campaign exists | |
 | | The first campaign runs | its live date | |
 
@@ -95,7 +95,7 @@ where to start.
 | Payments | Shoppers there are offered the payment methods they expect | the shop takes payments, and a member's word | yes |
 | VAT | The VAT of a sale there is settled | the company is registered with the One-Stop Shop; a member's word otherwise | yes |
 | Legal | The legal pages and the return terms read in the language | a page is published, the return terms are set, no page is left to write, and a member's word | yes |
-| Feed | Merchant Center holds the country's feed and accepts it | the last read of Merchant Center, and a member's word | yes |
+| Feed | Merchant Center holds the country's feed and accepts it | the last read of Merchant Center, in that country: every product the account holds is accepted for Shopping ads there (#1017) | yes |
 | Market | The market answers as a shopper there finds it | the last [market check](#the-market-check-966) passed | yes |
 | Ads | The country's campaign is prepared | a proposal waits, or the country's own campaign exists (#964) | |
 | | The country's campaign runs | its live date | |
@@ -132,10 +132,6 @@ Why some steps are a member's word:
   to settle.
 - **Legal pages.** timada can tell that a page is written in the language,
   not that it says what is true of a sale there.
-- **Feed.** Merchant Center's standing is kept for the account, its
-  countries together (a product refused in one country reads as refused):
-  timada does not yet read which countries a product is accepted in, so
-  the member sees there that the country's feed was added.
 
 The currency step does not hold a campaign back: a shop that sells in
 euros to the United Kingdom is told, and decides.

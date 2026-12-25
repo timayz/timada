@@ -87,6 +87,7 @@ async fn read(store: &Turso, shop: &str, refused: &[&str], issues: &[&str]) {
             ACCOUNT,
             MerchantReport {
                 products: vec![product("01TREE"), product("01POST")],
+                countries: Vec::new(),
                 account_issues: issues
                     .iter()
                     .map(|title| MerchantAccountIssue {
