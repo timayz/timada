@@ -233,8 +233,15 @@ pub async fn check(
         ]);
     };
 
-    // Every product the feed lists: what it is priced in, and its address.
+    // Every product the feed lists: what it is priced in, and its address,
+    // which names the country when the shop prices it apart, as the feed's
+    // own links do: the page then shows that country's price.
     let base = format!("{}{}", shop.storefront_url, shop.prefix);
+    let named = shop
+        .market
+        .as_ref()
+        .map(|market| format!("?country={}", market.country))
+        .unwrap_or_default();
     let mut currencies: BTreeSet<String> = BTreeSet::new();
     let mut products = 0usize;
     let mut addresses: Vec<(String, bool)> = shop
@@ -246,8 +253,15 @@ pub async fn check(
     let categories = addresses.len();
     let mut after: Option<String> = None;
     loop {
-        let (page, last) =
-            worded_products(db, tenant_id, wording.as_ref(), after.as_deref(), PAGE).await?;
+        let (page, last) = worded_products(
+            db,
+            tenant_id,
+            wording.as_ref(),
+            shop.market.as_ref(),
+            after.as_deref(),
+            PAGE,
+        )
+        .await?;
         for product in &page {
             // One with nothing on sale is no line of the feed.
             if product.variants.is_empty() && product.amount_cents.is_none() {
@@ -257,7 +271,7 @@ pub async fn check(
             currencies.insert(product.currency.clone());
             addresses.push((
                 format!(
-                    "{base}{}",
+                    "{base}{}{named}",
                     shop.paths.product(&product.categories, &product.slug)
                 ),
                 true,

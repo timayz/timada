@@ -368,9 +368,23 @@ pub async fn country_path(
                 ));
             }
         }
-        for (currency,) in &priced {
-            if currency != pays_in {
-                others.push(format!("products are priced in {currency}"));
+        // A country the shop prices apart pays what its market says,
+        // whatever the shop's own prices are in.
+        let market = timada_catalog::markets_of_tenant(db, tenant_id)
+            .await?
+            .into_iter()
+            .find(|market| market.country == country);
+        match &market {
+            Some(market) if market.currency != pays_in => {
+                others.push(format!("its market is priced in {}", market.currency));
+            }
+            Some(_) => {}
+            None => {
+                for (currency,) in &priced {
+                    if currency != pays_in {
+                        others.push(format!("products are priced in {currency}"));
+                    }
+                }
             }
         }
     }

@@ -87,6 +87,7 @@ pub async fn shop_of(
         delivery_days: default_delivery_days(db, &tenant.id).await?,
         margin: crate::margins::feed_margin(store, tenant, &costs).await?,
         ads,
+        market: None,
     }))
 }
 
@@ -160,7 +161,9 @@ pub struct FeedWording {
 /// `shop` as the feed of `market` says it, or `None` when the shop does
 /// not sell there: the delivery prices of that country alone, each method
 /// named as the language names it, and, in a language other than the main
-/// one, each product at its address there, worded as it is read there.
+/// one, each product at its address there, worded as it is read there. A
+/// country the shop prices apart is listed at its own prices, in its
+/// currency, with the delivery prices given in that currency alone.
 pub async fn in_market(
     store: &Executor,
     db: &Db,
@@ -173,6 +176,19 @@ pub async fn in_market(
     }
     shop.shippings
         .retain(|shipping| shipping.country == market.country);
+    // The read model's markets: the prices a feed lists come from it too.
+    shop.market = timada_catalog::markets_of_tenant(db, &tenant.id)
+        .await?
+        .into_iter()
+        .find(|priced| priced.country == market.country)
+        .map(|priced| timada_catalog::FeedMarket {
+            country: priced.country,
+            currency: priced.currency,
+        });
+    if let Some(priced) = &shop.market {
+        shop.shippings
+            .retain(|shipping| shipping.currency == priced.currency);
+    }
     let main = timada_pages::Command::new(store.clone(), &tenant.id)
         .languages()
         .await?
@@ -334,16 +350,33 @@ fn review_pages_of(db: Db, tenant_id: String, shop: FeedShop, page: i64) -> Page
 /// The `page` products a feed lists after the one of id `after`, each as
 /// the feed of `wording` says it, and the id the next ones are read after
 /// (`None` once there is none left): the product's own, whatever it is
-/// called in the language.
+/// called in the language. For a country the shop prices apart (`market`),
+/// each at that country's prices, without the ones that have none there.
 pub(crate) async fn worded_products(
     db: &Db,
     tenant_id: &str,
     wording: Option<&FeedWording>,
+    market: Option<&timada_catalog::FeedMarket>,
     after: Option<&str>,
     page: i64,
 ) -> anyhow::Result<(Vec<timada_catalog::FeedProduct>, Option<String>)> {
     let mut products = feed_products(db, tenant_id, after, page).await?;
     let last = products.last().map(|product| product.id.clone());
+    if let Some(market) = market {
+        let mut priced = Vec::with_capacity(products.len());
+        for product in products {
+            let prices = timada_catalog::market_prices(
+                db,
+                tenant_id,
+                &product.id,
+                &market.country,
+                &market.currency,
+            )
+            .await?;
+            priced.extend(product.priced_in(&prices));
+        }
+        products = priced;
+    }
     if let Some(wording) = wording {
         let mut worded = Vec::with_capacity(products.len());
         for product in products {
@@ -377,7 +410,15 @@ fn pages_of(
         let mut after: Option<String> = None;
         loop {
             let read = async {
-                worded_products(&db, &tenant_id, wording.as_ref(), after.as_deref(), page).await
+                worded_products(
+                    &db,
+                    &tenant_id,
+                    wording.as_ref(),
+                    shop.market.as_ref(),
+                    after.as_deref(),
+                    page,
+                )
+                .await
             };
             let (products, last) = match read.await {
                 Ok(read) => read,
@@ -531,6 +572,114 @@ mod tests {
             let link = format!("<g:link>https://shop.example/p/{slug}</g:link>");
             assert_eq!(xml.matches(&link).count(), 1, "{slug}");
         }
+    }
+
+    /// The feed of a country the shop prices apart: each product at that
+    /// country's price, in its currency, with a link that names the country;
+    /// a product with no price there is not listed.
+    #[tokio::test]
+    async fn a_markets_feed_lists_the_countrys_prices() {
+        use timada_catalog::{FeedMarket, HandPrice, Market, PriceEnding, SAME_PRICE_BPS};
+
+        let store = evento::Turso::in_memory_concurrent().await.unwrap();
+        let mut conn = store.connect().unwrap();
+        timada_catalog::MIGRATIONS
+            .to_latest(&mut conn)
+            .await
+            .map_err(|(_, err)| err)
+            .unwrap();
+        let db = Db::from(store.clone());
+        let catalog = Command::new(store.clone(), TENANT);
+        let mut ids = Vec::new();
+        for name in ["Mug", "Cup"] {
+            let product = catalog
+                .create_product(
+                    "user-alice",
+                    CreateProduct {
+                        name: name.to_owned(),
+                        slug: None,
+                    },
+                )
+                .await
+                .unwrap();
+            catalog
+                .price_product("user-alice", &product.id, 1250, "EUR")
+                .await
+                .unwrap();
+            catalog
+                .publish_product("user-alice", &product.id)
+                .await
+                .unwrap();
+            ids.push(product.id);
+        }
+        catalog
+            .open_market(
+                "user-alice",
+                Market {
+                    country: "GB".into(),
+                    currency: "GBP".into(),
+                    multiplier_bps: SAME_PRICE_BPS,
+                    ending: PriceEnding::Ninety,
+                },
+            )
+            .await
+            .unwrap();
+        // Only the mug has a price in pounds.
+        catalog
+            .set_country_prices(
+                "user-alice",
+                &ids[0],
+                "GB",
+                &[HandPrice {
+                    variant_id: None,
+                    amount_cents: Some(1090),
+                    compare_at_cents: None,
+                }],
+            )
+            .await
+            .unwrap();
+        timada_catalog::read_model_subscription::<evento::Turso>(db.clone())
+            .run_once(&store)
+            .await
+            .unwrap();
+
+        let british = FeedShop {
+            market: Some(FeedMarket {
+                country: "GB".into(),
+                currency: "GBP".into(),
+            }),
+            ..shop()
+        };
+        let (xml, whole) = read(pages_of(
+            FeedReader::Google,
+            db.clone(),
+            media(),
+            TENANT.into(),
+            british,
+            None,
+            1,
+        ))
+        .await;
+        assert!(whole);
+        assert_eq!(xml.matches("<item>").count(), 1, "{xml}");
+        assert!(xml.contains("<g:link>https://shop.example/p/mug?country=GB</g:link>"));
+        assert!(xml.contains("<g:price>10.90 GBP</g:price>"));
+        assert!(!xml.contains("EUR"));
+
+        // The shop's own feed is as it was.
+        let (xml, _) = read(pages_of(
+            FeedReader::Google,
+            db,
+            media(),
+            TENANT.into(),
+            shop(),
+            None,
+            2,
+        ))
+        .await;
+        assert_eq!(xml.matches("<item>").count(), 2);
+        assert!(xml.contains("<g:link>https://shop.example/p/mug</g:link>"));
+        assert!(xml.contains("<g:price>12.50 EUR</g:price>"));
     }
 
     /// A feed in another language: a product at its address there, under

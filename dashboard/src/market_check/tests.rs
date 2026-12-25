@@ -288,3 +288,100 @@ async fn a_check_asked_for_is_answered_once_and_shows_on_the_countrys_path() {
     run().await;
     assert_eq!(storefront.lines().len(), fetched);
 }
+
+/// A country the shop prices apart is checked at its own prices: the feed
+/// lists what has a price there, in the market's currency, and each
+/// product page is asked for at the address the feed gives, which names
+/// the country.
+#[tokio::test]
+async fn a_country_priced_apart_is_checked_at_its_own_prices() {
+    use timada_catalog::{HandPrice, Market, PriceEnding, SAME_PRICE_BPS};
+
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso.clone());
+    let storefront = StandIn::start(|request| match request.line.as_str() {
+        "GET /de/katzen HTTP/1.1" => (200, "<h1>Katzen</h1>".to_owned()),
+        "GET /de/katzen/kratzbaum?country=DE HTTP/1.1" => (
+            200,
+            r#"<script type="application/ld+json">{"offers":{"priceCurrency":"EUR"}}</script>"#
+                .to_owned(),
+        ),
+        _ => (404, "Not found".to_owned()),
+    })
+    .await;
+    let tenant = shop(&turso, &storefront.url).await;
+    let catalog = timada_catalog::Command::new(store.clone(), &tenant.id);
+    catalog
+        .open_market(
+            ALICE,
+            Market {
+                country: "DE".to_owned(),
+                currency: "EUR".to_owned(),
+                multiplier_bps: SAME_PRICE_BPS,
+                ending: PriceEnding::Whole,
+            },
+        )
+        .await
+        .unwrap();
+    let catch_up = async || {
+        timada_catalog::read_model_subscription::<evento::Turso>(Db::from(turso.clone()))
+            .run_once(&turso)
+            .await
+            .unwrap();
+    };
+    catch_up().await;
+    let checker = Checker::new(true).unwrap();
+
+    // Nothing has a price in Germany yet: its feed is empty.
+    let lines = check(&store, &db, &checker, &tenant, "DE").await.unwrap();
+    assert_eq!(
+        found(&lines, MARKET_FEED),
+        (false, "The feed is empty: no published product is on sale.")
+    );
+
+    // Priced there: listed, and asked for at the address that names the
+    // country.
+    let tree = timada_catalog::product_ids_after(&db, &tenant.id, "", 10)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    catalog
+        .set_country_prices(
+            ALICE,
+            &tree,
+            "DE",
+            &[HandPrice {
+                variant_id: None,
+                amount_cents: Some(5_500),
+                compare_at_cents: None,
+            }],
+        )
+        .await
+        .unwrap();
+    catch_up().await;
+    let lines = check(&store, &db, &checker, &tenant, "DE").await.unwrap();
+    assert_eq!(
+        found(&lines, MARKET_FEED),
+        (true, "The feed lists 1 product.")
+    );
+    assert_eq!(
+        found(&lines, MARKET_CURRENCY),
+        (true, "Every price and delivery is in EUR.")
+    );
+    assert_eq!(
+        found(&lines, MARKET_ADDRESSES),
+        (true, "All 2 addresses answer (1 products, 1 categories).")
+    );
+    assert_eq!(
+        found(&lines, MARKET_PRICES),
+        (true, "The product pages say their prices in EUR.")
+    );
+    assert!(
+        storefront
+            .lines()
+            .contains(&"GET /de/katzen/kratzbaum?country=DE HTTP/1.1".to_owned())
+    );
+}
