@@ -20,6 +20,8 @@ pub enum LaunchError {
     UnknownStep,
     #[error("a country is its two letters, like DE")]
     InvalidCountry,
+    #[error("the market is being checked already")]
+    MarketCheckRunning,
     #[error("a number of products is between 1 and 100,000")]
     InvalidPathTarget,
     #[error(transparent)]
@@ -62,6 +64,7 @@ impl LaunchError {
             Self::NoteTooLong => "launch_note_too_long",
             Self::UnknownStep => "launch_unknown_step",
             Self::InvalidCountry => "launch_invalid_country",
+            Self::MarketCheckRunning => "launch_market_check_running",
             Self::InvalidPathTarget => "launch_invalid_path_target",
             Self::Write(err) => return timada_core::write_refusal(err),
             Self::Other(_) => return None,

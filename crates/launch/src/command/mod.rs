@@ -19,15 +19,16 @@ use timada_core::Sending;
 
 use crate::aggregator::{
     CheckpointReached, CountryCheckpointReached, DecisionRecorded, Figure, Launch, MailClaimed,
-    MailDeferred, MailFailed, MailSent, MailUndeliverable, Notice, Owed, OwedIn, PathTargetsSet,
-    StepConfirmed, StepUnconfirmed, TargetSet, ThresholdsSet,
+    MailDeferred, MailFailed, MailSent, MailUndeliverable, MarketCheckRequested, MarketChecked,
+    MarketLine, Notice, Owed, OwedIn, PathTargetsSet, StepConfirmed, StepUnconfirmed, TargetSet,
+    ThresholdsSet,
 };
 use crate::error::LaunchError;
 use crate::value_object::{
     ADVICES, CHECKPOINTS, CONFIRMED_COUNTRY_STEPS, CONFIRMED_STEPS, COUNTRY_CHECKPOINTS,
-    DEFAULT_PRODUCTS, DEFAULT_PRODUCTS_PER_CATEGORY, MAX_NOTE_LEN, Reading, THRESHOLDS, Thresholds,
-    checkpoint_at, country_launch_id, judge, launch_id, normalize_country, normalize_threshold,
-    thresholds_of,
+    DEFAULT_PRODUCTS, DEFAULT_PRODUCTS_PER_CATEGORY, MARKET_CHECK_PATIENCE_SECS, MARKET_CHECKS,
+    MAX_MARKET_FOUND_LEN, MAX_NOTE_LEN, Reading, THRESHOLDS, Thresholds, checkpoint_at,
+    country_launch_id, judge, launch_id, normalize_country, normalize_threshold, thresholds_of,
 };
 
 /// The command gateway. Cheap to clone when `E` is.
@@ -104,6 +105,22 @@ pub struct Reached {
     pub decision: Option<Decision>,
 }
 
+/// A country's market as it was last checked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarketCheck {
+    /// Unix seconds.
+    pub checked_at: u64,
+    /// Each thing looked at: its name, whether it holds, what was found.
+    pub lines: Vec<(String, bool, String)>,
+}
+
+impl MarketCheck {
+    /// Whether everything looked at holds.
+    pub fn passed(&self) -> bool {
+        !self.lines.is_empty() && self.lines.iter().all(|(_, holds, _)| *holds)
+    }
+}
+
 /// The write model of a shop's launch.
 #[evento::projection(id = id, name = "timada-launch/LaunchState")]
 #[evento::snapshot(none)]
@@ -123,6 +140,11 @@ pub struct LaunchState {
     /// What the launch path holds the catalog to, once the shop said:
     /// products a category at the bottom of the tree, and products in all.
     pub path_targets: Option<(u32, u32)>,
+    /// On a country's stream: who asked for its market to be checked and
+    /// when (unix seconds), while the answer has not come.
+    pub market_asked: Option<(String, u64)>,
+    /// On a country's stream: its market as it was last checked.
+    pub market: Option<MarketCheck>,
 }
 
 impl LaunchState {
@@ -234,6 +256,8 @@ pub fn launch_projection<E: Executor>() -> Projection<E, LaunchState> {
         .handler(on_step_confirmed())
         .handler(on_step_unconfirmed())
         .handler(on_path_targets_set())
+        .handler(on_market_check_requested())
+        .handler(on_market_checked())
         .strict()
 }
 
@@ -457,6 +481,35 @@ async fn on_step_unconfirmed(
     launch
         .confirmed
         .retain(|(step, ..)| *step != event.data.step);
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_market_check_requested(
+    event: Event<MarketCheckRequested>,
+    launch: &mut LaunchState,
+) -> anyhow::Result<()> {
+    launch.id = event.aggregate_id.to_owned();
+    launch.market_asked = Some((event.data.requested_by.to_owned(), event.timestamp));
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_market_checked(
+    event: Event<MarketChecked>,
+    launch: &mut LaunchState,
+) -> anyhow::Result<()> {
+    launch.id = event.aggregate_id.to_owned();
+    launch.market_asked = None;
+    launch.market = Some(MarketCheck {
+        checked_at: event.timestamp,
+        lines: event
+            .data
+            .lines
+            .iter()
+            .map(|line| (line.key.clone(), line.holds, line.found.clone()))
+            .collect(),
+    });
     Ok(())
 }
 
@@ -842,6 +895,76 @@ impl<E: Executor> Command<E> {
             &country_launch_id(&country),
             (actor_user_id, checkpoint, decision, note),
             routing_key,
+        )
+        .await
+    }
+
+    /// Asks, for `actor`, for the market of `country` to be checked as a
+    /// shopper there finds it. Refused while one asked for less than
+    /// [`MARKET_CHECK_PATIENCE_SECS`] before `now` has not been answered;
+    /// past that, the one before is taken as lost and asked again.
+    pub async fn request_market_check(
+        &self,
+        actor: &str,
+        country: &str,
+        now: u64,
+        routing_key: Option<String>,
+    ) -> Result<(), LaunchError> {
+        let country = normalize_country(country).ok_or(LaunchError::InvalidCountry)?;
+        self.settle_on(
+            &country_launch_id(&country),
+            routing_key,
+            |launch, write| {
+                let running = launch
+                    .and_then(|launch| launch.market_asked.as_ref())
+                    .is_some_and(|(_, at)| now < at + MARKET_CHECK_PATIENCE_SECS);
+                if running {
+                    return Err(LaunchError::MarketCheckRunning);
+                }
+                write.event(&MarketCheckRequested {
+                    country: country.clone(),
+                    requested_by: actor.to_owned(),
+                });
+                Ok(true)
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Records what a check of the market of `country` found: `lines`,
+    /// each `(name, holds, found)`, kept in the order of
+    /// [`MARKET_CHECKS`]. Whether it was written: with no check asked for
+    /// (another node answered already), nothing is.
+    pub async fn record_market_check(
+        &self,
+        country: &str,
+        lines: Vec<(String, bool, String)>,
+        routing_key: Option<String>,
+    ) -> Result<bool, LaunchError> {
+        let country = normalize_country(country).ok_or(LaunchError::InvalidCountry)?;
+        let lines: Vec<MarketLine> = MARKET_CHECKS
+            .iter()
+            .filter_map(|key| lines.iter().find(|(named, ..)| named == key))
+            .map(|(key, holds, found)| MarketLine {
+                key: key.clone(),
+                holds: *holds,
+                found: found.chars().take(MAX_MARKET_FOUND_LEN).collect(),
+            })
+            .collect();
+        self.settle_on(
+            &country_launch_id(&country),
+            routing_key,
+            |launch, write| {
+                if launch.is_none_or(|launch| launch.market_asked.is_none()) {
+                    return Ok(false);
+                }
+                write.event(&MarketChecked {
+                    country: country.clone(),
+                    lines: lines.clone(),
+                });
+                Ok(true)
+            },
         )
         .await
     }

@@ -249,6 +249,9 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
             )),
         )),
         google: google.clone(),
+        market_checks: Arc::new(crate::market_check::Checker::new(
+            config.mail.allow_private_hosts,
+        )?),
     });
     let planned = planned(&config.server);
     let copied = cluster.health().joined_at_start;
@@ -797,6 +800,9 @@ pub struct Deps {
     pub conversions: Arc<crate::meta_conversions::Conversions>,
     /// Google, where the campaigns a member approved are created.
     pub google: crate::google::Google,
+    /// What fetches a storefront's pages when a country's market is
+    /// checked.
+    pub market_checks: Arc<crate::market_check::Checker>,
 }
 
 /// Builds one subscription from the parts.
@@ -1150,6 +1156,11 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     }),
     ("checkpoint notices", Kind::Sharded, |d| {
         crate::checkpoints::notices_subscription(d.mailroom.clone())
+    }),
+    // A country's market is checked as a shopper there finds it, when a
+    // member or an agent asks.
+    ("market checks", Kind::Sharded, |d| {
+        crate::market_check::subscription(d.store.clone(), d.db.clone(), d.market_checks.clone())
     }),
     // The sales told to Meta from the server, for the shops that gave a
     // Conversions API token and the shoppers who allowed advertising.

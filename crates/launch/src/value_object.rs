@@ -79,6 +79,36 @@ pub const CONFIRMED_COUNTRY_STEPS: [&str; 4] = [
     STEP_COUNTRY_FEED,
 ];
 
+/// A market check: the country's feed lists products.
+pub const MARKET_FEED: &str = "feed";
+/// Every line of the feed is in one currency, the country's.
+pub const MARKET_CURRENCY: &str = "currency";
+/// A delivery price is given for the country.
+pub const MARKET_DELIVERY: &str = "delivery";
+/// A shopper can pay.
+pub const MARKET_PAYMENTS: &str = "payments";
+/// Every product and category of the feed answers at its address there.
+pub const MARKET_ADDRESSES: &str = "addresses";
+/// The pages say their prices in the country's currency.
+pub const MARKET_PRICES: &str = "prices";
+
+/// What a market check looks at, in its order.
+pub const MARKET_CHECKS: [&str; 6] = [
+    MARKET_FEED,
+    MARKET_CURRENCY,
+    MARKET_DELIVERY,
+    MARKET_PAYMENTS,
+    MARKET_ADDRESSES,
+    MARKET_PRICES,
+];
+
+/// How long a check asked for is waited on before it may be asked for
+/// again: ten minutes.
+pub const MARKET_CHECK_PATIENCE_SECS: u64 = 600;
+
+/// The longest sentence a market check keeps of what it found.
+pub const MAX_MARKET_FOUND_LEN: usize = 600;
+
 /// How many products a category at the bottom of the tree is to hold, and
 /// how many the shop, until the shop says otherwise.
 pub const DEFAULT_PRODUCTS_PER_CATEGORY: u32 = 10;

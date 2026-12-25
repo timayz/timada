@@ -331,6 +331,30 @@ fn review_pages_of(db: Db, tenant_id: String, shop: FeedShop, page: i64) -> Page
     Pages(body)
 }
 
+/// The `page` products a feed lists after the one of id `after`, each as
+/// the feed of `wording` says it, and the id the next ones are read after
+/// (`None` once there is none left): the product's own, whatever it is
+/// called in the language.
+pub(crate) async fn worded_products(
+    db: &Db,
+    tenant_id: &str,
+    wording: Option<&FeedWording>,
+    after: Option<&str>,
+    page: i64,
+) -> anyhow::Result<(Vec<timada_catalog::FeedProduct>, Option<String>)> {
+    let mut products = feed_products(db, tenant_id, after, page).await?;
+    let last = products.last().map(|product| product.id.clone());
+    if let Some(wording) = wording {
+        let mut worded = Vec::with_capacity(products.len());
+        for product in products {
+            let theirs = product_wording(db, tenant_id, &product.id, &wording.language).await?;
+            worded.push(product.worded(theirs, &wording.words));
+        }
+        products = worded;
+    }
+    Ok((products, last))
+}
+
 /// [`products_feed`], reading `page` products at a time.
 fn pages_of(
     reader: FeedReader,
@@ -353,21 +377,7 @@ fn pages_of(
         let mut after: Option<String> = None;
         loop {
             let read = async {
-                let mut products = feed_products(&db, &tenant_id, after.as_deref(), page).await?;
-                // The id a page is read after is the product's own, whatever
-                // it is called in the language.
-                let last = products.last().map(|product| product.id.clone());
-                if let Some(wording) = &wording {
-                    let mut worded = Vec::with_capacity(products.len());
-                    for product in products {
-                        let theirs =
-                            product_wording(&db, &tenant_id, &product.id, &wording.language)
-                                .await?;
-                        worded.push(product.worded(theirs, &wording.words));
-                    }
-                    products = worded;
-                }
-                anyhow::Ok((products, last))
+                worded_products(&db, &tenant_id, wording.as_ref(), after.as_deref(), page).await
             };
             let (products, last) = match read.await {
                 Ok(read) => read,

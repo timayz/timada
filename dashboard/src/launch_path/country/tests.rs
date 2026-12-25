@@ -82,6 +82,7 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
             "country_vat",
             "country_legal",
             "country_feed",
+            "market_check",
             "campaign_prepared",
             "campaign_live",
         ]
@@ -114,6 +115,7 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
             "The VAT of a sale there is settled",
             "The legal pages and the return terms read in the language",
             "Merchant Center holds the country's feed and accepts it",
+            "The market answers as a shopper there finds it",
         ]
     );
 
