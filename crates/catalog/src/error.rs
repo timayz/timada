@@ -65,6 +65,18 @@ pub enum CatalogError {
     InvalidMarginTiers,
     #[error("unknown currency")]
     InvalidCurrency,
+    #[error("a country is two letters")]
+    InvalidCountry,
+    #[error("a market multiplies the shop's price by 0.5 to 5")]
+    InvalidMarketMultiplier,
+    #[error("a market's prices end in any cent, .90, .99, a whole unit or a 9")]
+    InvalidPriceEnding,
+    #[error("a shop prices at most forty countries apart")]
+    TooManyMarkets,
+    #[error("the shop does not price this country apart")]
+    MarketNotFound,
+    #[error("a price a reduction is shown against is above the price")]
+    InvalidCountryCompareAt,
     #[error("product not found")]
     NotFound,
     #[error("this product is archived")]
@@ -217,6 +229,12 @@ impl CatalogError {
             Self::InvalidSupplierTax => "invalid_supplier_tax",
             Self::InvalidMarginTiers => "invalid_margin_tiers",
             Self::InvalidCurrency => "invalid_currency",
+            Self::InvalidCountry => "invalid_country",
+            Self::InvalidMarketMultiplier => "invalid_market_multiplier",
+            Self::InvalidPriceEnding => "invalid_price_ending",
+            Self::TooManyMarkets => "too_many_markets",
+            Self::MarketNotFound => "market_not_found",
+            Self::InvalidCountryCompareAt => "invalid_country_compare_at",
             Self::NotFound => "product_not_found",
             Self::Archived => "product_archived",
             Self::Ordered => "product_ordered",

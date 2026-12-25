@@ -77,11 +77,15 @@ event timada-catalog/Category::ShownInMenu { shown_by: String }
 event timada-catalog/Category::Unpublished { unpublished_by: String }
 event timada-catalog/CategorySlug::Claimed { category_id: String }
 event timada-catalog/CategorySlug::Released unit
+event timada-catalog/CountryPrice::SetByHand { product_id: String, country: String, currency: String, prices: Vec<HandPrice>, set_by: String }
+event timada-catalog/CountryPrice::WorkedOut { product_id: String, country: String, currency: String, amounts: Vec<CountryAmount>, basis: PriceBasis, worked_by: String }
 event timada-catalog/DeliveryDefault::DefaultDeliveryDaysSet { days: Option<DeliveryDays>, set_by: String }
 event timada-catalog/Feed::AdsLabelSet { label: Option<u8>, set_by: String }
 event timada-catalog/Feed::Closed { closed_by: String }
 event timada-catalog/Feed::Opened { token: String, opened_by: String }
 event timada-catalog/ListingFilters::FiltersSet { names: Vec<String>, set_by: String }
+event timada-catalog/Markets::MarketClosed { country: String, closed_by: String }
+event timada-catalog/Markets::MarketOpened { country: String, currency: String, multiplier_bps: u32, ending: String, opened_by: String }
 event timada-catalog/Product::AdsAllowed { allowed_by: String }
 event timada-catalog/Product::AdsExcluded { excluded_by: String }
 event timada-catalog/Product::AiWritingDeclared { title: bool, description: bool, declared_by: String }
@@ -654,6 +658,9 @@ type timada_aliexpress::aggregator::NewSku { sku_id: String, selections: Vec<(St
 type timada_aliexpress::aggregator::SkuLink { sku_id: String, variant_id: Option<String>, cost_cents: u64 }
 type timada_aliexpress::aggregator::forward::ForwardItem { ae_product_id: String, sku_id: String, quantity: u32, service_name: String }
 type timada_aliexpress::value_object::RenewedTokens { access_token_sealed: Vec<u8>, refresh_token_sealed: Vec<u8>, expires_at: u64, refresh_expires_at: u64, account: String }
+type timada_catalog::market::CountryAmount { variant_id: Option<String>, amount_cents: u64, compare_at_cents: Option<u64> }
+type timada_catalog::market::HandPrice { variant_id: Option<String>, amount_cents: Option<u64>, compare_at_cents: Option<u64> }
+type timada_catalog::market::PriceBasis { currency: String, amounts: Vec<CountryAmount>, multiplier_bps: u32, ending: String, rate_micros: u64, rate_day: String }
 type timada_catalog::value_object::CarriedHold { cart_id: String, quantity: u32, expires_at: u64 }
 type timada_catalog::value_object::CarriedTake { order_id: String, cart_id: Option<String>, restored: bool }
 type timada_catalog::value_object::CategoryQuestion { question: String, answer: String }

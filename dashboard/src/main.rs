@@ -13,6 +13,7 @@ mod cluster;
 mod code_mails;
 mod components;
 mod config;
+mod country_prices;
 mod db;
 mod disk;
 mod ecb;

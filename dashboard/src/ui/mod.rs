@@ -166,6 +166,16 @@ pub fn describe_error(code: &str) -> &'static str {
             "A high margin starts above a medium one, both between 0 and 100 % of the price."
         }
         "invalid_currency" => "Choose one of the listed currencies.",
+        "invalid_country" => "Choose one of the listed countries.",
+        "invalid_market_multiplier" => {
+            "A multiplier is a number from 0.50 to 5.00, with at most two decimals."
+        }
+        "invalid_price_ending" => "Choose one of the listed endings.",
+        "too_many_markets" => "A shop prices at most forty countries apart.",
+        "market_not_found" => "The shop does not price this country apart.",
+        "invalid_country_compare_at" => {
+            "A price a reduction is shown against is above the price, and needs one."
+        }
         "product_not_found" => "This product does not exist.",
         "product_archived" => "This product is archived and cannot change any more.",
         "product_not_priced" => "Set a price before publishing.",
