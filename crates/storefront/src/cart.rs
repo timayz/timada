@@ -263,6 +263,11 @@ pub struct CartView {
     /// Whether the shopper must pick one of `shipping_options`: the shop has
     /// shipping methods (even when none is in the cart's currency).
     pub shipping_required: bool,
+    /// The country the cart is priced for, when the shop prices it apart;
+    /// `None` is the shop's own prices.
+    pub priced_for: Option<String>,
+    /// The countries the shop prices apart.
+    pub markets: Vec<String>,
     /// Items on the lines that can be sold.
     pub item_count: u32,
     /// When the goods would arrive, counted from the order
@@ -336,9 +341,18 @@ impl CartView {
     }
 
     /// Whether the shop delivers these goods to `country` (ISO 3166-1
-    /// alpha-2), so a form may offer it: everywhere while shipping is included.
+    /// alpha-2), so a form may offer it: everywhere while shipping is
+    /// included. A cart is delivered where it was priced for: one at a
+    /// market's prices in that country alone, one at the shop's own in any
+    /// country the shop does not price apart.
     pub fn ships_to(&self, country: &str) -> bool {
-        !self.shipping_required || self.shipping_options_to(country).next().is_some()
+        self.sells_to(country)
+            && (!self.shipping_required || self.shipping_options_to(country).next().is_some())
+    }
+
+    /// Whether `country` pays the prices this cart shows.
+    pub fn sells_to(&self, country: &str) -> bool {
+        pays_as_priced(self.priced_for.as_deref(), &self.markets, country)
     }
 
     /// The shipping option of that id, if the shop has it.
@@ -618,16 +632,27 @@ impl Store {
         }
     }
 
-    /// See [`cart`].
-    pub async fn cart(&self, cart_id: &str) -> anyhow::Result<Option<CartView>> {
+    /// See [`cart`]. `country` is where the shopper is, two letters: a
+    /// country the shop prices apart is quoted its own prices.
+    pub async fn cart(
+        &self,
+        cart_id: &str,
+        country: Option<&str>,
+    ) -> anyhow::Result<Option<CartView>> {
+        let path = match country.filter(|country| is_country_code(country)) {
+            Some(country) => format!("carts/{cart_id}?country={country}"),
+            None => format!("carts/{cart_id}"),
+        };
         let answer = self
-            .cart_call(reqwest::Method::GET, &format!("carts/{cart_id}"), NO_BODY)
+            .cart_call(reqwest::Method::GET, &path, NO_BODY)
             .await?
             .parsed::<CartAnswer>()?;
         let CartAnswer {
             cart: state,
             quote,
             shipping_methods: methods,
+            priced_for,
+            markets,
         } = match answer {
             Some(Ok(answer)) => answer,
             Some(Err(err)) => return Err(err.into()),
@@ -762,6 +787,8 @@ impl Store {
             total_cents: quote.total_cents,
             shipping_options,
             shipping_required: !methods.is_empty(),
+            priced_for,
+            markets,
             order_id: state.order_id,
             money: self.money().clone(),
         }))
@@ -1097,12 +1124,35 @@ fn picture(product: &Product, variant_id: Option<&str>) -> Option<String> {
         .map(|image| image.thumb_url.clone())
 }
 
-/// The cart, priced, or `None` for an id the store does not know. Its
+/// Whether `country` pays the prices of a cart priced for `priced_for` (a
+/// country the shop prices apart, or `None` for the shop's own prices), in
+/// a shop whose `markets` are the countries priced apart.
+fn pays_as_priced(priced_for: Option<&str>, markets: &[String], country: &str) -> bool {
+    match priced_for {
+        Some(market) => market == country,
+        None => !markets.iter().any(|market| market == country),
+    }
+}
+
+/// Whether `code` reads as a country's two letters, upper case.
+pub(crate) fn is_country_code(code: &str) -> bool {
+    code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+/// The cart, priced, or `None` for an id the store does not know. It is
+/// priced for the country the visitor chose
+/// ([`shopper_country`](crate::browser::shopper_country)), when the shop
+/// prices that country apart. Its
 /// amounts are written as the request writes them ([`money`]), and its
 /// lines and offers named in the language the request is read in, where
 /// the products have a translation.
 pub async fn cart(cx: &Cx, cart_id: &str) -> Result<Option<CartView>> {
-    let Some(cart) = store(cx).cart(cart_id).await.map_err(into_error)? else {
+    let country = crate::browser::shopper_country(cx);
+    let Some(cart) = store(cx)
+        .cart(cart_id, country.as_deref())
+        .await
+        .map_err(into_error)?
+    else {
         return Ok(None);
     };
     let mut cart = cart.written_with(money(cx));
@@ -1308,4 +1358,33 @@ pub async fn accepts_business_buyers(cx: &Cx) -> Result<bool> {
         .accepts_business_buyers()
         .await
         .map_err(into_error)
+}
+
+#[cfg(test)]
+mod market_tests {
+    use super::*;
+
+    #[test]
+    fn a_cart_is_delivered_where_it_was_priced_for() {
+        let markets = vec!["GB".to_owned(), "US".to_owned()];
+        // At the shop's own prices: anywhere it does not price apart.
+        assert!(pays_as_priced(None, &markets, "FR"));
+        assert!(pays_as_priced(None, &markets, "DE"));
+        assert!(!pays_as_priced(None, &markets, "GB"));
+        // At a market's prices: there alone.
+        assert!(pays_as_priced(Some("GB"), &markets, "GB"));
+        assert!(!pays_as_priced(Some("GB"), &markets, "US"));
+        assert!(!pays_as_priced(Some("GB"), &markets, "FR"));
+        // A shop with no market sells everywhere at one price.
+        assert!(pays_as_priced(None, &[], "GB"));
+    }
+
+    #[test]
+    fn a_country_is_two_capital_letters() {
+        assert!(is_country_code("GB"));
+        assert!(!is_country_code("gb"));
+        assert!(!is_country_code("GBR"));
+        assert!(!is_country_code("G1"));
+        assert!(!is_country_code(""));
+    }
 }

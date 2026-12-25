@@ -71,11 +71,26 @@ fn writing(language: &str) -> Writing {
     }
 }
 
+/// The sign English sets before an amount of a currency other than the
+/// euro, where it has one in common use: a shopper in the United Kingdom
+/// reads `£43.90`, one in Canada `CA$43.90`.
+fn english_sign(currency: &str) -> Option<&'static str> {
+    Some(match currency {
+        "USD" => "$",
+        "GBP" => "£",
+        "CAD" => "CA$",
+        "AUD" => "A$",
+        _ => return None,
+    })
+}
+
 /// An amount as a reader of `language` expects it: `1 234,50€` in French,
 /// `€1,234.50` in English, `1.234,50 €` in German, `€ 1.234,50` in Dutch,
-/// `1234,50 €` in Italian and in Spanish; another currency by its code
-/// after the amount (`12,50 USD`). Every other language is written as
-/// English until it has a way of its own.
+/// `1234,50 €` in Italian and in Spanish. Another currency is written by
+/// its sign before the amount in English, where it has one (`$12.50`,
+/// `£12.50`, `CA$12.50`, `A$12.50`), and by its code after the amount
+/// everywhere else (`12,50 USD`, `549.00 SEK`). Every other language is
+/// written as English until it has a way of its own.
 pub fn write_money(language: &str, cents: u64, currency: &str) -> String {
     let writing = writing(language);
     let whole = (cents / 100).to_string();
@@ -91,7 +106,10 @@ pub fn write_money(language: &str, cents: u64, currency: &str) -> String {
     match (currency, writing.euro) {
         ("EUR", Euro::Before(between)) => format!("€{between}{amount}"),
         ("EUR", Euro::After(between)) => format!("{amount}{between}€"),
-        (other, _) => format!("{amount}\u{a0}{other}"),
+        (other, _) => match english_sign(other).filter(|_| writing.decimal == '.') {
+            Some(sign) => format!("{sign}{amount}"),
+            None => format!("{amount}\u{a0}{other}"),
+        },
     }
 }
 
@@ -151,7 +169,12 @@ mod writing_tests {
         assert_eq!(write_money("fr", 5, "USD"), "0,05\u{a0}USD");
         assert_eq!(write_money("en", 1250, "EUR"), "€12.50");
         assert_eq!(write_money("en", 123_456_705, "EUR"), "€1,234,567.05");
-        assert_eq!(write_money("en", 5, "USD"), "0.05\u{a0}USD");
+        assert_eq!(write_money("en", 5, "USD"), "$0.05");
+        assert_eq!(write_money("en", 4390, "GBP"), "£43.90");
+        assert_eq!(write_money("en", 123_450, "CAD"), "CA$1,234.50");
+        assert_eq!(write_money("en", 4390, "AUD"), "A$43.90");
+        assert_eq!(write_money("en", 54_900, "SEK"), "549.00\u{a0}SEK");
+        assert_eq!(write_money("fr", 4390, "GBP"), "43,90\u{a0}GBP");
         // A language with no way of its own yet reads as English does.
         assert_eq!(write_money("pt", 1250, "EUR"), "€12.50");
     }

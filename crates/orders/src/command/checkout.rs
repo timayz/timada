@@ -2,7 +2,7 @@ use std::future::Future;
 
 use evento::{Executor, ProjectionAggregate, WriteError};
 
-use timada_catalog::{DeliveryDays, Sellable};
+use timada_catalog::{CountryPrices, DeliveryDays, Sellable};
 use timada_discounts::{Offer, OfferItem, OffersState, offers_id, offers_projection};
 use ulid::Ulid;
 
@@ -198,6 +198,14 @@ pub trait QuoteSource: Sync {
     fn default_delivery_days(
         &self,
     ) -> impl Future<Output = anyhow::Result<Option<DeliveryDays>>> + Send;
+
+    /// What the product costs in `country`: `None` for a country the shop
+    /// does not price apart, whose shoppers pay the shop's own price.
+    fn country_prices(
+        &self,
+        product_id: &str,
+        country: &str,
+    ) -> impl Future<Output = anyhow::Result<Option<CountryPrices>>> + Send;
 }
 
 /// The catalog as the store has it now, read through the orders gateway.
@@ -229,6 +237,15 @@ impl<E: Executor> QuoteSource for StoreCatalog<'_, E> {
 
     async fn default_delivery_days(&self) -> anyhow::Result<Option<DeliveryDays>> {
         self.0.load_default_delivery_days().await
+    }
+
+    async fn country_prices(
+        &self,
+        product_id: &str,
+        country: &str,
+    ) -> anyhow::Result<Option<CountryPrices>> {
+        timada_catalog::load_country_prices(&self.0.executor, &self.0.tenant, product_id, country)
+            .await
     }
 }
 
@@ -274,13 +291,24 @@ pub fn require_in_stock(
 /// What `catalog` says of a line of the cart `cart_id`: the product to price
 /// it from, or why the shopper cannot buy it as it stands (`Unavailable`,
 /// `VariantRequired`, `VariantNotFound` or `OutOfStock`). The outer error is
-/// a failure to read.
+/// a failure to read. For a shopper of `country`, when the shop prices it
+/// apart, the product is the one that country buys: at its prices, without
+/// what has none there.
 async fn line_terms(
     catalog: &impl QuoteSource,
     cart_id: &str,
     item: &CartItem,
+    country: Option<&str>,
 ) -> Result<Result<Sellable, OrderError>, OrderError> {
-    let product = catalog.sellable(&item.product_id).await?;
+    let mut product = catalog.sellable(&item.product_id).await?;
+    if let Some(country) = country
+        && let Some(sold) = product.take()
+    {
+        product = Some(match catalog.country_prices(&sold.id, country).await? {
+            Some(prices) => sold.priced_in(&prices),
+            None => sold,
+        });
+    }
     if let Err(refusal) = require_sellable(product.as_ref(), item) {
         return Ok(Err(refusal));
     }
@@ -298,14 +326,33 @@ impl<E: Executor> super::Command<E> {
     /// from the store (never from a replica), so what it says is what a
     /// payment asked for now would charge.
     pub async fn quote_cart(&self, cart_id: &str) -> Result<Quote, OrderError> {
+        self.quote_cart_in(cart_id, None).await
+    }
+
+    /// [`quote_cart`](Self::quote_cart) for a shopper of `country`: at the
+    /// country's prices and in its currency when the shop prices it apart.
+    pub async fn quote_cart_in(
+        &self,
+        cart_id: &str,
+        country: Option<&str>,
+    ) -> Result<Quote, OrderError> {
         let cart = self.require_cart(cart_id).await?;
-        self.quote(&cart).await
+        self.quote(&cart, country).await
     }
 
     /// The exact quote: the catalog as the store has it now.
-    pub(crate) async fn quote(&self, cart: &CartState) -> Result<Quote, OrderError> {
-        self.price(cart, &StoreCatalog(self), None::<&StoreCatalog<'_, E>>)
-            .await
+    pub(crate) async fn quote(
+        &self,
+        cart: &CartState,
+        country: Option<&str>,
+    ) -> Result<Quote, OrderError> {
+        self.price(
+            cart,
+            country,
+            &StoreCatalog(self),
+            None::<&StoreCatalog<'_, E>>,
+        )
+        .await
     }
 
     /// The quote a shopper is shown: priced from `catalog`, the catalog's
@@ -316,13 +363,18 @@ impl<E: Executor> super::Command<E> {
     /// on sale, or the stock put back, a moment before. Only such a line is
     /// read from the store; one the read model sells is priced as it has it,
     /// a price that moved in between being the payment's to refuse.
+    ///
+    /// `country` is where the shopper is, as far as the storefront knows:
+    /// one the shop prices apart is quoted its own prices, in its currency;
+    /// `None`, or any other country, the shop's.
     pub async fn quote_from(
         &self,
         cart: &CartState,
+        country: Option<&str>,
         catalog: &impl QuoteSource,
         store: &impl QuoteSource,
     ) -> Result<Quote, OrderError> {
-        self.price(cart, catalog, Some(store)).await
+        self.price(cart, country, catalog, Some(store)).await
     }
 
     /// Prices the cart's lines at full price, then lets each live offer
@@ -339,6 +391,7 @@ impl<E: Executor> super::Command<E> {
     async fn price(
         &self,
         cart: &CartState,
+        country: Option<&str>,
         catalog: &impl QuoteSource,
         store: Option<&impl QuoteSource>,
     ) -> Result<Quote, OrderError> {
@@ -352,11 +405,11 @@ impl<E: Executor> super::Command<E> {
                 variant_id: line.variant_id.clone(),
                 quantity: line.quantity,
             };
-            let mut terms = line_terms(catalog, &cart.id, &item).await?;
+            let mut terms = line_terms(catalog, &cart.id, &item, country).await?;
             if terms.is_err()
                 && let Some(store) = store
             {
-                terms = line_terms(store, &cart.id, &item).await?;
+                terms = line_terms(store, &cart.id, &item, country).await?;
             }
             let product = match terms {
                 Ok(product) => product,
@@ -649,7 +702,12 @@ impl<E: Executor> super::Command<E> {
         if cart.lines.is_empty() {
             return Err(OrderError::EmptyCart);
         }
-        let quote = self.quote(&cart).await?;
+        // Priced for where the goods go: a country the shop prices apart
+        // pays its own prices, whatever the shopper was shown before
+        // naming it (the total they expect says which they saw).
+        let quote = self
+            .quote(&cart, Some(request.shipping.country.as_str()))
+            .await?;
         if let Some(line) = quote.out_of_stock.first() {
             return Err(OrderError::OutOfStock {
                 product_id: line.product_id.clone(),

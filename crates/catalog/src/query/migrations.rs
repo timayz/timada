@@ -196,6 +196,31 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             "ALTER TABLE catalog_translations ADD COLUMN ai_name INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE catalog_translations ADD COLUMN ai_description INTEGER NOT NULL DEFAULT 0;",
         ),
+        // The countries a shop prices apart, a row a country, and what each
+        // product costs there, a row a product and a country: the amount of
+        // every thing it sells, a typed price before the one worked out, as
+        // JSON. A cart shown to a shopper of the country and its feed are
+        // priced from them.
+        Migration::up(
+            "0004_markets",
+            "CREATE TABLE catalog_markets (
+            tenant_id TEXT NOT NULL,
+            country TEXT NOT NULL,
+            currency TEXT NOT NULL,
+            multiplier_bps INTEGER NOT NULL,
+            ending TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, country)
+        );
+        CREATE TABLE catalog_country_prices (
+            tenant_id TEXT NOT NULL,
+            product_id TEXT NOT NULL,
+            country TEXT NOT NULL,
+            currency TEXT NOT NULL,
+            amounts_json TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, product_id, country)
+        );",
+        ),
     ],
 );
 
@@ -214,4 +239,6 @@ pub const TABLES: &[&str] = &[
     "catalog_product_categories",
     "catalog_stock",
     "catalog_tallies",
+    "catalog_markets",
+    "catalog_country_prices",
 ];

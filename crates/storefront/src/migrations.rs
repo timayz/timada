@@ -10,32 +10,33 @@ pub const MIGRATION_APP: &str = "storefront";
 /// own migrations can apply them itself.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
-    &[Migration::up(
-        "0001_storefront",
-        // One row per product copied from the store, rewritten whole when
-        // the product changes. The gallery, options, variants and
-        // attributes are JSON: a page shows a product whole, so tables of
-        // their own would buy nothing. `min_amount_cents` and
-        // `max_amount_cents` are what a listing sorts and filters by when
-        // the price varies. `review_count` and `rating_x100` (`435` is
-        // 4.35 stars) sum the published reviews; `stock_json` and
-        // `in_stock` are what a page shows of the shelf. Those four are
-        // worked out after the row is written, hence their defaults.
-        // `slug_search` and `name_search` are what a search finds a product
-        // by: the slug and the name lowercased and stripped of accents,
-        // under an index cut in runs of three characters so a search matches
-        // anywhere in a word as `LIKE '%q%'` would. `own_delivery_*` is the
-        // product's own delivery time, `delivery_*` what a page shows: that
-        // one, else the shop's default (`storefront_delivery_default`).
-        // `meta_title` and `meta_description` are what the merchant wrote
-        // for search engines, empty when the name and the description
-        // stand in; a category's are the same. `brand`, `gtin` and `mpn`
-        // are who makes the product and the numbers it is known under, for
-        // what a page tells search engines; a variant's own are in
-        // `variants_json`. `compare_at_cents` is the price a reduction is
-        // announced against, there only while it is above the price; a
-        // variant's own is in `variants_json` too.
-        "CREATE TABLE storefront_products (
+    &[
+        Migration::up(
+            "0001_storefront",
+            // One row per product copied from the store, rewritten whole when
+            // the product changes. The gallery, options, variants and
+            // attributes are JSON: a page shows a product whole, so tables of
+            // their own would buy nothing. `min_amount_cents` and
+            // `max_amount_cents` are what a listing sorts and filters by when
+            // the price varies. `review_count` and `rating_x100` (`435` is
+            // 4.35 stars) sum the published reviews; `stock_json` and
+            // `in_stock` are what a page shows of the shelf. Those four are
+            // worked out after the row is written, hence their defaults.
+            // `slug_search` and `name_search` are what a search finds a product
+            // by: the slug and the name lowercased and stripped of accents,
+            // under an index cut in runs of three characters so a search matches
+            // anywhere in a word as `LIKE '%q%'` would. `own_delivery_*` is the
+            // product's own delivery time, `delivery_*` what a page shows: that
+            // one, else the shop's default (`storefront_delivery_default`).
+            // `meta_title` and `meta_description` are what the merchant wrote
+            // for search engines, empty when the name and the description
+            // stand in; a category's are the same. `brand`, `gtin` and `mpn`
+            // are who makes the product and the numbers it is known under, for
+            // what a page tells search engines; a variant's own are in
+            // `variants_json`. `compare_at_cents` is the price a reduction is
+            // announced against, there only while it is above the price; a
+            // variant's own is in `variants_json` too.
+            "CREATE TABLE storefront_products (
             id TEXT PRIMARY KEY,
             slug TEXT NOT NULL,
             name TEXT NOT NULL,
@@ -407,7 +408,26 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             min_days INTEGER NOT NULL,
             max_days INTEGER NOT NULL
         );",
-    )],
+        ),
+        // The countries the shop prices apart, one row, a JSON list of
+        // each with its currency; and what a product costs in one of them,
+        // a row a product and a country: the amount of every thing it
+        // sells there, as JSON.
+        Migration::up(
+            "0002_markets",
+            "CREATE TABLE storefront_markets (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            markets_json TEXT NOT NULL
+        );
+        CREATE TABLE storefront_country_prices (
+            product_id TEXT NOT NULL,
+            country TEXT NOT NULL,
+            currency TEXT NOT NULL,
+            amounts_json TEXT NOT NULL,
+            PRIMARY KEY (product_id, country)
+        );",
+        ),
+    ],
 );
 
 /// The tables [`MIGRATIONS`] create: what a copy of the catalog is made of.
@@ -440,6 +460,8 @@ pub const TABLES: &[&str] = &[
     "storefront_shipping_names",
     "storefront_wordings",
     "storefront_return_policy",
+    "storefront_markets",
+    "storefront_country_prices",
 ];
 
 /// Applies the library's pending migrations to the local database (evento's

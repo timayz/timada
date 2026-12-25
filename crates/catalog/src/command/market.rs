@@ -7,8 +7,9 @@ use crate::aggregator::market::{
 };
 use crate::error::CatalogError;
 use crate::market::{
-    CountryAmount, HandPrice, MAX_MARKET_MULTIPLIER_BPS, MAX_MARKETS, MIN_MARKET_MULTIPLIER_BPS,
-    Market, PriceBasis, PriceEnding, WorkedPrices, country_price_id, markets_id,
+    CountryAmount, CountryPrices, HandPrice, MAX_MARKET_MULTIPLIER_BPS, MAX_MARKETS,
+    MIN_MARKET_MULTIPLIER_BPS, Market, PriceBasis, PriceEnding, WorkedPrices, country_price_id,
+    markets_id,
 };
 use crate::value_object::{MAX_AMOUNT_CENTS, normalize_currency};
 
@@ -103,6 +104,25 @@ impl CountryPriceState {
             Some(at) => self.by_hand.get(at),
             None => of(&self.worked).and_then(|at| self.worked.get(at)),
         }
+    }
+
+    /// What every thing costs in the country, a typed price before the one
+    /// worked out, in the order they were worked out.
+    pub fn amounts(&self) -> Vec<CountryAmount> {
+        let mut amounts: Vec<CountryAmount> = self
+            .worked
+            .iter()
+            .filter_map(|worked| self.amount_of(worked.variant_id.as_deref()).cloned())
+            .collect();
+        for typed in &self.by_hand {
+            if !amounts
+                .iter()
+                .any(|known| known.variant_id == typed.variant_id)
+            {
+                amounts.push(typed.clone());
+            }
+        }
+        amounts
     }
 
     /// Whether a person typed the thing's price.
@@ -211,7 +231,40 @@ pub async fn load_country_price<E: Executor>(
         .await
 }
 
+/// What a product costs in `country` as the store has it now: `None` for a
+/// country the shop does not price apart, which pays the shop's own price.
+/// A market the product has no price in yet answers no amount.
+pub async fn load_country_prices<E: Executor>(
+    executor: &E,
+    tenant: &str,
+    product_id: &str,
+    country: &str,
+) -> anyhow::Result<Option<CountryPrices>> {
+    let markets = load_markets(executor, tenant).await?;
+    let Some(market) = markets.iter().find(|market| market.country == country) else {
+        return Ok(None);
+    };
+    let amounts = load_country_price(executor, tenant, product_id, country)
+        .await?
+        .filter(|held| held.currency == market.currency)
+        .map(|held| held.amounts())
+        .unwrap_or_default();
+    Ok(Some(CountryPrices {
+        currency: market.currency.clone(),
+        amounts,
+    }))
+}
+
 impl<E: Executor> Command<E> {
+    /// What a product costs in `country`: see [`load_country_prices`].
+    pub async fn load_country_prices(
+        &self,
+        product_id: &str,
+        country: &str,
+    ) -> anyhow::Result<Option<CountryPrices>> {
+        load_country_prices(&self.executor, &self.tenant, product_id, country).await
+    }
+
     /// The countries the shop prices apart, in the order it opened them.
     pub async fn load_markets(&self) -> anyhow::Result<Vec<Market>> {
         load_markets(&self.executor, &self.tenant).await

@@ -5,7 +5,8 @@
 //! day's rate, or typed by a person. A country that is no market pays the
 //! shop's own price.
 
-use crate::command::ProductState;
+use crate::command::{Price, ProductState};
+use crate::query::{Sellable, SellableVariant};
 use crate::value_object::MAX_AMOUNT_CENTS;
 
 /// The most countries a shop prices apart.
@@ -137,7 +138,17 @@ impl Market {
 
 /// What one thing a product sells costs: the product itself when it is
 /// sold as is (`variant_id` `None`), or one of its variants.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    bitcode::Encode,
+    bitcode::Decode,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct CountryAmount {
     pub variant_id: Option<String>,
     pub amount_cents: u64,
@@ -191,6 +202,50 @@ impl PriceBasis {
             && self.amounts == other.amounts
             && self.multiplier_bps == other.multiplier_bps
             && self.ending == other.ending
+    }
+}
+
+/// What a product costs in a country the shop prices apart, as a cart, a
+/// page or a feed reads it: the market's currency, and the amount of each
+/// thing that has one there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CountryPrices {
+    pub currency: String,
+    pub amounts: Vec<CountryAmount>,
+}
+
+impl CountryPrices {
+    /// What the product (`variant_id` `None`) or one of its variants costs
+    /// there.
+    pub fn amount_of(&self, variant_id: Option<&str>) -> Option<&CountryAmount> {
+        self.amounts
+            .iter()
+            .find(|amount| amount.variant_id.as_deref() == variant_id)
+    }
+}
+
+impl Sellable {
+    /// The product as a shopper of a market buys it: every price the
+    /// market's. A thing with no price there is not on sale there: a
+    /// combination goes, a product sold as is has no price left, so a cart
+    /// never mixes the market's currency with the shop's.
+    pub fn priced_in(mut self, prices: &CountryPrices) -> Self {
+        let price = |variant_id: Option<&str>| {
+            prices.amount_of(variant_id).map(|amount| Price {
+                amount_cents: amount.amount_cents,
+                currency: prices.currency.clone(),
+            })
+        };
+        self.price = self.price.and_then(|_| price(None));
+        self.variants = self
+            .variants
+            .into_iter()
+            .filter_map(|variant| {
+                let price = price(Some(&variant.id))?;
+                Some(SellableVariant { price, ..variant })
+            })
+            .collect();
+        self
     }
 }
 

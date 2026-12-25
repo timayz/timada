@@ -168,7 +168,10 @@ impl Store {
 
     /// Answers one call to `/store/{path}` as a dashboard would.
     pub(crate) async fn desk_answer(&self, call: Call<'_>) -> anyhow::Result<Answer> {
-        let segments: Vec<&str> = call.path.split('/').collect();
+        // A cart may be asked for a country (`?country=GB`): the sample
+        // shop prices none apart.
+        let path = call.path.split('?').next().unwrap_or_default();
+        let segments: Vec<&str> = path.split('/').collect();
         let get = *call.method == Method::GET;
         let post = *call.method == Method::POST;
         match segments.as_slice() {
@@ -230,7 +233,7 @@ impl Store {
             return not_found("cart_not_found");
         };
         let catalog = StoreCatalog(&orders);
-        let quote = match orders.quote_from(&cart, &catalog, &catalog).await {
+        let quote = match orders.quote_from(&cart, None, &catalog, &catalog).await {
             Ok(quote) => quote,
             Err(err) => return refused(err),
         };
@@ -239,6 +242,8 @@ impl Store {
             cart,
             quote,
             shipping_methods,
+            priced_for: None,
+            markets: Vec::new(),
         })
     }
 

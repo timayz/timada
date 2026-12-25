@@ -103,19 +103,37 @@ pub fn refused(err: OrderError) -> anyhow::Result<Answer> {
 /// the cluster before the shopper is told (#558): the cart took it after
 /// reading the store there, and a product put on sale a second ago may not
 /// be in this node's read model yet.
+///
+/// `country` is where the storefront says the shopper is: when the shop
+/// prices it apart, the cart is quoted at that country's prices, in its
+/// currency, and the answer says so (`priced_for`).
 pub async fn cart(
     orders: &Command<Executor>,
     local: &LocalReads,
     db: &Db,
     cart_id: &str,
+    country: Option<&str>,
 ) -> anyhow::Result<Answer> {
     let Some(cart) = orders.load_cart(cart_id).await? else {
         return Ok(not_found("cart_not_found"));
     };
     let shop = Command::new(local.0.clone(), orders.tenant());
     let catalog = CatalogReadModel::new(db, orders.tenant());
+    let markets: Vec<String> = timada_catalog::markets_of_tenant(db, orders.tenant())
+        .await?
+        .into_iter()
+        .map(|market| market.country)
+        .collect();
+    let priced_for = country
+        .map(str::to_ascii_uppercase)
+        .filter(|country| markets.contains(country));
     let quote = match shop
-        .quote_from(&cart, &catalog, &StoreCatalog(orders))
+        .quote_from(
+            &cart,
+            priced_for.as_deref(),
+            &catalog,
+            &StoreCatalog(orders),
+        )
         .await
     {
         Ok(quote) => quote,
@@ -126,6 +144,8 @@ pub async fn cart(
         cart,
         quote,
         shipping_methods,
+        priced_for,
+        markets,
     })
 }
 
@@ -593,7 +613,7 @@ mod tests {
         db: &Db,
         cart_id: &str,
     ) -> CartAnswer {
-        let (status, body) = cart(orders, local, db, cart_id).await.unwrap();
+        let (status, body) = cart(orders, local, db, cart_id, None).await.unwrap();
         assert_eq!(status, StatusCode::OK, "{body}");
         serde_json::from_value(body).unwrap()
     }

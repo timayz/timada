@@ -70,10 +70,19 @@ fn searched_in<'a>(cx: &Cx, query: &'a ProductQuery) -> Cow<'a, ProductQuery> {
 }
 
 /// Words `products` in the language the request is read in, when it is not
-/// the main one.
+/// the main one, and prices them for the country its visitor chose, when
+/// the shop prices that country apart.
 async fn in_language(cx: &Cx, products: &mut [Product]) -> Result<()> {
-    match crate::read_in(cx) {
-        Some(language) => crate::read_in::products_in(store(cx).db(), language, products)
+    if let Some(language) = crate::read_in(cx) {
+        crate::read_in::products_in(store(cx).db(), language, products)
+            .await
+            .map_err(Error::from_anyhow)?;
+    }
+    if products.is_empty() {
+        return Ok(());
+    }
+    match crate::priced_for(cx).await? {
+        Some(market) => crate::markets::products_for(store(cx).db(), &market, products)
             .await
             .map_err(Error::from_anyhow),
         None => Ok(()),

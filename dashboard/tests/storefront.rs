@@ -2018,6 +2018,135 @@ async fn the_back_office_and_the_shop_count_a_category_the_same_way() {
 }
 
 #[tokio::test]
+async fn a_store_shows_and_quotes_a_country_priced_apart_at_its_prices() {
+    let h = harness(None).await;
+    let acme = h.create("acme").await;
+    let (token, _) = h
+        .key_with(&acme, &[SCOPE_STORE_READ, SCOPE_STORE_CHECKOUT])
+        .await;
+    let catalog = h.catalog(&acme);
+    let mug = catalog
+        .create_product(
+            "alice",
+            CreateProduct {
+                name: "Blue Mug".into(),
+                slug: None,
+            },
+        )
+        .await
+        .unwrap();
+    catalog
+        .price_product("alice", &mug.id, 4990, "EUR")
+        .await
+        .unwrap();
+    catalog.publish_product("alice", &mug.id).await.unwrap();
+    // Germany a tenth dearer, on whole prices: 54.89 €, sold 55 €.
+    let germany = timada_catalog::Market {
+        country: "DE".into(),
+        currency: "EUR".into(),
+        multiplier_bps: 11_000,
+        ending: timada_catalog::PriceEnding::Whole,
+    };
+    catalog.open_market("alice", germany.clone()).await.unwrap();
+    let shop = catalog
+        .load_product(&mug.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .shop_amounts();
+    let amounts = germany.work_out(&shop, Some).unwrap();
+    assert!(
+        catalog
+            .keep_worked_prices(
+                "saga",
+                &mug.id,
+                timada_catalog::WorkedPrices {
+                    country: "DE".into(),
+                    currency: "EUR".into(),
+                    amounts,
+                    basis: timada_catalog::PriceBasis {
+                        currency: "EUR".into(),
+                        amounts: shop,
+                        multiplier_bps: 11_000,
+                        ending: "whole".into(),
+                        rate_micros: 1_000_000,
+                        rate_day: String::new(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+    );
+
+    let api = dashboard_endpoint(h.platform.0.clone(), h.db.clone()).await;
+    let db = h.local_db("market-shop").await;
+    let store = Store::connect(h.config(&token).api_url(&api), db.clone())
+        .await
+        .unwrap();
+    // The shop's markets and the mug's price in Germany reach the copy,
+    // through the key's read scope.
+    eventually(
+        "the market and its price are in the local copy",
+        async || {
+            let markets = timada_storefront::published_markets(&db).await.unwrap();
+            let price = timada_storefront::published_country_prices(&db, &mug.id, "DE")
+                .await
+                .unwrap();
+            markets.len() == 1 && price.is_some()
+        },
+    )
+    .await;
+    assert_eq!(
+        timada_storefront::published_markets(&db).await.unwrap(),
+        vec![timada_storefront::ShopMarket {
+            country: "DE".into(),
+            currency: "EUR".into(),
+        }]
+    );
+    let (currency, amounts) = timada_storefront::published_country_prices(&db, &mug.id, "DE")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(currency, "EUR");
+    assert_eq!(amounts[0].amount_cents, 5500);
+
+    let cart_id = store
+        .add_to_cart(None, &mug.id, None, 2, None)
+        .await
+        .unwrap()
+        .unwrap();
+    // The dashboard's own read model has the market a moment later.
+    eventually("the cart is quoted Germany's price", async || {
+        store
+            .cart(&cart_id, Some("DE"))
+            .await
+            .unwrap()
+            .unwrap()
+            .priced_for
+            .is_some()
+    })
+    .await;
+    let there = store.cart(&cart_id, Some("DE")).await.unwrap().unwrap();
+    assert_eq!(there.priced_for.as_deref(), Some("DE"));
+    assert_eq!(there.markets, vec!["DE".to_owned()]);
+    assert_eq!(there.total().as_deref(), Some("110.00 €"));
+    assert!(there.sells_to("DE"));
+    assert!(!there.sells_to("FR"));
+
+    // Anyone else, and a country the shop does not price apart, pays the
+    // shop's own price, and is not delivered to Germany at it.
+    for country in [None, Some("FR")] {
+        let home = store.cart(&cart_id, country).await.unwrap().unwrap();
+        assert_eq!(home.priced_for, None);
+        assert_eq!(home.total().as_deref(), Some("99.80 €"));
+        assert!(home.sells_to("FR"));
+        assert!(!home.sells_to("DE"));
+    }
+
+    store.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_store_with_a_checkout_key_sells() {
     let h = harness(None).await;
     let acme = h.create("acme").await;
@@ -2075,7 +2204,7 @@ async fn a_store_with_a_checkout_key_sells() {
 
     // Read back at once, priced from the dashboard's catalog read model,
     // illustrated from the copy.
-    let cart = store.cart(&cart_id).await.unwrap().unwrap();
+    let cart = store.cart(&cart_id, None).await.unwrap().unwrap();
     assert_eq!(cart.item_count, 3);
     assert_eq!(cart.total().as_deref(), Some("37.50 €"));
     assert_eq!(cart.lines[0].slug.as_deref(), Some("blue-mug"));
@@ -2153,7 +2282,7 @@ async fn a_store_with_a_checkout_key_sells() {
     assert_eq!(order.reference, placed.reference);
     assert_eq!(order.total_cents, 3900);
     assert_eq!(order.status, timada_orders::OrderStatus::Authorized);
-    let cart = store.cart(&cart_id).await.unwrap().unwrap();
+    let cart = store.cart(&cart_id, None).await.unwrap().unwrap();
     assert_eq!(cart.order_id.as_deref(), Some(placed.order_id.as_str()));
     // A cart already ordered: the next add starts a new one.
     let next = store
@@ -2259,7 +2388,7 @@ async fn a_checkout_knows_how_to_pay_and_the_vat_in_the_total() {
         .await
         .unwrap()
         .unwrap();
-    let cart = store.cart(&cart_id).await.unwrap().unwrap();
+    let cart = store.cart(&cart_id, None).await.unwrap().unwrap();
     assert_eq!(cart.lines[0].tax_category, "standard");
     let fr = cart.vat_estimate("FR").unwrap();
     assert_eq!((fr.vat_cents, fr.amount()), (208, "2.08 €".to_owned()));
@@ -2273,7 +2402,7 @@ async fn a_checkout_knows_how_to_pay_and_the_vat_in_the_total() {
         .await
         .unwrap()
         .unwrap();
-    let cart = store.cart(&cart_id).await.unwrap().unwrap();
+    let cart = store.cart(&cart_id, None).await.unwrap().unwrap();
     let line = cart.lines.iter().find(|line| line.product_id == book);
     assert_eq!(line.unwrap().tax_category, "books");
     let fr = cart.vat_estimate("FR").unwrap();
@@ -2343,7 +2472,7 @@ async fn a_store_shows_the_checkout_offers_and_prices_one_unit() {
         .await
         .unwrap()
         .unwrap();
-    let cart = store.cart(&cart_id).await.unwrap().unwrap();
+    let cart = store.cart(&cart_id, None).await.unwrap().unwrap();
     let [offer] = cart.offers.as_slice() else {
         panic!("one offer: {:?}", cart.offers);
     };
@@ -2361,7 +2490,7 @@ async fn a_store_shows_the_checkout_offers_and_prices_one_unit() {
         .await
         .unwrap()
         .unwrap();
-    let cart = store.cart(&cart_id).await.unwrap().unwrap();
+    let cart = store.cart(&cart_id, None).await.unwrap().unwrap();
     assert!(cart.offers.is_empty());
     assert_eq!(cart.lines.len(), 2);
     let line = &cart.lines[1];
@@ -2820,13 +2949,21 @@ async fn dispatch(
     path: &str,
     body: &[u8],
 ) -> anyhow::Result<store_carts::Answer> {
+    // A cart may be asked for a country: `/store/carts/{id}?country=DE`.
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let country = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("country="))
+        .map(str::to_owned);
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     Ok(match (method, segments.as_slice()) {
         ("POST", ["store", "carts"]) => match store_carts::parse(body) {
             Some(item) => store_carts::start(orders, item).await?,
             None => store_carts::bad_request(),
         },
-        ("GET", ["store", "carts", id]) => store_carts::cart(orders, local, db, id).await?,
+        ("GET", ["store", "carts", id]) => {
+            store_carts::cart(orders, local, db, id, country.as_deref()).await?
+        }
         ("POST", ["store", "carts", id, "items"]) => match store_carts::parse(body) {
             Some(item) => store_carts::add_item(orders, id, item).await?,
             None => store_carts::bad_request(),
@@ -2903,19 +3040,25 @@ async fn the_dashboard_answers_for_one_cart_or_order_of_the_key_tenant() {
         .run_once(&h.platform.0)
         .await
         .unwrap();
-    let (status, answer) = store_carts::cart(&acme_orders, &h.local, &h.db, &cart_id)
+    let (status, answer) = store_carts::cart(&acme_orders, &h.local, &h.db, &cart_id, None)
         .await
         .unwrap();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer["cart"]["id"], json!(cart_id));
     assert_eq!(answer["quote"]["total_cents"], json!(1250));
     for (status, answer) in [
-        store_carts::cart(&globex_orders, &h.local, &h.db, &cart_id)
+        store_carts::cart(&globex_orders, &h.local, &h.db, &cart_id, None)
             .await
             .unwrap(),
-        store_carts::cart(&acme_orders, &h.local, &h.db, "01J00000000000000000000000")
-            .await
-            .unwrap(),
+        store_carts::cart(
+            &acme_orders,
+            &h.local,
+            &h.db,
+            "01J00000000000000000000000",
+            None,
+        )
+        .await
+        .unwrap(),
         store_carts::add_item(&globex_orders, &cart_id, item.clone())
             .await
             .unwrap(),
@@ -4137,7 +4280,7 @@ async fn a_dashboard_that_is_away_is_told_as_unavailable_not_as_a_failure() {
         "the store API itself is fine"
     );
     for (what, err) in [
-        ("the cart", store.cart("c1").await.err()),
+        ("the cart", store.cart("c1", None).await.err()),
         (
             "adding to it",
             store.add_to_cart(None, "p1", None, 1, None).await.err(),
@@ -4161,7 +4304,7 @@ async fn a_dashboard_that_is_away_is_told_as_unavailable_not_as_a_failure() {
     )
     .await
     .unwrap();
-    let err = behind_proxy.cart("c1").await.unwrap_err();
+    let err = behind_proxy.cart("c1", None).await.unwrap_err();
     assert!(is_unavailable(&err), "{err:#}");
     let err = behind_proxy.shopper("tk").await.unwrap_err();
     assert!(is_unavailable(&err), "{err:#}");
