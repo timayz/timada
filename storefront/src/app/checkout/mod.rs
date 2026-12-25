@@ -684,8 +684,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         business,
         query.address.as_deref(),
         query.billing.as_deref(),
-        DEFAULT_COUNTRY,
+        // Where the visitor chose to be priced for, when they did.
+        timada_storefront::browser::shopper_country(cx)
+            .and_then(|country| timada_storefront::known_country(&country))
+            .unwrap_or(DEFAULT_COUNTRY),
     );
+    // A shop that prices countries apart delivers a cart where it was
+    // priced for: the others are chosen at the foot of the page.
+    let elsewhere = !cart.markets.is_empty();
     let sign_in = sign_in_url(cx, Some(&href!(index).resolve(cx)), None);
     let currency = cart.currency.clone().unwrap_or_default();
     let bills_elsewhere = draft.bills_elsewhere();
@@ -914,11 +920,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 <div class="row">
                                     <span>
                                         <label for="checkout-country">(t!(checkout_country))</label>
-                                        <select id="checkout-country" name="country" required="" autocomplete="country">
+                                        <select id="checkout-country" name="country" required="" autocomplete="country" aria-describedby=(elsewhere.then_some("checkout-elsewhere"))>
                                             for (code, name, text) in &countries {
                                                 <option value=(*code) selected=(*code == country) data-vat=(text)>(name.as_ref())</option>
                                             }
                                         </select>
+                                        if elsewhere {
+                                            <p class="hint" id="checkout-elsewhere" data-checkout-elsewhere="">
+                                                (t!(checkout_elsewhere)) " "
+                                                <a href="#country-chooser">(t!(checkout_elsewhere_link))</a>
+                                            </p>
+                                        }
                                     </span>
                                     <span>
                                         <label for="checkout-postal-code">(t!(checkout_postal_code))</label>

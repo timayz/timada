@@ -73,6 +73,59 @@ pub fn forget_consent(cx: &Cx) {
     cookies(cx).remove(Cookie::build(CONSENT_COOKIE).path("/"));
 }
 
+/// The cookie that keeps the country a visitor chose, two letters. In the
+/// clear: it holds no secret, and the shop's own scripts may read it.
+pub const COUNTRY_COOKIE: &str = "country";
+/// What an address carries to choose a country: `?country=GB`, on the
+/// links of a country's feed and ads, and from the country chooser.
+pub const COUNTRY_PARAM: &str = "country";
+/// How long a browser keeps the country chosen.
+const COUNTRY_MAX_AGE_DAYS: i64 = 365;
+
+/// The country an address chooses (`?country=gb`), two letters, upper case.
+fn country_asked(cx: &Cx) -> Option<String> {
+    let query = topcoat_router::request::original_uri(cx).query()?;
+    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(query).ok()?;
+    pairs
+        .into_iter()
+        .find(|(name, _)| name == COUNTRY_PARAM)
+        .map(|(_, country)| country.trim().to_ascii_uppercase())
+        .filter(|country| crate::cart::is_country_code(country))
+}
+
+/// The country this visitor chose to be priced for, two letters, upper
+/// case: the one the address names (a link from a country's feed, the
+/// country chooser), else the one their browser kept. `None` for a visitor
+/// who chose none, who reads the shop's own prices. Nothing is guessed from
+/// where the request comes from.
+///
+/// A layer that runs outside the cookies (the one that finds what an
+/// address names) reads the address alone: it prices nothing.
+pub fn shopper_country(cx: &Cx) -> Option<String> {
+    country_asked(cx).or_else(|| {
+        topcoat_cookie::try_cookies(cx)?
+            .get(COUNTRY_COOKIE)
+            .map(|cookie| cookie.value().to_ascii_uppercase())
+            .filter(|country| crate::cart::is_country_code(country))
+    })
+}
+
+/// Keeps the country the address of this request chooses, if it chooses
+/// one. Called for every page asked for.
+pub fn remember_country(cx: &Cx) {
+    if let Some(country) = country_asked(cx)
+        && let Some(cookies) = topcoat_cookie::try_cookies(cx)
+    {
+        cookies.add(
+            Cookie::build((COUNTRY_COOKIE, country))
+                .path("/")
+                .secure(secure(cx))
+                .same_site(SameSite::Lax)
+                .max_age(time::Duration::days(COUNTRY_MAX_AGE_DAYS)),
+        );
+    }
+}
+
 /// The cookie that keeps the newsletter's pop-up from a visitor: `seen`
 /// once it opened for them (the pop-up's own script writes that), `in`
 /// once they gave their address. In the clear: it holds no secret, and no

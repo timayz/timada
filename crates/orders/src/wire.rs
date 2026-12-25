@@ -20,6 +20,14 @@ pub struct CartAnswer {
     pub cart: CartState,
     pub quote: Quote,
     pub shipping_methods: Vec<ShippingMethod>,
+    /// The country the quote is priced for, when the shop prices it apart:
+    /// the one the storefront asked for. `None` is the shop's own prices.
+    #[serde(default)]
+    pub priced_for: Option<String>,
+    /// The countries the shop prices apart: a cart priced for one is
+    /// delivered there, and one at the shop's prices anywhere else.
+    #[serde(default)]
+    pub markets: Vec<String>,
 }
 
 /// One parcel of `GET /store/orders/{order_id}/parcels`, as a shopper may

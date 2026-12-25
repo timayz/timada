@@ -43,6 +43,16 @@ pub fn countries_for(methods: &[ShippingOption]) -> impl Iterator<Item = &'stati
         .copied()
 }
 
+/// `code` as one of the countries a form can name, when it is one: two
+/// letters, upper case.
+pub fn known_country(code: &str) -> Option<&'static str> {
+    COUNTRIES
+        .iter()
+        .chain(OTHER_COUNTRIES)
+        .find(|known| **known == code)
+        .copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,7 +3,7 @@
 //! shelf and the shop's delivery time, read from the tables the catalog
 //! subscription keeps, a moment behind the store and at no cost to it.
 
-use timada_catalog::{DeliveryDays, Sellable};
+use timada_catalog::{CountryPrices, DeliveryDays, Sellable};
 use timada_core::db::Db;
 
 use crate::command::QuoteSource;
@@ -38,5 +38,13 @@ impl QuoteSource for CatalogReadModel<'_> {
 
     async fn default_delivery_days(&self) -> anyhow::Result<Option<DeliveryDays>> {
         timada_catalog::default_delivery_days(self.db, self.tenant_id).await
+    }
+
+    async fn country_prices(
+        &self,
+        product_id: &str,
+        country: &str,
+    ) -> anyhow::Result<Option<CountryPrices>> {
+        timada_catalog::country_prices(self.db, self.tenant_id, product_id, country).await
     }
 }

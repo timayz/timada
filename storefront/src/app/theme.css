@@ -396,3 +396,5 @@ table.history th, table.history td { border-bottom: 1px solid; padding: .5rem; t
 /* The page in the shop's other languages. */
 .languages ul { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: center; list-style: none; margin: 0; padding: 0; }
 .languages a[aria-current] { font-weight: 700; }
+.country-chooser { align-items: center; display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; margin-top: 1rem; }
+.country-chooser select { max-width: 16rem; }

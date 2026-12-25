@@ -33,6 +33,7 @@ use timada_core::{Picture, Rendition};
 
 use crate::aggregator::category::Category;
 use crate::aggregator::feed::Feed;
+use crate::aggregator::market::{CountryPrice, Markets};
 use crate::aggregator::stock::StockItem;
 use crate::aggregator::translation::{Translation, Word};
 use crate::aggregator::{DeliveryDefault, Product, ProductCost};
@@ -61,7 +62,51 @@ pub fn read_model_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(on_product_cost_event())
         .handler(on_translation_event())
         .handler(on_word_event())
+        .handler(on_markets_event())
+        .handler(on_country_price_event())
         .any_routing_key()
+}
+
+/// The countries a shop prices apart, its rows written whole.
+#[evento::subscription_all]
+async fn on_markets_event<E: Executor>(
+    context: &Context<'_, E>,
+    event: RawEvent<Markets>,
+) -> anyhow::Result<()> {
+    let db: Db = context.extract();
+    let Some(state) = crate::command::markets_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+    else {
+        return Ok(());
+    };
+    if superseded(&event, state.aggregate_version) {
+        return Ok(());
+    }
+    crate::query::markets::settle_markets(&db, &event.tenant, &state.markets).await
+}
+
+/// What a product costs in a country, one row a product and a country.
+#[evento::subscription_all]
+async fn on_country_price_event<E: Executor>(
+    context: &Context<'_, E>,
+    event: RawEvent<CountryPrice>,
+) -> anyhow::Result<()> {
+    let db: Db = context.extract();
+    let Some(state) = crate::command::country_price_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+    else {
+        return Ok(());
+    };
+    if superseded(&event, state.aggregate_version) {
+        return Ok(());
+    }
+    crate::query::markets::settle_country_price(&db, &event.tenant, &state).await
 }
 
 /// What a product or a category says in another language, one row a thing

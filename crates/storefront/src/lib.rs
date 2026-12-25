@@ -46,6 +46,7 @@ mod head;
 mod invoice;
 mod languages;
 mod live;
+mod markets;
 mod meta_pixel;
 mod migrations;
 mod money;
@@ -97,6 +98,10 @@ pub use head::*;
 pub use invoice::*;
 pub use languages::*;
 pub use live::*;
+pub use markets::{
+    ShopMarket, price_product, priced_for, published_country_prices, published_markets,
+    shop_markets,
+};
 pub use meta_pixel::*;
 pub use migrations::*;
 pub use money::*;

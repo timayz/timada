@@ -81,6 +81,14 @@ impl QuoteSource for Counted<'_> {
     async fn default_delivery_days(&self) -> anyhow::Result<Option<DeliveryDays>> {
         self.store.default_delivery_days().await
     }
+
+    async fn country_prices(
+        &self,
+        product_id: &str,
+        country: &str,
+    ) -> anyhow::Result<Option<timada_catalog::CountryPrices>> {
+        self.store.country_prices(product_id, country).await
+    }
 }
 
 #[tokio::test]
@@ -105,12 +113,18 @@ async fn the_shown_quote_is_priced_from_the_read_model_and_agrees_with_the_exact
     // which the cart read when it took them, rather than shown off sale.
     let read_model = CatalogReadModel::new(&db, TENANT);
     let store = StoreCatalog(&orders);
-    let shown = orders.quote_from(&cart, &read_model, &store).await.unwrap();
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
     assert!(shown.unavailable.is_empty());
     assert_eq!(shown.total_cents, 2 * 1250 + 1000);
 
     catch_up(&executor, &db).await;
-    let shown = orders.quote_from(&cart, &read_model, &store).await.unwrap();
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
     let exact = orders.quote_cart(&cart_id).await.unwrap();
     assert_eq!(shown, exact);
     assert_eq!(shown.total_cents, 2 * 1250 + 1000);
@@ -129,14 +143,20 @@ async fn the_shown_quote_is_priced_from_the_read_model_and_agrees_with_the_exact
         .price_product(ALICE, &mug, 1500, "EUR")
         .await
         .unwrap();
-    let shown = orders.quote_from(&cart, &read_model, &store).await.unwrap();
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
     assert_eq!(shown.total_cents, 2 * 1250 + 1000, "a moment behind");
     assert_eq!(
         orders.quote_cart(&cart_id).await.unwrap().total_cents,
         2 * 1500 + 1000
     );
     catch_up(&executor, &db).await;
-    let shown = orders.quote_from(&cart, &read_model, &store).await.unwrap();
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
     assert_eq!(shown.total_cents, 2 * 1500 + 1000);
 }
 
@@ -159,7 +179,7 @@ async fn the_shown_quote_reads_stock_and_sale_from_the_read_model() {
     let store = StoreCatalog(&orders);
     assert_eq!(
         orders
-            .quote_from(&cart, &read_model, &store)
+            .quote_from(&cart, None, &read_model, &store)
             .await
             .unwrap()
             .lines
@@ -173,7 +193,10 @@ async fn the_shown_quote_reads_stock_and_sale_from_the_read_model() {
     // refuses them.
     catalog.set_stock(ALICE, &mug, None, 0).await.unwrap();
     catalog.unpublish_product(ALICE, &mat).await.unwrap();
-    let shown = orders.quote_from(&cart, &read_model, &store).await.unwrap();
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
     assert_eq!(shown.lines.len(), 2, "a moment behind");
     assert_eq!(
         orders.quote_cart(&cart_id).await.unwrap().unavailable.len(),
@@ -181,7 +204,10 @@ async fn the_shown_quote_reads_stock_and_sale_from_the_read_model() {
     );
     catch_up(&executor, &db).await;
 
-    let shown = orders.quote_from(&cart, &read_model, &store).await.unwrap();
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
     assert!(shown.lines.is_empty());
     assert_eq!(shown.unavailable.len(), 2);
     assert_eq!(shown.out_of_stock.len(), 1);
@@ -212,13 +238,19 @@ async fn the_store_is_read_only_for_a_line_the_read_model_cannot_sell() {
         .add_to_cart(SHOPPER, &cart_id, item(&lamp, None, 2))
         .await
         .unwrap();
-    let shown = orders.quote_from(&cart, &read_model, &store).await.unwrap();
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
     assert!(shown.unavailable.is_empty());
     assert_eq!(shown.total_cents, 1250 + 2 * 3000);
     assert_eq!(store.reads(), (1, 1));
 
     catch_up(&executor, &db).await;
-    let shown = orders.quote_from(&cart, &read_model, &store).await.unwrap();
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
     assert_eq!(shown.lines.len(), 2);
     assert_eq!(store.reads(), (0, 0));
 
@@ -227,15 +259,212 @@ async fn the_store_is_read_only_for_a_line_the_read_model_cannot_sell() {
     catalog.set_stock(ALICE, &mug, None, 0).await.unwrap();
     catch_up(&executor, &db).await;
     catalog.set_stock(ALICE, &mug, None, 1).await.unwrap();
-    let shown = orders.quote_from(&cart, &read_model, &store).await.unwrap();
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
     assert!(shown.unavailable.is_empty());
     assert_eq!(store.reads(), (1, 1));
 
     // Off sale in both: its product alone says so.
     catalog.unpublish_product(ALICE, &lamp).await.unwrap();
     catch_up(&executor, &db).await;
-    let shown = orders.quote_from(&cart, &read_model, &store).await.unwrap();
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
     assert_eq!(shown.unavailable.len(), 1);
     assert_eq!(shown.unavailable[0].product_id, lamp);
     assert_eq!(store.reads(), (1, 0));
+}
+
+/// Prices the United Kingdom apart, in pounds on `.90`, and keeps what its
+/// rule gives for `product_id` at 0.8671 pound a euro.
+async fn priced_in_pounds(catalog: &Catalog, product_id: &str) {
+    let pounds = timada_catalog::Market {
+        country: "GB".into(),
+        currency: "GBP".into(),
+        multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+        ending: timada_catalog::PriceEnding::Ninety,
+    };
+    catalog.open_market(ALICE, pounds.clone()).await.unwrap();
+    let product = catalog.load_product(product_id).await.unwrap().unwrap();
+    let shop = product.shop_amounts();
+    let amounts = pounds
+        .work_out(&shop, |cents| Some(cents * 8671 / 10_000))
+        .unwrap();
+    catalog
+        .keep_worked_prices(
+            "saga",
+            product_id,
+            timada_catalog::WorkedPrices {
+                country: "GB".into(),
+                currency: "GBP".into(),
+                amounts,
+                basis: timada_catalog::PriceBasis {
+                    currency: "EUR".into(),
+                    amounts: shop,
+                    multiplier_bps: pounds.multiplier_bps,
+                    ending: pounds.ending.as_str().to_owned(),
+                    rate_micros: 867_100,
+                    rate_day: "2026-12-24".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_shopper_of_a_country_priced_apart_is_quoted_its_prices() {
+    let (executor, db, orders, catalog) = store_with_catalog().await;
+    let mug = product(&catalog, "Mug", 4990, "EUR").await;
+    let (mat, beige, blue) = varied_product(&catalog, "Mat").await;
+    priced_in_pounds(&catalog, &mug).await;
+    priced_in_pounds(&catalog, &mat).await;
+    // The blue mat is typed dearer there.
+    catalog
+        .set_country_prices(
+            ALICE,
+            &mat,
+            "GB",
+            &[timada_catalog::HandPrice {
+                variant_id: Some(blue.clone()),
+                amount_cents: Some(1499),
+                compare_at_cents: None,
+            }],
+        )
+        .await
+        .unwrap();
+    let cart_id = orders
+        .start_cart(SHOPPER, item(&mug, None, 2))
+        .await
+        .unwrap();
+    orders
+        .add_to_cart(SHOPPER, &cart_id, item(&mat, Some(&beige), 1))
+        .await
+        .unwrap();
+    let cart = orders
+        .add_to_cart(SHOPPER, &cart_id, item(&mat, Some(&blue), 1))
+        .await
+        .unwrap();
+
+    // The shop's own prices for anyone else.
+    let home = orders.quote_cart(&cart_id).await.unwrap();
+    assert_eq!(home.currency.as_deref(), Some("EUR"));
+    let elsewhere = orders.quote_cart_in(&cart_id, Some("DE")).await.unwrap();
+    assert_eq!(elsewhere, home);
+
+    // 49.90 € is 43.27 £, sold 43.90 £; the beige mat as its rule gives,
+    // the blue one as typed.
+    let there = orders.quote_cart_in(&cart_id, Some("GB")).await.unwrap();
+    assert_eq!(there.currency.as_deref(), Some("GBP"));
+    assert!(there.unavailable.is_empty());
+    let beige_there = catalog
+        .load_country_price(&mat, "GB")
+        .await
+        .unwrap()
+        .unwrap()
+        .amount_of(Some(&beige))
+        .unwrap()
+        .amount_cents;
+    assert_eq!(there.total_cents, 2 * 4390 + beige_there + 1499);
+    assert_eq!(there.lines[0].unit_amount_cents, 4390);
+
+    // The quote a shopper is shown agrees once the read model caught up.
+    catch_up(&executor, &db).await;
+    let read_model = CatalogReadModel::new(&db, TENANT);
+    let store = StoreCatalog(&orders);
+    let shown = orders
+        .quote_from(&cart, Some("GB"), &read_model, &store)
+        .await
+        .unwrap();
+    assert_eq!(shown, there);
+    let shown = orders
+        .quote_from(&cart, None, &read_model, &store)
+        .await
+        .unwrap();
+    assert_eq!(shown, home);
+}
+
+#[tokio::test]
+async fn a_product_with_no_price_in_a_market_is_not_sold_there() {
+    let (_, _, orders, catalog) = store_with_catalog().await;
+    let mug = product(&catalog, "Mug", 4990, "EUR").await;
+    let lamp = product(&catalog, "Lamp", 3000, "EUR").await;
+    // Only the mug has a price in pounds yet.
+    priced_in_pounds(&catalog, &mug).await;
+    let cart_id = orders
+        .start_cart(SHOPPER, item(&mug, None, 1))
+        .await
+        .unwrap();
+    orders
+        .add_to_cart(SHOPPER, &cart_id, item(&lamp, None, 1))
+        .await
+        .unwrap();
+
+    let there = orders.quote_cart_in(&cart_id, Some("GB")).await.unwrap();
+    assert_eq!(there.currency.as_deref(), Some("GBP"));
+    assert_eq!(there.total_cents, 4390);
+    assert_eq!(there.unavailable.len(), 1);
+    assert_eq!(there.unavailable[0].product_id, lamp);
+    // Both are on sale at the shop's own prices.
+    let home = orders.quote_cart(&cart_id).await.unwrap();
+    assert!(home.unavailable.is_empty());
+    assert_eq!(home.total_cents, 7990);
+}
+
+#[tokio::test]
+async fn a_payment_is_priced_for_the_country_the_goods_go_to() {
+    let (_, _, orders, catalog) = store_with_catalog().await;
+    let mug = product(&catalog, "Mug", 4990, "EUR").await;
+    priced_in_pounds(&catalog, &mug).await;
+    let british = || {
+        let mut checkout = checkout();
+        checkout.shipping.country = "GB".into();
+        checkout.shipping.postal_code = "SW1A 1AA".into();
+        checkout.shipping.city = "London".into();
+        checkout
+    };
+
+    // The total a shopper saw in euros is not what Britain pays.
+    let cart_id = cart_with(&orders, &mug, 2).await;
+    let request_id = orders
+        .request_checkout(
+            SHOPPER,
+            &cart_id,
+            timada_orders::Checkout {
+                expected_total_cents: Some(9980),
+                ..british()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        orders.pending_payment(&cart_id, &request_id).await,
+        Err(timada_orders::OrderError::PriceChanged { total_cents: 8780 })
+    ));
+
+    // Seen in pounds, it is charged in pounds, and the order says so.
+    let cart_id = cart_with(&orders, &mug, 2).await;
+    let placed = place(
+        &orders,
+        &cart_id,
+        timada_orders::Checkout {
+            expected_total_cents: Some(8780),
+            ..british()
+        },
+    )
+    .await;
+    let order = orders.load_order(&placed.order_id).await.unwrap().unwrap();
+    assert_eq!(order.currency, "GBP");
+    assert_eq!(order.total_cents, 8780);
+    assert_eq!(order.lines[0].unit_amount_cents, 4390);
+    assert_eq!(order.payment.currency, "GBP");
+
+    // Delivered at home, the same cart is in euros.
+    let cart_id = cart_with(&orders, &mug, 2).await;
+    let placed = place(&orders, &cart_id, checkout()).await;
+    let order = orders.load_order(&placed.order_id).await.unwrap().unwrap();
+    assert_eq!((order.currency.as_str(), order.total_cents), ("EUR", 9980));
 }

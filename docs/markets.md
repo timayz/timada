@@ -82,3 +82,49 @@ When the rates cannot be read, the pass fails and is run again: the one
 fault of an outside service this saga fails on, since nothing else would
 work the prices out later. A currency the Bank publishes no rate for is
 left to be typed.
+
+## What a shopper sees and pays
+
+**The shopper's country** is the one they chose: the country chooser at the
+foot of every page of a shop that prices countries apart, or an address
+that names it (`?country=GB`, as the links of a country's feed and ads do).
+The browser keeps it in the `country` cookie for a year
+(`browser::shopper_country`, `remember_country`). Nothing is guessed from
+where a request comes from; a visitor who chose nothing reads the shop's
+own prices.
+
+**On the pages**, the storefront keeps its own copy of the markets and of
+what each product costs in them (`storefront_markets`,
+`storefront_country_prices`, filled by the catalog subscription). When the
+visitor's country is a market (`priced_for`), the library's readers return
+every product at that country's prices, in its currency
+(`markets::price_product`), so a page, its structured data and what it
+tells the Google tag and the Meta pixel all say the same. A thing with no
+price in the market is not on sale there: a variant is left out, and a
+product sold as is shows no price, rather than the shop's own in a country
+that pays in another currency.
+
+**The cart** is quoted for the same country: the storefront asks
+`GET /store/carts/{id}?country=GB`, and the dashboard prices each line from
+`catalog_country_prices` (`QuoteSource::country_prices`,
+`Sellable::priced_in`). The answer says which market it was priced for
+(`priced_for`) and which countries the shop prices apart (`markets`).
+
+**A cart is delivered where it was priced for** (`CartView::sells_to`): at
+a market's prices, to that country alone; at the shop's own, to any country
+the shop does not price apart. The checkout lists those countries only and
+points to the chooser for the others. Shipping methods are offered in the
+cart's currency, as before: a market in another currency needs a method
+priced in it.
+
+**The payment** is priced for the country the goods go to, from the
+streams (`pending_payment`, `load_country_prices`): the order, its invoice
+and its mails carry that country's amounts and currency. A shopper who was
+shown another country's total is refused with `price_changed`, never
+charged a total they did not see.
+
+Not yet per country, and said on the pull requests of #967: the price
+filter and the sort by price of a listing go by the shop's own prices; an
+offer or a fixed-amount discount in the shop's currency does not apply to a
+cart in another; a sale in another currency than the shop's costs records
+no profit (#970).

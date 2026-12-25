@@ -7,6 +7,7 @@
 mod categories;
 mod feed;
 mod items;
+mod markets;
 mod migrations;
 mod paths;
 mod products;
@@ -17,6 +18,7 @@ mod sellable;
 pub use categories::*;
 pub use feed::*;
 pub use items::*;
+pub use markets::*;
 pub use migrations::*;
 pub use paths::*;
 pub use products::*;

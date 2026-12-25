@@ -127,6 +127,11 @@ fn pass<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
 fn remember_source<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
     Box::pin(async move {
         let path = timada_storefront::speaking(cx).await.internal;
+        // The country an address chooses (`?country=GB`, from the chooser
+        // or a country's feed) is the visitor's from then on.
+        if *method(cx) == Method::GET {
+            timada_storefront::browser::remember_country(cx);
+        }
         if *method(cx) == Method::GET
             && !path.starts_with("/checkout")
             && let Err(err) = timada_storefront::browser::remember_request(cx)
@@ -431,6 +436,33 @@ pub async fn site_footer(
 ) -> Result<impl View> {
     // The blog is linked once it has something to read.
     let blog = timada_storefront::has_articles(cx).await?;
+    // The countries a visitor may choose to be priced for, in a shop that
+    // prices some apart: the usual ones and its markets, by name.
+    let markets = timada_storefront::shop_markets(cx).await?;
+    let chosen_country = timada_storefront::browser::shopper_country(cx);
+    let mut chooser: Vec<(&'static str, String)> = if markets.is_empty() {
+        Vec::new()
+    } else {
+        timada_storefront::COUNTRIES
+            .iter()
+            .copied()
+            .chain(
+                markets
+                    .iter()
+                    .filter_map(|market| timada_storefront::known_country(&market.country))
+                    .filter(|code| !timada_storefront::COUNTRIES.contains(code)),
+            )
+            .map(|code| {
+                let name = checkout::countries::country_name(cx, code);
+                let label = match markets.iter().find(|market| market.country == code) {
+                    Some(market) => format!("{name} ({})", market.currency),
+                    None => name.into_owned(),
+                };
+                (code, label)
+            })
+            .collect()
+    };
+    chooser.sort_by(|a, b| a.1.cmp(&b.1));
     Ok(view! {
         <footer class="sitefooter">
             <div class="wrap">
@@ -485,6 +517,22 @@ pub async fn site_footer(
                         }
                     </ul>
                 </nav>
+            }
+            if !chooser.is_empty() {
+                // To the page itself: the address names the country once,
+                // and the browser keeps it.
+                <form class="country-chooser" id="country-chooser" method="get" data-country-chooser=(chosen_country.as_deref().unwrap_or_default())>
+                    <label for="chosen-country">(t!(footer_country))</label>
+                    <select id="chosen-country" name="country" autocomplete="country">
+                        if chosen_country.is_none() {
+                            <option value="" selected=(true)>(t!(footer_country_none))</option>
+                        }
+                        for (code, label) in &chooser {
+                            <option value=(*code) selected=(chosen_country.as_deref() == Some(*code))>(label)</option>
+                        }
+                    </select>
+                    <button type="submit">(t!(footer_country_choose))</button>
+                </form>
             }
             <p class="legal">"© " (SHOP_NAME)</p>
         </footer>
