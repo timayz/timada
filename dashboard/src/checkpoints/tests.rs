@@ -251,7 +251,7 @@ async fn the_owners_are_told_once_with_the_numbers() {
     assert!(wire.contains("0.85"), "{wire}");
     assert!(wire.contains("Clicks: 640"), "{wire}");
     assert!(
-        wire.contains(&checkpoints_link(BASE_URL, "acme-tea")),
+        wire.contains(&checkpoints_link(BASE_URL, "acme-tea", "")),
         "{wire}"
     );
     run(&node_a).await;
@@ -302,4 +302,162 @@ async fn the_last_thirty_days_are_held_against_the_target() {
     .unwrap();
     let unknown = super::standing(&store, &db, &shop, now).await.unwrap();
     assert_eq!(unknown.month_cents, None);
+}
+
+/// Germany's own campaign, created `after` seconds past the shop's first:
+/// live at once, it brought 30.00 for 100.00 over 1,200 clicks on its
+/// first day. When it started.
+async fn germany(turso: &Turso, shop: &str) -> u64 {
+    let store = Evento::new(turso.clone());
+    let connections = timada_google::Command(store.clone());
+    let settings = [
+        ("name", "Shopping · Acme · DE"),
+        ("daily_budget", "10"),
+        ("bid", "0.30"),
+        ("country", "DE"),
+        ("feed_label", "DE"),
+        ("start", "live"),
+        ("ad_groups", "01CAT Arbres"),
+    ];
+    connections
+        .record_campaign(
+            ALICE,
+            shop,
+            CreatedCampaign {
+                kind: CAMPAIGN_SHOPPING.to_owned(),
+                customer_id: ACCOUNT.to_owned(),
+                campaign_id: "502".to_owned(),
+                settings: settings
+                    .into_iter()
+                    .map(|(field, value)| (field.to_owned(), value.to_owned()))
+                    .collect(),
+                ad_groups: vec![CampaignAdGroup {
+                    ad_group_id: "602".into(),
+                    category_id: "01CAT".into(),
+                    name: "Arbres".into(),
+                }],
+                proposal_id: "proposal-1".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let started = held(&store, shop, CAMPAIGN_SHOPPING, "DE")
+        .await
+        .unwrap()
+        .unwrap()
+        .live_at
+        .unwrap();
+    connections
+        .record_ads_day(
+            "reader",
+            shop,
+            ACCOUNT,
+            AdsDayReport {
+                day: day_after(started, 1),
+                currency: "EUR".into(),
+                campaigns: vec![AdsCampaignRow {
+                    campaign_id: "502".into(),
+                    name: "Shopping · Acme · DE".into(),
+                    device: "mobile".into(),
+                    numbers: AdsNumbers {
+                        cost_micros: 100_000_000,
+                        impressions: 30_000,
+                        clicks: 1_200,
+                        conversions_milli: 1_000,
+                        value_micros: 30_000_000,
+                    },
+                }],
+                ..AdsDayReport::default()
+            },
+        )
+        .await
+        .unwrap();
+    timada_google::read_model_subscription::<Evento>(Db::from(turso.clone()))
+        .run_once(&store)
+        .await
+        .unwrap();
+    started
+}
+
+#[tokio::test]
+async fn a_country_opened_beside_the_first_is_read_on_its_own_campaigns_days() {
+    let turso = store().await;
+    let store = Evento::new(turso.clone());
+    let db = Db::from(turso.clone());
+    let transport = MemoryTransport::new();
+    let room = room(&turso, transport.clone(), "node-a");
+    let (shop, _) = shop(&turso).await;
+    // The shop's first campaign alone: no country to read.
+    let far = crate::auth::now() + 400 * DAY;
+    assert!(
+        read_due_abroad(&store, &db, &shop, far)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let started = germany(&turso, &shop).await;
+    let read = async |days: u64| {
+        read_due_abroad(&store, &db, &shop, started + days * DAY)
+            .await
+            .unwrap()
+    };
+    assert!(read(20).await.is_empty());
+    assert_eq!(read(21).await, vec![("DE".to_owned(), 21)]);
+    assert!(read(21).await.is_empty());
+    let launches = Launches::new(store.clone(), &shop);
+    let german = launches.load_country_launch("DE").await.unwrap().unwrap();
+    let reached = german.reached(21).unwrap();
+    // Germany's own campaign, not the shop's first: 0.30 on 1,200 clicks.
+    assert_eq!(reached.advice, timada_launch::STOP);
+    assert_eq!(
+        reached.figures,
+        vec![
+            (
+                "Return on ad spend, as Google Ads counts it".to_owned(),
+                "0.30".to_owned()
+            ),
+            ("Clicks".to_owned(), "1200".to_owned()),
+        ]
+    );
+    // The shop's own launch holds nothing of it.
+    assert!(launches.load_launch().await.unwrap().is_none());
+
+    // The owners are told which country it is of, with a link to its page.
+    notices_subscription::<Turso>(room.clone())
+        .ephemeral()
+        .no_retry()
+        .run_once(&turso)
+        .await
+        .unwrap();
+    assert_eq!(room.sweep(crate::auth::now()).await.unwrap(), 1);
+    let mails = transport.sent();
+    assert_eq!(mails.len(), 1);
+    assert_eq!(
+        mails[0].subject(),
+        "Day 21 in Germany of Acme Tea: Stop or change niche"
+    );
+    let wire = String::from_utf8(mails[0].formatted())
+        .unwrap()
+        .replace("=\r\n", "");
+    assert!(
+        wire.contains(&checkpoints_link(BASE_URL, "acme-tea", "DE").replace('=', "=3D")),
+        "{wire}"
+    );
+
+    // The rest, one a pass; day 120 is the shop's alone.
+    assert_eq!(read(200).await, vec![("DE".to_owned(), 45)]);
+    assert_eq!(read(200).await, vec![("DE".to_owned(), 90)]);
+    assert!(read(200).await.is_empty());
+    let german = launches.load_country_launch("DE").await.unwrap().unwrap();
+    // No order delivered there came from an ad yet.
+    assert_eq!(german.reached(45).unwrap().advice, FIX);
+    assert_eq!(german.reached(90).unwrap().advice, FIX);
+    let standing = standing_in(&store, &shop, "DE", started + DAY)
+        .await
+        .unwrap();
+    assert_eq!(standing.started_at, Some(started));
+    assert_eq!(standing.ahead, Some((21, started + 21 * DAY)));
+    assert_eq!(notice_of("DE:45"), Some(("DE", 45)));
+    assert_eq!(notice_of("21"), Some(("", 21)));
+    assert_eq!(notice_of("soon"), None);
 }

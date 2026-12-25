@@ -20,6 +20,19 @@
 //!
 //! `CheckpointReached` owes the owners a mail, with the numbers; the
 //! mailroom sends it once ([`timada_core::Sending`], `Notice`).
+//!
+//! A country opened beside the first has checkpoints of its own, on days
+//! 21, 45 and 90 of that country's own Shopping campaign, read on the
+//! same pass and judged on the shop's thresholds
+//! (`CountryCheckpointReached`, on the country's stream):
+//! - day 21, what Google Ads says the country's campaign brought;
+//! - day 45, what the orders delivered there that came from an ad sold
+//!   for what the country's campaigns cost, against what the sales there
+//!   have to bring to break even;
+//! - day 90, Search Console over the pages of the language the country is
+//!   shown in.
+//!
+//! Day 120, the margin of every channel together, is the shop's alone.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,17 +46,17 @@ use timada_google::{
     ACCESS_SEARCH_CONSOLE, AdsAccount, CAMPAIGN_SHOPPING, CampaignState, Within, ads_totals,
     ads_within_campaign, day_before, last_search_day, return_of, search_totals, top_pages,
 };
-use timada_launch::aggregator::{CheckpointReached, Notice};
+use timada_launch::aggregator::{CheckpointReached, CountryCheckpointReached, Notice};
 use timada_launch::{
     LAUNCH_ACTOR, LaunchState, NOTICE_WINDOW_SECS, Reading, Thresholds, checkpoint_at,
-    checkpoint_due, notice_id, notice_projection,
+    checkpoint_due, country_checkpoint_due, notice_id_in, notice_projection,
 };
 use timada_orders::Period;
 use topcoat::context::Cx;
 
 use crate::app::t::slug::sales::period_of_days;
-use crate::app::t::slug::search_console::landing::{Landing, Landings};
-use crate::campaigns::{held_at_home, reach};
+use crate::app::t::slug::search_console::landing::{Landing, Landings, language_of};
+use crate::campaigns::{held, held_all, held_at_home, home_country, reach};
 use crate::cluster::Executor;
 use crate::code_mails::claimant;
 use crate::db::Db;
@@ -52,6 +65,7 @@ use crate::mail_fault::{Attempt, attempt};
 use crate::mailroom::{Change, Kind, Mailroom, Outcome, OwedMail};
 use crate::message_notifications::mailboxes;
 use crate::order_mails::change_of;
+use crate::sales_report::countries::{campaign_countries, country_name, country_report};
 use crate::sales_report::{Paid, ad_report};
 
 /// The cursor identity of the subscription that reads the checkpoints.
@@ -77,6 +91,35 @@ pub fn checkpoint_label(checkpoint: u32) -> String {
         120 => "Day 120 to 180".to_owned(),
         day => format!("Day {day}"),
     }
+}
+
+/// What a checkpoint of a country opened beside the first reads, for a
+/// person.
+pub fn country_checkpoint_reads(checkpoint: u32) -> &'static str {
+    match checkpoint {
+        21 => "The return on ad spend of the country's campaign, as Google Ads counts it.",
+        45 => "The return on ad spend from the orders delivered there, against their break-even.",
+        _ => {
+            "Search Console, over the pages of the country's language: the categories in the first positions, and the impressions."
+        }
+    }
+}
+
+/// What the mailroom's table names a checkpoint's notice by: the day for
+/// the shop's own (`21`), the country before it for a country's (`DE:21`).
+pub fn notice_key(country: &str, checkpoint: u32) -> String {
+    if country.is_empty() {
+        checkpoint.to_string()
+    } else {
+        format!("{country}:{checkpoint}")
+    }
+}
+
+/// The country (empty for the shop's own) and the day a notice's key
+/// names.
+pub fn notice_of(key: &str) -> Option<(&str, u32)> {
+    let (country, day) = key.split_once(':').unwrap_or(("", key));
+    Some((country, day.parse().ok()?))
 }
 
 /// What a checkpoint reads, for a person.
@@ -143,11 +186,12 @@ pub async fn after_ads(
 }
 
 /// Reads what the checkpoint of day `checkpoint` reads, for a campaign
-/// that went live at `started`.
+/// that went live at `started`: the shop's first, or with `country` the
+/// one of a country opened beside the first.
 async fn read(
     store: &Executor,
     db: &Db,
-    tenant_id: &str,
+    (tenant_id, country): (&str, Option<&str>),
     checkpoint: u32,
     (campaign, account, started): (&CampaignState, &AdsAccount, u64),
     thresholds: &Thresholds,
@@ -176,6 +220,45 @@ async fn read(
                     sum(|line| line.cost_micros),
                 ),
                 clicks: sum(|line| line.clicks),
+            }
+        }
+        45 if country.is_some() => {
+            let country = country.unwrap_or_default();
+            let first = day_before(&last, D45_DAYS - 1);
+            // The orders delivered there, against what the country's own
+            // campaigns cost.
+            let row = match period_of(account, &first, &last) {
+                Some(period) => {
+                    let campaigns = campaign_countries(store, tenant_id).await?;
+                    country_report(db, None, &campaigns, tenant_id, period, (&first, &last))
+                        .await?
+                        .rows
+                        .into_iter()
+                        .find(|row| row.country.as_deref() == Some(country))
+                }
+                None => None,
+            };
+            let (_, _, tuning_id) =
+                crate::tuning::tuned_in(store, tenant_id, Some(country)).await?;
+            let tuned = timada_google::Command(store.clone())
+                .load_tuning(&tuning_id)
+                .await?
+                .and_then(|tuning| tuning.last_round)
+                .is_some_and(|round| round.error.is_none() && round.at >= started);
+            Reading::Day45 {
+                return_hundredths: row.as_ref().and_then(|row| row.return_hundredths()),
+                // What the sales there have to bring for 1 left, once
+                // every one of them says what it left.
+                break_even: row
+                    .as_ref()
+                    .filter(|row| {
+                        row.orders > 0 && row.costed_orders == row.orders && row.profit_cents > 0
+                    })
+                    .map(|row| {
+                        ((row.revenue_cents - row.refunded_cents) as i128 * 100
+                            / row.profit_cents as i128) as i64
+                    }),
+                tuned,
             }
         }
         45 => {
@@ -231,25 +314,76 @@ async fn read(
                 });
             };
             let first = day_before(&last, D90_DAYS - 1);
-            let now = search_totals(db, tenant_id, &site, &first, &last).await?;
-            let before = search_totals(
-                db,
-                tenant_id,
-                &site,
-                &day_before(&first, D90_DAYS),
-                &day_before(&first, 1),
-            )
-            .await?;
-            let others = timada_pages::Command::new(store.clone(), tenant_id)
+            let languages = timada_pages::Command::new(store.clone(), tenant_id)
                 .languages()
-                .await?
-                .map(|languages| languages.others)
+                .await?;
+            let others = languages
+                .as_ref()
+                .map(|languages| languages.others.clone())
                 .unwrap_or_default();
+            // A country is read over the pages of the language it is
+            // shown in (the main one's have no prefix): Search Console's
+            // pages do not say where they were searched from.
+            let only: Option<String> = match (country, &languages) {
+                (Some(country), Some(languages)) => Some(
+                    crate::launch_path::country::shown_in(
+                        country,
+                        &languages.main,
+                        &languages.others,
+                    )
+                    .filter(|language| *language != languages.main)
+                    .unwrap_or_default(),
+                ),
+                (Some(_), None) => Some(String::new()),
+                (None, _) => None,
+            };
+            let pages = top_pages(db, tenant_id, &site, &first, &last, D90_PAGES).await?;
+            let (now, before) = match &only {
+                None => (
+                    search_totals(db, tenant_id, &site, &first, &last)
+                        .await?
+                        .impressions,
+                    search_totals(
+                        db,
+                        tenant_id,
+                        &site,
+                        &day_before(&first, D90_DAYS),
+                        &day_before(&first, 1),
+                    )
+                    .await?
+                    .impressions,
+                ),
+                Some(only) => {
+                    let of = |pages: &[timada_google::SearchLine]| -> i64 {
+                        pages
+                            .iter()
+                            .filter(|page| language_of(&page.key, &others) == only)
+                            .map(|page| page.impressions)
+                            .sum()
+                    };
+                    let earlier = top_pages(
+                        db,
+                        tenant_id,
+                        &site,
+                        &day_before(&first, D90_DAYS),
+                        &day_before(&first, 1),
+                        D90_PAGES,
+                    )
+                    .await?;
+                    (of(&pages), of(&earlier))
+                }
+            };
             let mut landings = Landings::new(db, tenant_id, &others);
             // Each category by what its pages did together, whatever the
-            // language.
+            // language (a country's: in its language alone).
             let mut by_category: HashMap<String, (i64, i64)> = HashMap::new();
-            for page in top_pages(db, tenant_id, &site, &first, &last, D90_PAGES).await? {
+            for page in pages {
+                if only
+                    .as_ref()
+                    .is_some_and(|only| language_of(&page.key, &others) != only)
+                {
+                    continue;
+                }
                 if let Landing::Category { id, .. } = landings.of(&page.key).await? {
                     let sum = by_category.entry(id).or_default();
                     sum.0 += page.impressions;
@@ -266,8 +400,8 @@ async fn read(
             Reading::Day90 {
                 read: true,
                 placed: placed as u64,
-                impressions: now.impressions.max(0) as u64,
-                impressions_before: before.impressions.max(0) as u64,
+                impressions: now.max(0) as u64,
+                impressions_before: before.max(0) as u64,
             }
         }
         _ => {
@@ -317,7 +451,7 @@ pub(crate) async fn read_due(
     let reading = read(
         store,
         db,
-        tenant_id,
+        (tenant_id, None),
         checkpoint,
         (&campaign, &account, started),
         &thresholds,
@@ -330,6 +464,60 @@ pub(crate) async fn read_due(
         tracing::info!(tenant = %tenant_id, checkpoint, "a checkpoint was read");
     }
     Ok(recorded.then_some(checkpoint))
+}
+
+/// Reads and records, for each country opened beside the first, the
+/// checkpoint whose day came at `now` and was not read yet: one a country
+/// a pass. Each country with the day it was recorded for.
+pub(crate) async fn read_due_abroad(
+    store: &Executor,
+    db: &Db,
+    tenant_id: &str,
+    now: u64,
+) -> anyhow::Result<Vec<(String, u32)>> {
+    let home = home_country(store, tenant_id).await?;
+    let launches = Launches::new(store.clone(), tenant_id);
+    let mut recorded = Vec::new();
+    for (country, campaign) in held_all(store, tenant_id).await? {
+        // A country's own campaign: the one made before each country had
+        // its own is the shop's, wherever it shows.
+        if campaign.kind != CAMPAIGN_SHOPPING || country == home || campaign.country() != country {
+            continue;
+        }
+        let Some(started) = campaign.live_at else {
+            continue;
+        };
+        let launch = launches.load_country_launch(&country).await?;
+        let Some(checkpoint) = country_checkpoint_due(launch.as_ref(), started, now) else {
+            continue;
+        };
+        let Some((_, account)) = reach(store, tenant_id, &campaign.customer_id).await? else {
+            continue;
+        };
+        let thresholds = launches
+            .load_launch()
+            .await?
+            .as_ref()
+            .map(LaunchState::thresholds)
+            .unwrap_or_default();
+        let reading = read(
+            store,
+            db,
+            (tenant_id, Some(&country)),
+            checkpoint,
+            (&campaign, &account, started),
+            &thresholds,
+        )
+        .await?;
+        if launches
+            .record_country_checkpoint(LAUNCH_ACTOR, &country, started, reading)
+            .await?
+        {
+            tracing::info!(tenant = %tenant_id, %country, checkpoint, "a country's checkpoint was read");
+            recorded.push((country, checkpoint));
+        }
+    }
+    Ok(recorded)
 }
 
 /// The store and the read models, to read checkpoints with.
@@ -362,7 +550,9 @@ async fn on_ads_checked<E: evento::Executor>(
     let parts: Parts = context.extract();
     let tenant_id = event.data.tenant_id.as_str();
     // One a pass: the next comes with tomorrow's read at the latest.
-    read_due(&parts.store, &parts.db, tenant_id, crate::auth::now()).await?;
+    let now = crate::auth::now();
+    read_due(&parts.store, &parts.db, tenant_id, now).await?;
+    read_due_abroad(&parts.store, &parts.db, tenant_id, now).await?;
     Ok(())
 }
 
@@ -373,15 +563,22 @@ pub fn notices_subscription<E: evento::Executor>(room: Arc<Mailroom>) -> Subscri
     SubscriptionBuilder::new(NOTICES_SUBSCRIPTION)
         .data(room)
         .handler(on_checkpoint_reached())
+        .handler(on_country_checkpoint_reached())
         .handler(on_notice_event())
         // A saga: it follows the node's own work group (the executor's
         // default routing key).
         .retry(5)
 }
 
-/// The page of the shop at `slug` that shows its checkpoints.
-pub fn checkpoints_link(base_url: &str, slug: &str) -> String {
-    format!("{}/t/{slug}/checkpoints", base_url.trim_end_matches('/'))
+/// The page of the shop at `slug` that shows its checkpoints, or those of
+/// `country` when one is named.
+pub fn checkpoints_link(base_url: &str, slug: &str, country: &str) -> String {
+    let page = format!("{}/t/{slug}/checkpoints", base_url.trim_end_matches('/'));
+    if country.is_empty() {
+        page
+    } else {
+        format!("{page}?country={country}")
+    }
 }
 
 #[evento::subscription]
@@ -389,13 +586,44 @@ async fn on_checkpoint_reached<E: evento::Executor>(
     context: &Context<'_, E>,
     event: Event<CheckpointReached>,
 ) -> anyhow::Result<()> {
+    owe(
+        context,
+        &event.tenant,
+        ("", event.data.checkpoint),
+        (event.version, event.timestamp),
+    )
+    .await
+}
+
+#[evento::subscription]
+async fn on_country_checkpoint_reached<E: evento::Executor>(
+    context: &Context<'_, E>,
+    event: Event<CountryCheckpointReached>,
+) -> anyhow::Result<()> {
+    owe(
+        context,
+        &event.tenant,
+        (&event.data.country, event.data.checkpoint),
+        (event.version, event.timestamp),
+    )
+    .await
+}
+
+/// Owes the owners of `tenant` the notice of a checkpoint just read
+/// (`country` empty for the shop's own), by the event of `version` written
+/// at `at`.
+async fn owe<E: evento::Executor>(
+    context: &Context<'_, E>,
+    tenant: &str,
+    (country, checkpoint): (&str, u32),
+    (version, at): (u16, u64),
+) -> anyhow::Result<()> {
     let room: Arc<Mailroom> = context.extract();
-    let checkpoint = event.data.checkpoint;
     // The notice is on its way or went out already: the row follows where
     // it stands rather than owing it again.
     let change = match notice_projection()
-        .load(notice_id(checkpoint))
-        .tenant(&event.tenant)
+        .load(notice_id_in(country, checkpoint))
+        .tenant(tenant)
         .execute(context.executor)
         .await?
     {
@@ -403,13 +631,13 @@ async fn on_checkpoint_reached<E: evento::Executor>(
         None => None,
     };
     let change = change.unwrap_or(Change::Owed {
-        version: event.version,
-        expires_at: event.timestamp + NOTICE_WINDOW_SECS,
+        version,
+        expires_at: at + NOTICE_WINDOW_SECS,
     });
     room.record(
         Kind::CheckpointNotice,
-        &event.tenant,
-        &checkpoint.to_string(),
+        tenant,
+        &notice_key(country, checkpoint),
         change,
         crate::auth::now(),
     )
@@ -438,7 +666,7 @@ async fn on_notice_event<E: evento::Executor>(
     room.record(
         Kind::CheckpointNotice,
         &event.tenant,
-        &notice.checkpoint.to_string(),
+        &notice_key(&notice.country, notice.checkpoint),
         change,
         crate::auth::now(),
     )
@@ -450,7 +678,7 @@ async fn on_notice_event<E: evento::Executor>(
 /// each of them the numbers and what they say, records how it went.
 pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::Result<Outcome> {
     let tenant_id = owed.tenant_id.as_str();
-    let Ok(checkpoint) = owed.stream_id.parse::<u32>() else {
+    let Some((country, checkpoint)) = notice_of(&owed.stream_id) else {
         return Ok(Outcome::Dropped);
     };
     let Some(shop) = timada_tenancy::Command(room.store.clone())
@@ -460,10 +688,12 @@ pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::
         return Ok(Outcome::Dropped);
     };
     let launches = Launches::new(room.store.clone(), tenant_id);
-    let reached = launches
-        .load_launch()
-        .await?
-        .and_then(|launch| launch.reached(checkpoint).cloned());
+    let launch = if country.is_empty() {
+        launches.load_launch().await?
+    } else {
+        launches.load_country_launch(country).await?
+    };
+    let reached = launch.and_then(|launch| launch.reached(checkpoint).cloned());
     let Some(reached) = reached else {
         return Ok(Outcome::Dropped);
     };
@@ -480,6 +710,7 @@ pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::
     }
     if !launches
         .claim_notice(
+            country,
             checkpoint,
             owed.expires_at.max(0) as u64,
             claimant(room, now),
@@ -489,8 +720,16 @@ pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::
         return Ok(Outcome::Left);
     }
     let cx = Cx::new().with_shared(room.mail.clone());
-    let link = checkpoints_link(&room.base_url, &shop.slug);
-    let label = checkpoint_label(checkpoint);
+    let link = checkpoints_link(&room.base_url, &shop.slug, country);
+    let label = if country.is_empty() {
+        checkpoint_label(checkpoint)
+    } else {
+        format!(
+            "{} in {}",
+            checkpoint_label(checkpoint),
+            country_name(country)
+        )
+    };
     // Each owner in turn; the first the server fails stops the round, the
     // retry mails everyone again. Addresses refused for good are skipped.
     let mut told = 0;
@@ -513,7 +752,7 @@ pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::
             Attempt::NotSent(reason) => {
                 tracing::warn!(tenant = %tenant_id, %reason, "checkpoint notice not sent; deferred");
                 launches
-                    .record_notice_not_sent(checkpoint, &room.node, &reason, now)
+                    .record_notice_not_sent(country, checkpoint, &room.node, &reason, now)
                     .await?;
                 return Ok(Outcome::Deferred);
             }
@@ -522,13 +761,13 @@ pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::
     match turned_down {
         Some(reason) if told == 0 => {
             launches
-                .record_notice_undeliverable(checkpoint, &reason)
+                .record_notice_undeliverable(country, checkpoint, &reason)
                 .await?;
             Ok(Outcome::Recorded)
         }
         _ => {
             tracing::info!(tenant = %tenant_id, checkpoint, owners = told, "checkpoint notice mailed");
-            launches.record_notice_sent(checkpoint).await?;
+            launches.record_notice_sent(country, checkpoint).await?;
             Ok(Outcome::Sent)
         }
     }
@@ -580,6 +819,28 @@ pub async fn standing(
             .await?
             .map(|(left, _)| left);
         standing.currency = account.currency;
+    }
+    Ok(standing)
+}
+
+/// Where the opening of `country` stands at `now`: when its own campaign
+/// went live, and the checkpoint ahead. The thirty days' profit is the
+/// shop's alone.
+pub async fn standing_in(
+    store: &Executor,
+    tenant_id: &str,
+    country: &str,
+    now: u64,
+) -> anyhow::Result<Standing> {
+    let mut standing = Standing::default();
+    let campaign = held(store, tenant_id, CAMPAIGN_SHOPPING, country)
+        .await?
+        .filter(|campaign| campaign.country() == country);
+    if let Some(campaign) = campaign {
+        standing.started_at = campaign.live_at;
+        standing.ahead = campaign
+            .live_at
+            .and_then(|started| timada_launch::country_checkpoint_ahead(started, now));
     }
     Ok(standing)
 }

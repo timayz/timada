@@ -34,11 +34,12 @@ pub async fn thresholds(cx: &Cx, Form(form): Form<HashMap<String, String>>) -> R
         Ok(()) => Ok(see_other(checkpoints_url(
             cx,
             slug,
+            "",
             None,
             Some("Thresholds saved."),
         ))),
         Err(err) if err.is_user_facing() => {
-            Ok(see_other(checkpoints_url(cx, slug, err.code(), None)))
+            Ok(see_other(checkpoints_url(cx, slug, "", err.code(), None)))
         }
         Err(err) => Err(topcoat::Error::from_anyhow(err.into())),
     }

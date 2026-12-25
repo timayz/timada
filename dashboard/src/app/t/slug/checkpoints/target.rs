@@ -51,11 +51,12 @@ pub async fn target(cx: &Cx, Form(form): Form<TargetForm>) -> Result<SeeOther> {
         Ok(()) => Ok(see_other(checkpoints_url(
             cx,
             slug,
+            "",
             None,
             Some("Target set."),
         ))),
         Err(err) if err.is_user_facing() => {
-            Ok(see_other(checkpoints_url(cx, slug, err.code(), None)))
+            Ok(see_other(checkpoints_url(cx, slug, "", err.code(), None)))
         }
         Err(err) => Err(topcoat::Error::from_anyhow(err.into())),
     }

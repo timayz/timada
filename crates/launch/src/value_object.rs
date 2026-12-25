@@ -7,6 +7,11 @@ use crate::error::LaunchError;
 /// read at. The last opens a window: day 120 to 180.
 pub const CHECKPOINTS: [u32; 4] = [21, 45, 90, 120];
 
+/// The days a country opened beside the first is read at, counted from
+/// the start of that country's own campaign: the last, the margin of every
+/// channel together, is the shop's alone.
+pub const COUNTRY_CHECKPOINTS: [u32; 3] = [21, 45, 90];
+
 /// The numbers say to carry on.
 pub const GO_ON: &str = "go_on";
 /// They say something has to be put right first.
@@ -102,6 +107,15 @@ pub fn normalize_country(country: &str) -> Option<String> {
 /// The stream of the notice of one checkpoint.
 pub fn notice_id(checkpoint: u32) -> String {
     evento::hash_ids(vec!["launch-notice", &checkpoint.to_string()])
+}
+
+/// The stream of the notice of one checkpoint of `country`; the shop's own
+/// ([`notice_id`]) when `country` is empty.
+pub fn notice_id_in(country: &str, checkpoint: u32) -> String {
+    if country.is_empty() {
+        return notice_id(checkpoint);
+    }
+    evento::hash_ids(vec!["launch-notice", country, &checkpoint.to_string()])
 }
 
 /// Unix seconds at which the checkpoint of day `checkpoint` comes for a
@@ -715,6 +729,9 @@ mod tests {
         assert_eq!(checkpoint_at(1_000, 21), 1_000 + 21 * 86_400);
         assert_ne!(notice_id(21), notice_id(45));
         assert_ne!(notice_id(21), launch_id());
+        assert_eq!(notice_id_in("", 21), notice_id(21));
+        assert_ne!(notice_id_in("DE", 21), notice_id(21));
+        assert_ne!(notice_id_in("DE", 21), notice_id_in("NL", 21));
         assert_ne!(country_launch_id("DE"), launch_id());
         assert_ne!(country_launch_id("DE"), country_launch_id("NL"));
         assert_eq!(normalize_country(" de ").as_deref(), Some("DE"));

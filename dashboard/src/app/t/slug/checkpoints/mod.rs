@@ -6,6 +6,11 @@
 //! A member with `tenant:manage` sets the target, records a decision and
 //! changes the thresholds. A "stop" is advice: nothing is switched off
 //! from here (`crate::checkpoints`).
+//!
+//! A country opened beside the first has checkpoints of its own, shown by
+//! the same page (`?country=DE`): days 21, 45 and 90 of that country's own
+//! Shopping campaign, judged on the shop's thresholds, each with its own
+//! decision. The target and the thresholds are the shop's.
 
 pub mod decide;
 pub mod target;
@@ -14,8 +19,8 @@ pub mod thresholds;
 use timada_core::civil::format_date;
 use timada_core::format_money;
 use timada_launch::{
-    ADVICES, CHECKPOINTS, D21_GO, D21_STOP, D21_STOP_CLICKS, D45_WITHIN, D90_CATEGORIES,
-    D90_POSITION, D120_GO, D120_STOP, FIX, GO_ON, MAX_NOTE_LEN, STOP, THRESHOLDS,
+    ADVICES, CHECKPOINTS, COUNTRY_CHECKPOINTS, D21_GO, D21_STOP, D21_STOP_CLICKS, D45_WITHIN,
+    D90_CATEGORIES, D90_POSITION, D120_GO, D120_STOP, FIX, GO_ON, MAX_NOTE_LEN, STOP, THRESHOLDS,
 };
 use timada_tenancy::{PERMISSION_ORDERS_READ, PERMISSION_TENANT_MANAGE};
 use topcoat::{
@@ -27,17 +32,20 @@ use topcoat::{
 
 use super::proposals::{name_of, names};
 use super::{TenantAccess, TenantNav, require_tenant, slug};
-use crate::app::auth::Flash;
 use crate::auth::now;
+use crate::campaigns::home_country;
 use crate::checkpoints::{
-    Launches, advice_label, checkpoint_label, checkpoint_reads, due_at, standing,
+    Launches, advice_label, checkpoint_label, checkpoint_reads, country_checkpoint_reads, due_at,
+    standing, standing_in,
 };
-use crate::components::button::{ButtonSize, ButtonVariant, button};
+use crate::components::button::{ButtonSize, ButtonVariant, button, button_variants};
 use crate::components::field::{field, field_description, field_label as label};
 use crate::components::input::input;
 use crate::components::select::select;
 use crate::components::textarea::textarea;
 use crate::db::Db;
+use crate::launch_path::country::countries;
+use crate::sales_report::countries::country_name;
 use crate::ui::{
     Shell, Tone, document, fact, facts, format_time, notice, page_header, section_card,
     status_badge,
@@ -47,13 +55,47 @@ use crate::ui::{
 struct CheckpointsQuery {
     error: Option<String>,
     message: Option<String>,
+    /// The country whose checkpoints are shown: its two letters. The
+    /// shop's own when none is named.
+    country: Option<String>,
 }
 
-/// The page, with a flash error code or message.
-pub fn checkpoints_url(cx: &Cx, slug: &str, error: Option<&str>, message: Option<&str>) -> String {
+#[derive(serde::Serialize)]
+struct Turned<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    country: &'a str,
+}
+
+/// The page on the checkpoints of `country` (the shop's own when empty),
+/// with a flash error code or message.
+pub fn checkpoints_url(
+    cx: &Cx,
+    slug: &str,
+    country: &str,
+    error: Option<&str>,
+    message: Option<&str>,
+) -> String {
     href!(index, slug: slug.to_owned())
-        .query(Flash { error, message })
+        .query(Turned {
+            error,
+            message,
+            country,
+        })
         .resolve(cx)
+}
+
+/// One of the list the page is turned by: the shop's own checkpoints,
+/// then a country's.
+struct Turn {
+    /// Two letters; empty for the shop's own.
+    code: String,
+    name: String,
+    url: String,
+    shown: bool,
 }
 
 /// The launches gateway in the tenant's streams (403 while suspended).
@@ -158,15 +200,61 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let can_manage = access.can(cx, PERMISSION_TENANT_MANAGE).await?;
     let failed = topcoat::Error::from_anyhow;
     let now = now();
-    let launch = launches(&access)?.load_launch().await.map_err(failed)?;
-    let standing = standing(
-        access.executor()?,
-        context::<Db>(cx),
-        access.tenant_id(),
-        now,
-    )
-    .await
-    .map_err(failed)?;
+    let store = access.executor()?.clone();
+    let db = context::<Db>(cx);
+    let home = home_country(&store, access.tenant_id())
+        .await
+        .map_err(failed)?;
+    let others = countries(&store, db, access.tenant_id())
+        .await
+        .map_err(failed)?;
+    let country = query
+        .country
+        .as_deref()
+        .and_then(timada_launch::normalize_country)
+        .filter(|country| *country != home)
+        .unwrap_or_default();
+    let abroad = !country.is_empty();
+    let (launch, standing) = if abroad {
+        (
+            launches(&access)?
+                .load_country_launch(&country)
+                .await
+                .map_err(failed)?,
+            standing_in(&store, access.tenant_id(), &country, now)
+                .await
+                .map_err(failed)?,
+        )
+    } else {
+        (
+            launches(&access)?.load_launch().await.map_err(failed)?,
+            standing(&store, db, access.tenant_id(), now)
+                .await
+                .map_err(failed)?,
+        )
+    };
+    let mut turns = vec![Turn {
+        code: String::new(),
+        name: format!("{} · the shop", country_name(&home)),
+        url: checkpoints_url(cx, &access.tenant.slug, "", None, None),
+        shown: !abroad,
+    }];
+    for code in others
+        .iter()
+        .chain((abroad && !others.contains(&country)).then_some(&country))
+    {
+        turns.push(Turn {
+            name: country_name(code).to_owned(),
+            url: checkpoints_url(cx, &access.tenant.slug, code, None, None),
+            shown: *code == country,
+            code: code.clone(),
+        });
+    }
+    let days: &[u32] = if abroad {
+        &COUNTRY_CHECKPOINTS
+    } else {
+        &CHECKPOINTS
+    };
     let mut ids: Vec<String> = Vec::new();
     if let Some(launch) = &launch {
         ids.extend(launch.targets.iter().map(|target| target.set_by.clone()));
@@ -214,8 +302,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .or((!standing.currency.is_empty()).then(|| standing.currency.clone()))
         .unwrap_or_else(|| "EUR".to_owned());
     let form_day = held.map(|held| held.by_day.clone()).unwrap_or_default();
-    let lines: Vec<Line> = CHECKPOINTS
-        .into_iter()
+    let lines: Vec<Line> = days
+        .iter()
+        .copied()
         .map(|checkpoint| {
             let at = standing
                 .started_at
@@ -228,7 +317,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             Line {
                 checkpoint,
                 label: checkpoint_label(checkpoint),
-                reads: checkpoint_reads(checkpoint),
+                reads: if abroad {
+                    country_checkpoint_reads(checkpoint)
+                } else {
+                    checkpoint_reads(checkpoint)
+                },
                 key: match (reached, standing.started_at) {
                     (Some(_), _) => "reached",
                     (None, None) => "waiting",
@@ -282,7 +375,27 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .collect();
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
-    let title = format!("Checkpoints · {}", tenant.name);
+    let country_label = country_name(&country).to_owned();
+    let title = if abroad {
+        format!("Checkpoints in {country_label} · {}", tenant.name)
+    } else {
+        format!("Checkpoints · {}", tenant.name)
+    };
+    let heading = if abroad {
+        format!("Checkpoints in {country_label}")
+    } else {
+        "Checkpoints".to_owned()
+    };
+    let counted = if abroad {
+        "Counted in days from the moment the country's own Shopping campaign went live, and judged on the shop's thresholds. Each is read from numbers timada holds and says to go on, to fix or to stop. That is advice: you record what you decide, and nothing is switched off by itself."
+    } else {
+        "Counted in days from the moment the first campaign went live. Each is read from numbers timada holds and says to go on, to fix or to stop. That is advice: you record what you decide, and nothing is switched off by itself."
+    };
+    let waiting = if abroad {
+        "Counted once the country's campaign runs."
+    } else {
+        "Counted once the first campaign runs."
+    };
     let target_url = href!(target::target, slug: slug.clone()).resolve(cx);
     let decide_url = href!(decide::decide, slug: slug.clone()).resolve(cx);
     let thresholds_url = href!(thresholds::thresholds, slug: slug.clone()).resolve(cx);
@@ -293,11 +406,27 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             title: &title,
             shell: Shell::tenant(&tenant, &nav, "checkpoints"),
             page_header(
-                title: "Checkpoints",
+                title: &heading,
                 subtitle: Some("A new shop loses money for weeks by design. A target fixed beforehand, and dates to read the numbers at, keep « is this working » from being answered by mood."),
             )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
+            if turns.len() > 1 {
+                <nav aria-label="Countries" class="mb-6 flex flex-wrap gap-2" data-checkpoint-countries="">
+                    for turn in &turns {
+                        <a
+                            class=(button_variants(if turn.shown { ButtonVariant::Primary } else { ButtonVariant::Outline }, ButtonSize::Sm))
+                            href=(&turn.url)
+                            aria-current=(turn.shown.then_some("page"))
+                            data-checkpoint-country=(&turn.code)
+                        >
+                            (&turn.name)
+                        </a>
+                    }
+                </nav>
+            }
+
+            if !abroad {
             section_card(
                 title: Some("Target"),
                 description: Some("What the shop is to bring a month once its ads are paid, and by when. Set it before the first campaign. A change is kept beside the one before, not written over it."),
@@ -345,9 +474,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 }
             )
 
+            }
+
             section_card(
                 title: Some("Checkpoints"),
-                description: Some("Counted in days from the moment the first campaign went live. Each is read from numbers timada holds and says to go on, to fix or to stop. That is advice: you record what you decide, and nothing is switched off by itself."),
+                description: Some(counted),
                 <ol class="flex flex-col gap-6">
                     for line in &lines {
                         <li class="border-l-2 pl-4" data-checkpoint=(line.checkpoint) data-checkpoint-state=(line.key)>
@@ -359,7 +490,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             </h3>
                             <p class="text-sm text-muted-foreground">(line.reads)</p>
                             if line.key == "waiting" {
-                                <p class="mt-1 text-sm">"Counted once the first campaign runs."</p>
+                                <p class="mt-1 text-sm">(waiting)</p>
                             } else if line.key == "ahead" {
                                 <p class="mt-1 text-sm">"On " <time datetime=(line.at) data-checkpoint-on="">(format_date(line.at))</time> "."</p>
                             } else if line.key == "due" {
@@ -382,6 +513,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 if can_manage {
                                     <form method="post" action=(&decide_url) class="mt-3 flex max-w-xl flex-col gap-3" data-checkpoint-decide="">
                                         <input type="hidden" name="checkpoint" value=(line.checkpoint) />
+                                        <input type="hidden" name="country" value=(&country) />
                                         field(
                                             label(attrs: attributes! { for=(format!("decision-{}", line.checkpoint)) }, "What you decide")
                                             select(
@@ -404,6 +536,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 </ol>
             )
 
+            if !abroad {
             section_card(
                 title: Some("Thresholds"),
                 description: Some("What each checkpoint is judged on. They come from one case study: change them once your own numbers say otherwise. What was read already stays as it was read."),
@@ -422,6 +555,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     </fieldset>
                 </form>
             )
+            }
         )
     })
 }

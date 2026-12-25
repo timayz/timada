@@ -18,15 +18,16 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 use timada_core::Sending;
 
 use crate::aggregator::{
-    CheckpointReached, DecisionRecorded, Figure, Launch, MailClaimed, MailDeferred, MailFailed,
-    MailSent, MailUndeliverable, Notice, Owed, PathTargetsSet, StepConfirmed, StepUnconfirmed,
-    TargetSet, ThresholdsSet,
+    CheckpointReached, CountryCheckpointReached, DecisionRecorded, Figure, Launch, MailClaimed,
+    MailDeferred, MailFailed, MailSent, MailUndeliverable, Notice, Owed, OwedIn, PathTargetsSet,
+    StepConfirmed, StepUnconfirmed, TargetSet, ThresholdsSet,
 };
 use crate::error::LaunchError;
 use crate::value_object::{
-    ADVICES, CHECKPOINTS, CONFIRMED_COUNTRY_STEPS, CONFIRMED_STEPS, DEFAULT_PRODUCTS,
-    DEFAULT_PRODUCTS_PER_CATEGORY, MAX_NOTE_LEN, Reading, THRESHOLDS, Thresholds, checkpoint_at,
-    country_launch_id, judge, launch_id, normalize_country, normalize_threshold, thresholds_of,
+    ADVICES, CHECKPOINTS, CONFIRMED_COUNTRY_STEPS, CONFIRMED_STEPS, COUNTRY_CHECKPOINTS,
+    DEFAULT_PRODUCTS, DEFAULT_PRODUCTS_PER_CATEGORY, MAX_NOTE_LEN, Reading, THRESHOLDS, Thresholds,
+    checkpoint_at, country_launch_id, judge, launch_id, normalize_country, normalize_threshold,
+    thresholds_of,
 };
 
 /// The command gateway. Cheap to clone when `E` is.
@@ -155,6 +156,16 @@ impl LaunchState {
             .unwrap_or((DEFAULT_PRODUCTS_PER_CATEGORY, DEFAULT_PRODUCTS))
     }
 
+    /// Keeps a checkpoint as it was just read. A campaign started again
+    /// elsewhere reads its checkpoints again: the new reading stands in
+    /// place of the old.
+    fn read(&mut self, reached: Reached) {
+        self.reached
+            .retain(|held| held.checkpoint != reached.checkpoint);
+        self.reached.push(reached);
+        self.reached.sort_by_key(|reached| reached.checkpoint);
+    }
+
     /// The checkpoint of day `checkpoint`, once read.
     pub fn reached(&self, checkpoint: u32) -> Option<&Reached> {
         self.reached
@@ -167,7 +178,34 @@ impl LaunchState {
 /// `started_at`: the first whose day came and that `launch` does not hold
 /// for that start. `None` when every one that came was read.
 pub fn checkpoint_due(launch: Option<&LaunchState>, started_at: u64, now: u64) -> Option<u32> {
-    CHECKPOINTS.into_iter().find(|checkpoint| {
+    due_among(&CHECKPOINTS, launch, started_at, now)
+}
+
+/// [`checkpoint_due`], for a country opened beside the first: `launch` is
+/// that country's, `started_at` the start of its own campaign.
+pub fn country_checkpoint_due(
+    launch: Option<&LaunchState>,
+    started_at: u64,
+    now: u64,
+) -> Option<u32> {
+    due_among(&COUNTRY_CHECKPOINTS, launch, started_at, now)
+}
+
+/// [`checkpoint_ahead`], for a country opened beside the first.
+pub fn country_checkpoint_ahead(started_at: u64, now: u64) -> Option<(u32, u64)> {
+    COUNTRY_CHECKPOINTS
+        .into_iter()
+        .map(|checkpoint| (checkpoint, checkpoint_at(started_at, checkpoint)))
+        .find(|(_, at)| now < *at)
+}
+
+fn due_among(
+    checkpoints: &[u32],
+    launch: Option<&LaunchState>,
+    started_at: u64,
+    now: u64,
+) -> Option<u32> {
+    checkpoints.iter().copied().find(|checkpoint| {
         now >= checkpoint_at(started_at, *checkpoint)
             && !launch.is_some_and(|launch| {
                 launch
@@ -191,6 +229,7 @@ pub fn launch_projection<E: Executor>() -> Projection<E, LaunchState> {
         .handler(on_target_set())
         .handler(on_thresholds_set())
         .handler(on_checkpoint_reached())
+        .handler(on_country_checkpoint_reached())
         .handler(on_decision_recorded())
         .handler(on_step_confirmed())
         .handler(on_step_unconfirmed())
@@ -232,7 +271,7 @@ async fn on_checkpoint_reached(
     launch: &mut LaunchState,
 ) -> anyhow::Result<()> {
     launch.id = event.aggregate_id.to_owned();
-    let reached = Reached {
+    launch.read(Reached {
         checkpoint: event.data.checkpoint,
         started_at: event.data.started_at,
         reached_at: event.timestamp,
@@ -245,14 +284,30 @@ async fn on_checkpoint_reached(
         advice: event.data.advice.to_owned(),
         why: event.data.why.to_owned(),
         decision: None,
-    };
-    // A campaign started again elsewhere reads its checkpoints again: the
-    // new reading stands in place of the old.
-    launch
-        .reached
-        .retain(|held| held.checkpoint != reached.checkpoint);
-    launch.reached.push(reached);
-    launch.reached.sort_by_key(|reached| reached.checkpoint);
+    });
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_country_checkpoint_reached(
+    event: Event<CountryCheckpointReached>,
+    launch: &mut LaunchState,
+) -> anyhow::Result<()> {
+    launch.id = event.aggregate_id.to_owned();
+    launch.read(Reached {
+        checkpoint: event.data.checkpoint,
+        started_at: event.data.started_at,
+        reached_at: event.timestamp,
+        figures: event
+            .data
+            .figures
+            .iter()
+            .map(|figure| (figure.name.clone(), figure.value.clone()))
+            .collect(),
+        advice: event.data.advice.to_owned(),
+        why: event.data.why.to_owned(),
+        decision: None,
+    });
     Ok(())
 }
 
@@ -282,6 +337,9 @@ async fn on_decision_recorded(
 #[derive(Debug, PartialEq, Eq)]
 pub struct NoticeState {
     pub id: String,
+    /// The country the checkpoint is of, its two letters; empty for the
+    /// shop's own.
+    pub country: String,
     pub checkpoint: u32,
     /// Unix seconds: no retry is made past it.
     pub expires_at: u64,
@@ -293,6 +351,7 @@ pub struct NoticeState {
 pub fn notice_projection<E: Executor>() -> Projection<E, NoticeState> {
     Projection::new::<Notice>()
         .handler(on_notice_owed())
+        .handler(on_notice_owed_in())
         .handler(on_notice_claimed())
         .handler(on_notice_sent())
         .handler(on_notice_undeliverable())
@@ -304,6 +363,16 @@ pub fn notice_projection<E: Executor>() -> Projection<E, NoticeState> {
 #[evento::handler]
 async fn on_notice_owed(event: Event<Owed>, state: &mut NoticeState) -> anyhow::Result<()> {
     state.id = event.aggregate_id.to_owned();
+    state.checkpoint = event.data.checkpoint;
+    state.expires_at = event.data.expires_at;
+    state.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_notice_owed_in(event: Event<OwedIn>, state: &mut NoticeState) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    state.country = event.data.country.to_owned();
     state.checkpoint = event.data.checkpoint;
     state.expires_at = event.data.expires_at;
     state.updated_at = event.timestamp;
@@ -610,6 +679,24 @@ impl<E: Executor> Command<E> {
         if !CHECKPOINTS.contains(&checkpoint) {
             return Err(LaunchError::UnknownCheckpoint);
         }
+        self.decide_on(
+            &launch_id(),
+            (actor_user_id, checkpoint, decision, note),
+            routing_key,
+        )
+        .await
+    }
+}
+
+impl<E: Executor> Command<E> {
+    /// Records a decision at a checkpoint read on the stream `id`: the
+    /// shop's launch or a country's.
+    async fn decide_on(
+        &self,
+        id: &str,
+        (actor_user_id, checkpoint, decision, note): (&str, u32, &str, &str),
+        routing_key: Option<String>,
+    ) -> Result<(), LaunchError> {
         if !ADVICES.contains(&decision) {
             return Err(LaunchError::InvalidDecision);
         }
@@ -617,7 +704,7 @@ impl<E: Executor> Command<E> {
         if note.chars().count() > MAX_NOTE_LEN {
             return Err(LaunchError::NoteTooLong);
         }
-        self.settle(routing_key, |launch, write| {
+        self.settle_on(id, routing_key, |launch, write| {
             let reached = launch
                 .and_then(|launch| launch.reached(checkpoint))
                 .ok_or(LaunchError::NotReached)?;
@@ -639,7 +726,10 @@ impl<E: Executor> Command<E> {
         .await?;
         Ok(())
     }
+}
 
+#[evento::command]
+impl<E: Executor> Command<E> {
     /// Says, for a member, that the step `step` of the launch path holds
     /// (`holds`), or takes that word back. One of [`CONFIRMED_STEPS`]; the
     /// same again is a no-op.
@@ -673,6 +763,87 @@ impl<E: Executor> Command<E> {
         })
         .await?;
         Ok(())
+    }
+
+    /// Records the checkpoint `reading` is of for `country`, whose own
+    /// campaign started at `started_at`: its numbers, and what they say
+    /// against the shop's thresholds, on the country's stream. One of
+    /// [`COUNTRY_CHECKPOINTS`]. Whether it was written: one read already
+    /// for that start is left as it is.
+    pub async fn record_country_checkpoint(
+        &self,
+        actor: &str,
+        country: &str,
+        started_at: u64,
+        reading: Reading,
+        routing_key: Option<String>,
+    ) -> Result<bool, LaunchError> {
+        let country = normalize_country(country).ok_or(LaunchError::InvalidCountry)?;
+        let checkpoint = reading.checkpoint();
+        if !COUNTRY_CHECKPOINTS.contains(&checkpoint) {
+            return Err(LaunchError::UnknownCheckpoint);
+        }
+        // The thresholds are the shop's: a country is judged as the shop is.
+        let thresholds = self
+            .load_launch()
+            .await?
+            .as_ref()
+            .map(LaunchState::thresholds)
+            .unwrap_or_default();
+        let (advice, why) = judge(&thresholds, &reading);
+        self.settle_on(
+            &country_launch_id(&country),
+            routing_key,
+            |launch, write| {
+                let read = launch.is_some_and(|launch| {
+                    launch
+                        .reached(checkpoint)
+                        .is_some_and(|reached| reached.started_at == started_at)
+                });
+                if read {
+                    return Ok(false);
+                }
+                write.event(&CountryCheckpointReached {
+                    country: country.clone(),
+                    checkpoint,
+                    started_at,
+                    figures: reading
+                        .figures()
+                        .into_iter()
+                        .map(|(name, value)| Figure { name, value })
+                        .collect(),
+                    advice: advice.to_owned(),
+                    why: why.clone(),
+                    reached_by: actor.to_owned(),
+                });
+                Ok(true)
+            },
+        )
+        .await
+    }
+
+    /// Records what the merchant decided at `checkpoint` of `country`, and
+    /// why, as [`record_decision`](Self::record_decision) does for the
+    /// shop's own.
+    pub async fn record_country_decision(
+        &self,
+        actor_user_id: &str,
+        country: &str,
+        checkpoint: u32,
+        decision: &str,
+        note: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), LaunchError> {
+        let country = normalize_country(country).ok_or(LaunchError::InvalidCountry)?;
+        if !COUNTRY_CHECKPOINTS.contains(&checkpoint) {
+            return Err(LaunchError::UnknownCheckpoint);
+        }
+        self.decide_on(
+            &country_launch_id(&country),
+            (actor_user_id, checkpoint, decision, note),
+            routing_key,
+        )
+        .await
     }
 
     /// Says, for a member, that the step `step` of the path of `country`
