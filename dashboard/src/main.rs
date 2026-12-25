@@ -45,6 +45,7 @@ mod message_notifications;
 mod meta_conversions;
 mod metrics;
 mod net;
+mod offer_prices;
 mod newsletter;
 mod newsletter_confirmations;
 mod newsletter_keys;

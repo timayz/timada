@@ -288,6 +288,26 @@ pub fn require_in_stock(
     }
 }
 
+/// The product as a shopper of `country` buys it: at the country's prices,
+/// without what has none there, when the shop prices it apart; the shop's
+/// own otherwise.
+async fn sellable_in(
+    catalog: &impl QuoteSource,
+    product_id: &str,
+    country: Option<&str>,
+) -> anyhow::Result<Option<Sellable>> {
+    let Some(sold) = catalog.sellable(product_id).await? else {
+        return Ok(None);
+    };
+    Ok(Some(match country {
+        Some(country) => match catalog.country_prices(&sold.id, country).await? {
+            Some(prices) => sold.priced_in(&prices),
+            None => sold,
+        },
+        None => sold,
+    }))
+}
+
 /// What `catalog` says of a line of the cart `cart_id`: the product to price
 /// it from, or why the shopper cannot buy it as it stands (`Unavailable`,
 /// `VariantRequired`, `VariantNotFound` or `OutOfStock`). The outer error is
@@ -300,15 +320,7 @@ async fn line_terms(
     item: &CartItem,
     country: Option<&str>,
 ) -> Result<Result<Sellable, OrderError>, OrderError> {
-    let mut product = catalog.sellable(&item.product_id).await?;
-    if let Some(country) = country
-        && let Some(sold) = product.take()
-    {
-        product = Some(match catalog.country_prices(&sold.id, country).await? {
-            Some(prices) => sold.priced_in(&prices),
-            None => sold,
-        });
-    }
+    let product = sellable_in(catalog, &item.product_id, country).await?;
     if let Err(refusal) = require_sellable(product.as_ref(), item) {
         return Ok(Err(refusal));
     }
@@ -465,7 +477,8 @@ impl<E: Executor> super::Command<E> {
                 },
             });
         }
-        self.price_offers(&mut quote, priced, catalog).await?;
+        self.price_offers(&mut quote, priced, country, catalog)
+            .await?;
         quote.total_cents = quote.subtotal_cents;
         if let (Some(code), Some(currency)) = (&cart.discount_code, &quote.currency) {
             match self
@@ -510,13 +523,16 @@ impl<E: Executor> super::Command<E> {
     /// Puts the lines priced at full price on the quote, each one an offer
     /// prices split in two (its one unit at the offer's price, the others at
     /// full price), adds them up, and lists the offers the cart may take.
+    /// A cart priced for a country the shop prices apart takes each offer
+    /// at what it costs there, and none that has no price there.
     async fn price_offers(
         &self,
         quote: &mut Quote,
         priced: Vec<OrderLine>,
+        country: Option<&str>,
         catalog: &impl QuoteSource,
     ) -> Result<(), OrderError> {
-        let offers = match &quote.currency {
+        let mut offers = match &quote.currency {
             Some(_) => offers_projection()
                 .load(offers_id())
                 .tenant(&self.tenant)
@@ -526,6 +542,16 @@ impl<E: Executor> super::Command<E> {
             None => OffersState::default(),
         };
         let currency = quote.currency.clone().unwrap_or_default();
+        // Whether the cart was priced as a market: asked of its first
+        // line, and only of a shop that makes offers.
+        if let (Some(country), Some(line), false) = (country, priced.first(), offers.offers.is_empty())
+            && catalog
+                .country_prices(&line.product_id, country)
+                .await?
+                .is_some()
+        {
+            offers = offers.sold_in(country, &currency);
+        }
         let now = timada_discounts::unix_now();
         let items: Vec<OfferItem<'_>> = priced
             .iter()
@@ -585,7 +611,7 @@ impl<E: Executor> super::Command<E> {
                 variant_id: offer.variant_id.clone(),
                 quantity: 1,
             };
-            let product = catalog.sellable(&offer.product_id).await?;
+            let product = sellable_in(catalog, &offer.product_id, country).await?;
             let product = match require_sellable(product.as_ref(), &item) {
                 Ok(()) => product.expect("a sellable product is some"),
                 Err(

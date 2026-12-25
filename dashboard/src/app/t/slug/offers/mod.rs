@@ -9,7 +9,8 @@ pub mod offer_id;
 
 use std::collections::HashMap;
 
-use timada_catalog::{ProductFilter, ProductStatus, format_money, products_of_tenant};
+use timada_catalog::{Market, ProductFilter, ProductStatus, format_money, products_of_tenant};
+use timada_core::format_amount;
 use timada_core::page::PageFrom;
 use timada_discounts::{MAX_OFFER_TITLE_LEN, Offer, unix_now};
 use timada_tenancy::{PERMISSION_DISCOUNTS_MANAGE, PERMISSION_DISCOUNTS_READ};
@@ -31,8 +32,10 @@ use crate::components::table::{
     table, table_body, table_cell, table_head, table_header, table_row,
 };
 use crate::db::Db;
+use crate::sales_report::countries::country_name;
 use crate::ui::{
-    Shell, Tone, document, empty_row, jump_link, notice, page_header, section_card, status_badge,
+    LINK, Shell, Tone, document, empty_row, jump_link, notice, page_header, section_card,
+    status_badge,
 };
 
 /// How many products the pickers list, most recently changed first.
@@ -148,6 +151,58 @@ fn describe_conditions(offer: &Offer, products: &[(String, String)]) -> String {
     }
 }
 
+/// What an offer costs in one country the shop prices apart, as its row
+/// shows.
+#[derive(Debug, PartialEq, Eq)]
+struct CountryRow {
+    offer_id: String,
+    /// The item the offer is for.
+    item: String,
+    country: String,
+    /// The country's name.
+    name: String,
+    currency: String,
+    /// What the one unit costs there; `None` while it is worked out, or
+    /// where no rate is published and nobody typed one.
+    price: Option<String>,
+    /// The minimum for the rest of the cart there, for an offer with one.
+    min: Option<String>,
+    /// Where the price comes from, in words.
+    set: &'static str,
+    /// The price typed, to fill its field again.
+    typed: String,
+}
+
+/// The rows of an offer: one a market, in the order the shop opened them.
+fn country_rows(offer: &Offer, item: &str, markets: &[Market]) -> Vec<CountryRow> {
+    markets
+        .iter()
+        .map(|market| {
+            let held = offer.country(&market.country);
+            let by_hand = held.and_then(|held| held.by_hand_in(&market.currency));
+            let price = held.and_then(|held| held.price_in(&market.currency));
+            CountryRow {
+                offer_id: offer.id.clone(),
+                item: item.to_owned(),
+                country: market.country.clone(),
+                name: country_name(&market.country).to_owned(),
+                currency: market.currency.clone(),
+                price: price.map(|cents| format_money(cents, &market.currency)),
+                min: held
+                    .and_then(|held| held.worked_in(&market.currency))
+                    .and_then(|worked| worked.min_subtotal_cents)
+                    .map(|cents| format_money(cents, &market.currency)),
+                set: match (by_hand, price) {
+                    (Some(_), _) => "By hand",
+                    (None, Some(_)) => "By the rule",
+                    (None, None) => "Not yet",
+                },
+                typed: by_hand.map(format_amount).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
 /// Where an offer stands, in words.
 fn describe_status(offer: &Offer, now: u64) -> &'static str {
     if !offer.active {
@@ -175,6 +230,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .await
         .map_err(topcoat::Error::from_anyhow)?;
     let (items, products, labels) = catalog_items(cx, &access).await?;
+    // The countries the shop prices apart: an offer costs something of
+    // its own in each.
+    let markets = timada_catalog::Command::new(access.executor()?.clone(), access.tenant_id())
+        .load_markets()
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
     // How many orders took each offer, from the orders' read model.
     let taken = timada_orders::offer_take_counts(context::<Db>(cx), access.tenant_id())
         .await
@@ -193,9 +254,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             (offer, item, conditions, window, status)
         })
         .collect();
+    let country_rows: Vec<CountryRow> = rows
+        .iter()
+        .flat_map(|(offer, item, ..)| country_rows(offer, item, &markets))
+        .collect();
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let title = format!("Offers · {}", tenant.name);
+    let markets_url = href!(super::markets::index, slug: slug.clone()).resolve(cx);
 
     Ok(view! {
         document(
@@ -271,6 +337,68 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     )
                 )
             )
+
+            if !country_rows.is_empty() {
+                section_card(
+                    title: Some("Prices by country"),
+                    attrs: attributes! { data-offer-countries="" },
+                    <p class="text-sm text-muted-foreground">
+                        "In a country the shop prices apart, an offer costs what that country's rule makes of its price, worked out once and kept until the rule changes, or the price typed here. Its minimum for the rest of the cart follows the same rule, to a whole number. An offer with no price in a country is not made there. The countries and their rules are on the "
+                        <a class=(LINK) href=(&markets_url)>"Markets"</a> " page."
+                    </p>
+                    table(
+                        table_header(
+                            table_row(
+                                table_head("Item")
+                                table_head("Country")
+                                table_head(attrs: attributes! { class="text-right" }, "Offer price there")
+                                table_head("Rest of the cart from")
+                                table_head("Set")
+                                if can_manage {
+                                    table_head("Typed price")
+                                }
+                            )
+                        )
+                        table_body(
+                            for row in &country_rows {
+                                table_row(
+                                    attrs: attributes! { data-offer-country=(format!("{}:{}", row.item, row.country)) },
+                                    table_cell(attrs: attributes! { class="whitespace-normal" }, (&row.item))
+                                    table_cell((&row.name))
+                                    table_cell(
+                                        attrs: attributes! { class="text-right tabular-nums" data-offer-country-price="" },
+                                        if let Some(price) = &row.price {
+                                            (price)
+                                        } else {
+                                            <span class="text-muted-foreground">"No price"</span>
+                                        }
+                                    )
+                                    table_cell(
+                                        attrs: attributes! { class="tabular-nums" },
+                                        if let Some(min) = &row.min { (min) } else { "—" }
+                                    )
+                                    table_cell(
+                                        attrs: attributes! { data-offer-country-set="" },
+                                        (row.set)
+                                    )
+                                    if can_manage {
+                                        table_cell(
+                                            <form method="post" action=(href!(offer_id::country::country, slug: slug.clone(), offer_id::offer_id: row.offer_id.clone())) class="flex items-center gap-2">
+                                                <input type="hidden" name="country" value=(&row.country) />
+                                                input(attrs: attributes! {
+                                                    name="price" type="text" inputmode="decimal" class="w-28"
+                                                    aria-label=(format!("Price of the offer on {} in {} ({})", row.item, row.name, row.currency)) value=(&row.typed)
+                                                })
+                                                button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" aria-label=(format!("Save the price of the offer on {} in {}", row.item, row.name)) }, "Save")
+                                            </form>
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    )
+                )
+            }
 
             if can_manage {
                 section_card(
@@ -349,5 +477,75 @@ fn offer_tone(active: bool, status: &str) -> Tone {
         (false, _) => Tone::Warning,
         (true, "Active") => Tone::Success,
         (true, _) => Tone::Info,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use timada_catalog::{PriceEnding, SAME_PRICE_BPS};
+    use timada_discounts::{OfferCountry, OfferCountryPrice};
+
+    use super::*;
+
+    fn market(country: &str, currency: &str) -> Market {
+        Market {
+            country: country.to_owned(),
+            currency: currency.to_owned(),
+            multiplier_bps: SAME_PRICE_BPS,
+            ending: PriceEnding::NinetyNine,
+        }
+    }
+
+    #[test]
+    fn an_offer_shows_what_it_costs_in_each_market() {
+        let offer = Offer {
+            id: "o1".to_owned(),
+            price_cents: 1200,
+            currency: "EUR".to_owned(),
+            min_subtotal_cents: Some(5000),
+            countries: vec![
+                OfferCountry {
+                    country: "GB".to_owned(),
+                    worked: Some(OfferCountryPrice {
+                        country: "GB".to_owned(),
+                        currency: "GBP".to_owned(),
+                        price_cents: 1099,
+                        min_subtotal_cents: Some(4400),
+                        ..Default::default()
+                    }),
+                    by_hand: Some(999),
+                    by_hand_currency: "GBP".to_owned(),
+                },
+                // Typed while Sweden paid in euros: read by nobody now.
+                OfferCountry {
+                    country: "SE".to_owned(),
+                    worked: None,
+                    by_hand: Some(1300),
+                    by_hand_currency: "EUR".to_owned(),
+                },
+            ],
+            ..Default::default()
+        };
+        let rows = country_rows(&offer, "Tracker", &[market("GB", "GBP"), market("SE", "SEK")]);
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.country.as_str(),
+                    row.price.as_deref(),
+                    row.min.as_deref(),
+                    row.set,
+                    row.typed.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("GB", Some("9.99 £"), Some("44.00 £"), "By hand", "9.99"),
+                ("SE", None, None, "Not yet", ""),
+            ]
+        );
+        assert!(country_rows(&offer, "Tracker", &[]).is_empty());
     }
 }

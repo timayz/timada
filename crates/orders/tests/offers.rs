@@ -262,3 +262,158 @@ async fn a_total_shown_before_the_offer_ended_is_refused() {
         Err(OrderError::PriceChanged { total_cents: 5000 })
     ));
 }
+
+/// The United Kingdom priced apart in pounds: the tracker 25.99 £ and the
+/// bowl 17.99 £ there, typed.
+async fn open_britain(orders: &Orders, tracker: &str, bowl: &str) {
+    use timada_catalog::{HandPrice, Market, PriceEnding, SAME_PRICE_BPS};
+    let catalog = timada_catalog::Command::new(orders.executor().clone(), TENANT);
+    catalog
+        .open_market(
+            ALICE,
+            Market {
+                country: "GB".into(),
+                currency: "GBP".into(),
+                multiplier_bps: SAME_PRICE_BPS,
+                ending: PriceEnding::NinetyNine,
+            },
+        )
+        .await
+        .unwrap();
+    for (product, cents) in [(tracker, 2599), (bowl, 1799)] {
+        catalog
+            .set_country_prices(
+                ALICE,
+                product,
+                "GB",
+                &[HandPrice {
+                    variant_id: None,
+                    amount_cents: Some(cents),
+                    compare_at_cents: None,
+                }],
+            )
+            .await
+            .unwrap();
+    }
+}
+
+fn worked_in_britain(price_cents: u64, min: Option<u64>) -> timada_discounts::OfferCountryPrice {
+    timada_discounts::OfferCountryPrice {
+        country: "GB".into(),
+        currency: "GBP".into(),
+        price_cents,
+        min_subtotal_cents: min,
+        multiplier_bps: 10_000,
+        ending: "99".into(),
+        rate_micros: 867_100,
+        rate_day: "2026-06-15".into(),
+    }
+}
+
+#[tokio::test]
+async fn a_country_priced_apart_takes_the_offer_at_its_price_there() {
+    let (orders, discounts, tracker, bowl, offer_id) =
+        shop(|tracker, _| tracker_offer(tracker)).await;
+    open_britain(&orders, &tracker, &bowl).await;
+    let cart_id = cart_with(&orders, &bowl, 1).await;
+
+    // No price in the country yet: the offer is not made there, rather
+    // than at 12.00 of another currency.
+    let quote = orders.quote_cart_in(&cart_id, Some("GB")).await.unwrap();
+    assert_eq!(quote.currency.as_deref(), Some("GBP"));
+    assert!(quote.offers.is_empty(), "{:?}", quote.offers);
+
+    assert!(
+        discounts
+            .keep_worked_offer_prices(DASHBOARD, &offer_id, vec![worked_in_britain(1099, None)])
+            .await
+            .unwrap()
+    );
+    // The same rule again writes nothing.
+    assert!(
+        !discounts
+            .keep_worked_offer_prices(DASHBOARD, &offer_id, vec![worked_in_britain(1199, None)])
+            .await
+            .unwrap()
+    );
+    let quote = orders.quote_cart_in(&cart_id, Some("GB")).await.unwrap();
+    let [suggested] = quote.offers.as_slice() else {
+        panic!("one offer: {:?}", quote.offers);
+    };
+    assert_eq!(
+        (suggested.unit_amount_cents, suggested.offer_amount_cents),
+        (2599, 1099)
+    );
+    // The rest of the world still pays the shop's own.
+    let quote = orders.quote_cart_in(&cart_id, Some("FR")).await.unwrap();
+    assert_eq!(quote.offers[0].offer_amount_cents, 1200);
+    let quote = orders.quote_cart(&cart_id).await.unwrap();
+    assert_eq!(quote.offers[0].offer_amount_cents, 1200);
+
+    orders
+        .add_to_cart(SHOPPER, &cart_id, item(&tracker, None, 2))
+        .await
+        .unwrap();
+    let quote = orders.quote_cart_in(&cart_id, Some("GB")).await.unwrap();
+    // 17.99 + 10.99 + 25.99.
+    assert_eq!(quote.subtotal_cents, 5497);
+    let line_offer = quote.line_offers[1].as_ref().unwrap();
+    assert_eq!(line_offer.full_unit_amount_cents, 2599);
+    assert_eq!(quote.lines[1].unit_amount_cents, 1099);
+
+    // A typed price stands before it; one not below the item's is refused.
+    discounts
+        .set_offer_country_price(ALICE, &offer_id, "gb", Some(999))
+        .await
+        .unwrap();
+    let quote = orders.quote_cart_in(&cart_id, Some("GB")).await.unwrap();
+    assert_eq!(quote.lines[1].unit_amount_cents, 999);
+    for (country, cents, refusal) in [
+        ("GB", 2599, "invalid_offer_price"),
+        ("GB", 0, "invalid_offer_price"),
+        ("SE", 999, "offer_country"),
+    ] {
+        let err = discounts
+            .set_offer_country_price(ALICE, &offer_id, country, Some(cents))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Some(refusal), "{country} {cents}");
+    }
+    discounts
+        .set_offer_country_price(ALICE, &offer_id, "GB", None)
+        .await
+        .unwrap();
+    let quote = orders.quote_cart_in(&cart_id, Some("GB")).await.unwrap();
+    assert_eq!(quote.lines[1].unit_amount_cents, 1099);
+}
+
+#[tokio::test]
+async fn an_offers_minimum_is_the_one_of_the_country() {
+    let (orders, discounts, tracker, bowl, offer_id) = shop(|tracker, _| CreateOffer {
+        min_subtotal_cents: Some(4000),
+        ..tracker_offer(tracker)
+    })
+    .await;
+    open_britain(&orders, &tracker, &bowl).await;
+    discounts
+        .keep_worked_offer_prices(
+            DASHBOARD,
+            &offer_id,
+            vec![worked_in_britain(1099, Some(3500))],
+        )
+        .await
+        .unwrap();
+    // One bowl at 17.99 £ is short of 35 £; two are 35.98 £.
+    let cart_id = cart_with(&orders, &bowl, 1).await;
+    let quote = orders.quote_cart_in(&cart_id, Some("GB")).await.unwrap();
+    assert!(quote.offers.is_empty());
+    orders
+        .add_to_cart(SHOPPER, &cart_id, item(&bowl, None, 1))
+        .await
+        .unwrap();
+    let quote = orders.quote_cart_in(&cart_id, Some("GB")).await.unwrap();
+    assert_eq!(quote.offers.len(), 1);
+    // In euros two bowls are 40.00 €, the shop's own minimum.
+    let quote = orders.quote_cart(&cart_id).await.unwrap();
+    assert_eq!(quote.offers.len(), 1);
+}

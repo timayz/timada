@@ -55,6 +55,10 @@ pub enum DiscountError {
     InvalidOfferPrice,
     #[error("the offer must be priced in the product's currency")]
     OfferCurrency,
+    /// A price was given for a country the shop does not price apart,
+    /// whose shoppers pay the offer's own.
+    #[error("the shop does not price this country apart")]
+    OfferCountry,
     #[error("an offer title is at most 80 characters")]
     InvalidOfferTitle,
     #[error("the minimum must be a positive amount")]
@@ -117,6 +121,7 @@ impl DiscountError {
             Self::OfferVariant => "offer_variant",
             Self::InvalidOfferPrice => "invalid_offer_price",
             Self::OfferCurrency => "offer_currency",
+            Self::OfferCountry => "offer_country",
             Self::InvalidOfferTitle => "invalid_offer_title",
             Self::InvalidMinSubtotal => "invalid_min_subtotal",
             Self::TooManyOffers => "too_many_offers",

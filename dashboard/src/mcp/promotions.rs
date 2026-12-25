@@ -32,10 +32,31 @@ pub async fn offers(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refus
         .offers()
         .await?;
     let catalog = timada_catalog::Command::new(caller.store.clone(), tenant_id);
+    let markets = catalog.load_markets().await?;
     let taken = timada_orders::offer_take_counts(caller.db, tenant_id).await?;
     let mut listed = Vec::with_capacity(offers.len());
     for offer in &offers {
         let product = catalog.load_product(&offer.product_id).await?;
+        // What it costs in each country the shop prices apart; a country
+        // without a price is not offered it.
+        let countries: Vec<Value> = markets
+            .iter()
+            .map(|market| {
+                let held = offer.country(&market.country);
+                json!({
+                    "country": market.country,
+                    "currency": market.currency,
+                    "price": held
+                        .and_then(|held| held.price_in(&market.currency))
+                        .map(format_amount),
+                    "min_subtotal": held
+                        .and_then(|held| held.worked_in(&market.currency))
+                        .and_then(|worked| worked.min_subtotal_cents)
+                        .map(format_amount),
+                    "typed": held.is_some_and(|held| held.by_hand_in(&market.currency).is_some()),
+                })
+            })
+            .collect();
         listed.push(json!({
             "id": offer.id,
             "product_id": offer.product_id,
@@ -46,6 +67,7 @@ pub async fn offers(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refus
             "title": offer.title,
             "requires_product_id": offer.requires_product_id,
             "min_subtotal": offer.min_subtotal_cents.map(format_amount),
+            "countries": countries,
             "starts": offer.starts_at.map(format_date),
             "ends": last_day(offer.ends_at),
             "active": offer.active,

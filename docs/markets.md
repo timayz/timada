@@ -124,8 +124,7 @@ shown another country's total is refused with `price_changed`, never
 charged a total they did not see.
 
 Not yet per country, and said on the pull requests of #967: the price
-filter and the sort by price of a listing go by the shop's own prices; an
-offer priced in the shop's currency does not apply to a cart in another; a
+filter and the sort by price of a listing go by the shop's own prices; a
 sale in another currency than the shop's costs records no profit (#970).
 
 ## A discount code in another currency
@@ -157,6 +156,41 @@ A cart in a currency the discount has no amount for (no rate published and
 nothing typed, or a market opened a moment ago) refuses the code with
 `discount_currency`, as before. What is taken off never leaves less than
 the currency's smallest card charge (`min_charge_cents`).
+
+## A checkout offer in a country
+
+An offer prices one unit of an item below its price. In a country the shop
+prices apart the item has a price of its own, so the offer has one too,
+kept in the shop's offers stream (`timada-discounts/Offers`):
+
+| Event | What it says |
+|---|---|
+| `OfferWorkedOut` | What the offer costs in the countries named (`OfferCountryPrice`: the price, the minimum for the rest of the cart, the rule and the rate they came from); a country named replaces what was worked out for it before |
+| `OfferSetByHand` | What a person says it costs in a country, in the currency its shoppers pay in, or `None` to go back to the one worked out |
+
+The saga `timada-dashboard/offer-prices` (`dashboard/src/offer_prices.rs`)
+hears an offer created and a market opened or changed. For each market
+whose price held did not come from the rule the market has now
+(`OfferCountryPrice::by_rule_of`), it converts the offer's price at the
+euro reference rate of the day, multiplies it and moves it up to the
+market's ending, as a product's price is (`Market::price`); the offer's
+minimum the same way, up to a whole unit. 12 € is 10.99 £ in a market on
+`.99`, from 50 € is from 44 £. One event an offer names every country
+worked out, so the stream grows by the offers, not by the countries. An
+offer's own price never changes: a country's price stands until the
+market's rule does.
+
+A typed price stands before the one worked out while the country still
+pays in the currency it was typed in (`OfferCountry::price_in`); it must be
+below what the item costs there. The Offers page lists each offer in each
+market under "Prices by country", with the field to type one.
+
+A cart priced for a market takes the offers as that country gets them
+(`OffersState::sold_in`): at the country's price and minimum, and only
+below what the item costs there. An offer with no price in the market (a
+currency without a published rate and nothing typed, or a market opened a
+moment ago) is not made there, rather than at the shop's own price. Every
+other country gets the offer as the shop made it.
 
 ## A country's feed
 

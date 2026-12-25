@@ -215,4 +215,22 @@ pub enum Offers {
         offer_id: String,
         archived_by: String,
     },
+    /// What the offer costs in countries the shop prices apart, as each
+    /// country's rule gave it: a country named replaces the price worked
+    /// out for it before.
+    OfferWorkedOut {
+        offer_id: String,
+        prices: Vec<crate::value_object::OfferCountryPrice>,
+        worked_by: String,
+    },
+    /// What a person says the offer costs in a country, in the currency
+    /// its shoppers pay in, which stands before the one worked out; `None`
+    /// goes back to that one.
+    OfferSetByHand {
+        offer_id: String,
+        country: String,
+        currency: String,
+        price_cents: Option<u64>,
+        set_by: String,
+    },
 }
