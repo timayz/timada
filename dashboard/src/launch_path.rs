@@ -12,6 +12,10 @@
 //! The steps that must hold before ads start are marked
 //! ([`Step::before_ads`]): the first campaign is not prepared while one of
 //! them does not ([`blocking`], read by [`crate::campaigns::ready`]).
+//!
+//! A country opened beside the first has a path of its own ([`country`]).
+
+pub mod country;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -74,6 +78,8 @@ pub enum Fix {
     Study(Option<String>),
     /// The page of the campaigns.
     Campaigns,
+    /// The page of the campaigns of one country.
+    CampaignsOf(String),
     /// A page outside timada.
     Outside(String),
 }

@@ -55,6 +55,25 @@ pub const CONFIRMED_STEPS: [&str; 8] = [
     STEP_SPEED,
 ];
 
+/// A country the shop opens beside its first: shoppers there are offered
+/// the payment methods they expect.
+pub const STEP_COUNTRY_PAYMENTS: &str = "country_payments";
+/// The VAT of what is sold there is settled.
+pub const STEP_COUNTRY_VAT: &str = "country_vat";
+/// The legal pages and the return terms read in the country's language,
+/// and say what is true of a sale there.
+pub const STEP_COUNTRY_LEGAL: &str = "country_legal";
+/// Merchant Center holds the country's feed, and accepts it.
+pub const STEP_COUNTRY_FEED: &str = "country_feed";
+
+/// The steps of a country's path a member confirms: timada cannot know.
+pub const CONFIRMED_COUNTRY_STEPS: [&str; 4] = [
+    STEP_COUNTRY_PAYMENTS,
+    STEP_COUNTRY_VAT,
+    STEP_COUNTRY_LEGAL,
+    STEP_COUNTRY_FEED,
+];
+
 /// How many products a category at the bottom of the tree is to hold, and
 /// how many the shop, until the shop says otherwise.
 pub const DEFAULT_PRODUCTS_PER_CATEGORY: u32 = 10;
@@ -64,6 +83,20 @@ pub const DEFAULT_PRODUCTS: u32 = 200;
 /// whatever the aggregate.
 pub fn launch_id() -> String {
     evento::hash_ids(vec!["launch"])
+}
+
+/// The stream of what the shop holds about opening `country` (two
+/// letters, upper case): the words its members gave on that country's
+/// path. The shop's own launch stands for the country it started in.
+pub fn country_launch_id(country: &str) -> String {
+    evento::hash_ids(vec!["launch", country])
+}
+
+/// A country as a stream is named by: two letters, upper case.
+pub fn normalize_country(country: &str) -> Option<String> {
+    let country = country.trim();
+    (country.len() == 2 && country.bytes().all(|b| b.is_ascii_alphabetic()))
+        .then(|| country.to_ascii_uppercase())
 }
 
 /// The stream of the notice of one checkpoint.
@@ -682,5 +715,10 @@ mod tests {
         assert_eq!(checkpoint_at(1_000, 21), 1_000 + 21 * 86_400);
         assert_ne!(notice_id(21), notice_id(45));
         assert_ne!(notice_id(21), launch_id());
+        assert_ne!(country_launch_id("DE"), launch_id());
+        assert_ne!(country_launch_id("DE"), country_launch_id("NL"));
+        assert_eq!(normalize_country(" de ").as_deref(), Some("DE"));
+        assert_eq!(normalize_country("DEU"), None);
+        assert_eq!(normalize_country("d1"), None);
     }
 }

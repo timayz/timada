@@ -4715,3 +4715,95 @@ async fn an_approved_replacement_is_offered_to_the_shopper_once() {
         .unwrap();
     assert_eq!(kept, order);
 }
+
+/// The launch path takes a country: the path for opening it beside the
+/// one the shop started in (#966).
+#[tokio::test]
+async fn the_launch_path_is_read_for_a_country_the_shop_opens() {
+    let rig = Rig::new().await;
+    let token = rig.key(&[PERMISSION_ORDERS_READ]).await;
+    let keys = |said: &Value| -> Vec<String> {
+        said["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| step["step"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // The shop's own, to start with: its home country's.
+    let (refused, own) = rig
+        .call_with(&token, "launch_path", json!({ "shop": "acme-moto" }))
+        .await;
+    assert!(!refused, "{own}");
+    assert_eq!(own["country"], "FR");
+    assert_eq!(own["other_countries"], json!([]));
+    assert_eq!(keys(&own).len(), 21);
+    let (_, home) = rig
+        .call_with(
+            &token,
+            "launch_path",
+            json!({ "shop": "acme-moto", "country": "fr" }),
+        )
+        .await;
+    assert_eq!(keys(&home), keys(&own));
+
+    // Germany, named before anything of the shop names it.
+    let (refused, germany) = rig
+        .call_with(
+            &token,
+            "launch_path",
+            json!({ "shop": "acme-moto", "country": "de" }),
+        )
+        .await;
+    assert!(!refused, "{germany}");
+    assert_eq!(germany["country"], "DE");
+    assert_eq!(germany["shown_in"], Value::Null);
+    assert_eq!(keys(&germany).len(), 13);
+    assert_eq!(keys(&germany)[1], "language");
+    let vat = germany["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["step"] == "country_vat")
+        .unwrap();
+    assert_eq!(vat["before_ads"], true);
+    assert_eq!(vat["a_member_confirms"], true);
+    assert_eq!(vat["state"], "todo");
+
+    // A method that names it lists it.
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .add_shipping_method(
+            ALICE,
+            timada_orders::NewShippingMethod {
+                name: "Paket".to_owned(),
+                price_cents: 690,
+                currency: "EUR".to_owned(),
+                countries: vec!["DE".to_owned()],
+                free_above_cents: None,
+            },
+        )
+        .await
+        .unwrap();
+    let (_, own) = rig
+        .call_with(&token, "launch_path", json!({ "shop": "acme-moto" }))
+        .await;
+    assert_eq!(own["other_countries"], json!(["DE"]));
+
+    // A country that is none is an argument to put right.
+    let answer = rig
+        .ask(
+            Some(&token),
+            json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {
+                    "name": "launch_path",
+                    "arguments": { "shop": "acme-moto", "country": "Germany" },
+                },
+            }),
+        )
+        .await;
+    assert_eq!(
+        answer.body.unwrap()["error"]["message"],
+        "« country » is two letters, as DE."
+    );
+}

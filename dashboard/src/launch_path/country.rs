@@ -1,0 +1,617 @@
+//! The path for opening a country beside the one the shop started in:
+//! what to get right between "the shop sells well at home" and "the shop
+//! is advertised there", in its order, each step done, to do, or not
+//! checked.
+//!
+//! Like the shop's own path, a step reads what timada already holds: the
+//! study linked to the shop for that country, the languages its storefront
+//! is read in and what its catalog says in them, its shipping methods, its
+//! company, its connections to Google, the country's campaign. Where
+//! timada cannot know (which payment methods the shopper is offered, what
+//! the country asks of a seller from abroad, what a legal page says), the
+//! step asks a member to say so, and keeps who did on the country's own
+//! stream (`timada-launch`'s `country_launch_id`): what holds in one
+//! country says nothing of the next.
+//!
+//! The steps marked "before ads" must hold before the country's Shopping
+//! campaign is prepared ([`blocking`](super::blocking), read by
+//! [`crate::campaigns::ready`]).
+
+use timada_core::languages::language_name;
+use timada_core::{CURRENCIES, currency_of_country, format_money};
+use timada_google::{ACCESS_MERCHANT_CENTER, CAMPAIGN_SHOPPING, merchant_standing};
+use timada_invoicing::tax::is_export;
+use timada_launch::{
+    STEP_COUNTRY_FEED, STEP_COUNTRY_LEGAL, STEP_COUNTRY_PAYMENTS, STEP_COUNTRY_VAT,
+};
+use timada_proposals::{KIND_ADS_CAMPAIGN, waiting_about};
+use timada_tenancy::TenantState;
+
+use super::{Fix, Step, checked, confirmed, listed};
+use crate::campaigns::{held, home_country, spoken_in};
+use crate::cluster::Executor;
+use crate::db::Db;
+use crate::feed::Market;
+use crate::sales_report::countries::country_name;
+
+/// The methods the checkout can offer, each once it is turned on in the
+/// shop's Stripe account: the ones that can hold a payment.
+const OFFERED: [&str; 6] = [
+    "cards",
+    "Apple Pay",
+    "Google Pay",
+    "Link",
+    "PayPal",
+    "Klarna",
+];
+
+/// What shoppers of `country` expect to pay with, beside a card: what a
+/// shop is told when it opens there. Empty for a country nothing is known
+/// of.
+pub fn expected_payments(country: &str) -> &'static [&'static str] {
+    match country {
+        "NL" => &["iDEAL"],
+        "BE" => &["Bancontact"],
+        "CH" => &["TWINT"],
+        "DE" | "AT" => &["Klarna", "PayPal"],
+        "IT" => &["PayPal", "Scalapay", "cash on delivery"],
+        "ES" => &["Bizum", "PayPal"],
+        "SE" => &["Klarna", "Swish"],
+        "DK" | "FI" => &["Klarna", "MobilePay"],
+        "NO" => &["Klarna", "Vipps"],
+        "GB" | "IE" => &["Apple Pay", "Klarna"],
+        _ => &[],
+    }
+}
+
+/// A language's name for a sentence, its code when it has none.
+fn named(language: &str) -> &str {
+    language_name(language).unwrap_or(language)
+}
+
+/// The language the shop shows `country` in, among the ones its storefront
+/// is read in (`main`, then `others`): the first of the country's own it
+/// has. `None` when the country reads languages the shop has none of; the
+/// main one for a country nothing is known of.
+pub fn shown_in(country: &str, main: &str, others: &[String]) -> Option<String> {
+    let spoken = spoken_in(country);
+    if spoken.is_empty() {
+        return Some(main.to_owned());
+    }
+    spoken
+        .iter()
+        .find(|language| **language == main || others.iter().any(|other| other == *language))
+        .map(|language| (*language).to_owned())
+}
+
+/// What a country's path is read for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CountryPath {
+    /// Two letters, upper case.
+    pub country: String,
+    /// The language the shop shows it in, once its storefront is read in
+    /// one of the country's.
+    pub language: Option<String>,
+    pub steps: Vec<Step>,
+}
+
+/// The countries the shop has a path for, beside the one it started in:
+/// the ones its shipping methods name and the ones it has a study for, in
+/// the order of their letters.
+pub async fn countries(store: &Executor, db: &Db, tenant_id: &str) -> anyhow::Result<Vec<String>> {
+    let home = home_country(store, tenant_id).await?;
+    let mut countries: Vec<String> = timada_orders::Command::new(store.clone(), tenant_id)
+        .shipping_methods()
+        .await?
+        .into_iter()
+        .flat_map(|method| method.countries)
+        .chain(
+            timada_research::shop_studies(db, tenant_id)
+                .await?
+                .into_iter()
+                .map(|study| study.country),
+        )
+        .filter(|country| *country != home)
+        .filter(|country| timada_launch::normalize_country(country).as_deref() == Some(country))
+        .collect();
+    countries.sort();
+    countries.dedup();
+    Ok(countries)
+}
+
+/// The steps of the path for opening `country` (two letters, upper case),
+/// in their order, as they stand.
+pub async fn country_path(
+    store: &Executor,
+    db: &Db,
+    tenant: &TenantState,
+    country: &str,
+) -> anyhow::Result<CountryPath> {
+    let tenant_id = tenant.id.as_str();
+    let name = country_name(country);
+    let launch = timada_launch::Command::new(store.clone(), tenant_id)
+        .load_country_launch(country)
+        .await?;
+    let launch = launch.as_ref();
+    let mut steps = Vec::new();
+
+    let languages = timada_pages::Command::new(store.clone(), tenant_id)
+        .languages()
+        .await?;
+    let language = languages
+        .as_ref()
+        .and_then(|languages| shown_in(country, &languages.main, &languages.others));
+    let main = languages
+        .as_ref()
+        .is_some_and(|languages| Some(&languages.main) == language.as_ref());
+    // What the country reads, for a sentence: « German », « Dutch, French
+    // or German ».
+    let reads = spoken_in(country)
+        .iter()
+        .map(|language| named(language))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    // Niche.
+    let studies: Vec<_> = timada_research::shop_studies(db, tenant_id)
+        .await?
+        .into_iter()
+        .filter(|study| study.country == country)
+        .collect();
+    // The one in the language the country is shown in, when there are two.
+    let study = studies
+        .iter()
+        .find(|study| Some(&study.language) == language.as_ref())
+        .or(studies.first());
+    steps.push(
+        checked(
+            "study",
+            "Niche",
+            "A niche study of the country says go",
+            match study {
+                None => Some(format!(
+                    "No study of {name} is linked to the shop: make the shop's study again for {name}, and link it."
+                )),
+                Some(study) if study.verdict == "go" => None,
+                Some(study) if study.verdict == "no_go" => {
+                    Some(format!("The study « {} » says no-go.", study.name))
+                }
+                Some(study) => Some(format!(
+                    "The study « {} » is not complete: it has no verdict yet.",
+                    study.name
+                )),
+            },
+            &format!("The study linked to the shop for {name} says go."),
+        )
+        .fix(
+            "Open the study",
+            Fix::Study(study.map(|study| study.id.clone())),
+        ),
+    );
+
+    // Language.
+    steps.push(
+        checked(
+            "language",
+            "Language",
+            "The storefront speaks the country's language",
+            match (&languages, &language) {
+                (None, _) => Some(
+                    "The shop has not said which languages its storefront is read in.".to_owned(),
+                ),
+                (Some(languages), None) => Some(format!(
+                    "{name} reads {reads}; the storefront is read in {}.",
+                    std::iter::once(&languages.main)
+                        .chain(&languages.others)
+                        .map(|language| named(language))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+                (Some(_), Some(_)) => None,
+            },
+            &match &language {
+                Some(language) if reads.is_empty() => format!(
+                    "timada does not know what {name} reads: it is shown the shop's main language, {}.",
+                    named(language)
+                ),
+                Some(language) => format!("{name} is shown the storefront in {}.", named(language)),
+                None => String::new(),
+            },
+        )
+        .fix("Languages", Fix::Section("languages"))
+        .before_ads(),
+    );
+    // What the catalog says in the language. Nothing to translate when the
+    // country reads the shop's main one.
+    let not_yet = || "The storefront is not read in a language of the country yet.".to_owned();
+    let said_in_main = format!("{name} reads the shop's main language.");
+    let (products, categories, pages) = match &language {
+        Some(language) if !main => (
+            Some(timada_catalog::products_untranslated(db, tenant_id, language).await?),
+            Some(timada_catalog::categories_untranslated(db, tenant_id, language).await?),
+            crate::language_pages::to_write(store, db, tenant_id, std::slice::from_ref(language))
+                .await?
+                .pop(),
+        ),
+        _ => (None, None, None),
+    };
+    let in_language = language.as_deref().map(named).unwrap_or_default();
+    let translated = |missing: &Option<Vec<String>>, things: &str| match (&language, missing) {
+        (None, _) => Some(not_yet()),
+        (Some(_), Some(missing)) if !missing.is_empty() => Some(format!(
+            "{things} that say nothing in {in_language} yet: {}.",
+            listed(missing)
+        )),
+        _ => None,
+    };
+    steps.push(
+        checked(
+            "products_translated",
+            "Language",
+            "Every product is translated",
+            translated(&products, "Published products"),
+            &if main {
+                said_in_main.clone()
+            } else {
+                format!("Every published product has its name and its address in {in_language}.")
+            },
+        )
+        .fix("Products", Fix::Section("products"))
+        .before_ads(),
+    );
+    steps.push(
+        checked(
+            "categories_translated",
+            "Language",
+            "Every category is translated",
+            translated(&categories, "Categories"),
+            &if main {
+                said_in_main.clone()
+            } else {
+                format!(
+                    "Every category shoppers see has its name and its address in {in_language}."
+                )
+            },
+        )
+        .fix("Categories", Fix::Section("categories"))
+        .before_ads(),
+    );
+    let pages_to_write: Vec<String> = pages
+        .iter()
+        .flat_map(|pages| &pages.to_write)
+        .map(|page| page.title.clone())
+        .collect();
+    let pages_missing = match &language {
+        None => Some(not_yet()),
+        Some(_) if !pages_to_write.is_empty() => Some(format!(
+            "Still to write in {in_language}: {}.",
+            listed(&pages_to_write)
+        )),
+        Some(_) => None,
+    };
+    steps.push(
+        checked(
+            "pages_translated",
+            "Language",
+            "Every page is written in the language",
+            pages_missing.clone(),
+            &if main {
+                said_in_main.clone()
+            } else {
+                format!("Every published page is written in {in_language}.")
+            },
+        )
+        .fix("Pages", Fix::Section("pages")),
+    );
+
+    // Delivery.
+    let orders = timada_orders::Command::new(store.clone(), tenant_id);
+    let methods = orders.shipping_methods().await?;
+    let naming: Vec<_> = methods
+        .iter()
+        .filter(|method| method.countries.iter().any(|named| named == country))
+        .collect();
+    steps.push(
+        checked(
+            "shipping",
+            "Delivery",
+            "A shipping method names the country",
+            if !naming.is_empty() {
+                None
+            } else if methods.iter().any(|method| method.countries.is_empty()) {
+                Some(format!(
+                    "A method ships everywhere, but none names {name}: a feed gives a delivery price a country, and a campaign shows where a method says the shop delivers."
+                ))
+            } else {
+                Some(format!("No shipping method names {name}."))
+            },
+            &naming
+                .iter()
+                .map(|method| {
+                    let price = format_money(method.price_cents, &method.currency);
+                    match method.free_above_cents {
+                        Some(above) => format!(
+                            "« {} »: {price}, free from {}.",
+                            method.name,
+                            format_money(above, &method.currency)
+                        ),
+                        None => format!("« {} »: {price}.", method.name),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+        .fix("Shipping", Fix::Section("shipping"))
+        .before_ads(),
+    );
+    let pays_in = currency_of_country(country);
+    let priced: Vec<(String,)> = db
+        .fetch_all(
+            "SELECT DISTINCT currency FROM catalog_products
+             INDEXED BY catalog_products_status_changed
+             WHERE tenant_id = ?1 AND status = 'published' AND currency IS NOT NULL",
+            (tenant_id,),
+        )
+        .await?;
+    let mut others: Vec<String> = Vec::new();
+    if let Some(pays_in) = pays_in {
+        for method in &naming {
+            if method.currency != pays_in {
+                others.push(format!(
+                    "« {} » is priced in {}",
+                    method.name, method.currency
+                ));
+            }
+        }
+        for (currency,) in &priced {
+            if currency != pays_in {
+                others.push(format!("products are priced in {currency}"));
+            }
+        }
+    }
+    steps.push(
+        checked(
+            "currency",
+            "Delivery",
+            "Prices and delivery are in the country's currency",
+            match pays_in {
+                Some(pays_in) if !others.is_empty() => Some(format!(
+                    "{name} pays in {pays_in}{}: {}.",
+                    if CURRENCIES.contains(&pays_in) {
+                        ""
+                    } else {
+                        ", which timada does not price in"
+                    },
+                    others.join(", ")
+                )),
+                _ => None,
+            },
+            &match pays_in {
+                Some(pays_in) => format!(
+                    "{name} pays in {pays_in}, as the shop's prices and its delivery there are."
+                ),
+                None => format!("timada does not know what {name} pays in."),
+            },
+        )
+        .fix("Shipping", Fix::Section("shipping")),
+    );
+
+    // Payments.
+    let takes = orders
+        .load_payment_method()
+        .await?
+        .is_some_and(|method| method.setup.is_some());
+    let expected = expected_payments(country);
+    let cannot: Vec<&str> = expected
+        .iter()
+        .copied()
+        .filter(|method| !OFFERED.contains(method))
+        .collect();
+    let offered = OFFERED.join(", ");
+    steps.push(
+        confirmed(
+            launch,
+            STEP_COUNTRY_PAYMENTS,
+            "Payments",
+            "Shoppers there are offered the payment methods they expect",
+            (!takes).then(|| "The shop takes no payments yet.".to_owned()),
+            &match (expected.is_empty(), cannot.is_empty()) {
+                (true, _) => format!(
+                    "The checkout offers the methods that can hold a payment ({offered}), each once it is turned on in the shop's Stripe account. Open the checkout with an address in {name} and see what a shopper there is offered."
+                ),
+                (false, true) => format!(
+                    "Shoppers in {name} expect {}. The checkout offers the methods that can hold a payment ({offered}), each once it is turned on in the shop's Stripe account. Open the checkout with an address in {name} and see that they are offered.",
+                    expected.join(", ")
+                ),
+                (false, false) => format!(
+                    "Shoppers in {name} expect {}. The checkout offers only the methods that can hold a payment ({offered}): {} cannot be offered. Say it holds only if {name} is worth advertising in without.",
+                    expected.join(", "),
+                    cannot.join(", ")
+                ),
+            },
+        )
+        .fix("Payments", Fix::Section("payments"))
+        .before_ads(),
+    );
+
+    // VAT.
+    let company = timada_tenancy::Command(store.clone())
+        .load_company_of(tenant)
+        .await?
+        .and_then(|company| company.identity);
+    let no_company = || "The shop has no company with its legal identity.".to_owned();
+    let vat_label = "The VAT of a sale there is settled";
+    steps.push(
+        match &company {
+            // Inside the EU VAT area, registered with the One-Stop Shop:
+            // timada charges the country's VAT from the first sale.
+            Some(company) if !is_export(country) && company.oss_registered => checked(
+                STEP_COUNTRY_VAT,
+                "VAT",
+                vat_label,
+                None,
+                &format!(
+                    "The company is registered with the One-Stop Shop: a sale to {name} carries {name}'s VAT, declared there through it."
+                ),
+            ),
+            _ => confirmed(
+                launch,
+                STEP_COUNTRY_VAT,
+                "VAT",
+                vat_label,
+                company.is_none().then(no_company),
+                &if is_export(country) {
+                    format!(
+                        "{name} is outside the EU VAT area: timada charges no VAT on a sale there. What {name} asks of a seller from abroad (a registration, its own VAT or sales tax, what is paid at the border) is yours to settle{}.",
+                        if country == "GB" {
+                            ": the United Kingdom asks a seller from abroad to register for its VAT from the first parcel worth 135 £ or less"
+                        } else {
+                            ""
+                        }
+                    )
+                } else if company.as_ref().is_some_and(|company| company.vat_number.is_none()) {
+                    format!(
+                        "The company has no VAT number: no VAT is charged on a sale to {name} while the year's sales to other EU countries stay under 10,000 € excluding VAT. Past it, {name}'s VAT is due: a VAT number and the One-Stop Shop are needed then. Say it holds once you know where the year stands."
+                    )
+                } else {
+                    format!(
+                        "The company is not registered with the One-Stop Shop: a sale to {name} carries the VAT of the company's own country while the year's sales to other EU countries stay under 10,000 € excluding VAT, and {name}'s past it, which is declared through the One-Stop Shop. Register, and say so on the company's page, or say here that you watch the threshold."
+                    )
+                },
+            ),
+        }
+        .fix("Invoicing", Fix::Section("invoicing"))
+        .before_ads(),
+    );
+
+    // Legal.
+    let written = timada_pages::pages_of_tenant(db, tenant_id)
+        .await?
+        .iter()
+        .filter(|page| page.published)
+        .count();
+    let returns = orders.return_policy().await?;
+    steps.push(
+        confirmed(
+            launch,
+            STEP_COUNTRY_LEGAL,
+            "Legal",
+            "The legal pages and the return terms read in the language",
+            if written == 0 {
+                Some("No page of the shop is published.".to_owned())
+            } else if returns.is_none() {
+                Some("The shop does not say how returns go.".to_owned())
+            } else {
+                pages_missing
+            },
+            &format!(
+                "Read the legal notice, the terms of sale, the privacy policy and the return terms as a shopper in {name} does{}: they have to say what is true of a sale there (what delivery costs and how long it takes, who pays for a return, which law applies).",
+                if in_language.is_empty() {
+                    String::new()
+                } else {
+                    format!(", in {in_language}")
+                }
+            ),
+        )
+        .fix("Pages", Fix::Section("pages"))
+        .before_ads(),
+    );
+
+    // Feed.
+    let connection = timada_google::Command(store.clone())
+        .load_connection(tenant_id)
+        .await?;
+    let merchant = connection
+        .as_ref()
+        .filter(|connection| connection.reads(ACCESS_MERCHANT_CENTER))
+        .and_then(|connection| connection.merchant.clone());
+    let standing = match &merchant {
+        Some(merchant) => merchant_standing(db, tenant_id, &merchant.account_id).await?,
+        None => None,
+    };
+    let market = language.as_ref().map(|language| Market {
+        country: country.to_owned(),
+        language: language.clone(),
+    });
+    steps.push(
+        confirmed(
+            launch,
+            STEP_COUNTRY_FEED,
+            "Feed",
+            "Merchant Center holds the country's feed and accepts it",
+            match (&market, &merchant, &standing) {
+                (None, ..) => Some(not_yet()),
+                _ if naming.is_empty() => Some(format!(
+                    "No feed is written for {name} until a shipping method names it."
+                )),
+                (_, None, _) => Some("Merchant Center is not connected.".to_owned()),
+                (_, _, None) => Some("Merchant Center was not read yet.".to_owned()),
+                (_, _, Some(standing)) if !standing.all_accepted_for_ads() => Some(format!(
+                    "{} refused, {} still looked at, {} not sent there.",
+                    standing.ads.refused, standing.ads.pending, standing.ads.absent
+                )),
+                _ => None,
+            },
+            &format!(
+                "Merchant Center accepts every product it holds, its countries together: timada does not read them a country at a time. See there that the feed « {} » (on the Shopping feed's page) is added for {name}{}, and that its products are accepted.",
+                market.as_ref().map(Market::code).unwrap_or_default(),
+                if in_language.is_empty() {
+                    String::new()
+                } else {
+                    format!(" in {in_language}")
+                }
+            ),
+        )
+        .fix("Shopping feed", Fix::Section("feed"))
+        .before_ads(),
+    );
+
+    // Ads.
+    let campaign = held(store, tenant_id, CAMPAIGN_SHOPPING, country).await?;
+    let waits = match campaign {
+        Some(_) => false,
+        None => {
+            let subject = timada_google::campaign_subject(CAMPAIGN_SHOPPING, country);
+            waiting_about(db, tenant_id, KIND_ADS_CAMPAIGN, &subject)
+                .await?
+                .is_some()
+        }
+    };
+    steps.push(
+        checked(
+            "campaign_prepared",
+            "Ads",
+            "The country's campaign is prepared",
+            (campaign.is_none() && !waits)
+                .then(|| format!("{name} has no Shopping campaign of its own yet.")),
+            if campaign.is_some() {
+                "The country's campaign was created at Google Ads."
+            } else {
+                "The country's campaign is prepared and waits for an answer."
+            },
+        )
+        .fix("Campaigns", Fix::CampaignsOf(country.to_owned())),
+    );
+    let live = campaign.as_ref().and_then(|campaign| campaign.live_at);
+    steps.push(
+        checked(
+            "campaign_live",
+            "Ads",
+            "The country's campaign runs",
+            live.is_none()
+                .then(|| "The country's campaign does not run yet.".to_owned()),
+            &live.map_or_else(String::new, |at| {
+                format!("Live since {}.", timada_core::civil::format_date(at))
+            }),
+        )
+        .fix("Campaigns", Fix::CampaignsOf(country.to_owned())),
+    );
+    Ok(CountryPath {
+        country: country.to_owned(),
+        language,
+        steps,
+    })
+}
+
+#[cfg(test)]
+mod tests;

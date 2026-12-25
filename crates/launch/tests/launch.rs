@@ -241,3 +241,56 @@ async fn a_member_says_a_step_holds_and_takes_it_back() {
         Err(LaunchError::InvalidPathTarget)
     ));
 }
+
+#[tokio::test]
+async fn a_word_given_for_a_country_is_kept_on_that_countrys_stream() {
+    let launches = command().await;
+    for (country, step) in [
+        ("Germany", timada_launch::STEP_COUNTRY_VAT),
+        ("D", timada_launch::STEP_COUNTRY_VAT),
+    ] {
+        assert!(matches!(
+            launches
+                .confirm_country_step(ALICE, country, step, true)
+                .await,
+            Err(LaunchError::InvalidCountry)
+        ));
+    }
+    // A step of the shop's own path is not one of a country's.
+    assert!(matches!(
+        launches
+            .confirm_country_step(ALICE, "DE", timada_launch::STEP_SPEED, true)
+            .await,
+        Err(LaunchError::UnknownStep)
+    ));
+    assert!(launches.load_country_launch("DE").await.unwrap().is_none());
+    launches
+        .confirm_country_step(ALICE, "de", timada_launch::STEP_COUNTRY_VAT, true)
+        .await
+        .unwrap();
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert_eq!(
+        germany
+            .confirmed(timada_launch::STEP_COUNTRY_VAT)
+            .unwrap()
+            .0,
+        ALICE
+    );
+    // What holds in Germany says nothing of the Netherlands, nor of the
+    // shop's own path.
+    assert!(launches.load_country_launch("NL").await.unwrap().is_none());
+    assert!(launches.load_launch().await.unwrap().is_none());
+    // The same again writes nothing; taken back, it is gone.
+    launches
+        .confirm_country_step("user-bob", "DE", timada_launch::STEP_COUNTRY_VAT, true)
+        .await
+        .unwrap();
+    let again = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert_eq!(again.aggregate_version, germany.aggregate_version);
+    launches
+        .confirm_country_step("user-bob", "DE", timada_launch::STEP_COUNTRY_VAT, false)
+        .await
+        .unwrap();
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert_eq!(germany.confirmed(timada_launch::STEP_COUNTRY_VAT), None);
+}

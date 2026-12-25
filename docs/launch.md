@@ -69,6 +69,76 @@ Why some steps are a member's word:
   the dashboard would need Google's PageSpeed service, its key and its
   limits. The step links to PageSpeed Insights for the shop's address.
 
+## The path for opening a country (#966)
+
+A shop that sells well at home earns more by opening the next country than
+by starting a new niche. That country has a path of its own, on the same
+page (`/t/{slug}/launch?country=DE`), in the same style: read from what the
+shop holds, with a few steps a member confirms. The code is
+`dashboard/src/launch_path/country.rs`.
+
+The countries listed are the ones the shop's shipping methods name and the
+ones it has a study for, less its home country (the company's, France for
+a shop that has not said), whose path is the shop's own. A country can be
+named by hand in the address before anything names it: the path then says
+where to start.
+
+| Part | Step | How it is known | Before ads |
+|---|---|---|---|
+| Niche | A niche study of the country says go | the study linked to the shop for that country (#961) and its verdict | |
+| Language | The storefront speaks the country's language | one of the languages the country reads is among the shop's (#554) | yes |
+| | Every product is translated | each published product has a translation in that language | yes |
+| | Every category is translated | each category shoppers see has one | yes |
+| | Every page is written in the language | no published page is missing there, or still a placeholder (#991) | |
+| Delivery | A shipping method names the country | a method lists it (one that ships everywhere names none: a feed gives a price a country) | yes |
+| | Prices and delivery are in the country's currency | the currency of those methods and of the published products | |
+| Payments | Shoppers there are offered the payment methods they expect | the shop takes payments, and a member's word | yes |
+| VAT | The VAT of a sale there is settled | the company is registered with the One-Stop Shop; a member's word otherwise | yes |
+| Legal | The legal pages and the return terms read in the language | a page is published, the return terms are set, no page is left to write, and a member's word | yes |
+| Feed | Merchant Center holds the country's feed and accepts it | the last read of Merchant Center, and a member's word | yes |
+| Ads | The country's campaign is prepared | a proposal waits, or the country's own campaign exists (#964) | |
+| | The country's campaign runs | its live date | |
+
+The language a country is shown in is the first of its own languages the
+shop has (Belgium: Dutch, then French, then German). A country that reads
+the shop's main language has nothing to translate. A country timada knows
+no language of is shown the main one.
+
+The steps marked "before ads" must hold before that country's Shopping
+campaign is prepared: the campaigns page lists the ones that do not
+(`country_path`, beside the shop's own `launch`), and the form does not
+show until they hold. A campaign on the shop's name waits for neither.
+
+A member's word is kept on the country's own stream
+(`timada_launch::country_launch_id`, the same `StepConfirmed` and
+`StepUnconfirmed` as the shop's): what holds in Germany says nothing of the
+Netherlands.
+
+Why some steps are a member's word:
+
+- **Payments.** What a shopper is offered is decided by the shop's Stripe
+  account and the shopper's address, which timada does not read. The step
+  says what the country expects (iDEAL in the Netherlands, Bancontact in
+  Belgium, Klarna and PayPal in Germany…) and which of those the checkout
+  cannot offer because they cannot hold a payment (#971): the member says
+  whether the country is worth advertising in without.
+- **VAT.** Registered with the One-Stop Shop, a sale to another EU country
+  carries that country's VAT from the first one: the step holds by itself.
+  Otherwise the company's own VAT applies under 10,000 € a year of sales
+  to other EU countries, which the member watches. Outside the EU VAT area
+  (the United Kingdom, Switzerland, the United States) timada charges no
+  VAT, and what the country asks of a seller from abroad is the member's
+  to settle.
+- **Legal pages.** timada can tell that a page is written in the language,
+  not that it says what is true of a sale there.
+- **Feed.** Merchant Center's standing is kept for the account, its
+  countries together (a product refused in one country reads as refused):
+  timada does not yet read which countries a product is accepted in, so
+  the member sees there that the country's feed was added.
+
+The currency step does not hold a campaign back: a shop that sells in
+euros to the United Kingdom is told, and decides.
+
 ## The target
 
 Before the first campaign the merchant sets a monthly profit after ads, in

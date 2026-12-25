@@ -211,13 +211,10 @@ pub async fn held_all(
         .collect())
 }
 
-/// The language a country's ads are written in, when the shop's pages are
-/// read in it: the first of the country's own languages the shop has, the
-/// shop's main one otherwise. A shop that never chose its languages
-/// (`main` empty) is taken to speak the country's, English when none is
-/// known.
-pub fn language_for(country: &str, main: &str, others: &[String]) -> String {
-    let spoken: &[&str] = match country {
+/// The languages `country` reads, the one most read first; none for a
+/// country nothing is known of.
+pub fn spoken_in(country: &str) -> &'static [&'static str] {
+    match country {
         "FR" | "MC" | "GP" | "MQ" | "RE" | "SN" | "CI" | "CM" | "TN" | "MA" | "DZ" => &["fr"],
         "BE" => &["nl", "fr", "de"],
         "LU" => &["fr", "de"],
@@ -235,7 +232,16 @@ pub fn language_for(country: &str, main: &str, others: &[String]) -> String {
         "NO" => &["no"],
         "PL" => &["pl"],
         _ => &[],
-    };
+    }
+}
+
+/// The language a country's ads are written in, when the shop's pages are
+/// read in it: the first of the country's own languages the shop has, the
+/// shop's main one otherwise. A shop that never chose its languages
+/// (`main` empty) is taken to speak the country's, English when none is
+/// known.
+pub fn language_for(country: &str, main: &str, others: &[String]) -> String {
+    let spoken = spoken_in(country);
     spoken
         .iter()
         .find(|language| {
@@ -541,6 +547,22 @@ pub async fn ready(
                     )
                 }),
             ));
+            // What opening a country asks before ads start there.
+            if country != home_country(store, tenant_id).await? {
+                let abroad =
+                    crate::launch_path::country::country_path(store, db, tenant, country).await?;
+                let waits = crate::launch_path::blocking(&abroad.steps);
+                checks.push(Check::of(
+                    "country_path",
+                    "The country's path steps before ads hold",
+                    (!waits.is_empty()).then(|| {
+                        format!(
+                            "On the path for opening {country}, these do not hold yet: {}.",
+                            waits.join("; ")
+                        )
+                    }),
+                ));
+            }
             checks.push(Check::of(
                 "categories",
                 "A category holds products to advertise",

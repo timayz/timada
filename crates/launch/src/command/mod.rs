@@ -24,9 +24,9 @@ use crate::aggregator::{
 };
 use crate::error::LaunchError;
 use crate::value_object::{
-    ADVICES, CHECKPOINTS, CONFIRMED_STEPS, DEFAULT_PRODUCTS, DEFAULT_PRODUCTS_PER_CATEGORY,
-    MAX_NOTE_LEN, Reading, THRESHOLDS, Thresholds, checkpoint_at, judge, launch_id,
-    normalize_threshold, thresholds_of,
+    ADVICES, CHECKPOINTS, CONFIRMED_COUNTRY_STEPS, CONFIRMED_STEPS, DEFAULT_PRODUCTS,
+    DEFAULT_PRODUCTS_PER_CATEGORY, MAX_NOTE_LEN, Reading, THRESHOLDS, Thresholds, checkpoint_at,
+    country_launch_id, judge, launch_id, normalize_country, normalize_threshold, thresholds_of,
 };
 
 /// The command gateway. Cheap to clone when `E` is.
@@ -404,8 +404,19 @@ async fn on_path_targets_set(
 impl<E: Executor> Command<E> {
     /// The shop's launch; `None` before anything was set or read.
     pub async fn load_launch(&self) -> anyhow::Result<Option<LaunchState>> {
+        self.load_stream(&launch_id()).await
+    }
+
+    /// What the shop holds about opening `country` (two letters, upper
+    /// case), on that country's own stream; `None` before a member said
+    /// anything of it.
+    pub async fn load_country_launch(&self, country: &str) -> anyhow::Result<Option<LaunchState>> {
+        self.load_stream(&country_launch_id(country)).await
+    }
+
+    async fn load_stream(&self, id: &str) -> anyhow::Result<Option<LaunchState>> {
         launch_projection()
-            .load(launch_id())
+            .load(id)
             .tenant(&self.tenant)
             .execute(&self.executor)
             .await
@@ -418,12 +429,26 @@ impl<E: Executor> Command<E> {
     where
         F: Fn(Option<&LaunchState>, &mut evento::WriteBuilder) -> Result<bool, LaunchError>,
     {
+        self.settle_on(&launch_id(), routing_key, decide).await
+    }
+
+    /// [`settle`](Self::settle), on the stream `id`: the shop's launch or
+    /// a country's.
+    async fn settle_on<F>(
+        &self,
+        id: &str,
+        routing_key: Option<String>,
+        decide: F,
+    ) -> Result<bool, LaunchError>
+    where
+        F: Fn(Option<&LaunchState>, &mut evento::WriteBuilder) -> Result<bool, LaunchError>,
+    {
         for _ in 0..WRITE_ATTEMPTS {
-            let loaded = self.load_launch().await?;
+            let loaded = self.load_stream(id).await?;
             let mut write = match &loaded {
                 Some(launch) => launch.write()?,
                 None => {
-                    let mut write = evento::append(launch_id());
+                    let mut write = evento::append(id);
                     write.original_version(0);
                     write
                 }
@@ -646,6 +671,49 @@ impl<E: Executor> Command<E> {
             }
             Ok(true)
         })
+        .await?;
+        Ok(())
+    }
+
+    /// Says, for a member, that the step `step` of the path of `country`
+    /// holds (`holds`), or takes that word back. One of
+    /// [`CONFIRMED_COUNTRY_STEPS`]; the same again is a no-op. The word is
+    /// kept on the country's own stream: what holds in one country says
+    /// nothing of the next.
+    pub async fn confirm_country_step(
+        &self,
+        actor_user_id: &str,
+        country: &str,
+        step: &str,
+        holds: bool,
+        routing_key: Option<String>,
+    ) -> Result<(), LaunchError> {
+        let country = normalize_country(country).ok_or(LaunchError::InvalidCountry)?;
+        if !CONFIRMED_COUNTRY_STEPS.contains(&step) {
+            return Err(LaunchError::UnknownStep);
+        }
+        self.settle_on(
+            &country_launch_id(&country),
+            routing_key,
+            |launch, write| {
+                let held = launch.is_some_and(|launch| launch.confirmed(step).is_some());
+                if held == holds {
+                    return Ok(false);
+                }
+                if holds {
+                    write.event(&StepConfirmed {
+                        step: step.to_owned(),
+                        confirmed_by: actor_user_id.to_owned(),
+                    });
+                } else {
+                    write.event(&StepUnconfirmed {
+                        step: step.to_owned(),
+                        unconfirmed_by: actor_user_id.to_owned(),
+                    });
+                }
+                Ok(true)
+            },
+        )
         .await?;
         Ok(())
     }

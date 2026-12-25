@@ -405,6 +405,7 @@ check reads what timada already holds; none asks Google.
 | The feed tells campaigns each product's category (`shopping`) | the feed's label for campaigns is chosen |
 | A category holds products to advertise (`shopping`) | a published category with products, not kept out of ads |
 | The launch path's steps before ads hold (`shopping`) | every step of [the launch path](launch.md#the-launch-path-696) marked "before ads" |
+| The country's path steps before ads hold (`shopping`, a country other than the shop's home) | every step of [the path for opening that country](launch.md#the-path-for-opening-a-country-966) marked "before ads" |
 | The shop's address is known (`brand`) | where shoppers find the shop, on the API keys page |
 
 "Counts the sales" is what timada can know. Whether Google Ads recorded a
