@@ -169,6 +169,8 @@ event timada-catalog/Translation::SeoSet { meta_title: String, meta_description:
 event timada-catalog/TranslationSlug::Claimed { subject_id: String, version: u16 }
 event timada-catalog/Word::Unworded { unworded_by: String }
 event timada-catalog/Word::Worded { language: String, term: String, wording: String, worded_by: String }
+event timada-discounts/Discount::AmountSetByHand { currency: String, amount_cents: Option<u64>, set_by: String }
+event timada-discounts/Discount::AmountWorkedOut { currency: String, amount_cents: u64, rate_micros: u64, rate_day: String, worked_by: String }
 event timada-discounts/Discount::Archived { archived_by: String }
 event timada-discounts/Discount::Created { code: String, percent_bps: Option<u32>, amount_cents: Option<u64>, currency: Option<String>, starts_at: Option<u64>, ends_at: Option<u64>, max_uses: Option<u32>, once_per_email: bool, created_by: String }
 event timada-discounts/Discount::Deactivated { deactivated_by: String }

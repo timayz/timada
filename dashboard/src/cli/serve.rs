@@ -1167,6 +1167,11 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     ("country prices", Kind::Sharded, |d| {
         crate::country_prices::subscription(d.store.clone(), d.db.clone(), d.euro_rates.clone())
     }),
+    // What a fixed-amount discount code is worth in the currencies of the
+    // shop's markets, worked out once when either is made.
+    ("discount amounts", Kind::Sharded, |d| {
+        crate::discount_amounts::subscription(d.store.clone(), d.db.clone(), d.euro_rates.clone())
+    }),
     // The sales told to Meta from the server, for the shops that gave a
     // Conversions API token and the shoppers who allowed advertising.
     ("meta conversions", Kind::Sharded, |d| {

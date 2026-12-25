@@ -31,6 +31,42 @@ pub enum DiscountValue {
     Amount { cents: u64, currency: String },
 }
 
+/// What a fixed amount is worth in a currency that is not its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AmountIn {
+    pub currency: String,
+    /// Worked out once from the discount's amount, and kept.
+    pub worked: Option<WorkedAmount>,
+    /// Typed by a person: it stands before the one worked out.
+    pub by_hand: Option<u64>,
+}
+
+impl AmountIn {
+    /// The amount shoppers who pay in the currency get off.
+    pub fn cents(&self) -> Option<u64> {
+        self.by_hand
+            .or(self.worked.as_ref().map(|worked| worked.amount_cents))
+    }
+}
+
+/// A fixed amount in another currency, with the rate it came from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkedAmount {
+    pub currency: String,
+    pub amount_cents: u64,
+    /// Units of the currency for one of the discount's own, in millionths.
+    pub rate_micros: u64,
+    /// The day the rate was published.
+    pub rate_day: String,
+}
+
+/// A converted amount as a discount gives it: the nearest whole unit of the
+/// currency, halves up, and one unit at least. A code is said in round
+/// numbers ("£4 off"), and a person who wants another types it.
+pub fn round_amount(converted_cents: u64) -> u64 {
+    (converted_cents.saturating_add(50) / 100).max(1) * 100
+}
+
 impl Default for DiscountValue {
     fn default() -> Self {
         Self::Percent(0)
@@ -188,6 +224,15 @@ mod tests {
         assert_eq!(format_percent(1000), "10");
         assert_eq!(format_percent(1250), "12.5");
         assert_eq!(format_percent(725), "7.25");
+    }
+
+    #[test]
+    fn a_converted_amount_is_a_whole_number_of_units() {
+        assert_eq!(round_amount(434), 400);
+        assert_eq!(round_amount(450), 500);
+        assert_eq!(round_amount(5_612), 5_600);
+        assert_eq!(round_amount(30), 100);
+        assert_eq!(round_amount(0), 100);
     }
 
     #[test]

@@ -227,3 +227,53 @@ async fn an_amount_off_in_another_currency_takes_nothing_off() {
     assert_eq!(quote.discount_refused, Some("discount_currency"));
     assert_eq!(quote.total_cents, 1250);
 }
+
+#[tokio::test]
+async fn an_amount_off_takes_what_it_is_worth_in_the_carts_currency() {
+    let (orders, catalog) = store().await;
+    let discounts = timada_discounts::Command::new(orders.executor().clone(), TENANT);
+    let mug = product(&catalog, "Mug", 1250, "USD").await;
+    let id = discount(
+        &discounts,
+        CreateDiscount {
+            code: "FIVE".into(),
+            value: DiscountValue::Amount {
+                cents: 500,
+                currency: "EUR".into(),
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    discounts
+        .keep_worked_amount(
+            DASHBOARD,
+            &id,
+            timada_discounts::WorkedAmount {
+                currency: "USD".into(),
+                amount_cents: 600,
+                rate_micros: 1_250_000,
+                rate_day: "2026-06-15".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let cart_id = cart_with(&orders, &mug, 1).await;
+    orders
+        .apply_discount(SHOPPER, &cart_id, "five")
+        .await
+        .unwrap();
+    let quote = orders.quote_cart(&cart_id).await.unwrap();
+    assert_eq!(quote.discount_refused, None);
+    assert_eq!(quote.discount.as_ref().unwrap().amount_cents, 600);
+    assert_eq!(quote.total_cents, 650);
+
+    // What a person types stands before it.
+    discounts
+        .set_discount_amount(ALICE, &id, "usd", Some(550))
+        .await
+        .unwrap();
+    let quote = orders.quote_cart(&cart_id).await.unwrap();
+    assert_eq!(quote.discount.as_ref().unwrap().amount_cents, 550);
+    assert_eq!(quote.total_cents, 700);
+}

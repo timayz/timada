@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use timada_discounts::{
-    CreateDiscount, DiscountError, DiscountStatus, DiscountValue, min_charge_cents,
+    CreateDiscount, DiscountError, DiscountStatus, DiscountValue, WorkedAmount, min_charge_cents,
 };
 
 #[tokio::test]
@@ -198,4 +198,127 @@ async fn a_discount_made_under_an_id_is_made_once() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_fixed_amount_is_worth_something_in_other_currencies() {
+    let cmd = command().await;
+    let five = create(
+        &cmd,
+        CreateDiscount {
+            code: "FIVE".to_owned(),
+            value: DiscountValue::Amount {
+                cents: 500,
+                currency: "EUR".to_owned(),
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    let worked = |currency: &str, amount_cents: u64| WorkedAmount {
+        currency: currency.to_owned(),
+        amount_cents,
+        rate_micros: 867_100,
+        rate_day: "2026-06-15".to_owned(),
+    };
+
+    // Worked out once: the amount of another day's rate changes nothing.
+    assert!(
+        cmd.keep_worked_amount(SHOP, &five.id, worked("gbp", 400))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !cmd.keep_worked_amount(SHOP, &five.id, worked("GBP", 500))
+            .await
+            .unwrap()
+    );
+    // Its own currency needs no other amount.
+    assert!(
+        !cmd.keep_worked_amount(SHOP, &five.id, worked("EUR", 500))
+            .await
+            .unwrap()
+    );
+    let held = cmd.load_discount(&five.id).await.unwrap().unwrap();
+    assert_eq!(held.amount_off(2000, "GBP", 0).unwrap(), 400);
+    assert_eq!(held.amount_off(2000, "EUR", 0).unwrap(), 500);
+    assert!(matches!(
+        held.amount_off(2000, "USD", 0),
+        Err(DiscountError::Currency)
+    ));
+    let pounds = held.amount_in("GBP").unwrap();
+    assert_eq!(pounds.worked.as_ref().unwrap().rate_day, "2026-06-15");
+    assert_eq!(pounds.by_hand, None);
+
+    // A typed amount stands before the one worked out, and gives way to it
+    // again once cleared.
+    cmd.set_discount_amount(ALICE, &five.id, "GBP", Some(450))
+        .await
+        .unwrap();
+    cmd.set_discount_amount(ALICE, &five.id, "USD", Some(600))
+        .await
+        .unwrap();
+    let held = cmd.load_discount(&five.id).await.unwrap().unwrap();
+    assert_eq!(held.amount_off(2000, "GBP", 0).unwrap(), 450);
+    assert_eq!(held.amount_off(2000, "USD", 0).unwrap(), 600);
+    // Still never below what a card payment takes.
+    assert_eq!(
+        held.amount_off(460, "GBP", 0).unwrap(),
+        460 - min_charge_cents("GBP")
+    );
+    cmd.set_discount_amount(ALICE, &five.id, "GBP", None)
+        .await
+        .unwrap();
+    cmd.set_discount_amount(ALICE, &five.id, "USD", None)
+        .await
+        .unwrap();
+    let held = cmd.load_discount(&five.id).await.unwrap().unwrap();
+    assert_eq!(held.amount_off(2000, "GBP", 0).unwrap(), 400);
+    assert!(matches!(
+        held.amount_off(2000, "USD", 0),
+        Err(DiscountError::Currency)
+    ));
+
+    for (currency, cents, refusal) in [
+        ("EUR", Some(500), "discount_own_currency"),
+        ("XXX", Some(500), "invalid_currency"),
+        ("GBP", Some(0), "invalid_amount"),
+    ] {
+        let err = cmd
+            .set_discount_amount(ALICE, &five.id, currency, cents)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Some(refusal), "{currency}");
+    }
+}
+
+#[tokio::test]
+async fn a_percentage_is_the_same_in_every_currency() {
+    let cmd = command().await;
+    let ten = create(&cmd, percent("TEN", 1000)).await;
+    assert!(
+        !cmd.keep_worked_amount(
+            SHOP,
+            &ten.id,
+            WorkedAmount {
+                currency: "GBP".to_owned(),
+                amount_cents: 400,
+                rate_micros: 867_100,
+                rate_day: "2026-06-15".to_owned(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+    let err = cmd
+        .set_discount_amount(ALICE, &ten.id, "GBP", Some(400))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some("discount_not_an_amount"));
+    cmd.archive_discount(ALICE, &ten.id).await.unwrap();
+    assert!(matches!(
+        cmd.set_discount_amount(ALICE, &ten.id, "GBP", Some(400))
+            .await,
+        Err(DiscountError::Archived)
+    ));
 }

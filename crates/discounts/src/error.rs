@@ -22,13 +22,21 @@ pub enum DiscountError {
     NotFound,
     #[error("this discount is archived")]
     Archived,
+    /// An amount in another currency was given for a percentage, which is
+    /// the same in every currency.
+    #[error("only a fixed amount is worth something else in another currency")]
+    NotAnAmount,
+    /// The currency is the one the discount's amount is in already.
+    #[error("this is the currency the discount is in already")]
+    OwnCurrency,
     /// No live discount has this code.
     #[error("this code is not valid")]
     Unknown,
     /// Deactivated, not started yet, or over.
     #[error("this code cannot be used now")]
     Inactive,
-    /// A fixed amount in another currency than the cart's.
+    /// A fixed amount worth nothing in the cart's currency: neither its
+    /// own, nor one an amount was worked out or typed for.
     #[error("this code is for another currency")]
     Currency,
     #[error("this code has been used as many times as it can be")]
@@ -97,6 +105,8 @@ impl DiscountError {
             Self::InvalidMaxUses => "invalid_max_uses",
             Self::NotFound => "discount_not_found",
             Self::Archived => "discount_archived",
+            Self::NotAnAmount => "discount_not_an_amount",
+            Self::OwnCurrency => "discount_own_currency",
             Self::Unknown => DISCOUNT_UNKNOWN,
             Self::Inactive => DISCOUNT_INACTIVE,
             Self::Currency => DISCOUNT_CURRENCY,

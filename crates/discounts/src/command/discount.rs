@@ -2,10 +2,12 @@ use evento::{Executor, ProjectionAggregate, WriteError};
 use timada_catalog::MAX_AMOUNT_CENTS;
 use ulid::Ulid;
 
-use crate::aggregator::{Archived, Created, Deactivated, Reactivated};
+use crate::aggregator::{
+    AmountSetByHand, AmountWorkedOut, Archived, Created, Deactivated, Reactivated,
+};
 use crate::error::DiscountError;
 use crate::value_object::{
-    DiscountValue, MAX_PERCENT_BPS, MAX_USES, normalize_code, normalize_currency,
+    DiscountValue, MAX_PERCENT_BPS, MAX_USES, WorkedAmount, normalize_code, normalize_currency,
 };
 
 use super::DiscountState;
@@ -124,6 +126,88 @@ impl<E: Executor> super::Command<E> {
             .routing_key_opt(routing_key)
             .event(&Archived {
                 archived_by: actor.to_owned(),
+            })
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(())
+    }
+
+    /// Keeps what a fixed amount is worth in another currency, as worked
+    /// out from it at a day's rate. Once only: an amount worked out for the
+    /// currency already stands, since a discount's own amount never
+    /// changes. `false` when nothing was written: no such discount, an
+    /// archived one, a percentage, its own currency, or one worked out
+    /// already.
+    pub async fn keep_worked_amount(
+        &self,
+        actor: &str,
+        discount_id: &str,
+        worked: WorkedAmount,
+        routing_key: Option<String>,
+    ) -> Result<bool, DiscountError> {
+        let Some(discount) = self.load_discount(discount_id).await? else {
+            return Ok(false);
+        };
+        let currency = normalize_currency(&worked.currency)?;
+        if discount.is_archived()
+            || discount.currency().is_none_or(|own| own == currency)
+            || discount
+                .amount_in(&currency)
+                .is_some_and(|held| held.worked.is_some())
+        {
+            return Ok(false);
+        }
+        if worked.amount_cents == 0 || worked.amount_cents > MAX_AMOUNT_CENTS {
+            return Err(DiscountError::InvalidAmount);
+        }
+        discount
+            .write()?
+            .routing_key_opt(routing_key)
+            .event(&AmountWorkedOut {
+                currency,
+                amount_cents: worked.amount_cents,
+                rate_micros: worked.rate_micros,
+                rate_day: worked.rate_day,
+                worked_by: actor.to_owned(),
+            })
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(true)
+    }
+
+    /// Sets what a fixed amount is worth in another currency, which stands
+    /// before the one worked out; `None` goes back to that one. Refused for
+    /// a percentage, which is the same in every currency, and for the
+    /// discount's own currency.
+    pub async fn set_discount_amount(
+        &self,
+        actor: &str,
+        discount_id: &str,
+        currency: &str,
+        amount_cents: Option<u64>,
+        routing_key: Option<String>,
+    ) -> Result<(), DiscountError> {
+        let discount = self.require_editable(discount_id).await?;
+        let own = discount.currency().ok_or(DiscountError::NotAnAmount)?;
+        let currency = normalize_currency(currency)?;
+        if own == currency {
+            return Err(DiscountError::OwnCurrency);
+        }
+        if amount_cents.is_some_and(|cents| cents == 0 || cents > MAX_AMOUNT_CENTS) {
+            return Err(DiscountError::InvalidAmount);
+        }
+        if discount.amount_in(&currency).and_then(|held| held.by_hand) == amount_cents {
+            return Ok(());
+        }
+        discount
+            .write()?
+            .routing_key_opt(routing_key)
+            .event(&AmountSetByHand {
+                currency,
+                amount_cents,
+                set_by: actor.to_owned(),
             })
             .tenant(&self.tenant)
             .commit(&self.executor)
