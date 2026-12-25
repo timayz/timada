@@ -107,6 +107,29 @@ impl FeedProduct {
     /// the values of its combinations as `words` read them. Whether a
     /// machine wrote a text follows the text: the translation says it of
     /// what is read from it, the product of what is left to it.
+    /// The product as a feed of a market lists it: every price the
+    /// market's, in its currency. A combination with no price there is left
+    /// out, and `None` answered for a product left with nothing to sell: it
+    /// is not on sale in that country.
+    pub fn priced_in(mut self, prices: &crate::CountryPrices) -> Option<Self> {
+        self.currency = prices.currency.clone();
+        if self.variants.is_empty() {
+            let theirs = prices.amount_of(None)?;
+            self.amount_cents = self.amount_cents.map(|_| theirs.amount_cents);
+            self.compare_at_cents = theirs.compare_at_cents;
+            return self.amount_cents.is_some().then_some(self);
+        }
+        self.variants.retain_mut(|variant| {
+            let Some(theirs) = prices.amount_of(Some(&variant.id)) else {
+                return false;
+            };
+            variant.amount_cents = theirs.amount_cents;
+            variant.compare_at_cents = theirs.compare_at_cents;
+            true
+        });
+        (!self.variants.is_empty()).then_some(self)
+    }
+
     pub fn worded(
         mut self,
         wording: Option<ProductWording>,
@@ -459,6 +482,18 @@ pub struct FeedShop {
     /// Which label says a product is kept out of ads, and of which
     /// categories, in a shop that gave it one.
     pub ads: Option<FeedAds>,
+    /// The country the feed is priced for, when the shop prices it apart:
+    /// its items carry that country's prices, and their links name it, so
+    /// the page a shopper lands on shows the price the feed gave.
+    pub market: Option<FeedMarket>,
+}
+
+/// The country a feed is priced for, and the currency it pays in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedMarket {
+    /// Two letters, upper case.
+    pub country: String,
+    pub currency: String,
 }
 
 /// What a feed's writer tells campaigns on one label, in place of the
@@ -620,6 +655,11 @@ pub fn write_feed_items(
         shop.prefix,
         shop.paths.product(&product.categories, &product.slug)
     );
+    // What the storefront prices the page by: the country the feed is for.
+    let country = shop
+        .market
+        .as_ref()
+        .map(|market| format!("country={}", market.country));
     if product.variants.is_empty() {
         let Some(amount_cents) = product.amount_cents else {
             return;
@@ -634,7 +674,10 @@ pub fn write_feed_items(
                 id: &product.id,
                 grouped: false,
                 label: None,
-                link: page,
+                link: match &country {
+                    Some(country) => format!("{page}?{country}"),
+                    None => page,
+                },
                 amount_cents,
                 compare_at_cents: product.compare_at_cents,
                 image_id: None,
@@ -662,7 +705,10 @@ pub fn write_feed_items(
                 id: &variant.id,
                 grouped: true,
                 label: variant.label.as_deref(),
-                link: format!("{page}?v={}", variant.id),
+                link: match &country {
+                    Some(country) => format!("{page}?v={}&{country}", variant.id),
+                    None => format!("{page}?v={}", variant.id),
+                },
                 amount_cents: variant.amount_cents,
                 compare_at_cents: variant.compare_at_cents,
                 image_id: variant.image_id.as_deref(),
@@ -979,6 +1025,7 @@ mod tests {
             delivery_days: Some(DeliveryDays { min: 2, max: 4 }),
             margin: None,
             ads: None,
+            market: None,
         }
     }
 
@@ -1034,6 +1081,64 @@ mod tests {
                 plan.join("\n")
             );
         }
+    }
+
+    #[test]
+    fn a_markets_feed_lists_its_prices_and_names_the_country_in_its_links() {
+        let pounds = crate::CountryPrices {
+            currency: "GBP".into(),
+            amounts: vec![crate::CountryAmount {
+                variant_id: None,
+                amount_cents: 1090,
+                compare_at_cents: Some(1290),
+            }],
+        };
+        let shop = FeedShop {
+            market: Some(FeedMarket {
+                country: "GB".into(),
+                currency: "GBP".into(),
+            }),
+            shippings: Vec::new(),
+            ..shop()
+        };
+        let there = mug().priced_in(&pounds).unwrap();
+        let out = items(&there, &shop);
+        assert!(out.contains("<g:link>https://shop.example/p/blue-mug?country=GB</g:link>"));
+        assert!(out.contains("<g:price>12.90 GBP</g:price>"), "{out}");
+        assert!(
+            out.contains("<g:sale_price>10.90 GBP</g:sale_price>"),
+            "{out}"
+        );
+        // No price there: not listed there.
+        let nothing = crate::CountryPrices {
+            currency: "GBP".into(),
+            amounts: Vec::new(),
+        };
+        assert_eq!(mug().priced_in(&nothing), None);
+
+        // Each variant at its price there; one without is left out.
+        let varied = FeedProduct {
+            amount_cents: None,
+            variants: vec![variant("v1", 1250), variant("v2", 1450)],
+            ..mug()
+        };
+        let one = crate::CountryPrices {
+            currency: "GBP".into(),
+            amounts: vec![crate::CountryAmount {
+                variant_id: Some("v2".into()),
+                amount_cents: 1290,
+                compare_at_cents: None,
+            }],
+        };
+        let there = varied.clone().priced_in(&one).unwrap();
+        assert_eq!(there.variants.len(), 1);
+        let out = items(&there, &shop);
+        assert!(
+            out.contains("<g:link>https://shop.example/p/blue-mug?v=v2&amp;country=GB</g:link>"),
+            "{out}"
+        );
+        assert!(out.contains("<g:price>12.90 GBP</g:price>"));
+        assert_eq!(varied.priced_in(&nothing), None);
     }
 
     #[test]

@@ -128,3 +128,23 @@ filter and the sort by price of a listing go by the shop's own prices; an
 offer or a fixed-amount discount in the shop's currency does not apply to a
 cart in another; a sale in another currency than the shop's costs records
 no profit (#970).
+
+## A country's feed
+
+The feed of a market (`/feeds/{token}/gb-en/google`, and the Meta and
+TikTok ones) lists each product at that country's prices, in its currency
+(`FeedProduct::priced_in`, read off `catalog_country_prices`), and a
+product with no price there is left out. Its links name the country
+(`/p/blue-mug?country=GB`, `?v={id}&country=GB` for a variant), so the page
+a shopper lands on, and its structured data, show the price the feed gave:
+Google compares the two. The delivery prices listed are the ones given in
+the market's currency.
+
+The shop's own feed, and the feed of a country it does not price apart, are
+as before.
+
+The market check of a country (`launch.md`) reads the same feed, and asks
+each product page at the address the feed gives, so the currency it finds
+there is the market's. The country path's currency step holds once the
+country's market pays in the country's currency, whatever the shop's own
+prices are in.

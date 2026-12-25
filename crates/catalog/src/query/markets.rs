@@ -88,6 +88,34 @@ pub async fn markets_of_tenant(db: &Db, tenant_id: &str) -> Result<Vec<Market>> 
         .collect())
 }
 
+/// What a product costs in the market of `country`, which pays in
+/// `currency`, as the read model has it: no amount for a product with no
+/// price there yet, or only prices of the currency the market had before.
+/// For a reader that already knows the market, a seek a product.
+pub async fn market_prices(
+    db: &Db,
+    tenant_id: &str,
+    product_id: &str,
+    country: &str,
+    currency: &str,
+) -> Result<CountryPrices> {
+    let held: Option<(String, Json<Vec<CountryAmount>>)> = db
+        .fetch_optional(
+            "SELECT currency, amounts_json FROM catalog_country_prices
+             WHERE tenant_id = ?1 AND product_id = ?2 AND country = ?3",
+            (tenant_id, product_id, country),
+        )
+        .await?;
+    let amounts = match held {
+        Some((held_in, Json(amounts))) if held_in == currency => amounts,
+        _ => Vec::new(),
+    };
+    Ok(CountryPrices {
+        currency: currency.to_owned(),
+        amounts,
+    })
+}
+
 /// What a product costs in `country`, as the read model has it: `None` for
 /// a country the tenant does not price apart, which pays the shop's own
 /// price. A market the product has no price in yet, or only prices of the
