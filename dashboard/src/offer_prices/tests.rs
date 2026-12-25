@@ -102,7 +102,11 @@ async fn an_offer_is_priced_in_each_market_by_its_rule_and_keeps_its_price() {
         .unwrap();
     assert_eq!(held(&store, &tracker, "GB").await, None);
 
-    open(&store, market("GB", "GBP", SAME_PRICE_BPS, PriceEnding::NinetyNine)).await;
+    open(
+        &store,
+        market("GB", "GBP", SAME_PRICE_BPS, PriceEnding::NinetyNine),
+    )
+    .await;
     // Germany in euros, a tenth dearer, on whole prices.
     open(&store, market("DE", "EUR", 11_000, PriceEnding::Whole)).await;
     work_out(&store, &rates, TENANT, Some(&tracker), None, NOW)
@@ -124,7 +128,11 @@ async fn an_offer_is_priced_in_each_market_by_its_rule_and_keeps_its_price() {
     // The country's rule moves: its price follows, at the day's rate, and
     // only where asked.
     open(&store, market("GB", "GBP", 20_000, PriceEnding::Whole)).await;
-    open(&store, market("DE", "EUR", SAME_PRICE_BPS, PriceEnding::Whole)).await;
+    open(
+        &store,
+        market("DE", "EUR", SAME_PRICE_BPS, PriceEnding::Whole),
+    )
+    .await;
     work_out(&store, &later, TENANT, None, Some("GB"), NOW + 86_400)
         .await
         .unwrap();
@@ -137,8 +145,16 @@ async fn an_offer_is_priced_in_each_market_by_its_rule_and_keeps_its_price() {
 async fn a_currency_without_a_rate_is_left_and_rates_out_of_reach_fail_the_pass() {
     let store = store().await;
     let tracker = offer(&store, "Tracker", None).await;
-    open(&store, market("GB", "GBP", SAME_PRICE_BPS, PriceEnding::NinetyNine)).await;
-    open(&store, market("PL", "PLN", SAME_PRICE_BPS, PriceEnding::NinetyNine)).await;
+    open(
+        &store,
+        market("GB", "GBP", SAME_PRICE_BPS, PriceEnding::NinetyNine),
+    )
+    .await;
+    open(
+        &store,
+        market("PL", "PLN", SAME_PRICE_BPS, PriceEnding::NinetyNine),
+    )
+    .await;
 
     // The Bank publishes no zloty in this table: pounds are still worked
     // out.
@@ -150,9 +166,16 @@ async fn a_currency_without_a_rate_is_left_and_rates_out_of_reach_fail_the_pass(
 
     let other = offer(&store, "Collar", None).await;
     assert!(
-        work_out(&store, &RateTable::default(), TENANT, Some(&other), None, NOW)
-            .await
-            .is_err()
+        work_out(
+            &store,
+            &RateTable::default(),
+            TENANT,
+            Some(&other),
+            None,
+            NOW
+        )
+        .await
+        .is_err()
     );
     assert_eq!(held(&store, &other, "GB").await, None);
 }

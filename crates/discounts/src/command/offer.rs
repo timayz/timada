@@ -8,13 +8,11 @@ use timada_catalog::{MAX_AMOUNT_CENTS, product_projection};
 use ulid::Ulid;
 
 use crate::aggregator::{
-    OfferArchived, OfferCreated, OfferDeactivated, OfferReactivated, OfferSetByHand,
-    OfferWorkedOut,
+    OfferArchived, OfferCreated, OfferDeactivated, OfferReactivated, OfferSetByHand, OfferWorkedOut,
 };
 use crate::error::DiscountError;
 use crate::value_object::{
-    MAX_OFFER_TITLE_LEN, MAX_OFFERS, OfferCountry, OfferCountryPrice, normalize_currency,
-    offers_id,
+    MAX_OFFER_TITLE_LEN, MAX_OFFERS, OfferCountry, OfferCountryPrice, normalize_currency, offers_id,
 };
 
 /// What a merchant gives to create an offer.
@@ -874,10 +872,7 @@ mod tests {
             ..offer("o2", "tracker", 1200)
         };
         assert_eq!(
-            with_min
-                .sold_in("GB", "GBP")
-                .unwrap()
-                .min_subtotal_cents,
+            with_min.sold_in("GB", "GBP").unwrap().min_subtotal_cents,
             Some(4400)
         );
         let without = Offer {
@@ -893,7 +888,11 @@ mod tests {
         assert_eq!(without.sold_in("GB", "GBP"), None);
 
         let offers = state(vec![tracker, with_min, without]).sold_in("GB", "GBP");
-        let ids: Vec<&str> = offers.offers.iter().map(|offer| offer.id.as_str()).collect();
+        let ids: Vec<&str> = offers
+            .offers
+            .iter()
+            .map(|offer| offer.id.as_str())
+            .collect();
         assert_eq!(ids, ["o1", "o2"]);
         let cart = [item("bowl", 1, 1800), item("tracker", 1, 2599)];
         let applied = offers.applied(&cart, "GBP", 0);

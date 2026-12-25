@@ -544,7 +544,8 @@ impl<E: Executor> super::Command<E> {
         let currency = quote.currency.clone().unwrap_or_default();
         // Whether the cart was priced as a market: asked of its first
         // line, and only of a shop that makes offers.
-        if let (Some(country), Some(line), false) = (country, priced.first(), offers.offers.is_empty())
+        if let (Some(country), Some(line), false) =
+            (country, priced.first(), offers.offers.is_empty())
             && catalog
                 .country_prices(&line.product_id, country)
                 .await?

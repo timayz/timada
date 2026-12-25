@@ -526,7 +526,11 @@ mod tests {
             ],
             ..Default::default()
         };
-        let rows = country_rows(&offer, "Tracker", &[market("GB", "GBP"), market("SE", "SEK")]);
+        let rows = country_rows(
+            &offer,
+            "Tracker",
+            &[market("GB", "GBP"), market("SE", "SEK")],
+        );
         let shown: Vec<_> = rows
             .iter()
             .map(|row| {
