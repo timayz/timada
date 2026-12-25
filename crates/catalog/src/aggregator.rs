@@ -851,3 +851,65 @@ pub mod stock_take {
         Restored { restored_by: String },
     }
 }
+
+/// The events of the countries a shop prices apart, in their own module:
+/// the macro names an event struct after its variant.
+pub mod market {
+    use crate::market::{CountryAmount, HandPrice, PriceBasis};
+
+    /// The countries a shop prices apart from the others: one stream per
+    /// tenant store, with the id [`markets_id`](crate::markets_id). A
+    /// country that is not in it pays the shop's own price in the shop's
+    /// own currency.
+    #[evento::aggregate(name = "timada-catalog/Markets")]
+    pub enum Markets {
+        /// The country is a market from now on, or one already is and
+        /// changes: its shoppers pay in `currency`, and a price nobody
+        /// typed for it is the shop's in that currency, times
+        /// `multiplier_bps` / 10 000, moved up to `ending` (`cent`, `90`,
+        /// `99`, `whole`, `9`).
+        MarketOpened {
+            country: String,
+            currency: String,
+            multiplier_bps: u32,
+            ending: String,
+            opened_by: String,
+        },
+        /// The country pays the shop's own price again. What its products
+        /// cost there stays in their streams, read by nobody.
+        MarketClosed { country: String, closed_by: String },
+    }
+
+    /// What a product costs in a country the shop prices apart: one stream
+    /// per product and country, with the deterministic id
+    /// [`country_price_id`](crate::country_price_id), away from the
+    /// product's own, which has its versions to spend on the shop's prices
+    /// and stock (#472). A thing is the product itself when it is sold as
+    /// is, or one of its variants; a price typed for it stands before the
+    /// one worked out. Every event names the country's currency: prices in
+    /// another one than the last event's are forgotten.
+    #[evento::aggregate(name = "timada-catalog/CountryPrice")]
+    pub enum CountryPrice {
+        /// The prices of every thing the product sells, whole, as the
+        /// market's rule gave them from the shop's (`basis`). They stand
+        /// until the shop's amounts or the rule change: not when the rate
+        /// does.
+        WorkedOut {
+            product_id: String,
+            country: String,
+            currency: String,
+            amounts: Vec<CountryAmount>,
+            basis: PriceBasis,
+            worked_by: String,
+        },
+        /// The things a person typed a price for, or left to the rule
+        /// again (no amount); the others keep what they had.
+        SetByHand {
+            product_id: String,
+            country: String,
+            currency: String,
+            prices: Vec<HandPrice>,
+            set_by: String,
+        },
+    }
+}

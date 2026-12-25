@@ -45,6 +45,7 @@ pub const GOOGLE: IconData = iconify_icon!("lucide:link");
 pub const PAYMENTS: IconData = iconify_icon!("lucide:credit-card");
 pub const ALIEXPRESS: IconData = iconify_icon!("lucide:package-plus");
 pub const SHIPPING: IconData = iconify_icon!("lucide:truck");
+pub const MARKETS: IconData = iconify_icon!("lucide:globe");
 pub const MAIL: IconData = iconify_icon!("lucide:mail");
 pub const INVOICING: IconData = iconify_icon!("lucide:receipt");
 pub const MEMBERS: IconData = iconify_icon!("lucide:users-round");

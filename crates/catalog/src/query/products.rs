@@ -297,3 +297,30 @@ pub async fn new_products(
     )
     .await
 }
+
+/// The id of a product, alone.
+#[derive(Debug, Clone, FromRow)]
+struct ProductId {
+    id: String,
+}
+
+/// The ids of a tenant's products after `after` (empty for the first), in
+/// the order of the ids, at most `limit`: what a pass over a whole catalog
+/// walks, a page at a time.
+pub async fn product_ids_after(
+    db: &Db,
+    tenant_id: &str,
+    after: &str,
+    limit: i64,
+) -> Result<Vec<String>> {
+    let rows: Vec<ProductId> = db
+        .fetch_all(
+            "SELECT id FROM catalog_products
+             WHERE tenant_id = ?1 AND id > ?2
+             ORDER BY id
+             LIMIT ?3",
+            (tenant_id, after, limit),
+        )
+        .await?;
+    Ok(rows.into_iter().map(|row| row.id).collect())
+}

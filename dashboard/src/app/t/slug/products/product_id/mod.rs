@@ -9,6 +9,7 @@ pub mod categorize;
 pub mod classify;
 pub mod compare_at;
 pub mod cost;
+pub mod countries;
 pub mod delete;
 pub mod delivery_days;
 pub mod describe;
@@ -108,6 +109,7 @@ pub enum Tab {
     Facts,
     Shopping,
     Margin,
+    Countries,
     Translations,
     AliExpress,
 }
@@ -123,6 +125,7 @@ impl Tab {
             Self::Facts => Some("facts"),
             Self::Shopping => Some("shopping"),
             Self::Margin => Some("margin"),
+            Self::Countries => Some("countries"),
             Self::Translations => Some("translations"),
             Self::AliExpress => Some("aliexpress"),
         }
@@ -136,6 +139,7 @@ impl Tab {
             Self::Facts,
             Self::Shopping,
             Self::Margin,
+            Self::Countries,
             Self::Translations,
             Self::AliExpress,
         ]
@@ -615,9 +619,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map_err(topcoat::Error::from_anyhow)?
         .map(|languages| languages.others)
         .unwrap_or_default();
+    // The countries the shop prices apart: a shop with none has no prices
+    // by country.
+    let markets = catalog(&access)?
+        .load_markets()
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
     // A product no longer linked has no AliExpress tab to come back to.
     let tab = match Tab::of(query.tab.as_deref()) {
         Tab::AliExpress if link.is_none() => Tab::Overview,
+        Tab::Countries if markets.is_empty() => Tab::Overview,
         Tab::Translations if other_languages.is_empty() => Tab::Overview,
         tab => tab,
     };
@@ -725,6 +736,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .map(|image| (image.id.clone(), image.alt.clone()))
             .collect(),
     };
+    // Only its tab reads what the product costs in each country.
+    let country_cards = if tab == Tab::Countries {
+        countries::cards_of(&catalog(&access)?, &product, &markets)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+    } else {
+        Vec::new()
+    };
     // Only the margin tab reads what a sale costs the shop and the VAT in
     // a price.
     let margin_view = if tab == Tab::Margin {
@@ -799,6 +818,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         page_tab(Tab::Shopping, "Shopping feed", None),
         page_tab(Tab::Margin, "Cost & margin", None),
     ];
+    if !markets.is_empty() {
+        tabs.push(page_tab(
+            Tab::Countries,
+            "Prices by country",
+            Some(markets.len()),
+        ));
+    }
     if !other_languages.is_empty() {
         tabs.push(page_tab(Tab::Translations, "Translations", None));
     }
@@ -1565,6 +1591,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             if let Some(margin) = &margin_view {
                 margin_tab(editable: editable, margin: margin)
+            }
+
+            if tab == Tab::Countries {
+                countries::countries_tab(editable: editable, cards: &country_cards)
             }
 
             if tab == Tab::Translations {

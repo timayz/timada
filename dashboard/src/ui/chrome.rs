@@ -137,7 +137,7 @@ struct Section {
 
 /// A tenant's sections, in rail order. The labels are what the pages and
 /// the browser tests call them.
-static SECTIONS: [Section; 39] = [
+static SECTIONS: [Section; 40] = [
     Section {
         key: "products",
         label: "Products",
@@ -343,6 +343,12 @@ static SECTIONS: [Section; 39] = [
         group: Group::Settings,
     },
     Section {
+        key: "markets",
+        label: "Markets",
+        icon: icons::MARKETS,
+        group: Group::Settings,
+    },
+    Section {
         key: "mail",
         label: "Mail",
         icon: icons::MAIL,
@@ -377,7 +383,7 @@ static SECTIONS: [Section; 39] = [
 /// Whether the member may see a section.
 fn allowed(nav: &TenantNav, key: &str) -> bool {
     match key {
-        "products" | "feed" | "costs" => nav.products,
+        "products" | "feed" | "costs" | "markets" => nav.products,
         "categories" => nav.categories,
         "proposals" => nav.proposals,
         "writer" => nav.writer,
@@ -445,6 +451,7 @@ pub fn section_url(cx: &Cx, slug: &str, key: &str) -> String {
         "payments" => href!(t::payments::index, t::slug: slug).resolve(cx),
         "aliexpress" => href!(t::aliexpress::index, t::slug: slug).resolve(cx),
         "shipping" => href!(t::shipping::index, t::slug: slug).resolve(cx),
+        "markets" => href!(t::markets::index, t::slug: slug).resolve(cx),
         "mail" => href!(t::mail::index, t::slug: slug).resolve(cx),
         "invoicing" => href!(t::invoicing::index, t::slug: slug).resolve(cx),
         "members" => href!(t::members::index, t::slug: slug).resolve(cx),

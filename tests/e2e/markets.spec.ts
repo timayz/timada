@@ -1,0 +1,98 @@
+import { expect, test, type Page } from "@playwright/test";
+import { registerWithEmail, uniqueEmail } from "./email";
+import { productTab } from "./forms";
+import { createTenant, uniqueTenant } from "./tenants";
+
+// Markets: an owner prices a country apart under /t/{slug}/markets. A
+// product's price there is worked out from the shop's by the country's rule
+// (a saga, a moment behind), or typed on the product's "Prices by country"
+// tab. Germany is priced in euros here, so no exchange rate is read.
+
+/// Creates a product priced at `amount` and returns its address.
+async function pricedProduct(page: Page, slug: string, name: string, amount: string): Promise<string> {
+  await page.goto(`/t/${slug}/products`);
+  await page.getByLabel("Name").fill(name);
+  await page.getByRole("button", { name: "Create product" }).click();
+  await expect(page.getByRole("status")).toContainText("Product created.");
+  await page.getByLabel("Price").fill(amount);
+  await page.getByRole("button", { name: "Set price" }).click();
+  await expect(page.getByRole("status")).toContainText("Price set.");
+  return page.url().split("?")[0];
+}
+
+test("an owner prices a country apart, and types a product's price there", async ({ page }) => {
+  await registerWithEmail(page, uniqueEmail("owner"));
+  const { name, slug } = uniqueTenant("Market Shop");
+  await createTenant(page, name);
+  const productUrl = await pricedProduct(page, slug, "Blue Mug", "49,90");
+
+  // No market yet: the product has no prices by country.
+  await expect(
+    page.getByRole("navigation", { name: "Product sections" }).getByRole("link", { name: "Prices by country" }),
+  ).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Markets", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/t/${slug}/markets$`));
+  await expect(page.getByText("No country is priced apart: every shopper pays the shop's price.")).toBeVisible();
+
+  // A multiplier that is none is refused.
+  await page.getByLabel("Country").selectOption("DE");
+  await page.getByLabel("Multiplier").fill("9");
+  await page.getByRole("button", { name: "Price this country apart" }).click();
+  await expect(page.getByRole("alert")).toContainText("A multiplier is a number from 0.50 to 5.00");
+
+  // Germany, a tenth dearer, on whole prices, in its own currency.
+  await page.getByLabel("Country").selectOption("DE");
+  await page.getByLabel("Multiplier").fill("1,10");
+  await page.getByLabel("Prices end").selectOption("whole");
+  await page.getByRole("button", { name: "Price this country apart" }).click();
+  await expect(page.getByRole("status")).toContainText("Country priced apart.");
+  const germany = page.locator('[data-market="DE"]');
+  await expect(germany.locator("[data-market-currency]")).toHaveText("EUR");
+  await expect(germany.locator("[data-market-multiplier]")).toHaveText("× 1.10");
+  await expect(germany.locator("[data-market-ending]")).toHaveText("Whole (44.00)");
+
+  // 49.90 € a tenth dearer is 54.89 €, sold 55 €: worked out a moment later.
+  await page.goto(productUrl);
+  await productTab(page, "Prices by country");
+  const card = page.locator('[data-country-prices="DE"]');
+  const row = card.locator("[data-country-row]");
+  await expect(async () => {
+    await page.reload();
+    await expect(row.locator("[data-country-price]")).toHaveText("55.00 €");
+  }).toPass({ timeout: 20_000 });
+  await expect(row.locator("[data-country-set]")).toHaveText("By the rule");
+
+  // A reduction with no price above it is refused.
+  await card.getByLabel("Price of Blue Mug in Germany").fill("52,90");
+  await card.getByLabel("Price Blue Mug is reduced from in Germany").fill("50");
+  await card.getByRole("button", { name: "Save prices in Germany" }).click();
+  await expect(page.getByRole("alert")).toContainText("A price a reduction is shown against is above the price");
+
+  // A typed price stands before the one worked out.
+  await card.getByLabel("Price of Blue Mug in Germany").fill("52,90");
+  await card.getByLabel("Price Blue Mug is reduced from in Germany").fill("59,90");
+  await card.getByRole("button", { name: "Save prices in Germany" }).click();
+  await expect(page.getByRole("status")).toContainText("Prices saved.");
+  await expect(row.locator("[data-country-price]")).toHaveText("52.90 € 59.90 €");
+  await expect(row.locator("[data-country-set]")).toHaveText("By hand");
+  await expect(card.getByLabel("Price of Blue Mug in Germany")).toHaveValue("52.90");
+
+  // Left empty, it goes back to the rule's.
+  await card.getByLabel("Price of Blue Mug in Germany").fill("");
+  await card.getByLabel("Price Blue Mug is reduced from in Germany").fill("");
+  await card.getByRole("button", { name: "Save prices in Germany" }).click();
+  await expect(page.getByRole("status")).toContainText("Prices saved.");
+  await expect(row.locator("[data-country-price]")).toHaveText("55.00 €");
+  await expect(row.locator("[data-country-set]")).toHaveText("By the rule");
+
+  // The country pays the shop's price again: the tab goes.
+  await page.goto(`/t/${slug}/markets`);
+  await page.getByRole("button", { name: "Stop pricing Germany apart" }).click();
+  await expect(page.getByRole("status")).toContainText("The country pays the shop's price again.");
+  await expect(page.locator("[data-market]")).toHaveCount(0);
+  await page.goto(productUrl);
+  await expect(
+    page.getByRole("navigation", { name: "Product sections" }).getByRole("link", { name: "Prices by country" }),
+  ).toHaveCount(0);
+});
