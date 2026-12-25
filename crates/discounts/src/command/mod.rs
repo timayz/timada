@@ -33,8 +33,8 @@ use crate::aggregator::usage::{
 use crate::aggregator::{Archived, Claimed, Created, Deactivated, Reactivated, Released};
 use crate::error::DiscountError;
 use crate::value_object::{
-    DiscountValue, MIN_CHARGE_CENTS, RECENT_USES, discount_buyer_id, discount_code_id,
-    discount_spend_id,
+    DiscountValue, RECENT_USES, discount_buyer_id, discount_code_id, discount_spend_id,
+    min_charge_cents,
 };
 
 /// The command gateway. Cheap to clone when `E` is.
@@ -158,7 +158,8 @@ impl DiscountState {
 
     /// What it takes off an items subtotal in `currency` at `now`: refused
     /// when it cannot be used now, or is an amount in another currency.
-    /// Never more than leaves [`MIN_CHARGE_CENTS`] to pay.
+    /// Never more than leaves the smallest charge of `currency` to pay
+    /// ([`min_charge_cents`]).
     pub fn amount_off(
         &self,
         subtotal_cents: u64,
@@ -172,7 +173,7 @@ impl DiscountState {
             .value
             .off(subtotal_cents, currency)
             .ok_or(DiscountError::Currency)?;
-        Ok(off.min(subtotal_cents.saturating_sub(MIN_CHARGE_CENTS)))
+        Ok(off.min(subtotal_cents.saturating_sub(min_charge_cents(currency))))
     }
 }
 

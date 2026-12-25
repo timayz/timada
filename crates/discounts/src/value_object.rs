@@ -11,9 +11,9 @@ pub const MAX_USES: u32 = 10_000;
 /// 100 %, in basis points.
 pub const MAX_PERCENT_BPS: u32 = 10_000;
 /// What a discounted order still costs at least: the smallest charge a card
-/// payment takes. An order nothing is paid for needs a checkout without
-/// payment, which there is not.
-pub const MIN_CHARGE_CENTS: u64 = 50;
+/// payment takes in the order's currency. An order nothing is paid for needs
+/// a checkout without payment, which there is not.
+pub use timada_core::min_charge_cents;
 /// How long a checkout holds a use while the shopper pays.
 pub const RESERVATION_SECS: u64 = 30 * 60;
 /// The most live offers a shop has: a checkout reads them all each time it
