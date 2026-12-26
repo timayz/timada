@@ -268,6 +268,10 @@ pub struct CartView {
     pub priced_for: Option<String>,
     /// The countries the shop prices apart.
     pub markets: Vec<String>,
+    /// The countries the shop delivers these goods to at other prices than
+    /// the cart shows: a checkout offers them too, and prices the cart
+    /// again when one is picked ([`CartView::priced_apart_in`]).
+    pub elsewhere: Vec<String>,
     /// Items on the lines that can be sold.
     pub item_count: u32,
     /// When the goods would arrive, counted from the order
@@ -353,6 +357,27 @@ impl CartView {
     /// Whether `country` pays the prices this cart shows.
     pub fn sells_to(&self, country: &str) -> bool {
         pays_as_priced(self.priced_for.as_deref(), &self.markets, country)
+    }
+
+    /// Whether the shop delivers these goods to `country` at other prices
+    /// than the cart shows: the cart is to be priced for it first.
+    pub fn priced_apart_in(&self, country: &str) -> bool {
+        self.elsewhere.iter().any(|code| code == country)
+    }
+
+    /// The countries a checkout's form can name for these goods, in the
+    /// order a form lists them: those the cart is delivered to as priced
+    /// ([`CartView::ships_to`]), and those it is delivered to once priced
+    /// for them ([`CartView::priced_apart_in`]).
+    pub fn delivery_countries(&self) -> impl Iterator<Item = &'static str> + '_ {
+        let as_priced: Vec<&'static str> = crate::countries_for(&self.shipping_options).collect();
+        crate::COUNTRIES
+            .iter()
+            .chain(crate::OTHER_COUNTRIES)
+            .copied()
+            .filter(move |code| {
+                (as_priced.contains(code) && self.ships_to(code)) || self.priced_apart_in(code)
+            })
     }
 
     /// The shipping option of that id, if the shop has it.
@@ -726,6 +751,22 @@ impl Store {
                 }),
             });
         }
+        // Where else these goods go, at other prices: what the shop's own
+        // prices are in is what its products say.
+        let own_currency = match &priced_for {
+            None => quote.currency.clone(),
+            Some(_) => state
+                .lines
+                .iter()
+                .find_map(|line| product(&line.product_id)?.currency.clone()),
+        };
+        let elsewhere = delivered_elsewhere(
+            priced_for.as_deref(),
+            &markets,
+            &crate::published_markets(self.db()).await?,
+            own_currency.as_deref(),
+            &methods,
+        );
         let currency = quote.currency.clone().unwrap_or_default();
         let offers = quote
             .offers
@@ -789,6 +830,7 @@ impl Store {
             shipping_required: !methods.is_empty(),
             priced_for,
             markets,
+            elsewhere,
             order_id: state.order_id,
             money: self.money().clone(),
         }))
@@ -1134,6 +1176,61 @@ fn pays_as_priced(priced_for: Option<&str>, markets: &[String], country: &str) -
     }
 }
 
+/// The countries a shop delivers to at other prices than those of a cart
+/// priced for `priced_for`: each country that pays other prices (see
+/// [`pays_as_priced`]) and that one of the shop's `methods` ships to in the
+/// currency it pays in, or any of them in a shop without methods, where
+/// shipping is included. A country priced apart pays in its market's
+/// currency (`currencies`, the markets as this storefront has them), any
+/// other in the shop's own (`own_currency`). Among the countries a form can
+/// name: the usual ones, the markets, and those a method names.
+fn delivered_elsewhere(
+    priced_for: Option<&str>,
+    markets: &[String],
+    currencies: &[crate::ShopMarket],
+    own_currency: Option<&str>,
+    methods: &[timada_orders::ShippingMethod],
+) -> Vec<String> {
+    if markets.is_empty() {
+        return Vec::new();
+    }
+    let named = |code: &str| {
+        markets.iter().any(|market| market == code)
+            || methods
+                .iter()
+                .any(|method| method.countries.iter().any(|country| country == code))
+    };
+    crate::COUNTRIES
+        .iter()
+        .copied()
+        .chain(
+            crate::OTHER_COUNTRIES
+                .iter()
+                .copied()
+                .filter(|code| named(code)),
+        )
+        .filter(|code| !pays_as_priced(priced_for, markets, code))
+        .filter(|code| {
+            let currency = if markets.iter().any(|market| market == code) {
+                currencies
+                    .iter()
+                    .find(|market| market.country == *code)
+                    .map(|market| market.currency.as_str())
+            } else {
+                own_currency
+            };
+            let Some(currency) = currency else {
+                return false;
+            };
+            methods.is_empty()
+                || methods
+                    .iter()
+                    .any(|method| method.covers(code) && method.currency == currency)
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Whether `code` reads as a country's two letters, upper case.
 pub(crate) fn is_country_code(code: &str) -> bool {
     code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_uppercase())
@@ -1377,6 +1474,54 @@ mod market_tests {
         assert!(!pays_as_priced(Some("GB"), &markets, "FR"));
         // A shop with no market sells everywhere at one price.
         assert!(pays_as_priced(None, &[], "GB"));
+    }
+
+    #[test]
+    fn a_cart_is_delivered_elsewhere_once_priced_for_there() {
+        let method = |currency: &str, countries: &[&str]| timada_orders::ShippingMethod {
+            id: currency.to_owned(),
+            name: "Parcel".to_owned(),
+            price_cents: 490,
+            currency: currency.to_owned(),
+            countries: countries.iter().map(|code| (*code).to_owned()).collect(),
+            free_above_cents: None,
+        };
+        let market = |country: &str, currency: &str| crate::ShopMarket {
+            country: country.to_owned(),
+            currency: currency.to_owned(),
+        };
+        let markets = vec!["GB".to_owned(), "DE".to_owned()];
+        let currencies = [market("GB", "GBP"), market("DE", "EUR")];
+        let methods = [method("EUR", &["FR", "DE"]), method("GBP", &["GB"])];
+        // At the shop's own prices: the markets a method ships to in their
+        // currency.
+        assert_eq!(
+            delivered_elsewhere(None, &markets, &currencies, Some("EUR"), &methods),
+            ["DE", "GB"]
+        );
+        // At Germany's: the other market, and where the shop's own prices
+        // are delivered.
+        assert_eq!(
+            delivered_elsewhere(Some("DE"), &markets, &currencies, Some("EUR"), &methods),
+            ["FR", "GB"]
+        );
+        // No method in pounds ships there: Great Britain is not offered.
+        assert_eq!(
+            delivered_elsewhere(None, &markets, &currencies, Some("EUR"), &methods[..1]),
+            ["DE"]
+        );
+        // Shipping included: every usual country that pays other prices.
+        let included = delivered_elsewhere(Some("DE"), &markets, &currencies, Some("EUR"), &[]);
+        assert!(included.iter().any(|code| code == "FR"));
+        assert!(included.iter().any(|code| code == "GB"));
+        assert!(!included.iter().any(|code| code == "DE"));
+        // A market this storefront has not copied yet is not offered, and a
+        // shop with no market has one price everywhere.
+        assert_eq!(
+            delivered_elsewhere(None, &markets, &currencies[1..], Some("EUR"), &methods),
+            ["DE"]
+        );
+        assert!(delivered_elsewhere(None, &[], &[], Some("EUR"), &methods).is_empty());
     }
 
     #[test]

@@ -2154,6 +2154,10 @@ async fn a_store_shows_and_quotes_a_country_priced_apart_at_its_prices() {
     assert_eq!(there.total().as_deref(), Some("110.00 €"));
     assert!(there.sells_to("DE"));
     assert!(!there.sells_to("FR"));
+    // Anywhere else is delivered once the cart is priced for it.
+    assert!(there.priced_apart_in("FR"));
+    assert!(!there.priced_apart_in("DE"));
+    assert!(there.delivery_countries().any(|code| code == "FR"));
 
     // Anyone else, and a country the shop does not price apart, pays the
     // shop's own price, and is not delivered to Germany at it.
@@ -2163,6 +2167,7 @@ async fn a_store_shows_and_quotes_a_country_priced_apart_at_its_prices() {
         assert_eq!(home.total().as_deref(), Some("99.80 €"));
         assert!(home.sells_to("FR"));
         assert!(!home.sells_to("DE"));
+        assert_eq!(home.elsewhere, vec!["DE".to_owned()]);
     }
 
     store.shutdown().await;

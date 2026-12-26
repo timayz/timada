@@ -171,10 +171,32 @@ wide in kronor and kroner and four times in zlotys (`price_bands`).
 
 **A cart is delivered where it was priced for** (`CartView::sells_to`): at
 a market's prices, to that country alone; at the shop's own, to any country
-the shop does not price apart. The checkout lists those countries only and
-points to the chooser for the others. Shipping methods are offered in the
+the shop does not price apart. Shipping methods are offered in the
 cart's currency, as before: a market in another currency needs a method
 priced in it.
+
+**The checkout prices the cart again when its country changes.** Its form
+names the countries the cart is delivered to as priced, and those it is
+delivered to at other prices (`CartView::elsewhere`,
+`CartView::delivery_countries`): each country that pays other prices and
+that a shipping method reaches in the currency it pays in. Picking one of
+those asks for the page again with the country in its address
+(`/checkout?country=DE`), which the browser keeps as the chooser's would,
+and the page's script puts what the answer prices in place of what stood:
+the lines, the offers, the discount, the shipping methods, the total, and
+the amount and currency of Stripe's form. What the shopper typed stays, and
+a notice by the country says the prices changed. Two cases:
+
+- **Something in the cart has no price in the country picked.** The cart
+  cannot be ordered there: the form goes back to the country it was priced
+  for, says so, and the browser keeps that country.
+- **A payment opened before the country changed.** No money is held before
+  the shopper confirms, and each request to pay opens a payment of its own,
+  priced for the delivery country (below): the earlier one, never
+  confirmed, is cancelled with the other payments left open.
+
+A wallet's sheet (Apple Pay, Google Pay) cannot be priced again: it offers
+only the countries the page's prices hold for.
 
 **The payment** is priced for the country the goods go to, from the
 streams (`pending_payment`, `load_country_prices`): the order, its invoice
