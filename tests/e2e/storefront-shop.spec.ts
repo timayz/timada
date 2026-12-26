@@ -2180,13 +2180,14 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
     expect(product.offers.price).toBe("55.00");
     expect(product.offers.priceCurrency).toBe("EUR");
 
-    // The cart is priced for Germany, and delivered there alone.
+    // The cart is priced for Germany, where the checkout opens; France is
+    // offered too, at other prices.
     await addToCart(page);
     await page.goto(`${SHOP}/cart`);
     await page.getByRole("link", { name: "Commander" }).click();
-    await expect(
-      page.getByLabel("Pays", { exact: true }).locator("option"),
-    ).toHaveText(["Allemagne"]);
+    const country = page.getByLabel("Pays", { exact: true });
+    await expect(country.locator("option")).toHaveText(["France", "Allemagne"]);
+    await expect(country).toHaveValue("DE");
     await expect(page.locator("[data-checkout-elsewhere]")).toBeVisible();
     await expect(page.locator("[data-checkout-shipping]")).toHaveText("6,90€");
     await expect(page.locator("[data-checkout-total]")).toHaveText("61,90€");
@@ -2217,10 +2218,69 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
     await addToCart(page);
     await page.goto(`${SHOP}/cart`);
     await page.getByRole("link", { name: "Commander" }).click();
-    await expect(
-      page.getByLabel("Pays", { exact: true }).locator("option"),
-    ).toHaveText(["France"]);
+    await expect(country.locator("option")).toHaveText(["France", "Allemagne"]);
+    await expect(country).toHaveValue("FR");
     await expect(page.locator("[data-checkout-total]")).toHaveText("54,80€");
+
+    // Germany picked in the checkout (#1037): the page is priced for it in
+    // place, the shopper is told, what they typed stays and the browser
+    // keeps the country.
+    const repriced = page.locator("[data-checkout-repriced]");
+    await expect(repriced).toBeHidden();
+    await page.getByLabel("Nom complet").fill("Ada Lovelace");
+    await country.selectOption("DE");
+    await expect(repriced).toContainText("Allemagne");
+    await expect(repriced).toContainText("les prix ont changé");
+    await expect(page.locator("[data-checkout-subtotal]")).toHaveText("55,00€");
+    await expect(page.locator("[data-checkout-shipping]")).toHaveText("6,90€");
+    await expect(page.locator("[data-checkout-total]")).toHaveText("61,90€");
+    await expect(payButton(page)).toContainText("61,90€");
+    await expect(page.getByLabel("Paket")).toBeChecked();
+    await expect(page.getByLabel("Colis suivi")).toBeHidden();
+    expect(
+      await page.evaluate(() => (window as any).__stripe.elements.amount),
+    ).toBe(6190);
+    await expect(page.getByLabel("Nom complet")).toHaveValue("Ada Lovelace");
+    await expect(country).toHaveValue("DE");
+    await expect(chooser).toHaveAttribute("data-country-chooser", "DE");
+    await expect(chooser.getByLabel("Pays de livraison")).toHaveValue("DE");
+
+    // France picked again: the shop's own prices are back.
+    await country.selectOption("FR");
+    await expect(repriced).toContainText("France");
+    await expect(page.locator("[data-checkout-total]")).toHaveText("54,80€");
+    await expect(page.getByLabel("Colis suivi")).toBeChecked();
+    expect(
+      await page.evaluate(() => (window as any).__stripe.elements.amount),
+    ).toBe(5480);
+
+    // A cart that cannot be ordered as Germany prices it (the answer is
+    // another page than the checkout): the country goes back to France, at
+    // its prices, and the shopper is told why.
+    const notSold = (url: URL) =>
+      url.pathname === "/checkout" && url.searchParams.get("country") === "DE";
+    await page.route(notSold, (route) =>
+      route.fulfill({ contentType: "text/html", body: "<html><body>Panier</body></html>" }),
+    );
+    await country.selectOption("DE");
+    await expect(repriced).toContainText("n'est pas vendu dans ce pays");
+    await expect(country).toHaveValue("FR");
+    await expect(page.locator("[data-checkout-total]")).toHaveText("54,80€");
+    await page.unroute(notSold);
+
+    // Picked for good, and paid at Germany's price.
+    await emailField(page).fill("ada@example.org");
+    await page.getByLabel("Téléphone").fill("06 12 34 56 78");
+    await page.getByLabel("Adresse", { exact: true }).fill("Unter den Linden 1");
+    await fillPlace(page, BERLIN);
+    await expect(repriced).toContainText("Allemagne");
+    await expect(page.locator("[data-checkout-total]")).toHaveText("61,90€");
+    await payButton(page).click();
+    await expect(page).toHaveURL(
+      /\/checkout\/complete\?.*redirect_status=succeeded/,
+      { timeout: 30_000 },
+    );
+    expect(stripe.lastIntent()!.amount).toBe(6190);
 
     // A feed's link leads to the price the feed gave, whatever country the
     // browser kept from an earlier visit (#1028): each feed says in its

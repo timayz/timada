@@ -8,6 +8,15 @@
 //! did not see is never charged. The merchant's checkout offers show as
 //! cards above the payment, each with an Add button that puts its item in
 //! the cart and comes back here.
+//!
+//! In a shop that prices countries apart, the form names every country the
+//! goods can go to. Picking one that pays other prices than the page shows
+//! prices the page for it, in place: the script asks for this page again
+//! with the country in its address (`?country=DE`, which the browser keeps
+//! as the country chooser's would), and puts what the answer prices where
+//! the old stood. What the shopper typed stays, and a notice says the prices
+//! changed. A cart holding something not sold there stays as it was, on the
+//! country it was priced for.
 
 pub mod complete;
 pub mod countries;
@@ -50,7 +59,7 @@ const CHECKOUT_SCRIPT: &str = r##"
 const form = document.querySelector("[data-checkout-form]");
 const button = form.querySelector("button.place");
 const error = document.querySelector("[data-payment-error]");
-const vat = document.querySelector("[data-checkout-vat]");
+let vat = document.querySelector("[data-checkout-vat]");
 const country = form.elements.country;
 // Absent when the shop does not sell to businesses.
 const vatNumber = form.elements.vat_number;
@@ -59,12 +68,12 @@ const words = form.dataset;
 const language = document.documentElement.lang || "fr";
 
 // The shipping method picked, among those that ship to the country.
-const methods = [...form.querySelectorAll("input[name=shipping_method]")];
-const noShipping = form.querySelector("[data-no-shipping]");
-const shippingLine = document.querySelector("[data-checkout-shipping]");
-const totalLine = document.querySelector("[data-checkout-total]");
+let methods = [...form.querySelectorAll("input[name=shipping_method]")];
+let noShipping = form.querySelector("[data-no-shipping]");
+let shippingLine = document.querySelector("[data-checkout-shipping]");
+let totalLine = document.querySelector("[data-checkout-total]");
 const placeTotal = form.querySelector("[data-place-total]");
-const goods = Number(form.dataset.goods);
+let goods = Number(form.dataset.goods);
 const picked = () => methods.find((method) => method.checked && !method.disabled);
 
 function showVat() {
@@ -104,7 +113,9 @@ function showShipping() {
   if (elements && total > 0) elements.update({ amount: total });
   showVat();
 }
-country.addEventListener("change", showShipping);
+// A country that pays other prices is priced first (see `reprice`).
+const paysOtherPrices = () => "elsewhere" in (country.selectedOptions[0]?.dataset || {});
+country.addEventListener("change", () => (paysOtherPrices() ? reprice() : showShipping()));
 
 // The country's provinces, then the cities of the one picked, then the towns of
 // that city, from AliExpress's own lists, as its own form asks; for a country
@@ -241,12 +252,13 @@ cityPick.addEventListener("change", () => {
   if (cityPick.value === "Other") cityField.focus();
 });
 townPick.addEventListener("change", () => { cityField.value = townPick.value; });
-country.addEventListener("change", () => {
+function placesOfCountry() {
   provincePicked = "";
   if (!cityPick.hidden) cityField.value = "";
   hideProvince();
   showPlaces();
-});
+}
+country.addEventListener("change", placesOfCountry);
 let postalAsked = postalCode.value;
 let postalTyped;
 function postalChanged() {
@@ -262,13 +274,15 @@ postalCode.addEventListener("input", () => {
 postalCode.addEventListener("change", postalChanged);
 showPlaces();
 
-methods.forEach((method) => method.addEventListener("change", showShipping));
+form.addEventListener("change", (event) => {
+  if (event.target.name === "shipping_method") showShipping();
+});
 vatNumber?.addEventListener("input", showVat);
 
 // The shop's shipping methods as Express Checkout offers them; none when
 // shipping is included.
-const rates = JSON.parse(form.dataset.shipping || "[]");
-const allRates = rates.map(({ id, displayName, amount }) => ({ id, displayName, amount }));
+let rates = JSON.parse(form.dataset.shipping || "[]");
+const allRates = () => rates.map(({ id, displayName, amount }) => ({ id, displayName, amount }));
 const ratesTo = (code) => rates
   .filter((rate) => !rate.countries.length || rate.countries.includes(code))
   .map(({ id, displayName, amount }) => ({ id, displayName, amount }));
@@ -329,11 +343,14 @@ if (key && window.Stripe) {
     shippingAddressRequired: true,
     // A whole address, else wallets hand only its country and postal code.
     billingAddressRequired: true,
-    allowedShippingCountries: [...country.options].map((option) => option.value),
+    // A wallet's sheet cannot be priced again: only where these prices hold.
+    allowedShippingCountries: [...country.options]
+      .filter((option) => !("elsewhere" in option.dataset))
+      .map((option) => option.value),
     // Before the wallet's address is known: those that ship to the form's
     // country, else all of them.
     shippingRates: rates.length
-      ? (ratesTo(country.value).length ? ratesTo(country.value) : allRates)
+      ? (ratesTo(country.value).length ? ratesTo(country.value) : allRates())
       : [{ id: "standard", displayName: words.sayStandardShipping, amount: 0 }],
   }));
   // Only the methods that ship to the wallet's address, priced in.
@@ -380,6 +397,96 @@ if (key && window.Stripe) {
     if (!(await pay())) event.paymentFailed({ reason: "fail" });
   });
 }
+
+// Prices the page for the country picked, which pays other prices than it
+// shows: this page is asked for again with the country in its address,
+// which the browser keeps from then on as the country chooser's would, and
+// what the answer prices takes the place of what stood: the cart, the
+// offers, the shipping methods, the VAT of each country, and what Stripe's
+// form charges, in what currency. What was typed stays. The answer is
+// another page when the cart cannot be ordered as that country prices it
+// (something in it is not sold there): the country goes back to the one
+// the page is priced for, and the browser is told so again.
+const repriced = form.querySelector("[data-checkout-repriced]");
+const say = (sentence, name) => sentence.replace("{country}", () => name);
+let pricedCountry = country.value;
+let repricing = 0;
+async function priced(code) {
+  try {
+    const answer = await fetch(`${location.pathname}?country=${encodeURIComponent(code)}`, {
+      headers: { accept: "text/html" },
+    });
+    if (!answer.ok) return null;
+    return new DOMParser().parseFromString(await answer.text(), "text/html");
+  } catch {
+    return null;
+  }
+}
+async function reprice() {
+  const wanted = country.value;
+  const name = country.selectedOptions[0].textContent;
+  const asked = ++repricing;
+  // Nothing is paid at prices on their way out.
+  button.disabled = true;
+  error.hidden = true;
+  const page = await priced(wanted);
+  if (asked !== repricing) return;
+  const next = page?.querySelector("[data-checkout-form]");
+  if (!next) {
+    await priced(form.dataset.pricedFor || "none");
+    if (asked !== repricing) return;
+    const back = [...country.options]
+      .find((option) => option.value === pricedCountry && !("elsewhere" in option.dataset));
+    if (back) {
+      country.value = pricedCountry;
+      showShipping();
+      placesOfCountry();
+    }
+    repriced.textContent = page ? say(words.sayNotSold, name) : words.sayFailed;
+    repriced.hidden = false;
+    button.disabled = false;
+    return;
+  }
+  const method = picked() ? picked().value : "";
+  for (const part of ["[data-checkout-summary]", "[data-shipping-methods]", "[data-offers-slot]", "[data-offer-forms]"]) {
+    const fresh = page.querySelector(part);
+    if (fresh) document.querySelector(part)?.replaceWith(document.adoptNode(fresh));
+  }
+  // The countries, each with its VAT line, and which pay other prices now.
+  const options = [...next.elements.country.options];
+  const fallback = next.elements.country.value;
+  country.replaceChildren(...options.map((option) => document.adoptNode(option)));
+  country.value = options.some((option) => option.value === wanted) ? wanted : fallback;
+  for (const key of ["amount", "goods", "goodsTotal", "shipping", "currency", "pricedFor"]) {
+    form.dataset[key] = next.dataset[key];
+  }
+  goods = Number(form.dataset.goods);
+  rates = JSON.parse(form.dataset.shipping || "[]");
+  vat = document.querySelector("[data-checkout-vat]");
+  shippingLine = document.querySelector("[data-checkout-shipping]");
+  totalLine = document.querySelector("[data-checkout-total]");
+  methods = [...form.querySelectorAll("input[name=shipping_method]")];
+  noShipping = form.querySelector("[data-no-shipping]");
+  // The method picked before, when the country has it too.
+  const kept = methods.find((candidate) => candidate.value === method);
+  if (kept) kept.checked = true;
+  if (elements) elements.update({ currency: form.dataset.currency, amount: Number(form.dataset.amount) });
+  showShipping();
+  // The country chooser at the foot of the page says the same.
+  const chooser = document.querySelector("#chosen-country");
+  if (chooser && [...chooser.options].some((option) => option.value === country.value)) {
+    chooser.value = country.value;
+    chooser.form.dataset.countryChooser = country.value;
+  }
+  if (country.value !== wanted) placesOfCountry();
+  pricedCountry = country.value;
+  repriced.textContent = say(words.sayRepriced, country.selectedOptions[0].textContent);
+  repriced.hidden = false;
+  button.disabled = false;
+}
+// A page that opens on a country it is not priced for (nothing ships where
+// it is): priced for that one at once.
+if (paysOtherPrices()) reprice();
 
 // The phone's two fields: the calling code picked and the national number.
 // A wallet hands a whole number (+33612345678): split on the code it
@@ -689,8 +796,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .and_then(|country| timada_storefront::known_country(&country))
             .unwrap_or(DEFAULT_COUNTRY),
     );
-    // A shop that prices countries apart delivers a cart where it was
-    // priced for: the others are chosen at the foot of the page.
+    // A shop that prices countries apart prices the page again for a
+    // country that pays other prices, once it is picked.
     let elsewhere = !cart.markets.is_empty();
     let sign_in = sign_in_url(cx, Some(&href!(index).resolve(cx)), None);
     let currency = cart.currency.clone().unwrap_or_default();
@@ -705,11 +812,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let billing_countries: Vec<(&str, Cow<'static, str>)> = countries_for(&cart.shipping_options)
         .map(|code| (code, country_name(cx, code)))
         .collect();
-    let countries: Vec<(&str, Cow<'static, str>, String)> = countries_for(&cart.shipping_options)
-        .filter(|code| cart.ships_to(code))
+    let countries: Vec<(&str, Cow<'static, str>, String, bool)> = cart
+        .delivery_countries()
         .map(|code| {
+            // Priced for elsewhere, these amounts say nothing of its VAT.
+            let apart = cart.priced_apart_in(code);
             let mut texts = serde_json::Map::new();
-            for option in std::iter::once(None).chain(cart.shipping_options_to(code).map(Some)) {
+            for option in std::iter::once(None)
+                .chain(cart.shipping_options_to(code).map(Some))
+                .filter(|_| !apart)
+            {
                 if let Some(estimate) = cart.vat_estimate_with(code, option) {
                     texts.insert(
                         option.map(|option| option.id.clone()).unwrap_or_default(),
@@ -721,6 +833,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 code,
                 country_name(cx, code),
                 serde_json::Value::Object(texts).to_string(),
+                apart,
             )
         })
         .collect();
@@ -864,6 +977,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             data-publishable-key=(&publishable_key) data-amount=(total_cents)
                             data-goods=(cart.total_cents) data-goods-total=(&goods_total) data-shipping=(&rates)
                             data-currency=(currency.to_lowercase())
+                            data-priced-for=(cart.priced_for.as_deref().unwrap_or_default())
+                            data-say-repriced=(t!(checkout_repriced, country: "{country}"))
+                            data-say-not-sold=(t!(checkout_not_sold_there, country: "{country}"))
                             data-places-path=(href!(places::places)) data-region=(&draft.region)
                             data-say-choose=(t!(checkout_place_choose)) data-say-other=(t!(checkout_place_other))
                             data-say-your-city=(t!(checkout_city_typed)) data-say-district=(t!(checkout_district))
@@ -921,16 +1037,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     <span>
                                         <label for="checkout-country">(t!(checkout_country))</label>
                                         <select id="checkout-country" name="country" required="" autocomplete="country" aria-describedby=(elsewhere.then_some("checkout-elsewhere"))>
-                                            for (code, name, text) in &countries {
-                                                <option value=(*code) selected=(*code == country) data-vat=(text)>(name.as_ref())</option>
+                                            for (code, name, text, apart) in &countries {
+                                                <option value=(*code) selected=(*code == country) data-vat=(text) data-elsewhere=(*apart)>(name.as_ref())</option>
                                             }
                                         </select>
                                         if elsewhere {
-                                            <p class="hint" id="checkout-elsewhere" data-checkout-elsewhere="">
-                                                (t!(checkout_elsewhere)) " "
-                                                <a href="#country-chooser">(t!(checkout_elsewhere_link))</a>
-                                            </p>
+                                            <p class="hint" id="checkout-elsewhere" data-checkout-elsewhere="">(t!(checkout_elsewhere))</p>
                                         }
+                                        <p class="notice" role="status" data-checkout-repriced="" hidden=""></p>
                                     </span>
                                     <span>
                                         <label for="checkout-postal-code">(t!(checkout_postal_code))</label>
@@ -1025,6 +1139,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     " " (t!(checkout_newsletter))
                                 </label>
                             </section>
+                            // Taken whole by the page's script when the country
+                            // picked prices the offers otherwise.
+                            <div data-offers-slot="">
                             if !offers.is_empty() {
                                 <section class="card offers" aria-labelledby="checkout-offers-title" data-checkout-offers="">
                                     <h2 id="checkout-offers-title">(t!(checkout_offers_title))</h2>
@@ -1054,6 +1171,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     </ul>
                                 </section>
                             }
+                            </div>
                             <section class="card">
                                 <h2>(t!(checkout_payment_title))</h2>
                                 <p class="hint">(t!(checkout_payment_secure))</p>
@@ -1066,6 +1184,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 <button class="primary place">(t!(checkout_pay_button)) " · " <span data-place-total="">(&total)</span></button>
                             </section>
                         </form>
+                        <div data-offer-forms="">
                         for offer in &offers {
                             <form id=(format!("offer-{}", offer.offer_id)) method="post" action=(href!(crate::app::cart::add::add))>
                                 <input type="hidden" name="slug" value=(offer.slug.as_deref().unwrap_or_default())>
@@ -1075,6 +1194,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 <input type="hidden" name="back" value="checkout">
                             </form>
                         }
+                        </div>
                     </div>
                 </div>
                 if setup.is_some() {
