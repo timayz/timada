@@ -59,15 +59,16 @@ pub async fn sync(cx: &Cx, Form(form): Form<Back>) -> Result<SeeOther> {
                 SyncMode::Asked { by: &member },
             )
             .await?;
-        // Then the countries priced from the supplier's cost there. What
-        // the member asked for is read by now: a country not read keeps
-        // its prices.
+        // Then the countries the shop reads apart: what the supplier asks
+        // delivered there, and their prices where they start from that.
+        // What the member asked for is read by now: a country not read
+        // keeps what it has.
         if matches!(read, SyncResult::Synced { offline: false, .. })
             && let Err(err) = aliexpress
-                .price_countries(&store, &tenant, &company, &link_id, false)
+                .read_countries(&store, &tenant, &company, &link_id, false)
                 .await
         {
-            tracing::warn!(tenant = %tenant.id, link = %link_id, error = %err, "AliExpress product not priced by country");
+            tracing::warn!(tenant = %tenant.id, link = %link_id, error = %err, "AliExpress product not read by country");
         }
         Ok::<_, anyhow::Error>(read)
     });

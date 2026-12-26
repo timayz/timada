@@ -390,6 +390,12 @@ pub fn product_cost_id(product_id: &str) -> String {
     evento::hash_ids(vec!["product-cost", product_id])
 }
 
+/// The stream of what the shop pays for the things a product sells when
+/// they go to `country` (two letters, upper case).
+pub fn country_cost_id(product_id: &str, country: &str) -> String {
+    evento::hash_ids(vec!["country-cost", product_id, country])
+}
+
 /// The stream of what a sale costs the shop: one per tenant store.
 pub fn sale_costs_id() -> String {
     evento::hash_ids(vec!["sale-costs"])

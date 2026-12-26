@@ -119,6 +119,26 @@ impl Unmade {
     }
 }
 
+/// Reads the item just imported for each country the shop reads apart, at
+/// the products' lane's pace.
+async fn read_by_country(
+    aliexpress: &Aliexpress,
+    store: &Evento,
+    tenant_id: &str,
+    link_id: &str,
+) -> anyhow::Result<()> {
+    let Some(tenant) = aliexpress.active_tenant(store, tenant_id).await? else {
+        return Ok(());
+    };
+    let Some(company) = aliexpress.company_of(store, &tenant).await? else {
+        return Ok(());
+    };
+    aliexpress
+        .read_countries(store, &tenant, &company, link_id, true)
+        .await?;
+    Ok(())
+}
+
 /// Imports the item of the link `link_id` of the shop `tenant_id` if it is
 /// to import and no node took it on, and records how it went: imported,
 /// failed, or put off to be tried again. Whether this call took it on. The
@@ -165,6 +185,12 @@ pub async fn import_link(
             )
             .await?;
             tracing::info!(tenant = %tenant_id, ae_product_id = %link.ae_product_id, %product_id, "AliExpress product imported");
+            // Then as delivered to each country the shop reads apart, so
+            // what a sale there leaves is told from the first day (#970).
+            // The import does not stand on it: the next read tries again.
+            if let Err(err) = read_by_country(aliexpress, store, tenant_id, link_id).await {
+                tracing::warn!(tenant = %tenant_id, link = %link_id, error = %err, "AliExpress product not read by country after its import");
+            }
         }
         Err(unmade) if unmade.passes => {
             let again = links

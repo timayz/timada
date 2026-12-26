@@ -195,6 +195,7 @@ pub async fn feed_margin(
         costs: costs.costs.clone(),
         vat_bps: PriceVat::of(store, tenant).await?.by_category(),
         rate: None,
+        country: None,
     }))
 }
 

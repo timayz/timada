@@ -232,15 +232,16 @@ impl AliexpressSync {
                 )
                 .await
             {
-                // Then for each country the shop prices from the
-                // supplier's cost there, at the lane's pace.
+                // Then for each country the shop reads apart: what the
+                // supplier asks delivered there, and its prices where
+                // they start from that, at the lane's pace.
                 Ok(SyncResult::Synced { offline: false, .. }) => {
                     if let Err(err) = self
                         .aliexpress
-                        .price_countries(&self.store, tenant, company, &link.id, true)
+                        .read_countries(&self.store, tenant, company, &link.id, true)
                         .await
                     {
-                        tracing::warn!(tenant = %tenant_id, link = %link.id, error = %err, "AliExpress product not priced by country");
+                        tracing::warn!(tenant = %tenant_id, link = %link.id, error = %err, "AliExpress product not read by country");
                     }
                 }
                 Ok(_) => {}

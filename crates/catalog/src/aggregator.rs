@@ -867,6 +867,48 @@ pub mod stock_take {
     }
 }
 
+/// The events of what a product costs the shop in a country, in their own
+/// module: the macro names an event struct after its variant.
+pub mod country_cost {
+    use crate::margin::CountryUnitCost;
+
+    /// What the shop pays for the things one product sells when they go to
+    /// one country: one stream per product and country, with the
+    /// deterministic id [`country_cost_id`](crate::country_cost_id). Away
+    /// from the product's own costs, which are those of the country the
+    /// shop buys for, and from the product's own stream, which a
+    /// storefront reads: what a supplier asks is no storefront's business.
+    #[evento::aggregate(name = "timada-catalog/CountryCost")]
+    pub enum CountryCost {
+        /// What a read of the supplier found for the product delivered to
+        /// `country`, whole: what it asks for one of each thing, delivery
+        /// and what it charges of the border included, in `currency` (the
+        /// product's own), and what the goods meet on their way there.
+        /// A thing it does not quote for that country is left out: its
+        /// cost there is not known.
+        SupplierRead {
+            product_id: String,
+            country: String,
+            currency: String,
+            costs: Vec<CountryUnitCost>,
+            /// Nothing at the border there: shipped from inside the
+            /// country, or charged duty paid.
+            border_free: bool,
+            /// Shipped from inside the country, outside the EU: the
+            /// supplier's tax in place of the border.
+            shipped_inside: bool,
+            read_by: String,
+        },
+        /// The product's own costs count there again: the supplier no
+        /// longer delivers it there, or it is no longer its item.
+        CostForgotten {
+            product_id: String,
+            country: String,
+            forgotten_by: String,
+        },
+    }
+}
+
 /// The events of the countries a shop prices apart, in their own module:
 /// the macro names an event struct after its variant.
 pub mod market {

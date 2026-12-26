@@ -112,6 +112,14 @@ impl FeedProduct {
     /// market's, in its currency. A combination with no price there is left
     /// out, and `None` answered for a product left with nothing to sell: it
     /// is not on sale in that country.
+    /// The product as the feed of a country a supplier's read said the
+    /// costs of grades it: what the supplier asks for it delivered there
+    /// in place of its own costs.
+    pub fn costed_in(mut self, there: &crate::SupplierCosts) -> Self {
+        self.costs = self.costs.in_country(there);
+        self
+    }
+
     pub fn priced_in(mut self, prices: &crate::CountryPrices) -> Option<Self> {
         self.currency = prices.currency.clone();
         if self.variants.is_empty() {
@@ -381,6 +389,54 @@ pub(crate) async fn settle_product_costs(
     Ok(())
 }
 
+/// Writes what a supplier asks for a product delivered to a country, or
+/// drops the row once it is forgotten.
+pub(crate) async fn settle_supplier_costs(
+    db: &Db,
+    tenant_id: &str,
+    product_id: &str,
+    country: &str,
+    costs: Option<&crate::SupplierCosts>,
+) -> Result<()> {
+    let Some(costs) = costs else {
+        db.execute(
+            "DELETE FROM catalog_country_costs
+             WHERE tenant_id = ?1 AND product_id = ?2 AND country = ?3",
+            (tenant_id, product_id, country),
+        )
+        .await?;
+        return Ok(());
+    };
+    let json = Json(costs).to_text()?;
+    db.execute(
+        "INSERT INTO catalog_country_costs (tenant_id, product_id, country, costs_json)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (tenant_id, product_id, country) DO UPDATE SET
+            costs_json = excluded.costs_json",
+        (tenant_id, product_id, country, json.as_str()),
+    )
+    .await?;
+    Ok(())
+}
+
+/// What a supplier asks for a product delivered to `country`, as the read
+/// model has it; `None` while no read said. A seek a product.
+pub async fn supplier_costs(
+    db: &Db,
+    tenant_id: &str,
+    product_id: &str,
+    country: &str,
+) -> Result<Option<crate::SupplierCosts>> {
+    let row: Option<(Json<crate::SupplierCosts>,)> = db
+        .fetch_optional(
+            "SELECT costs_json FROM catalog_country_costs
+             WHERE tenant_id = ?1 AND product_id = ?2 AND country = ?3",
+            (tenant_id, product_id, country),
+        )
+        .await?;
+    Ok(row.map(|(json,)| json.0))
+}
+
 /// What the read model has of the costs of one product; nothing said is
 /// the default.
 pub async fn product_costs(db: &Db, tenant_id: &str, product_id: &str) -> Result<ProductCosts> {
@@ -584,6 +640,10 @@ pub struct FeedMargin {
     /// pays, when the feed is priced in another: the feed of a country
     /// priced apart. `None` reads a price as it stands.
     pub rate: Option<FeedRate>,
+    /// The country the feed is for, when it is one: each product is then
+    /// graded with what its supplier asks for it delivered there, where a
+    /// read said ([`FeedProduct::costed_in`]).
+    pub country: Option<String>,
 }
 
 /// How a feed's price in one currency is read against costs in another.
@@ -1650,6 +1710,7 @@ mod tests {
             }),
             vat_bps: BTreeMap::from([("standard".to_owned(), 2_000)]),
             rate: None,
+            country: None,
         });
         let mut product = mug();
         // 12.50 with 2.08 of VAT, bought at 4.00 and sent for 1.00: 5.42

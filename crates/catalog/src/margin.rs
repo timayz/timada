@@ -139,6 +139,86 @@ impl ProductCosts {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    /// The product's costs for a sale to the country a supplier's read
+    /// found `there`: what the supplier asks for each thing delivered
+    /// there in place of its cost, a thing it does not quote left without
+    /// one, and what the goods meet at that country's border. What the
+    /// merchant said of sending and importing it stays.
+    pub fn in_country(&self, there: &SupplierCosts) -> ProductCosts {
+        ProductCosts {
+            cost_cents: there.cost_of(None),
+            variants: there
+                .costs
+                .iter()
+                .filter_map(|cost| Some((cost.variant_id.clone()?, cost.cost_cents)))
+                .collect(),
+            border_free: there.border_free,
+            shipped_inside: there.shipped_inside,
+            ..self.clone()
+        }
+    }
+}
+
+/// What a supplier asks for one of a thing delivered to a country: the
+/// product itself when it is sold as is (`variant_id` `None`), or one of
+/// its variants.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    bitcode::Encode,
+    bitcode::Decode,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct CountryUnitCost {
+    pub variant_id: Option<String>,
+    pub cost_cents: u64,
+}
+
+/// What a read of the supplier found for a product delivered to one
+/// country ([`CountryCost`](crate::aggregator::country_cost::CountryCost)).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SupplierCosts {
+    /// The currency of `costs`: the product's own.
+    pub currency: String,
+    pub costs: Vec<CountryUnitCost>,
+    /// Nothing at the border there.
+    pub border_free: bool,
+    /// Shipped from inside the country: the supplier's tax in place of
+    /// the border.
+    pub shipped_inside: bool,
+}
+
+impl SupplierCosts {
+    /// What the supplier asks for one of the product (`variant_id` `None`)
+    /// or of one of its variants, delivered there.
+    pub fn cost_of(&self, variant_id: Option<&str>) -> Option<u64> {
+        self.costs
+            .iter()
+            .find(|cost| cost.variant_id.as_deref() == variant_id)
+            .map(|cost| cost.cost_cents)
+    }
+
+    /// Whether what is kept stands for what `read` found: the same
+    /// currency, the same things, the same border, and no cost further
+    /// than `tolerance_bps` (hundredths of a percent) from the one kept.
+    pub fn stands_for(&self, read: &SupplierCosts, tolerance_bps: u32) -> bool {
+        self.currency == read.currency
+            && self.border_free == read.border_free
+            && self.shipped_inside == read.shipped_inside
+            && self.costs.len() == read.costs.len()
+            && read.costs.iter().all(|cost| {
+                self.cost_of(cost.variant_id.as_deref())
+                    .is_some_and(|kept| {
+                        u128::from(kept.abs_diff(cost.cost_cents)) * 10_000
+                            <= u128::from(kept) * u128::from(tolerance_bps)
+                    })
+            })
+    }
 }
 
 /// What a sale costs the shop beyond the goods, in `currency`.
@@ -596,6 +676,60 @@ mod tests {
                 cents: 0
             }
         );
+    }
+
+    /// What a supplier asks for a product delivered to a country stands in
+    /// for its costs there.
+    #[test]
+    fn a_supplier_s_read_for_a_country_stands_in_for_the_product_s_costs() {
+        let costs = ProductCosts {
+            variants: BTreeMap::from([("beige".to_owned(), 400), ("blue".to_owned(), 420)]),
+            own_shipping_cents: Some(0),
+            border_free: true,
+            ..ProductCosts::default()
+        };
+        let there = SupplierCosts {
+            currency: "EUR".into(),
+            costs: vec![CountryUnitCost {
+                variant_id: Some("beige".into()),
+                cost_cents: 310,
+            }],
+            border_free: false,
+            shipped_inside: false,
+        };
+        let britain = costs.in_country(&there);
+        assert_eq!(britain.cost_of(Some("beige")), Some(310));
+        // Not quoted for that country: its cost there is not known.
+        assert_eq!(britain.cost_of(Some("blue")), None);
+        assert_eq!(britain.own_shipping_cents, Some(0));
+        assert!(!britain.border_free);
+
+        // A read within the tolerance of what is kept changes nothing.
+        let moved = |cost_cents| SupplierCosts {
+            costs: vec![CountryUnitCost {
+                variant_id: Some("beige".into()),
+                cost_cents,
+            }],
+            ..there.clone()
+        };
+        assert!(there.stands_for(&moved(310), 0));
+        assert!(!there.stands_for(&moved(311), 0));
+        assert!(there.stands_for(&moved(313), 100));
+        assert!(!there.stands_for(&moved(314), 100));
+        assert!(!there.stands_for(
+            &SupplierCosts {
+                border_free: true,
+                ..there.clone()
+            },
+            10_000
+        ));
+        assert!(!there.stands_for(
+            &SupplierCosts {
+                costs: Vec::new(),
+                ..there.clone()
+            },
+            10_000
+        ));
     }
 
     #[test]
