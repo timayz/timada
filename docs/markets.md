@@ -137,6 +137,19 @@ where a request comes from; a visitor who chose nothing reads the shop's
 own prices, and so does one whose address asks for them (`?country=none`,
 [the shop's own feed](#a-countrys-feed)), which also drops the cookie.
 
+**A country's own address** (`/en-gb/…`, a language worded for a country:
+see [storefront](storefront.md#a-language-worded-for-a-country)) is priced
+for that country whatever the browser kept, so a search engine and a
+shopper read one price at one address. Showing one of its pages makes the
+country the browser's, so what the shopper does next from it (adding to the
+cart, paying) is priced the same; the checkout priced again for another
+country (`?country=DE`) still goes before the address. From the country
+chooser, a country that has an address of its own is answered from there
+(`/en/shop?country=GB` leads to `/en-gb/shop`), and one that has none
+leads away from another country's address to its language's own
+(`/en-gb/shop?country=DE` to `/en/shop?country=DE`); the chooser at a
+country's address lists only the countries that lead somewhere.
+
 **On the pages**, the storefront keeps its own copy of the markets and of
 what each product costs in them (`storefront_markets`,
 `storefront_country_prices`, filled by the catalog subscription). When the

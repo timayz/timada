@@ -134,6 +134,25 @@ pub fn native_name(language: &str) -> &str {
     }
 }
 
+/// What the link to `code`'s addresses reads: the language as it calls
+/// itself, and the country a language is worded for as the visitor's
+/// language names it (`English (Royaume-Uni)`).
+pub fn named(cx: &Cx, code: &str) -> String {
+    let language = native_name(timada_storefront::language_of(code));
+    match timada_storefront::country_of(code)
+        .and_then(|country| timada_storefront::known_country(&country))
+    {
+        Some(country) => format!(
+            "{language} ({})",
+            crate::app::checkout::countries::country_name(cx, country)
+        ),
+        None => match code.split_once('-') {
+            Some((_, country)) => format!("{language} ({})", country.to_ascii_uppercase()),
+            None => language.to_owned(),
+        },
+    }
+}
+
 /// How an amount is written for a visitor reading `language`, by the pages
 /// and by the library's totals alike (cart, checkout, orders, shipping,
 /// offers), with the catalogue's word for shipping that costs nothing.

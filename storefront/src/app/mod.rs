@@ -306,7 +306,7 @@ pub async fn document(
     };
     Ok(view! {
         <!DOCTYPE html>
-        <html lang=(language)>
+        <html lang=(timada_storefront::hreflang(language))>
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -328,8 +328,9 @@ pub async fn document(
                 }
                 <link rel="canonical" href=(&canonical)>
                 if !noindex {
+                    // A language worded for a country says which: `en-GB`.
                     for (code, address) in &alternates {
-                        <link rel="alternate" hreflang=(*code) href=(address)>
+                        <link rel="alternate" hreflang=(timada_storefront::hreflang(code)) href=(address)>
                     }
                     if let Some(address) = &main_address {
                         <link rel="alternate" hreflang="x-default" href=(address)>
@@ -440,6 +441,9 @@ pub async fn site_footer(
     // prices some apart: the usual ones and its markets, by name.
     let markets = timada_storefront::shop_markets(cx).await?;
     let chosen_country = timada_storefront::browser::shopper_country(cx);
+    // At an address that is for one country, only the countries that have
+    // somewhere to go: their own address, or this language's.
+    let speaking = timada_storefront::speaking(cx).await;
     let mut chooser: Vec<(&'static str, String)> = if markets.is_empty() {
         Vec::new()
     } else {
@@ -452,6 +456,7 @@ pub async fn site_footer(
                     .filter_map(|market| timada_storefront::known_country(&market.country))
                     .filter(|code| !timada_storefront::COUNTRIES.contains(code)),
             )
+            .filter(|code| speaking.leads_to(code))
             .map(|code| {
                 let name = checkout::countries::country_name(cx, code);
                 let label = match markets.iter().find(|market| market.country == code) {
@@ -510,8 +515,8 @@ pub async fn site_footer(
                     <ul>
                         for (code, address) in alternates {
                             <li>
-                                <a hreflang=(*code) href=(address) lang=(*code) aria-current=((*code == language).then_some("true"))>
-                                    (lang::native_name(code))
+                                <a hreflang=(timada_storefront::hreflang(code)) href=(address) lang=(timada_storefront::hreflang(code)) aria-current=((*code == language).then_some("true"))>
+                                    (lang::named(cx, code))
                                 </a>
                             </li>
                         }
@@ -520,7 +525,8 @@ pub async fn site_footer(
             }
             if !chooser.is_empty() {
                 // To the page itself: the address names the country once,
-                // and the browser keeps it.
+                // and the browser keeps it; a country that has an address
+                // of its own is answered from there.
                 <form class="country-chooser" id="country-chooser" method="get" data-country-chooser=(chosen_country.as_deref().unwrap_or_default())>
                     <label for="chosen-country">(t!(footer_country))</label>
                     <select id="chosen-country" name="country" autocomplete="country">

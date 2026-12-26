@@ -833,6 +833,37 @@ on the Announcements and the Newsletter pop-up pages, copied into `storefront_wo
 `announcements(cx)` and `newsletter_popup(cx)` answer in the language of the request,
 and in the main one for what has no wording there.
 
+### A language worded for a country
+
+A shop may also be read in a language as one country reads it: English for the United
+Kingdom (`en-gb`), German for Switzerland (`de-ch`). The merchant adds each under
+**Languages**, up to twenty; `ShopLanguages::countries` lists them. One may be of the
+main language (`fr-be` beside `fr`), or of a language the shop is not read in alone
+(`en-gb` and `en-us` without `en`).
+
+Each is one more set of addresses, under its code: `/en-gb/…`. It names the pages as
+its language does (`/en-gb/shop`), and a product, a category or an article goes by its
+language's slug there: a country has no slug of its own. The page says which country it
+is for (`<html lang="en-GB">`, `hreflang="en-GB"`, `timada_storefront::hreflang(code)`),
+and each has its own sitemap files (`/en-gb/sitemap-pages.xml`).
+
+A country says only what it says differently. Its translations are the same streams as a
+language's, kept under the code, and every part left empty, the name among them, is read
+from the language's translation, then from the main wording. The shared words, the
+shipping methods' names, the bar's messages and the pop-up follow the same rule. The
+storefront's copy holds what a country reads in one row (the country's parts over the
+language's, written again whenever either changes), so `translation_of(db, kind, id,
+"en-gb")` and every reader of a request at `/en-gb/…` give it whole. Such a row may have
+no name and no slug, for a country worded where its language is not: the readers then
+keep the main ones.
+
+The host's own sentences follow the locale, `en-GB` at `/en-gb/…`, which reads `en`'s
+for every sentence it has none for: a folder `l10n/en-GB/` holds only the sentences
+that differ, and none is needed.
+
+A country's address is priced for that country ([markets](markets.md)): one address,
+one price, whatever the browser kept. `Speaking::country()` gives it.
+
 ## Announcements
 
 The short messages at the top of the shop ("-10% maintenant avec le code BIENVENUE10")

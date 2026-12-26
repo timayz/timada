@@ -455,6 +455,12 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         CREATE INDEX storefront_country_listings_product ON storefront_country_listings
             (product_id, country, category_id);",
         ),
+        // The languages the shop is also worded in for one country
+        // (`en-gb`), a JSON list of codes beside the others.
+        Migration::up(
+            "0004_language_countries",
+            "ALTER TABLE storefront_languages ADD COLUMN countries_json TEXT NOT NULL DEFAULT '[]';",
+        ),
     ],
 );
 

@@ -2,7 +2,8 @@
 //! them in the back office (`timada-pages`): the main one, which the
 //! products, the categories, the pages and the articles are written in, and
 //! the others they are translated into. The catalog subscription copies
-//! them into `storefront_languages`. The library gives the list; which
+//! them into `storefront_languages`, with the languages worded for one
+//! country (`en-gb`). The library gives the list; which
 //! address shows which language is the host's.
 
 use evento::{Executor, metadata::RawEvent, subscription::Context};
@@ -18,15 +19,16 @@ use crate::context::store;
 /// The languages the storefront is read in; `None` while the shop never
 /// set them, which leaves it in the host's own language.
 pub async fn published_languages(db: &Db) -> anyhow::Result<Option<ShopLanguages>> {
-    let row: Option<(String, String)> = db
-        .fetch_optional("SELECT main, others_json FROM storefront_languages", ())
+    let row: Option<(String, String, String)> = db
+        .fetch_optional(
+            "SELECT main, others_json, countries_json FROM storefront_languages",
+            (),
+        )
         .await?;
-    Ok(row.map(|(main, others)| ShopLanguages {
+    Ok(row.map(|(main, others, countries)| ShopLanguages {
         main,
         others: serde_json::from_str(&others).unwrap_or_default(),
-        // Not copied yet: a language worded for a country has no address
-        // here until the storefront reads them.
-        countries: Vec::new(),
+        countries: serde_json::from_str(&countries).unwrap_or_default(),
     }))
 }
 
@@ -52,10 +54,18 @@ pub(crate) async fn on_languages_event<E: Executor>(
         return Ok(());
     };
     db.execute(
-        "INSERT INTO storefront_languages (id, main, others_json) VALUES (1, ?1, ?2)
-         ON CONFLICT (id) DO UPDATE SET main = excluded.main, others_json = excluded.others_json",
-        (state.main.as_str(), serde_json::to_string(&state.others)?),
+        "INSERT INTO storefront_languages (id, main, others_json, countries_json)
+         VALUES (1, ?1, ?2, ?3)
+         ON CONFLICT (id) DO UPDATE SET main = excluded.main, others_json = excluded.others_json,
+            countries_json = excluded.countries_json",
+        (
+            state.main.as_str(),
+            serde_json::to_string(&state.others)?,
+            serde_json::to_string(&state.countries)?,
+        ),
     )
     .await?;
-    Ok(())
+    // A language worded for a country reads what its language says from
+    // its first day.
+    crate::translations::follow_languages(&db, &state.countries).await
 }

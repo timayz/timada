@@ -14,7 +14,15 @@
 //! ([`shop_languages`]); a storefront serves those it has words for
 //! ([`Spoken`], which the host puts in the router's context) and leaves the
 //! others out.
+//!
+//! A language may also be worded for one country (`en-gb`): one more set of
+//! addresses, under the code (`/en-gb/…`), which names the pages as its
+//! language does, shows what the country says where it says something of
+//! its own, and is priced for that country ([`AddressCountry`]). A search
+//! engine is told which country it is for by [`hreflang`].
 
+pub use timada_core::languages::{country_of, hreflang, language_of};
+use timada_core::languages::{is_country_language, wording_rank};
 use topcoat_core::{
     context::{Cx, context, try_context},
     error::{Error, Result},
@@ -23,15 +31,17 @@ use topcoat_core_macro::memoize;
 use topcoat_l10n::{Locale, try_locale};
 use topcoat_router::{
     Body, HeaderValue, Layer, LayerFuture, Method, Next, Path,
-    error::{RedirectError, SeeOther, redirect_permanent, rewrite},
+    error::{RedirectError, SeeOther, redirect, redirect_permanent, rewrite},
     header::{CONTENT_LENGTH, CONTENT_TYPE, LOCATION},
-    request::{method, original_uri, uri},
+    request::{headers, method, original_uri, uri},
     response::{IntoResponse, Response},
     to_bytes,
 };
 
+use crate::browser::{COUNTRY_PARAM, OWN_PRICES};
 use crate::{
-    AddressLanguage, Category, MoneyFormat, ReadIn, absolute_url, paths_in, shop_languages,
+    AddressCountry, AddressLanguage, Category, MoneyFormat, ReadIn, absolute_url, paths_in,
+    shop_languages,
 };
 
 /// What a storefront speaks: the languages it has words for, and how it
@@ -68,7 +78,8 @@ const UNLOCALIZED: &[&str] = &["robots.txt", "sitemap.xml", "store", "favicon.ic
 const ADDRESS_ATTRIBUTES: &[&str] = &["href", "action", "formaction"];
 
 /// The languages the shop is read in here: the one at the addresses
-/// without a prefix, and the ones under theirs.
+/// without a prefix, and the ones under theirs, a language worded for a
+/// country (`en-gb`) among them.
 #[derive(Clone)]
 pub struct Languages {
     pub main: &'static str,
@@ -76,10 +87,28 @@ pub struct Languages {
     spoken: Spoken,
 }
 
+/// A language worded for a country, kept for as long as the program runs:
+/// there are only so many (a language of the list and a country), and the
+/// rest of the library names a language by a `&'static str`.
+fn kept(code: &str) -> &'static str {
+    static KEPT: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match kept.iter().find(|known| **known == code) {
+        Some(known) => known,
+        None => {
+            let code: &'static str = Box::leak(code.to_owned().into_boxed_str());
+            kept.push(code);
+            code
+        }
+    }
+}
+
 impl Languages {
     /// What the merchant chose, kept to the languages this storefront has
     /// words for. A main language it has none for leaves the shop in
-    /// the base.
+    /// the base. `others` may name a language worded for a country
+    /// (`en-gb`), which is kept when the storefront has words for its
+    /// language; they come by language, each before its countries.
     pub fn of(spoken: Spoken, main: &str, others: &[String]) -> Self {
         let known = |code: &str| {
             spoken
@@ -89,15 +118,47 @@ impl Languages {
                 .find(|known| *known == code)
         };
         let main = known(main).unwrap_or(spoken.base);
+        let mut others: Vec<&'static str> = others
+            .iter()
+            .filter_map(|code| {
+                if is_country_language(code) {
+                    known(language_of(code)).map(|_| kept(code))
+                } else {
+                    known(code)
+                }
+            })
+            .filter(|code| *code != main)
+            .collect();
+        others.sort_by_key(|code| wording_rank(code));
+        others.dedup();
         Languages {
             main,
-            others: others
-                .iter()
-                .filter_map(|code| known(code))
-                .filter(|code| *code != main)
-                .collect(),
+            others,
             spoken,
         }
+    }
+
+    /// The address that is for `country` (two letters, upper case), if the
+    /// shop has one: the one in the language of `beside` first.
+    pub fn for_country(&self, country: &str, beside: &str) -> Option<&'static str> {
+        let theirs: Vec<&'static str> = self
+            .others
+            .iter()
+            .copied()
+            .filter(|code| country_of(code).as_deref() == Some(country))
+            .collect();
+        theirs
+            .iter()
+            .copied()
+            .find(|code| language_of(code) == language_of(beside))
+            .or_else(|| theirs.first().copied())
+    }
+
+    /// The address in the language of `code` that is for no country, if
+    /// the shop has one.
+    pub fn plain(&self, code: &str) -> Option<&'static str> {
+        let language = language_of(code);
+        self.all().find(|known| *known == language)
     }
 
     /// A shop that set no language: read in the storefront's base alone.
@@ -115,7 +176,7 @@ impl Languages {
     }
 
     /// Whether every address is its French one: nothing to turn.
-    fn plain(&self) -> bool {
+    fn untouched(&self) -> bool {
         self.main == self.spoken.base && self.others.is_empty()
     }
 
@@ -134,7 +195,10 @@ impl Languages {
         };
         (
             language,
-            format!("{}{rest}", renamed(self.spoken, language, &path, false)),
+            format!(
+                "{}{rest}",
+                renamed(self.spoken, language_of(language), &path, false)
+            ),
         )
     }
 
@@ -157,7 +221,7 @@ impl Languages {
         if first == language {
             return internal.to_owned();
         }
-        let path = renamed(self.spoken, language, path, true);
+        let path = renamed(self.spoken, language_of(language), path, true);
         let path = if path == "/" { String::new() } else { path };
         format!("/{language}{path}{rest}")
     }
@@ -193,7 +257,7 @@ fn renamed(spoken: Spoken, language: &str, path: &str, to_language: bool) -> Str
 fn unspoken(spoken: Spoken, main: &str, others: &[String]) {
     static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     for language in std::iter::once(main).chain(others.iter().map(String::as_str)) {
-        if spoken.languages.contains(&language) {
+        if spoken.languages.contains(&language_of(language)) {
             continue;
         }
         let mut told = TOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -214,8 +278,9 @@ pub async fn languages(cx: &Cx) -> Languages {
     let spoken = *context::<Spoken>(cx);
     match shop_languages(cx).await {
         Ok(Some(set)) => {
-            unspoken(spoken, &set.main, &set.others);
-            Languages::of(spoken, &set.main, &set.others)
+            let others = set.addressed();
+            unspoken(spoken, &set.main, &others);
+            Languages::of(spoken, &set.main, &others)
         }
         Ok(None) => Languages::base_only(spoken),
         Err(err) => {
@@ -229,7 +294,7 @@ pub async fn languages(cx: &Cx) -> Languages {
 /// the shop's other ones.
 pub struct Speaking<'a> {
     languages: &'a Languages,
-    /// The visitor's.
+    /// The visitor's: a language, or one worded for a country (`en-gb`).
     pub language: &'static str,
     /// The French path of the address they asked for, without its query.
     pub internal: String,
@@ -247,6 +312,22 @@ pub async fn speaking(cx: &Cx) -> Speaking<'_> {
 }
 
 impl Speaking<'_> {
+    /// The country the address is for, two letters, upper case: none at a
+    /// language's own.
+    pub fn country(&self) -> Option<String> {
+        country_of(self.language)
+    }
+
+    /// Whether a visitor here who picks `country` has somewhere to read
+    /// its prices: anywhere from a language's own address, which shows
+    /// any country's; from a country's address, at the picked country's
+    /// own or at the language's.
+    pub fn leads_to(&self, country: &str) -> bool {
+        self.country().is_none_or(|here| here == country)
+            || self.languages.for_country(country, self.language).is_some()
+            || self.languages.plain(self.language).is_some()
+    }
+
     /// The address the visitor's language reads the French path
     /// `internal` at. The links of a page need none of this, [`Localized`]
     /// turns them; an address written elsewhere (in data for a search
@@ -315,9 +396,73 @@ impl Speaking<'_> {
 }
 
 /// The locale the pages take their sentences from for a visitor reading
-/// `language`: its own, else the base's.
+/// `language`: its own, else the base's. A country's (`en-GB`) reads its
+/// language's sentences where the host has none for the country.
 fn wording(spoken: Spoken, language: &str) -> Option<Locale> {
-    language.parse().ok().or_else(|| spoken.base.parse().ok())
+    hreflang(language)
+        .parse()
+        .ok()
+        .or_else(|| spoken.base.parse().ok())
+}
+
+/// `address` without what chooses a country in its query (`country=GB`),
+/// and what that was.
+fn without_country(address: &str) -> (String, Option<String>) {
+    let (path, rest) = split(address);
+    let Some(query) = rest.strip_prefix('?') else {
+        return (address.to_owned(), None);
+    };
+    let (query, fragment) = match query.find('#') {
+        Some(at) => query.split_at(at),
+        None => (query, ""),
+    };
+    let mut asked = None;
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if name == COUNTRY_PARAM {
+                asked = Some(value.trim().to_owned());
+                false
+            } else {
+                !pair.is_empty()
+            }
+        })
+        .collect();
+    let query = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", kept.join("&"))
+    };
+    (format!("{path}{query}{fragment}"), asked)
+}
+
+impl Languages {
+    /// Where a visitor at `language`'s address who asks for another
+    /// country (`?country=DE` on the French path `internal`, from the
+    /// country chooser or an older link) is sent: that country's own
+    /// address when the shop has one, and away from a country's address
+    /// to its language's own, still asking, when the shop has that. `None`
+    /// leaves them where they are.
+    pub fn elsewhere_for(&self, language: &'static str, internal: &str) -> Option<String> {
+        let (bare, asked) = without_country(internal);
+        let asked = asked?;
+        let here = country_of(language);
+        if !asked.eq_ignore_ascii_case(OWN_PRICES) {
+            let country = asked.to_ascii_uppercase();
+            if here.as_deref() == Some(country.as_str()) {
+                // Already there: the address says it.
+                return Some(self.write(language, &bare));
+            }
+            if let Some(theirs) = self.for_country(&country, language) {
+                return Some(self.write(theirs, &bare));
+            }
+        }
+        // No address of its own: a country's address cannot show it.
+        here?;
+        let plain = self.plain(language)?;
+        Some(self.write(plain, internal))
+    }
 }
 
 /// Where each language of the shop reads a category's page: the language,
@@ -350,11 +495,12 @@ pub fn there(there: &[(&'static str, String)], language: &str, fallback: &str) -
         .to_owned()
 }
 
-/// The code of the language the pages word this request in.
+/// The code of the language the pages word this request in: the
+/// language alone at a country's address (`en` at `/en-gb/…`).
 pub fn spoken(cx: &Cx) -> String {
     try_locale(cx).map_or_else(
         || context::<Spoken>(cx).base.to_owned(),
-        |locale| locale.to_string(),
+        |locale| language_of(&locale.to_string()).to_ascii_lowercase(),
     )
 }
 
@@ -375,6 +521,20 @@ impl Layer for Localized {
                 .path_and_query()
                 .map_or(asked.path(), |whole| whole.as_str());
             let (language, internal) = languages.read(visible);
+            // A visitor who picks another country goes to its address, or
+            // leaves a country's: a page a script asks for (the checkout,
+            // priced again in place) stays where it is.
+            let navigating = headers(cx)
+                .get("sec-fetch-mode")
+                .is_none_or(|mode| mode.as_bytes() == b"navigate");
+            if uri(cx) == asked
+                && navigating
+                && matches!(*method(cx), Method::GET | Method::HEAD)
+                && let Some(there) = languages.elsewhere_for(language, &internal)
+                && there != visible
+            {
+                return Err(redirect(there).into());
+            }
             // What the pages word their own sentences in, from here on.
             let worded;
             let cx = match wording(spoken, language) {
@@ -389,10 +549,10 @@ impl Layer for Localized {
             let cx = if try_context::<MoneyFormat>(cx).is_some() {
                 cx
             } else {
-                priced = cx.with((spoken.amounts)(cx, language));
+                priced = cx.with((spoken.amounts)(cx, language_of(language)));
                 &priced
             };
-            if languages.plain() {
+            if languages.untouched() {
                 return next.run(cx, body).await;
             }
             // In a shop read in several languages, the one of the address
@@ -402,8 +562,19 @@ impl Layer for Localized {
             {
                 cx
             } else {
-                addressed = cx.with(AddressLanguage::new(language));
+                addressed = cx.with(AddressLanguage::new(language_of(language)));
                 &addressed
+            };
+            // And the country of the address is the one its pages are
+            // priced for.
+            let country = country_of(language);
+            let placed;
+            let cx = match &country {
+                Some(country) if try_context::<AddressCountry>(cx).is_none() => {
+                    placed = cx.with(AddressCountry::new(country.clone()));
+                    &placed
+                }
+                _ => cx,
             };
             // The first time through, the address is still the visitor's.
             if uri(cx) == asked {
@@ -424,6 +595,10 @@ impl Layer for Localized {
                     let sent = sent.with(context::<MoneyFormat>(cx).clone());
                     let sent = match try_context::<AddressLanguage>(cx) {
                         Some(addressed) => sent.with(addressed.clone()),
+                        None => sent,
+                    };
+                    let sent = match try_context::<AddressCountry>(cx) {
+                        Some(placed) => sent.with(placed.clone()),
                         None => sent,
                     };
                     return Err(if language == languages.main {
@@ -553,8 +728,8 @@ mod tests {
         // A main language without words here leaves the shop in French.
         let german = Languages::of(SPOKEN, "de", &["en".to_owned()]);
         assert_eq!((german.main, german.others), ("fr", vec!["en"]));
-        assert!(Languages::base_only(SPOKEN).plain());
-        assert!(!french_and_english().plain());
+        assert!(Languages::base_only(SPOKEN).untouched());
+        assert!(!french_and_english().untouched());
     }
 
     #[test]
@@ -656,5 +831,102 @@ mod tests {
             with_addresses("no address", &[], |to| to.to_owned()),
             "no address"
         );
+    }
+
+    fn with_countries() -> Languages {
+        Languages::of(
+            SPOKEN,
+            "fr",
+            &[
+                "en-us".to_owned(),
+                "en".to_owned(),
+                "fr-be".to_owned(),
+                "en-gb".to_owned(),
+                // German has no words here: neither has Switzerland's.
+                "de-ch".to_owned(),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_language_worded_for_a_country_has_its_own_addresses() {
+        let shop = with_countries();
+        assert_eq!(shop.others, ["en", "en-gb", "en-us", "fr-be"]);
+        assert_eq!(shop.read("/en-gb"), ("en-gb", "/".to_owned()));
+        // It names the pages as its language does.
+        assert_eq!(
+            shop.read("/en-gb/shop?page=2"),
+            ("en-gb", "/boutique?page=2".to_owned())
+        );
+        assert_eq!(
+            shop.read("/fr-be/boutique"),
+            ("fr-be", "/boutique".to_owned())
+        );
+        assert_eq!(shop.read("/de-ch/p/x"), ("fr", "/de-ch/p/x".to_owned()));
+        assert_eq!(shop.write("en-gb", "/"), "/en-gb");
+        assert_eq!(shop.write("en-gb", "/boutique"), "/en-gb/shop");
+        assert_eq!(
+            shop.write("en-us", "/p/cat-tree?v=1"),
+            "/en-us/p/cat-tree?v=1"
+        );
+        assert_eq!(shop.write("fr-be", "/boutique"), "/fr-be/boutique");
+        assert_eq!(shop.write("en-gb", "/en-gb/shop"), "/en-gb/shop");
+        for visible in ["/en-gb", "/en-gb/shop", "/en-us/p/x?v=1", "/fr-be/boutique"] {
+            let (language, internal) = shop.read(visible);
+            assert_eq!(shop.write(language, &internal), visible);
+        }
+        assert_eq!(hreflang("en-gb"), "en-GB");
+        // The same code is the same string, however often it is read.
+        assert!(std::ptr::eq(kept("en-gb"), kept("en-gb")));
+    }
+
+    #[test]
+    fn a_country_picked_leads_to_its_address() {
+        let shop = with_countries();
+        assert_eq!(shop.for_country("GB", "en"), Some("en-gb"));
+        assert_eq!(shop.for_country("BE", "en"), Some("fr-be"));
+        assert_eq!(shop.for_country("DE", "en"), None);
+        assert_eq!(
+            (shop.plain("en-gb"), shop.plain("fr-be")),
+            (Some("en"), Some("fr"))
+        );
+        // From a language's address to the country's, in that language
+        // when there is one.
+        assert_eq!(
+            shop.elsewhere_for("en", "/boutique?page=2&country=gb")
+                .as_deref(),
+            Some("/en-gb/shop?page=2")
+        );
+        assert_eq!(
+            shop.elsewhere_for("fr", "/p/x?country=US#top").as_deref(),
+            Some("/en-us/p/x#top")
+        );
+        assert_eq!(
+            shop.elsewhere_for("en-gb", "/?country=US").as_deref(),
+            Some("/en-us")
+        );
+        // The address already says it.
+        assert_eq!(
+            shop.elsewhere_for("en-gb", "/boutique?country=GB")
+                .as_deref(),
+            Some("/en-gb/shop")
+        );
+        // A country without an address: away from another country's, to
+        // the language's own, still asking; and nowhere from there.
+        assert_eq!(
+            shop.elsewhere_for("en-gb", "/boutique?country=DE")
+                .as_deref(),
+            Some("/en/shop?country=DE")
+        );
+        assert_eq!(
+            shop.elsewhere_for("fr-be", "/?country=none").as_deref(),
+            Some("/?country=none")
+        );
+        assert_eq!(shop.elsewhere_for("en", "/boutique?country=DE"), None);
+        assert_eq!(shop.elsewhere_for("en", "/boutique?country=none"), None);
+        assert_eq!(shop.elsewhere_for("en-gb", "/boutique?page=2"), None);
+        // Without the language alone, a country's address keeps them.
+        let only = Languages::of(SPOKEN, "fr", &["en-gb".to_owned()]);
+        assert_eq!(only.elsewhere_for("en-gb", "/?country=DE"), None);
     }
 }

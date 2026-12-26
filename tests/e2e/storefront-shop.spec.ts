@@ -2346,3 +2346,123 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
     await stripe.stop();
   }
 });
+
+test("a country's own address shows and charges that country's prices", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(180_000);
+  const stripe = new FakeStripe();
+  await stripe.start();
+  try {
+    await registerWithEmail(page, uniqueEmail("merchant"));
+    const { name, slug } = uniqueTenant("Country Shop");
+    await createTenant(page, name);
+    const productUrl = await publishProduct(page, slug, "Blue Mug", "49.90");
+    await setLegalIdentity(page, slug);
+    await connectStripe(page, slug);
+    await addShippingMethod(page, slug, "Colis suivi", "4.90", "France FR");
+    await addShippingMethod(page, slug, "Colis Belgique", "6.90", "Belgium BE");
+
+    // Belgium is priced apart, a tenth dearer on whole prices: 55 €.
+    await page.goto(`/t/${slug}/markets`);
+    await page.getByLabel("Country").selectOption("BE");
+    await page.getByLabel("Multiplier").fill("1.10");
+    await page.getByLabel("Prices end").selectOption("whole");
+    await page.getByRole("button", { name: "Price this country apart" }).click();
+    await expect(page.getByRole("status")).toContainText("Country priced apart.");
+    await expect(async () => {
+      await page.goto(`${productUrl}?tab=countries`);
+      await expect(
+        page.locator('[data-country-prices="BE"] [data-country-price]'),
+      ).toHaveText("55.00 €");
+    }).toPass({ timeout: 20_000 });
+
+    // The shop is written in French, and worded for Belgium too, where the
+    // mug is described another way.
+    await page.goto(`/t/${slug}/languages`);
+    const languages = page.locator("form[data-shop-languages]");
+    await languages.getByLabel("Main language").selectOption("fr");
+    await languages.getByLabel("Add a language").selectOption("fr");
+    await languages.getByLabel("as read in").selectOption("BE");
+    await languages.getByRole("button", { name: "Save the languages" }).click();
+    await expect(page.getByRole("status")).toContainText("Languages saved");
+    await page.goto(`${productUrl}?tab=translations`);
+    const belgian = page.locator('[data-translation="fr-be"]');
+    await belgian.getByLabel("Translated description", { exact: true }).fill("Livré en Belgique en trois jours.");
+    await belgian.getByRole("button", { name: "Save translation" }).click();
+    await expect(page.getByRole("status")).toContainText("Translation saved");
+
+    await app.start(request, await mintKey(page, slug, true), 1);
+    await expect(async () => {
+      const answer = await request.get(`${SHOP}/fr-be/p/blue-mug`);
+      expect(answer.status()).toBe(200);
+      expect(await answer.text()).toContain("Livré en Belgique");
+    }).toPass({ timeout: 20_000 });
+
+    // The browser chose France: the shop's own price at the main address.
+    await page.goto(`${SHOP}/p/blue-mug?country=FR`);
+    await expect(page.locator("[data-price]").first()).toHaveText("49,90€");
+    await expect(page.locator("main")).not.toContainText("Livré en Belgique");
+
+    // Belgium's address is Belgium's whatever the browser kept: its price,
+    // its wording over the main one (the name is the product's own), and
+    // what search engines are told.
+    await page.goto(`${SHOP}/fr-be/p/blue-mug`);
+    await expect(page.locator("html")).toHaveAttribute("lang", "fr-BE");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Blue Mug");
+    await expect(page.locator("main")).toContainText("Livré en Belgique en trois jours.");
+    await expect(page.locator("[data-price]").first()).toHaveText("55,00€");
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", `${SHOP}/fr-be/p/blue-mug`);
+    await expect(page.locator('link[rel="alternate"][hreflang="fr-BE"]')).toHaveAttribute("href", `${SHOP}/fr-be/p/blue-mug`);
+    await expect(page.locator('link[rel="alternate"][hreflang="fr"]')).toHaveAttribute("href", `${SHOP}/p/blue-mug`);
+    await expect(page.locator('link[rel="alternate"][hreflang="x-default"]')).toHaveAttribute("href", `${SHOP}/p/blue-mug`);
+    const [product] = (
+      await page.locator('script[type="application/ld+json"]').allTextContents()
+    ).map((text) => JSON.parse(text));
+    expect(product.offers.price).toBe("55.00");
+    expect(product.offers.priceCurrency).toBe("EUR");
+    const chooser = page.locator("[data-country-chooser]");
+    await expect(chooser).toHaveAttribute("data-country-chooser", "BE");
+    // Its links stay under it.
+    await expect(page.locator('footer.sitefooter a[href="/fr-be/boutique"]')).toHaveCount(1);
+
+    // The country asked for from the main address leads to its own.
+    await page.goto(`${SHOP}/p/blue-mug?country=BE`);
+    await expect(page).toHaveURL(`${SHOP}/fr-be/p/blue-mug`);
+    await expect(page.locator("[data-price]").first()).toHaveText("55,00€");
+    // Another country picked at Belgium's address is read at the main one.
+    await chooser.getByLabel("Pays de livraison").selectOption("FR");
+    await chooser.getByRole("button", { name: "Choisir" }).click();
+    await expect(page).toHaveURL(`${SHOP}/p/blue-mug?country=FR`);
+    await expect(page.locator("[data-price]").first()).toHaveText("49,90€");
+
+    // Back at Belgium's address, with a browser that last chose France:
+    // Belgium's price, in the cart and at the checkout too.
+    await page.goto(`${SHOP}/fr-be/p/blue-mug`);
+    await expect(page.locator("[data-price]").first()).toHaveText("55,00€");
+    await addToCart(page);
+    await page.goto(`${SHOP}/fr-be/cart`);
+    await expect(page.locator("main")).toContainText("55,00€");
+    await page.getByRole("link", { name: "Commander" }).click();
+    await expect(page).toHaveURL(`${SHOP}/fr-be/checkout`);
+    const country = page.getByLabel("Pays", { exact: true });
+    await expect(country).toHaveValue("BE");
+    await expect(page.locator("[data-checkout-subtotal]")).toHaveText("55,00€");
+    await expect(page.locator("[data-checkout-shipping]")).toHaveText("6,90€");
+    await expect(page.locator("[data-checkout-total]")).toHaveText("61,90€");
+    expect(
+      await page.evaluate(() => (window as any).__stripe.elements.amount),
+    ).toBe(6190);
+
+    // France picked in the checkout: the page is priced for it in place,
+    // without leaving the address.
+    await country.selectOption("FR");
+    await expect(page.locator("[data-checkout-repriced]")).toContainText("France");
+    await expect(page.locator("[data-checkout-subtotal]")).toHaveText("49,90€");
+    await expect(page.locator("[data-checkout-total]")).toHaveText("54,80€");
+    await expect(page).toHaveURL(`${SHOP}/fr-be/checkout`);
+  } finally {
+    await stripe.stop();
+  }
+});

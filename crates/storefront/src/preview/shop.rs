@@ -228,11 +228,13 @@ pub(crate) async fn write(executor: &Evento, preview: &Preview) -> anyhow::Resul
 
     // English, which part of the shop is translated in, then the other
     // languages a host may have words for: it serves the ones it speaks.
+    // And English as the United Kingdom reads it, which says one thing its
+    // own way.
     w.pages
         .set_languages(
             ACTOR,
             "fr",
-            &["en", "de", "nl", "it", "es"].map(str::to_owned),
+            &["en", "en-gb", "de", "nl", "it", "es"].map(str::to_owned),
         )
         .await?;
 
@@ -620,6 +622,23 @@ pub(crate) async fn write(executor: &Evento, preview: &Preview) -> anyhow::Resul
             },
         )
         .await?;
+    // For the United Kingdom, only what it says differently: the mug's
+    // description, its name left to English.
+    w.catalog
+        .translate(
+            ACTOR,
+            TranslationKind::Product,
+            &mug,
+            "en-gb",
+            TranslationText {
+                description: "A hand-thrown mug, glazed in off-white.\n\nEach piece is unique: \
+                              slight variations in colour and shape are part of its charm. \
+                              Holds just under half a pint."
+                    .into(),
+                ..Default::default()
+            },
+        )
+        .await?;
     w.catalog
         .translate(
             ACTOR,
@@ -937,6 +956,7 @@ pub(crate) async fn write(executor: &Evento, preview: &Preview) -> anyhow::Resul
         },
         in_english: SampleInEnglish {
             product: "stoneware-mug".into(),
+            other_product: "desk-lamp".into(),
             category: "home".into(),
             article: "looking-after-stoneware".into(),
         },
