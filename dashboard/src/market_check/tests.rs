@@ -151,7 +151,7 @@ async fn a_market_is_read_as_a_shopper_there_finds_it() {
             let speaks = german.load(std::sync::atomic::Ordering::SeqCst);
             match request.line.as_str() {
                 "GET /de/katzen HTTP/1.1" if speaks => (200, "<h1>Katzen</h1>".to_owned()),
-                "GET /de/katzen/kratzbaum HTTP/1.1" if speaks => (
+                "GET /de/katzen/kratzbaum?country=DE HTTP/1.1" if speaks => (
                     200,
                     r#"<script type="application/ld+json">{"offers":{"priceCurrency":"EUR"}}</script>"#
                         .to_owned(),
@@ -187,17 +187,18 @@ async fn a_market_is_read_as_a_shopper_there_finds_it() {
         found(&lines, MARKET_ADDRESSES),
         (
             false,
-            "2 of 2 addresses do not answer: /de/katzen (404), /de/katzen/kratzbaum (404)."
+            "2 of 2 addresses do not answer: /de/katzen (404), /de/katzen/kratzbaum?country=DE (404)."
         )
     );
-    // Each address was asked for as the feed names it, once.
+    // Each address was asked for as the feed names it, once: a product's
+    // names the country, though the shop does not price it apart.
     let mut asked = storefront.lines();
     asked.sort();
     assert_eq!(
         asked,
         vec![
             "GET /de/katzen HTTP/1.1",
-            "GET /de/katzen/kratzbaum HTTP/1.1"
+            "GET /de/katzen/kratzbaum?country=DE HTTP/1.1"
         ]
     );
 

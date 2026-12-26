@@ -234,13 +234,13 @@ pub async fn check(
     };
 
     // Every product the feed lists: what it is priced in, and its address,
-    // which names the country when the shop prices it apart, as the feed's
-    // own links do: the page then shows that country's price.
+    // which names the country as the feed's own links do: the page then
+    // shows that country's price.
     let base = format!("{}{}", shop.storefront_url, shop.prefix);
     let named = shop
-        .market
-        .as_ref()
-        .map(|market| format!("?country={}", market.country))
+        .links
+        .query()
+        .map(|asked| format!("?{asked}"))
         .unwrap_or_default();
     let mut currencies: BTreeSet<String> = BTreeSet::new();
     let mut products = 0usize;
