@@ -761,3 +761,91 @@ async fn a_category_takes_no_address_of_the_storefronts_own() {
     let cart = create_product(&cmd, "Cart").await;
     assert_eq!(cart.slug, "cart");
 }
+
+#[tokio::test]
+async fn a_countrys_wording_says_only_what_differs() {
+    let cmd = command().await;
+    let tree = create_product(&cmd, "Arbre à chat").await;
+    // Nothing said: nothing written.
+    cmd.translate(
+        ALICE,
+        PRODUCT,
+        &tree.id,
+        "en-gb",
+        TranslationText::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        cmd.load_translation(PRODUCT, &tree.id, "en-gb")
+            .await
+            .unwrap(),
+        None
+    );
+    // A description alone: no name, and no address of its own, whatever
+    // slug is asked for.
+    cmd.translate(
+        ALICE,
+        PRODUCT,
+        &tree.id,
+        " EN-GB ",
+        TranslationText {
+            description: "Three storeys of sisal.".to_owned(),
+            slug: Some("cat-tree-uk".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let british = cmd
+        .load_translation(PRODUCT, &tree.id, "en-gb")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(british.kind, "product");
+    assert_eq!(british.subject_id, tree.id);
+    assert_eq!(british.language, "en-gb");
+    assert_eq!((british.name.as_str(), british.slug.as_str()), ("", ""));
+    assert_eq!(british.description, "Three storeys of sisal.");
+    // A name of its own keeps the language's address.
+    cmd.translate(
+        ALICE,
+        PRODUCT,
+        &tree.id,
+        "en-gb",
+        TranslationText {
+            description: "Three storeys of sisal.".to_owned(),
+            ..named("Cat Tower")
+        },
+    )
+    .await
+    .unwrap();
+    let british = cmd
+        .load_translation(PRODUCT, &tree.id, "en-gb")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (british.name.as_str(), british.slug.as_str()),
+        ("Cat Tower", "")
+    );
+    // A language alone still needs its name; a country off the list is no
+    // wording.
+    let unnamed = cmd
+        .translate(ALICE, PRODUCT, &tree.id, "en", TranslationText::default())
+        .await;
+    assert!(
+        matches!(unnamed, Err(CatalogError::InvalidName)),
+        "{unnamed:?}"
+    );
+    let unknown = cmd
+        .translate(ALICE, PRODUCT, &tree.id, "en-zz", named("x"))
+        .await;
+    assert!(
+        matches!(unknown, Err(CatalogError::InvalidLanguage)),
+        "{unknown:?}"
+    );
+    // No category goes by what a country's addresses start with.
+    assert!(timada_catalog::is_reserved_slug("en-gb"));
+    assert!(!timada_catalog::is_reserved_slug("en-zz"));
+}

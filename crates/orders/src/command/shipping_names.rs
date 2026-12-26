@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use evento::{Executor, Projection, ProjectionAggregate, metadata::Event};
-use timada_core::languages::is_language;
+use timada_core::languages::is_wording;
 
 use crate::aggregator::{MethodNamed, ShippingNames};
 use crate::error::OrderError;
@@ -45,10 +45,11 @@ async fn on_method_named(
     Ok(())
 }
 
-/// A language code from the list, lowercased.
+/// What a name may be worded in, lowercased: a language of the list, or
+/// one for a country (`en-gb`).
 fn normalize_language(code: &str) -> Result<String, OrderError> {
     let code = code.trim().to_ascii_lowercase();
-    if is_language(&code) {
+    if is_wording(&code) {
         Ok(code)
     } else {
         Err(OrderError::InvalidLanguage)

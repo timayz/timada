@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use timada_pages::{MAX_OTHER_LANGUAGES, PageError, ShopLanguages};
+use timada_pages::{MAX_LANGUAGE_COUNTRIES, MAX_OTHER_LANGUAGES, PageError, ShopLanguages};
 
 fn codes(codes: &[&str]) -> Vec<String> {
     codes.iter().map(|code| (*code).to_owned()).collect()
@@ -23,6 +23,7 @@ async fn a_shop_names_the_languages_its_storefront_is_read_in() {
             main: "fr".to_owned(),
             // In the list's order, the main one and the repeat dropped.
             others: codes(&["en", "de"]),
+            countries: Vec::new(),
         }
     );
     assert!(set.has("fr") && set.has("de") && !set.has("es"));
@@ -37,6 +38,7 @@ async fn a_shop_names_the_languages_its_storefront_is_read_in() {
         Some(ShopLanguages {
             main: "en".to_owned(),
             others: codes(&["fr"]),
+            countries: Vec::new(),
         })
     );
 }
@@ -85,4 +87,106 @@ async fn the_same_languages_write_nothing() {
         .unwrap()
         .unwrap();
     assert_eq!(state.aggregate_version, 1);
+}
+
+#[tokio::test]
+async fn a_shop_is_worded_for_a_country_beside_its_languages() {
+    let pages = command().await;
+    pages
+        .set_languages(
+            ALICE,
+            "fr",
+            &codes(&["en-us", "de", " EN-GB ", "fr-be", "en-gb", "de-ch"]),
+        )
+        .await
+        .unwrap();
+    let set = pages.languages().await.unwrap().unwrap();
+    assert_eq!(
+        set,
+        ShopLanguages {
+            main: "fr".to_owned(),
+            others: codes(&["de"]),
+            // By language then country, each once; one of the main
+            // language, and two of a language the shop is not read in
+            // alone.
+            countries: codes(&["en-gb", "en-us", "fr-be", "de-ch"]),
+        }
+    );
+    assert!(set.has("en") && set.has("en-gb") && set.has("de") && !set.has("en-au"));
+    assert_eq!(set.spoken(), codes(&["en", "de"]));
+    assert_eq!(
+        set.worded(),
+        codes(&["en", "en-gb", "en-us", "fr-be", "de", "de-ch"])
+    );
+    assert_eq!(
+        set.addressed(),
+        codes(&["en-gb", "en-us", "fr-be", "de", "de-ch"])
+    );
+
+    // The same again writes nothing; the countries alone, one event.
+    let version = || async {
+        timada_pages::languages_projection()
+            .load(timada_pages::languages_id())
+            .tenant(TENANT)
+            .execute(pages.executor())
+            .await
+            .unwrap()
+            .unwrap()
+            .aggregate_version
+    };
+    assert_eq!(version().await, 2);
+    pages
+        .set_languages(
+            ALICE,
+            "fr",
+            &codes(&["de", "de-ch", "en-gb", "en-us", "fr-be"]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(version().await, 2);
+    pages
+        .set_languages(ALICE, "fr", &codes(&["de", "de-ch"]))
+        .await
+        .unwrap();
+    assert_eq!(version().await, 3);
+    let set = pages.languages().await.unwrap().unwrap();
+    assert_eq!(
+        (set.others, set.countries),
+        (codes(&["de"]), codes(&["de-ch"]))
+    );
+    // The languages alone leave the countries as they are.
+    pages
+        .set_languages(ALICE, "en", &codes(&["de-ch"]))
+        .await
+        .unwrap();
+    assert_eq!(version().await, 4);
+    let set = pages.languages().await.unwrap().unwrap();
+    assert_eq!(set.main, "en");
+    assert_eq!((set.others, set.countries), (codes(&[]), codes(&["de-ch"])));
+}
+
+#[tokio::test]
+async fn a_country_off_the_list_and_too_many_wordings_are_refused() {
+    let pages = command().await;
+    for other in ["en-zz", "zz-gb", "en-gbr", "en_gb"] {
+        let set = pages.set_languages(ALICE, "fr", &codes(&[other])).await;
+        assert!(matches!(set, Err(PageError::InvalidLanguage)), "{other}");
+    }
+    // A country is never the main language's whole.
+    let set = pages.set_languages(ALICE, "en-gb", &[]).await;
+    assert!(matches!(set, Err(PageError::InvalidLanguage)), "{set:?}");
+    let many: Vec<String> = timada_core::languages::countries()
+        .iter()
+        .map(|(country, _)| format!("en-{}", country.to_ascii_lowercase()))
+        .take(MAX_LANGUAGE_COUNTRIES + 1)
+        .collect();
+    let set = pages.set_languages(ALICE, "fr", &many).await;
+    assert!(
+        matches!(set, Err(PageError::TooManyLanguageCountries)),
+        "{set:?}"
+    );
+    pages
+        .set_languages(ALICE, "fr", &many[..MAX_LANGUAGE_COUNTRIES])
+        .await
+        .unwrap();
 }

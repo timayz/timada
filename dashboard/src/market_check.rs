@@ -203,7 +203,7 @@ pub async fn check(
         .await?;
     let language = languages
         .as_ref()
-        .and_then(|languages| shown_in(country, &languages.main, &languages.others));
+        .and_then(|languages| shown_in(country, &languages.main, &languages.spoken()));
     let feed = match (&language, shop_of(store, db, tenant).await?) {
         (Some(language), Some(shop)) => {
             let market = Market {

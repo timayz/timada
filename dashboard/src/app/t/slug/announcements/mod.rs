@@ -219,7 +219,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .languages()
         .await
         .map_err(topcoat::Error::from_anyhow)?
-        .map(|languages| languages.others)
+        .map(|languages| languages.worded())
         .unwrap_or_default();
     let mut worded_in: Vec<WordedIn> = Vec::new();
     if !announcements.is_empty() {
@@ -238,7 +238,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 .collect();
             let heading = format!(
                 "Announcements in {}",
-                timada_core::languages::language_name(&language).unwrap_or(&language)
+                timada_core::languages::wording_name(&language)
             );
             worded_in.push(WordedIn {
                 language,

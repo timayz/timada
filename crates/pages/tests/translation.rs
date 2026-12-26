@@ -542,3 +542,82 @@ async fn a_placeholder_stays_one_until_its_text_is_written() {
         .unwrap();
     assert!(!dutch.placeholder);
 }
+
+#[tokio::test]
+async fn a_countrys_wording_says_only_what_differs() {
+    let pages = command().await;
+    let guide = pages
+        .create_article(ALICE, article_draft("Choisir sa taille"))
+        .await
+        .unwrap();
+    // Nothing said: nothing written.
+    pages
+        .translate_text(ALICE, ARTICLE, &guide, "en-gb", TextTranslation::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        pages
+            .load_text_translation(ARTICLE, &guide, "en-gb")
+            .await
+            .unwrap(),
+        None
+    );
+    // A summary alone: no title, and no address of its own, whatever slug
+    // is asked for.
+    pages
+        .translate_text(
+            ALICE,
+            ARTICLE,
+            &guide,
+            " EN-GB ",
+            TextTranslation {
+                summary: "Sizes as the United Kingdom writes them.".to_owned(),
+                slug: Some("uk-sizes".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let british = pages
+        .load_text_translation(ARTICLE, &guide, "en-gb")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(british.language, "en-gb");
+    assert_eq!(british.kind, "article");
+    assert_eq!((british.title.as_str(), british.slug.as_str()), ("", ""));
+    assert_eq!(british.summary, "Sizes as the United Kingdom writes them.");
+    // A title of its own keeps the language's address.
+    pages
+        .translate_text(
+            ALICE,
+            ARTICLE,
+            &guide,
+            "en-gb",
+            titled("Choosing your size"),
+        )
+        .await
+        .unwrap();
+    let british = pages
+        .load_text_translation(ARTICLE, &guide, "en-gb")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (british.title.as_str(), british.slug.as_str()),
+        ("Choosing your size", "")
+    );
+    // A language alone still needs its title; a country off the list is no
+    // wording.
+    let untitled = pages
+        .translate_text(ALICE, ARTICLE, &guide, "en", TextTranslation::default())
+        .await;
+    assert!(untitled.is_err(), "{untitled:?}");
+    let unknown = pages
+        .translate_text(ALICE, ARTICLE, &guide, "en-zz", titled("x"))
+        .await;
+    assert!(
+        matches!(unknown, Err(PageError::InvalidLanguage)),
+        "{unknown:?}"
+    );
+}

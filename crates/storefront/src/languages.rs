@@ -24,6 +24,9 @@ pub async fn published_languages(db: &Db) -> anyhow::Result<Option<ShopLanguages
     Ok(row.map(|(main, others)| ShopLanguages {
         main,
         others: serde_json::from_str(&others).unwrap_or_default(),
+        // Not copied yet: a language worded for a country has no address
+        // here until the storefront reads them.
+        countries: Vec::new(),
     }))
 }
 

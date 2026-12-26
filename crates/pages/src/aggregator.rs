@@ -262,6 +262,17 @@ pub enum Languages {
         others: Vec<String>,
         set_by: String,
     },
+    /// The languages the storefront is also worded in for one country,
+    /// whole, each as `en-gb`
+    /// ([`country_language`](timada_core::languages::country_language)),
+    /// none twice. Each has its own addresses (`/en-gb/…`) and may have its
+    /// own translations; what it leaves unsaid is read from its language's
+    /// (`en`), whether the shop is read in that one or not, then from the
+    /// main wording.
+    CountriesSet {
+        countries: Vec<String>,
+        set_by: String,
+    },
 }
 
 /// The translations' events, in their own module: the macro names an event

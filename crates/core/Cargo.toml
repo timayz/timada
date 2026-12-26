@@ -21,5 +21,6 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 ulid.workspace = true
+rust_iso3166.workspace = true
 
 [dev-dependencies]

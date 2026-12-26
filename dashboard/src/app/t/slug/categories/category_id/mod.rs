@@ -148,7 +148,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .languages()
         .await
         .map_err(topcoat::Error::from_anyhow)?
-        .is_some_and(|languages| !languages.others.is_empty());
+        .is_some_and(|languages| !languages.worded().is_empty());
     let TenantAccess { tenant, .. } = access;
     let pool = context::<Db>(cx);
     // The whole tree: it carries the counts, and it says where this category

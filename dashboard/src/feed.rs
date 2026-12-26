@@ -150,11 +150,14 @@ pub async fn markets_of(store: &Executor, tenant: &TenantState) -> anyhow::Resul
         .collect();
     countries.sort();
     countries.dedup();
+    // A language the shop words for a country only (`en-gb` without `en`)
+    // is one its visitors read all the same.
+    let spoken = languages.spoken();
     Ok(countries
         .iter()
         .flat_map(|country| {
             std::iter::once(&languages.main)
-                .chain(&languages.others)
+                .chain(&spoken)
                 .map(|language| Market {
                     country: country.clone(),
                     language: language.clone(),

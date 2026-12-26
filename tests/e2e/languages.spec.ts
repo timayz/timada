@@ -231,3 +231,66 @@ test("the languages page lists the pages still to write in each language", async
   await form.getByRole("button", { name: "Save the languages" }).click();
   await expect(page.getByRole("status")).not.toContainText("still to write");
 });
+
+test("an owner words the storefront for a country", async ({ page }) => {
+  await registerWithEmail(page, uniqueEmail("owner"));
+  const { name, slug } = uniqueTenant("Country Shop");
+  await createTenant(page, name);
+
+  await page.goto(`/t/${slug}/products`);
+  await page.getByLabel("Name").fill("Arbre à chat");
+  await page.getByRole("button", { name: "Create product" }).click();
+  await expect(page.getByRole("status")).toContainText("Product created");
+  const productUrl = page.url().split("?")[0];
+
+  // English for the United Kingdom, in a shop that is not read in English
+  // alone.
+  await page.goto(`/t/${slug}/languages`);
+  const form = page.locator("form[data-shop-languages]");
+  const countries = form.locator("[data-language-countries]");
+  await expect(countries).toHaveAttribute("data-language-countries", "0");
+  await form.getByLabel("Main language").selectOption("fr");
+  // A language without its country adds nothing.
+  await form.getByLabel("Add a language").selectOption("en");
+  await form.getByRole("button", { name: "Save the languages" }).click();
+  await expect(page.getByRole("alert").first()).toContainText("both a language and a country");
+  await form.getByLabel("Main language").selectOption("fr");
+  await form.getByLabel("Add a language").selectOption("en");
+  await form.getByLabel("as read in").selectOption("GB");
+  await form.getByRole("button", { name: "Save the languages" }).click();
+  await expect(page.getByRole("status")).toContainText("Languages saved");
+  await expect(countries).toHaveAttribute("data-language-countries", "1");
+  const british = form.locator("[data-language-country=en-gb]");
+  await expect(british).toContainText("English (United Kingdom)");
+  await expect(british).toContainText("/en-gb/…");
+  await expect(british).toContainText("en-GB");
+  await expect(british.getByRole("checkbox")).toBeChecked();
+  await expect(form.getByRole("checkbox", { name: "English", exact: true })).not.toBeChecked();
+
+  // The product has a card for what English says, shared by its
+  // countries, and one for what the United Kingdom says differently.
+  await page.goto(productUrl);
+  await page.getByRole("navigation", { name: "Product sections" }).getByRole("link", { name: "Translations" }).click();
+  const english = page.locator('[data-translation="en"]');
+  const uk = page.locator('[data-translation="en-gb"]');
+  await expect(english).toHaveAttribute("data-translation-state", "none");
+  await expect(uk).toHaveAttribute("data-translation-state", "none");
+  await expect(uk).toContainText("read what English says");
+  // A country has no address of its own, and its name may stay empty.
+  await expect(uk.getByLabel("Address in this language")).toHaveCount(0);
+  await uk.getByLabel("Translated description", { exact: true }).fill("Three storeys of sisal.");
+  await uk.getByRole("button", { name: "Save translation" }).click();
+  await expect(page.getByRole("status")).toContainText("Translation saved");
+  await expect(uk).toHaveAttribute("data-translation-state", "set");
+  await expect(uk).toContainText("what is left empty is read in English");
+  await expect(uk.getByLabel("Translated name")).toHaveValue("");
+  await expect(uk.getByLabel("Translated description", { exact: true })).toHaveValue("Three storeys of sisal.");
+  await expect(english).toHaveAttribute("data-translation-state", "none");
+
+  // Taken off, the country keeps what it said for the day it comes back.
+  await page.goto(`/t/${slug}/languages`);
+  await british.getByRole("checkbox").uncheck();
+  await form.getByRole("button", { name: "Save the languages" }).click();
+  await expect(page.getByRole("status")).toContainText("Languages saved");
+  await expect(countries).toHaveAttribute("data-language-countries", "0");
+});

@@ -137,7 +137,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .languages()
         .await
         .map_err(topcoat::Error::from_anyhow)?
-        .is_some_and(|languages| !languages.others.is_empty());
+        .is_some_and(|languages| !languages.worded().is_empty());
     let tenant = access.tenant;
     let slug = tenant.slug.clone();
     let title = format!("{} · Blog · {}", article.title, tenant.name);

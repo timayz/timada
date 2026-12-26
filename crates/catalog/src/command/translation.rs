@@ -2,7 +2,7 @@
 
 use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Event};
 use timada_core::claim::claim_is_fresh;
-use timada_core::languages::is_language;
+use timada_core::languages::{is_country_language, is_wording};
 use timada_core::{FormerSlug, leave_slug};
 
 use crate::aggregator::translation::{
@@ -267,11 +267,11 @@ async fn on_language_noted(
     Ok(())
 }
 
-/// A language code from the list, lowercased; `InvalidLanguage` for any
-/// other.
+/// What a text may be worded in, lowercased: a language of the list, or
+/// one for a country (`en-gb`); `InvalidLanguage` for anything else.
 pub(crate) fn normalize_language(code: &str) -> Result<String, CatalogError> {
     let code = code.trim().to_ascii_lowercase();
-    if is_language(&code) {
+    if is_wording(&code) {
         Ok(code)
     } else {
         Err(CatalogError::InvalidLanguage)
@@ -670,7 +670,10 @@ impl<E: Executor> Command<E> {
     /// never lands without what is known of who wrote it. The thing has to
     /// be live. A language is one of the list,
     /// whether the shop's storefront is read in it yet or not: a merchant
-    /// may word a language before opening it. A slug claimed for a write
+    /// may word a language before opening it. A language worded for a
+    /// country (`en-gb`) says only what differs: its name may stay empty
+    /// too, read from its language's, and it has no slug of its own (its
+    /// address goes by the language's). A slug claimed for a write
     /// that then fails is not given back: the next claim takes it over
     /// once the translation is written past it, or the claim is no longer
     /// fresh.
@@ -684,6 +687,11 @@ impl<E: Executor> Command<E> {
         routing_key: Option<String>,
     ) -> Result<(), CatalogError> {
         let language = normalize_language(language)?;
+        // A country's wording (`en-gb`) says only what differs from its
+        // language's: its name may be left to it, and its address is the
+        // language's own.
+        let for_country = is_country_language(&language);
+        let unnamed = for_country && text.name.trim().is_empty();
         let mut alts = Vec::new();
         let (name, description, body, questions, fallback_slug) = match kind {
             TranslationKind::Product => {
@@ -700,7 +708,11 @@ impl<E: Executor> Command<E> {
                     }
                 }
                 (
-                    normalize_name(&text.name)?,
+                    if unnamed {
+                        String::new()
+                    } else {
+                        normalize_name(&text.name)?
+                    },
                     normalize_description(&text.description)?,
                     String::new(),
                     Vec::new(),
@@ -710,7 +722,11 @@ impl<E: Executor> Command<E> {
             TranslationKind::Category => {
                 self.require_live_category(subject_id).await?;
                 (
-                    normalize_category_name(&text.name)?,
+                    if unnamed {
+                        String::new()
+                    } else {
+                        normalize_category_name(&text.name)?
+                    },
                     normalize_category_description(&text.description)?,
                     normalize_category_body(&text.body)?,
                     normalize_category_questions(&text.questions)?,
@@ -740,6 +756,7 @@ impl<E: Executor> Command<E> {
             .filter(|state| !state.dropped)
             .map(|state| state.slug.clone());
         let slug = match (given, current) {
+            _ if for_country => String::new(),
             (Some(given), Some(current)) if given == current => current,
             (Some(given), _) => {
                 self.claim_translation_slug(
@@ -772,6 +789,18 @@ impl<E: Executor> Command<E> {
         };
 
         let live = state.as_ref().filter(|state| !state.dropped);
+        // A country's wording that says nothing yet writes nothing.
+        if live.is_none()
+            && unnamed
+            && description.is_empty()
+            && body.is_empty()
+            && meta_title.is_empty()
+            && meta_description.is_empty()
+            && questions.is_empty()
+            && alts.is_empty()
+        {
+            return Ok(());
+        }
         // A product's only, and of a description only while the language
         // has one of its own: the main language's answers for itself.
         let said = text.by_machine.unwrap_or_else(|| MachineWritten {

@@ -2,9 +2,9 @@ use evento::WriteError;
 
 use crate::value_object::{
     MAX_ANNOUNCEMENT_LEN, MAX_ANNOUNCEMENTS, MAX_BODY_LEN, MAX_IMAGES_PER_PAGE,
-    MAX_META_DESCRIPTION_LEN, MAX_META_TITLE_LEN, MAX_OTHER_LANGUAGES, MAX_POPUP_DELAY_SECS,
-    MAX_POPUP_TEXT_LEN, MAX_POPUP_TITLE_LEN, MAX_REDIRECT_PATH_LEN, MAX_REDIRECTS, MAX_SUMMARY_LEN,
-    MAX_TITLE_LEN,
+    MAX_LANGUAGE_COUNTRIES, MAX_META_DESCRIPTION_LEN, MAX_META_TITLE_LEN, MAX_OTHER_LANGUAGES,
+    MAX_POPUP_DELAY_SECS, MAX_POPUP_TEXT_LEN, MAX_POPUP_TITLE_LEN, MAX_REDIRECT_PATH_LEN,
+    MAX_REDIRECTS, MAX_SUMMARY_LEN, MAX_TITLE_LEN,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +79,8 @@ pub enum PageError {
     InvalidLanguage,
     #[error("a storefront is read in at most {MAX_OTHER_LANGUAGES} languages beside its main one")]
     TooManyLanguages,
+    #[error("a storefront is worded for a country at most {MAX_LANGUAGE_COUNTRIES} times")]
+    TooManyLanguageCountries,
     #[error(transparent)]
     Write(#[from] WriteError),
     #[error(transparent)]
@@ -132,6 +134,7 @@ impl PageError {
             Self::InvalidPopup => "newsletter_popup_invalid",
             Self::InvalidLanguage => "language_invalid",
             Self::TooManyLanguages => "too_many_languages",
+            Self::TooManyLanguageCountries => "too_many_language_countries",
             Self::Write(err) => return timada_core::write_refusal(err),
             Self::Other(_) => return None,
         })

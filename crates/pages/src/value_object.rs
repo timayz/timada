@@ -294,6 +294,10 @@ pub fn shop_wording_id(language: &str) -> String {
 /// How many languages a storefront is read in beside its main one.
 pub const MAX_OTHER_LANGUAGES: usize = 10;
 
+/// How many languages worded for a country (`en-gb`) a storefront is read
+/// in.
+pub const MAX_LANGUAGE_COUNTRIES: usize = 20;
+
 /// The stream of the shop's languages: one per tenant store.
 pub fn languages_id() -> String {
     evento::hash_ids(vec!["languages"])

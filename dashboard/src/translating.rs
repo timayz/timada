@@ -203,7 +203,7 @@ pub async fn is_other_language(
     Ok(timada_pages::Command::new(store.clone(), tenant_id)
         .languages()
         .await?
-        .is_some_and(|languages| languages.others.iter().any(|other| other == language)))
+        .is_some_and(|languages| languages.spoken().iter().any(|other| other == language)))
 }
 
 /// What a translation's proposal is about, as the shop holds it now: the

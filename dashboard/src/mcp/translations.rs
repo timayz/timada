@@ -56,9 +56,13 @@ pub(super) async fn other_language(
     let languages = timada_pages::Command::new(caller.store.clone(), tenant_id)
         .languages()
         .await?;
-    let others = languages
+    // A language the shop words for a country only (`en-gb` without `en`)
+    // is translated into as well: its countries read what it says.
+    let spoken = languages
         .as_ref()
-        .map_or(&[][..], |languages| languages.others.as_slice());
+        .map(|languages| languages.spoken())
+        .unwrap_or_default();
+    let others = spoken.as_slice();
     if others.contains(&language) {
         return Ok(language);
     }

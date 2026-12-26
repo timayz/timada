@@ -522,6 +522,10 @@ pub fn describe_error(code: &str) -> &'static str {
         "language_invalid" => "Choose the languages from the list.",
         "invalid_word" => "A word and its translation are at most 400 characters.",
         "too_many_languages" => "A storefront is translated into at most 10 languages.",
+        "too_many_language_countries" => "A storefront is worded for a country at most 20 times.",
+        "language_country_invalid" => {
+            "Choose both a language and a country to word the storefront for a country."
+        }
         "newsletter_popup_invalid" => {
             "A pop-up shown needs what it offers, in at most 80 characters; the sentence under it is at most 300, and it opens within 600 seconds."
         }
