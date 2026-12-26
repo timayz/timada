@@ -260,8 +260,7 @@ pub async fn check(
             db,
             tenant_id,
             wording.as_ref(),
-            shop.market.as_ref(),
-            None,
+            &shop,
             after.as_deref(),
             PAGE,
         )

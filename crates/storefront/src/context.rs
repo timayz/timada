@@ -83,8 +83,9 @@ async fn priced_in<'a>(cx: &Cx, query: Cow<'a, ProductQuery>) -> Result<Cow<'a, 
 }
 
 /// Words `products` in the language the request is read in, when it is not
-/// the main one, and prices them for the country its visitor chose, when
-/// the shop prices that country apart.
+/// the main one, prices them for the country its visitor chose, when the
+/// shop prices that country apart, and gives them the delivery time to
+/// that country.
 async fn in_language(cx: &Cx, products: &mut [Product]) -> Result<()> {
     if let Some(language) = crate::read_in(cx) {
         crate::read_in::products_in(store(cx).db(), language, products)
@@ -94,8 +95,14 @@ async fn in_language(cx: &Cx, products: &mut [Product]) -> Result<()> {
     if products.is_empty() {
         return Ok(());
     }
-    match crate::priced_for(cx).await? {
-        Some(market) => crate::markets::products_for(store(cx).db(), &market, products)
+    if let Some(market) = crate::priced_for(cx).await? {
+        crate::markets::products_for(store(cx).db(), &market, products)
+            .await
+            .map_err(Error::from_anyhow)?;
+    }
+    // How long delivery takes to that country, priced apart or not.
+    match crate::browser::shopper_country(cx) {
+        Some(country) => crate::delivery::products_delivered_to(store(cx).db(), &country, products)
             .await
             .map_err(Error::from_anyhow),
         None => Ok(()),

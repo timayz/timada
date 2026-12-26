@@ -1227,6 +1227,9 @@ impl Aliexpress {
                     catalog
                         .forget_supplier_costs(ALIEXPRESS_ACTOR, product_id, country)
                         .await?;
+                    catalog
+                        .set_country_delivery_days(ALIEXPRESS_ACTOR, product_id, country, None)
+                        .await?;
                     continue;
                 }
                 Err(err) => {
@@ -1248,6 +1251,16 @@ impl Aliexpress {
                 &settings.currency,
                 borders.at(),
             );
+            // How long the service an order would ship with takes there:
+            // what a shopper of that country is shown (#970).
+            catalog
+                .set_country_delivery_days(
+                    ALIEXPRESS_ACTOR,
+                    product_id,
+                    country,
+                    product.delivery_days,
+                )
+                .await?;
             if costs.costs.is_empty() {
                 catalog
                     .forget_supplier_costs(ALIEXPRESS_ACTOR, product_id, country)

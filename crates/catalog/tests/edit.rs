@@ -253,6 +253,101 @@ async fn the_delivery_time_is_a_range_of_days_or_the_shops_default() {
     assert_eq!(cmd.load_default_delivery_days().await.unwrap(), None);
 }
 
+/// A country has delivery times of its own (#970): of a product, what a
+/// supplier's read for that country found; of the shop, what it gives the
+/// country. Each in a stream apart from the product's and the shop's
+/// usual, which a storefront built before reads whole.
+#[tokio::test]
+async fn a_country_has_delivery_times_of_its_own() {
+    let cmd = command().await;
+    let product = create_product(&cmd, "Blue Mug").await;
+    let id = product.id.as_str();
+    let days = |min, max| Some(DeliveryDays { min, max });
+
+    assert_eq!(
+        cmd.load_country_delivery_days(id, "GB").await.unwrap(),
+        None
+    );
+    cmd.set_country_delivery_days("aliexpress", id, " gb ", days(5, 7))
+        .await
+        .unwrap();
+    assert_eq!(
+        cmd.load_country_delivery_days(id, "gb").await.unwrap(),
+        days(5, 7)
+    );
+    assert_eq!(
+        cmd.load_country_delivery_days(id, "DE").await.unwrap(),
+        None
+    );
+    // The product's own stream says nothing of it.
+    let own = cmd.load_product(id).await.unwrap().unwrap();
+    assert_eq!(own.delivery_days, None);
+    assert_eq!(
+        own.aggregate_version().unwrap(),
+        product.aggregate_version().unwrap()
+    );
+    let err = cmd
+        .set_country_delivery_days("aliexpress", id, "GB", days(9, 3))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CatalogError::InvalidDeliveryDays), "{err}");
+    let err = cmd
+        .set_country_delivery_days("aliexpress", id, "GBR", days(3, 9))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CatalogError::InvalidCountry), "{err}");
+    cmd.set_country_delivery_days("aliexpress", id, "GB", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        cmd.load_country_delivery_days(id, "GB").await.unwrap(),
+        None
+    );
+
+    assert!(
+        cmd.load_country_delivery_defaults()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    cmd.set_country_default_delivery_days(ALICE, "gb", days(6, 9))
+        .await
+        .unwrap();
+    cmd.set_country_default_delivery_days(ALICE, "DE", days(3, 5))
+        .await
+        .unwrap();
+    cmd.set_country_default_delivery_days(ALICE, "GB", days(6, 9))
+        .await
+        .unwrap();
+    let defaults = cmd.load_country_delivery_defaults().await.unwrap();
+    assert_eq!(defaults.get("GB").copied(), days(6, 9));
+    assert_eq!(defaults.len(), 2);
+    cmd.set_country_default_delivery_days(ALICE, "DE", None)
+        .await
+        .unwrap();
+    let defaults = cmd.load_country_delivery_defaults().await.unwrap();
+    assert_eq!(defaults.keys().collect::<Vec<_>>(), ["GB"]);
+
+    // What was said of the product there, then its own, then the shop's
+    // for the country, then the shop's usual.
+    assert_eq!(
+        DeliveryDays::to_country(days(1, 2), days(3, 4), days(5, 6), days(7, 8)),
+        days(1, 2)
+    );
+    assert_eq!(
+        DeliveryDays::to_country(None, days(3, 4), days(5, 6), days(7, 8)),
+        days(3, 4)
+    );
+    assert_eq!(
+        DeliveryDays::to_country(None, None, days(5, 6), days(7, 8)),
+        days(5, 6)
+    );
+    assert_eq!(
+        DeliveryDays::to_country(None, None, None, days(7, 8)),
+        days(7, 8)
+    );
+}
+
 #[test]
 fn delivery_days_read_from_a_form_and_make_a_window() {
     let days = |min, max| DeliveryDays::new(min, max).unwrap();

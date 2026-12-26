@@ -234,3 +234,46 @@ pub async fn default_delivery_days(db: &Db, tenant_id: &str) -> Result<Option<De
         _ => None,
     })
 }
+
+/// A row's two day counts as a delivery time.
+fn days_of(row: Option<(i64, i64)>) -> Option<DeliveryDays> {
+    row.map(|(min, max)| DeliveryDays {
+        min: min.clamp(0, i64::from(u16::MAX)) as u16,
+        max: max.clamp(0, i64::from(u16::MAX)) as u16,
+    })
+}
+
+/// How long delivery of a product takes to `country`, as the read model
+/// has it, when something was said of the product for that country.
+pub async fn country_delivery_days(
+    db: &Db,
+    tenant_id: &str,
+    product_id: &str,
+    country: &str,
+) -> Result<Option<DeliveryDays>> {
+    Ok(days_of(
+        db.fetch_optional(
+            "SELECT min_days, max_days FROM catalog_country_delivery
+             WHERE tenant_id = ?1 AND product_id = ?2 AND country = ?3",
+            (tenant_id, product_id, country),
+        )
+        .await?,
+    ))
+}
+
+/// The shop's delivery time to `country` for a product that gives none
+/// there, as the read model has it, when the country has one of its own.
+pub async fn country_default_delivery_days(
+    db: &Db,
+    tenant_id: &str,
+    country: &str,
+) -> Result<Option<DeliveryDays>> {
+    Ok(days_of(
+        db.fetch_optional(
+            "SELECT min_days, max_days FROM catalog_country_delivery_defaults
+             WHERE tenant_id = ?1 AND country = ?2",
+            (tenant_id, country),
+        )
+        .await?,
+    ))
+}

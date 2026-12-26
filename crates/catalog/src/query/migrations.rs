@@ -234,6 +234,28 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             PRIMARY KEY (tenant_id, product_id, country)
         );",
         ),
+        // How long delivery takes to a country: of a product, a row a
+        // product and a country something was said of, and of the shop, a
+        // row a country that has a time of its own. What a cart shown to a
+        // shopper of the country and its feed say (#970).
+        Migration::up(
+            "0006_country_delivery",
+            "CREATE TABLE catalog_country_delivery (
+            tenant_id TEXT NOT NULL,
+            product_id TEXT NOT NULL,
+            country TEXT NOT NULL,
+            min_days INTEGER NOT NULL,
+            max_days INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, product_id, country)
+        );
+        CREATE TABLE catalog_country_delivery_defaults (
+            tenant_id TEXT NOT NULL,
+            country TEXT NOT NULL,
+            min_days INTEGER NOT NULL,
+            max_days INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, country)
+        );",
+        ),
     ],
 );
 
@@ -255,4 +277,6 @@ pub const TABLES: &[&str] = &[
     "catalog_markets",
     "catalog_country_prices",
     "catalog_country_costs",
+    "catalog_country_delivery",
+    "catalog_country_delivery_defaults",
 ];

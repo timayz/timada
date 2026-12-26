@@ -89,6 +89,21 @@ impl QuoteSource for Counted<'_> {
     ) -> anyhow::Result<Option<timada_catalog::CountryPrices>> {
         self.store.country_prices(product_id, country).await
     }
+
+    async fn country_delivery_days(
+        &self,
+        product_id: &str,
+        country: &str,
+    ) -> anyhow::Result<Option<DeliveryDays>> {
+        self.store.country_delivery_days(product_id, country).await
+    }
+
+    async fn country_default_delivery_days(
+        &self,
+        country: &str,
+    ) -> anyhow::Result<Option<DeliveryDays>> {
+        self.store.country_default_delivery_days(country).await
+    }
 }
 
 #[tokio::test]
@@ -313,6 +328,92 @@ async fn priced_in_pounds(catalog: &Catalog, product_id: &str) {
         )
         .await
         .unwrap();
+}
+
+/// A cart shown to a shopper of a country says how long delivery takes
+/// there: what was said of the product for that country, before its own
+/// time; the shop's for that country, before its usual (#970). The read
+/// model and the store agree.
+#[tokio::test]
+async fn a_quote_says_how_long_delivery_takes_to_its_country() {
+    let (executor, db, orders, catalog) = store_with_catalog().await;
+    let days = |min, max| Some(DeliveryDays { min, max });
+    let mug = product(&catalog, "Mug", 1250, "EUR").await;
+    let cup = product(&catalog, "Cup", 900, "EUR").await;
+    let pot = product(&catalog, "Pot", 2000, "EUR").await;
+    catalog
+        .set_default_delivery_days(ALICE, days(2, 4))
+        .await
+        .unwrap();
+    catalog
+        .set_country_default_delivery_days(ALICE, "gb", days(6, 9))
+        .await
+        .unwrap();
+    // The cup has a time of its own; the pot one for the United Kingdom.
+    catalog
+        .set_product_delivery_days(ALICE, &cup, days(10, 12))
+        .await
+        .unwrap();
+    catalog
+        .set_product_delivery_days(ALICE, &pot, days(10, 12))
+        .await
+        .unwrap();
+    catalog
+        .set_country_delivery_days("aliexpress", &pot, "GB", days(5, 7))
+        .await
+        .unwrap();
+    let cart_id = orders
+        .start_cart(SHOPPER, item(&mug, None, 1))
+        .await
+        .unwrap();
+    orders
+        .add_to_cart(SHOPPER, &cart_id, item(&cup, None, 1))
+        .await
+        .unwrap();
+    let cart = orders
+        .add_to_cart(SHOPPER, &cart_id, item(&pot, None, 1))
+        .await
+        .unwrap();
+    catch_up(&executor, &db).await;
+    let shown = async |country: Option<&str>| {
+        let exact = orders.quote_cart_in(&cart_id, country).await.unwrap();
+        let read_model = CatalogReadModel::new(&db, TENANT);
+        let store = StoreCatalog(&orders);
+        let read = orders
+            .quote_from(&cart, country, &read_model, &store)
+            .await
+            .unwrap();
+        let of = |quote: &timada_orders::Quote| {
+            quote
+                .lines
+                .iter()
+                .map(|line| line.delivery_days)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(&exact), of(&read));
+        of(&exact)
+    };
+    assert_eq!(
+        shown(Some("GB")).await,
+        [days(6, 9), days(10, 12), days(5, 7)]
+    );
+    // Elsewhere, and before a country is known: the shop's usual and each
+    // product's own.
+    let usual = [days(2, 4), days(10, 12), days(10, 12)];
+    assert_eq!(shown(Some("DE")).await, usual);
+    assert_eq!(shown(None).await, usual);
+
+    // Nothing said of the pot there any more: its own time again.
+    catalog
+        .set_country_delivery_days("aliexpress", &pot, "GB", None)
+        .await
+        .unwrap();
+    catalog
+        .set_country_default_delivery_days(ALICE, "GB", None)
+        .await
+        .unwrap();
+    catch_up(&executor, &db).await;
+    assert_eq!(shown(Some("GB")).await, usual);
 }
 
 #[tokio::test]

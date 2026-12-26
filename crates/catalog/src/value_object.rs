@@ -242,6 +242,19 @@ pub struct DeliveryDays {
 }
 
 impl DeliveryDays {
+    /// How long delivery of a product takes to a country: what was said of
+    /// the product for that country (`theirs`), else the product's `own`
+    /// time, else the shop's for that country (`country_default`), else the
+    /// shop's usual (`default`).
+    pub fn to_country(
+        theirs: Option<Self>,
+        own: Option<Self>,
+        country_default: Option<Self>,
+        default: Option<Self>,
+    ) -> Option<Self> {
+        theirs.or(own).or(country_default).or(default)
+    }
+
     /// Checks 1 ≤ `min` ≤ `max` ≤ [`MAX_DELIVERY_DAYS`].
     pub fn new(min: u16, max: u16) -> Result<Self, CatalogError> {
         if min == 0 || min > max || max > MAX_DELIVERY_DAYS {
@@ -394,6 +407,18 @@ pub fn product_cost_id(product_id: &str) -> String {
 /// they go to `country` (two letters, upper case).
 pub fn country_cost_id(product_id: &str, country: &str) -> String {
     evento::hash_ids(vec!["country-cost", product_id, country])
+}
+
+/// The stream of how long delivery of a product takes to `country` (two
+/// letters, upper case).
+pub fn country_delivery_id(product_id: &str, country: &str) -> String {
+    evento::hash_ids(vec!["country-delivery", product_id, country])
+}
+
+/// The stream of the shop's delivery time to each country: one per tenant
+/// store.
+pub fn country_delivery_defaults_id() -> String {
+    evento::hash_ids(vec!["country-delivery-defaults"])
 }
 
 /// The stream of what a sale costs the shop: one per tenant store.

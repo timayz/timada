@@ -2110,6 +2110,39 @@ async fn a_store_shows_and_quotes_a_country_priced_apart_at_its_prices() {
     assert_eq!(currency, "EUR");
     assert_eq!(amounts[0].amount_cents, 5500);
 
+    // How long delivery takes to Germany reaches the copy too (#970): the
+    // shop's time for that country, then what was said of the mug there.
+    let days = |min, max| Some(timada_catalog::DeliveryDays { min, max });
+    let delivered_to = async |country: &str| {
+        let mut listed = published_products(&db, &ProductQuery::default())
+            .await
+            .unwrap()
+            .items;
+        timada_storefront::products_delivered_to(&db, country, &mut listed)
+            .await
+            .unwrap();
+        listed[0].delivery_days
+    };
+    assert_eq!(delivered_to("DE").await, None);
+    catalog
+        .set_country_default_delivery_days("alice", "DE", days(6, 9))
+        .await
+        .unwrap();
+    eventually("the country's delivery time is in the copy", async || {
+        delivered_to("DE").await == days(6, 9)
+    })
+    .await;
+    catalog
+        .set_country_delivery_days("aliexpress", &mug.id, "DE", days(4, 5))
+        .await
+        .unwrap();
+    eventually("the mug's delivery time there is in the copy", async || {
+        delivered_to("DE").await == days(4, 5)
+    })
+    .await;
+    // Another country is shown what the shop usually says: nothing here.
+    assert_eq!(delivered_to("FR").await, None);
+
     // A listing narrowed to 50 to 60 € holds the mug at its German price,
     // not at the shop's 49.90 €.
     let band = ProductQuery::default().priced_between(Some(5000), Some(6000));
