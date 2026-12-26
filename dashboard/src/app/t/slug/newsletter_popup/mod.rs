@@ -58,7 +58,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .languages()
         .await
         .map_err(topcoat::Error::from_anyhow)?
-        .map(|languages| languages.others)
+        .map(|languages| languages.worded())
         .unwrap_or_default();
     let mut worded_in: Vec<(String, String, String, String)> = Vec::new();
     for language in other_languages {
@@ -68,7 +68,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .map_err(topcoat::Error::from_anyhow)?;
         let heading = format!(
             "The pop-up in {}",
-            timada_core::languages::language_name(&language).unwrap_or(&language)
+            timada_core::languages::wording_name(&language)
         );
         worded_in.push((language, heading, worded.popup_title, worded.popup_text));
     }

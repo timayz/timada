@@ -144,9 +144,7 @@ fn read_in(ordered: Option<&str>, shop: Option<&timada_pages::ShopLanguages>) ->
         .map(|language| language.trim().to_ascii_lowercase())
         .filter(|language| !language.is_empty());
     match (shop, ordered) {
-        (Some(shop), Some(ordered)) if ordered == shop.main || shop.others.contains(&ordered) => {
-            Some(ordered)
-        }
+        (Some(shop), Some(ordered)) if shop.has(&ordered) => Some(ordered),
         (Some(shop), _) => Some(shop.main.clone()),
         (None, ordered) => ordered,
     }
@@ -1819,8 +1817,11 @@ mod tests {
         let shop = timada_pages::ShopLanguages {
             main: "fr".to_owned(),
             others: vec!["de".to_owned()],
+            countries: vec!["nl-be".to_owned()],
         };
         assert_eq!(read_in(Some(" DE "), Some(&shop)).as_deref(), Some("de"));
+        // A language the shop words for a country only is read all the same.
+        assert_eq!(read_in(Some("nl"), Some(&shop)).as_deref(), Some("nl"));
         // A browser in a language the shop is not read in, or in none.
         assert_eq!(read_in(Some("en"), Some(&shop)).as_deref(), Some("fr"));
         assert_eq!(read_in(None, Some(&shop)).as_deref(), Some("fr"));

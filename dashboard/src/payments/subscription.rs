@@ -322,7 +322,7 @@ impl Checkouts {
         let read_in = timada_pages::Command::new(self.store.clone(), tenant_id)
             .languages()
             .await?
-            .is_some_and(|languages| languages.others.iter().any(|other| other == language));
+            .is_some_and(|languages| languages.spoken().iter().any(|other| other == language));
         if !read_in {
             return Ok(());
         }

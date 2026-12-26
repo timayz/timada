@@ -5,6 +5,10 @@
 //! from the tenant's own stream, so a change shows at once here; the
 //! storefront follows a moment later.
 //!
+//! A language may also be worded for one country (`en-gb`): one more set
+//! of addresses (`/en-gb/…`), which search engines are told is that
+//! country's, and which says only what the country says differently.
+//!
 //! Below the form, each of the other languages lists the pages the
 //! storefront shows that it does not say yet ([`crate::language_pages`]):
 //! a language is shown as soon as it is saved, whatever is left to write,
@@ -13,8 +17,8 @@
 pub mod set;
 
 use timada_core::db::Db;
-use timada_core::languages::{LANGUAGES, language_name};
-use timada_pages::MAX_OTHER_LANGUAGES;
+use timada_core::languages::{LANGUAGES, countries, hreflang, language_name, wording_name};
+use timada_pages::{MAX_LANGUAGE_COUNTRIES, MAX_OTHER_LANGUAGES};
 use timada_tenancy::{PERMISSION_PAGES_MANAGE, PERMISSION_PAGES_READ};
 use topcoat::{
     Result,
@@ -63,20 +67,25 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .as_ref()
         .map(|languages| languages.main.clone())
         .unwrap_or_default();
-    let others = languages
-        .map(|languages| languages.others)
-        .unwrap_or_default();
+    let languages = languages.unwrap_or_default();
+    let others = languages.others.clone();
+    // A country's wording reads its language's pages: the languages are
+    // what there is to write, the one of a country alone among them.
     let pages_left = language_pages::to_write(
         access.executor()?,
         context::<Db>(cx),
         access.tenant_id(),
-        &others,
+        &languages.spoken(),
     )
     .await
     .map_err(topcoat::Error::from_anyhow)?;
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let title = format!("Languages · {}", tenant.name);
+    let for_countries = languages.countries;
+    let country_limit = format!(
+        "Up to {MAX_LANGUAGE_COUNTRIES}. Each has its own addresses, which search engines are told are that country's, and shows the country's prices where you price it apart. It says only what the country says differently: the rest is read from its language, whether your storefront is read in that one alone or not."
+    );
     let limit = format!(
         "Up to {MAX_OTHER_LANGUAGES}. A language taken off keeps its translations for the day it comes back."
     );
@@ -122,6 +131,49 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                         (name)
                                     </label>
                                 }
+                            </div>
+                        </fieldset>
+                        <fieldset class="min-w-0" aria-describedby="shop-language-countries-hint" data-language-countries=(for_countries.len())>
+                            <legend class="text-sm font-medium">"Worded for a country"</legend>
+                            <p id="shop-language-countries-hint" class="mt-1 text-sm text-muted-foreground">(country_limit)</p>
+                            if !for_countries.is_empty() {
+                                <ul class="mt-2 flex flex-col gap-1">
+                                    for code in &for_countries {
+                                        <li>
+                                            <label class="flex flex-wrap items-center gap-2 py-0.5 text-sm" data-language-country=(code)>
+                                                checkbox(attrs: attributes! {
+                                                    name=(format!("{}{code}", set::LANGUAGE_FIELD_PREFIX)) value="on" checked=""
+                                                })
+                                                (wording_name(code))
+                                                <span class="text-muted-foreground">"at " <code>(format!("/{code}/…"))</code> ", told to search engines as " <code>(hreflang(code))</code></span>
+                                            </label>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                            <div class="mt-3 flex flex-wrap items-end gap-3">
+                                field(
+                                    attrs: attributes! { class="w-48" },
+                                    field_label(attrs: attributes! { for="shop-add-language" }, "Add a language")
+                                    select(
+                                        attrs: attributes! { id="shop-add-language" name=(set::ADD_LANGUAGE_FIELD) },
+                                        <option value="" selected="">"Choose…"</option>
+                                        for (code, name) in LANGUAGES {
+                                            <option value=(code)>(name)</option>
+                                        }
+                                    )
+                                )
+                                field(
+                                    attrs: attributes! { class="w-64" },
+                                    field_label(attrs: attributes! { for="shop-add-country" }, "as read in")
+                                    select(
+                                        attrs: attributes! { id="shop-add-country" name=(set::ADD_COUNTRY_FIELD) },
+                                        <option value="" selected="">"Choose a country…"</option>
+                                        for (code, name) in countries() {
+                                            <option value=(code)>(name)</option>
+                                        }
+                                    )
+                                )
                             </div>
                         </fieldset>
                         if can_manage {

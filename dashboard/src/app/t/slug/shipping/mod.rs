@@ -217,7 +217,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .languages()
         .await
         .map_err(topcoat::Error::from_anyhow)?
-        .map(|languages| languages.others)
+        .map(|languages| languages.worded())
         .unwrap_or_default();
     let mut named_in: Vec<NamedIn> = Vec::new();
     if !methods.is_empty() {
@@ -235,7 +235,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 .collect();
             let heading = format!(
                 "Shipping methods in {}",
-                timada_core::languages::language_name(&language).unwrap_or(&language)
+                timada_core::languages::wording_name(&language)
             );
             named_in.push(NamedIn {
                 language,

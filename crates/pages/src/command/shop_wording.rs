@@ -11,7 +11,7 @@ use crate::value_object::{
     MAX_POPUP_TEXT_LEN, MAX_POPUP_TITLE_LEN, normalize_announcement, shop_wording_id,
 };
 
-use super::normalize_language;
+use super::normalize_wording;
 
 /// The write model of a language's short texts, and what a storefront
 /// copies of it.
@@ -96,7 +96,7 @@ impl<E: Executor> super::Command<E> {
         text: &str,
         routing_key: Option<String>,
     ) -> Result<(), PageError> {
-        let language = normalize_language(language)?;
+        let language = normalize_wording(language)?;
         let text = if text.trim().is_empty() {
             String::new()
         } else {
@@ -150,7 +150,7 @@ impl<E: Executor> super::Command<E> {
         text: &str,
         routing_key: Option<String>,
     ) -> Result<(), PageError> {
-        let language = normalize_language(language)?;
+        let language = normalize_wording(language)?;
         let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let (title, text) = (one_line(title), one_line(text));
         if title.chars().count() > MAX_POPUP_TITLE_LEN || text.chars().count() > MAX_POPUP_TEXT_LEN

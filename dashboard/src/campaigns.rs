@@ -606,7 +606,7 @@ pub async fn ready(
                 .languages()
                 .await?;
             let language = match &languages {
-                Some(languages) => language_for(country, &languages.main, &languages.others),
+                Some(languages) => language_for(country, &languages.main, &languages.spoken()),
                 // A shop that never chose its languages is read in one.
                 None => language_for(country, "", &[]),
             };
@@ -756,9 +756,7 @@ pub async fn draft(
         let languages = timada_pages::Command::new(store.clone(), tenant_id)
             .languages()
             .await?;
-        if languages.is_some_and(|languages| {
-            languages.main != plan.language && !languages.others.contains(&plan.language)
-        }) {
+        if languages.is_some_and(|languages| !languages.has(&plan.language)) {
             return Ok(Err(NotDrafted::Language(plan.language)));
         }
     }

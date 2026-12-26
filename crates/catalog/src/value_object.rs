@@ -748,10 +748,10 @@ pub const RESERVED_SLUGS: &[&str] = &[
 ];
 
 /// Whether a category cannot go by `slug`: one of [`RESERVED_SLUGS`], or
-/// the code of a language. At any depth: a category moved to the top keeps
-/// its slug and those of its translations.
+/// what a language's addresses start with (`en`, `en-gb`). At any depth: a
+/// category moved to the top keeps its slug and those of its translations.
 pub fn is_reserved_slug(slug: &str) -> bool {
-    RESERVED_SLUGS.contains(&slug) || timada_core::languages::is_language(slug)
+    RESERVED_SLUGS.contains(&slug) || timada_core::languages::is_wording(slug)
 }
 
 /// The stream of what a product or a category says in `language`.

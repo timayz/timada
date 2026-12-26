@@ -15,7 +15,7 @@ use crate::value_object::{
 };
 
 use super::slug_index::CLAIM_ATTEMPTS;
-use super::{Command, normalize_language};
+use super::{Command, normalize_wording};
 
 /// What a page or an article says in one language, as a merchant fills it
 /// in. Only the title is needed; what is left empty is read in the main
@@ -471,7 +471,10 @@ impl<E: Executor> Command<E> {
     /// Words a page or an article in `language`, whole: what `text` leaves
     /// empty is read in the main language, and only what changed is
     /// written. The text must not be deleted. A language is one of the
-    /// list, whether the shop's storefront is read in it yet or not. An
+    /// list, whether the shop's storefront is read in it yet or not. A
+    /// language worded for a country (`en-gb`) says only what differs: its
+    /// title may stay empty too, read from its language's, and an article
+    /// has no slug of its own there. An
     /// article's slug claimed for a write that then fails is not given
     /// back: the next claim takes it over once the translation is written
     /// past it, or the claim is no longer fresh.
@@ -484,8 +487,17 @@ impl<E: Executor> Command<E> {
         text: TextTranslation,
         routing_key: Option<String>,
     ) -> Result<(), PageError> {
-        let language = normalize_language(language)?;
-        let title = normalize_title(&text.title)?;
+        let language = normalize_wording(language)?;
+        // A country's wording (`en-gb`) says only what differs from its
+        // language's: its title may be left to it, and an article's
+        // address is the language's own.
+        let for_country = timada_core::languages::is_country_language(&language);
+        let untitled = for_country && text.title.trim().is_empty();
+        let title = if untitled {
+            String::new()
+        } else {
+            normalize_title(&text.title)?
+        };
         let body = normalize_body(&text.body)?;
         let (meta_title, meta_description) =
             normalize_seo(&text.meta_title, &text.meta_description)?;
@@ -513,6 +525,7 @@ impl<E: Executor> Command<E> {
         let live = state.as_ref().filter(|state| !state.dropped);
         let slug = match kind {
             TextKind::Page => String::new(),
+            TextKind::Article if for_country => String::new(),
             TextKind::Article => {
                 let given = text
                     .slug
@@ -550,6 +563,16 @@ impl<E: Executor> Command<E> {
             }
         };
         let mut changed = false;
+        // A country's wording that says nothing yet writes nothing.
+        if live.is_none()
+            && untitled
+            && summary.is_empty()
+            && body.is_empty()
+            && meta_title.is_empty()
+            && meta_description.is_empty()
+        {
+            return Ok(());
+        }
         if live.is_none_or(|was| {
             was.title != title || was.slug != slug || was.summary != summary || was.body != body
         }) {
@@ -600,7 +623,7 @@ impl<E: Executor> Command<E> {
         language: &str,
         routing_key: Option<String>,
     ) -> Result<(), PageError> {
-        let language = normalize_language(language)?;
+        let language = normalize_wording(language)?;
         let Some(state) = self
             .load_text_translation(kind, subject_id, &language)
             .await?
@@ -631,7 +654,7 @@ impl<E: Executor> Command<E> {
         language: &str,
         routing_key: Option<String>,
     ) -> Result<(), PageError> {
-        let language = normalize_language(language)?;
+        let language = normalize_wording(language)?;
         let Some(state) = self
             .load_text_translation(kind, subject_id, &language)
             .await?

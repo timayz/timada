@@ -617,7 +617,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .languages()
         .await
         .map_err(topcoat::Error::from_anyhow)?
-        .map(|languages| languages.others)
+        .map(|languages| languages.worded())
         .unwrap_or_default();
     // The countries the shop prices apart: a shop with none has no prices
     // by country.

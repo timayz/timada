@@ -91,7 +91,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .languages()
         .await
         .map_err(topcoat::Error::from_anyhow)?
-        .map(|languages| languages.others)
+        .map(|languages| languages.worded())
         .unwrap_or_default();
     let translations = gateway
         .load_text_translations(TextKind::Page, &text.id, &languages)

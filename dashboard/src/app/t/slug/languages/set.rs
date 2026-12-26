@@ -1,5 +1,7 @@
 //! `POST /t/{slug}/languages/set`: the storefront's languages, the main one
-//! and any others, each a checkbox named `language:<code>`. A language is
+//! and any others, each a checkbox named `language:<code>`; a language
+//! worded for a country is one of them (`language:en-gb`), and two lists
+//! add one more. A language is
 //! saved whatever pages are left to write in it: the answer names the ones
 //! that have some.
 
@@ -23,8 +25,14 @@ use crate::app::t::slug::announcements::{error_code, pages};
 use crate::app::t::slug::require_tenant;
 use crate::language_pages;
 
-/// What the checkboxes of the other languages are named after.
+/// What the checkboxes of the other languages are named after, and those
+/// of the languages worded for a country (`language:en-gb`).
 pub const LANGUAGE_FIELD_PREFIX: &str = "language:";
+
+/// The two lists that add a language worded for a country: the language,
+/// and the country's two letters.
+pub const ADD_LANGUAGE_FIELD: &str = "add_language";
+pub const ADD_COUNTRY_FIELD: &str = "add_country";
 
 #[derive(Deserialize)]
 pub struct LanguagesForm {
@@ -43,12 +51,33 @@ pub async fn set(cx: &Cx, Form(form): Form<LanguagesForm>) -> Result<SeeOther> {
         .require_permission(cx, PERMISSION_PAGES_MANAGE)
         .await?;
     let slug = access.tenant.slug.as_str();
-    let others: Vec<String> = form
+    let mut others: Vec<String> = form
         .fields
         .keys()
         .filter_map(|key| key.strip_prefix(LANGUAGE_FIELD_PREFIX))
         .map(str::to_owned)
         .collect();
+    // One more language worded for a country, when both lists say so.
+    let added = |field: &str| {
+        form.fields
+            .get(field)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+    };
+    match (added(ADD_LANGUAGE_FIELD), added(ADD_COUNTRY_FIELD)) {
+        (Some(language), Some(country)) => {
+            others.push(format!("{language}-{}", country.to_ascii_lowercase()));
+        }
+        (None, None) => {}
+        _ => {
+            return Ok(see_other(languages_url(
+                cx,
+                slug,
+                Some("language_country_invalid"),
+                None,
+            )));
+        }
+    }
     let gateway = pages(&access)?;
     match gateway
         .set_languages(&access.user_id, &form.main, &others)
@@ -61,7 +90,7 @@ pub async fn set(cx: &Cx, Form(form): Form<LanguagesForm>) -> Result<SeeOther> {
                 .languages()
                 .await
                 .map_err(topcoat::Error::from_anyhow)?
-                .map(|languages| languages.others)
+                .map(|languages| languages.spoken())
                 .unwrap_or_default();
             let left = language_pages::to_write(
                 access.executor()?,

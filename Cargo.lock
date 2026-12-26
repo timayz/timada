@@ -8182,6 +8182,7 @@ dependencies = [
  "hmac 0.12.1",
  "jiff 0.2.46",
  "rand 0.9.5",
+ "rust_iso3166",
  "serde",
  "serde_json",
  "sha2 0.10.9",

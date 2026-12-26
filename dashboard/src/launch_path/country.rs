@@ -145,7 +145,7 @@ pub async fn country_path(
         .await?;
     let language = languages
         .as_ref()
-        .and_then(|languages| shown_in(country, &languages.main, &languages.others));
+        .and_then(|languages| shown_in(country, &languages.main, &languages.spoken()));
     let main = languages
         .as_ref()
         .is_some_and(|languages| Some(&languages.main) == language.as_ref());
@@ -207,7 +207,7 @@ pub async fn country_path(
                 (Some(languages), None) => Some(format!(
                     "{name} reads {reads}; the storefront is read in {}.",
                     std::iter::once(&languages.main)
-                        .chain(&languages.others)
+                        .chain(&languages.spoken())
                         .map(|language| named(language))
                         .collect::<Vec<_>>()
                         .join(", ")

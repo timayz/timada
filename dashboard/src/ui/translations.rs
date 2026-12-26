@@ -7,7 +7,7 @@ use timada_catalog::{
     MAX_META_TITLE_LEN, MAX_SLUG_LEN, MAX_WORD_LEN, MachineWritten, TranslationState,
     TranslationText,
 };
-use timada_core::languages::language_name;
+use timada_core::languages::{fallback_of, is_country_language, language_name, wording_name};
 use timada_pages::{TextTranslation, TextTranslationState};
 use topcoat::{
     Result,
@@ -40,6 +40,19 @@ pub struct MainWording {
     pub images: Vec<(String, String)>,
 }
 
+/// What a card says above its fields: where its visitors read what it
+/// leaves empty. A country's wording (`en-gb`) reads its language's first.
+fn card_note(language: &str, set: bool, placeholder: bool) -> String {
+    let shared = fallback_of(language).map(|shared| language_name(shared).unwrap_or(shared));
+    match (shared, placeholder, set) {
+        (_, true, _) => "A placeholder that says what to write: visitors in this language read it as it stands. Write your own text over it.".to_owned(),
+        (Some(shared), _, true) => format!("Only what this country says differently: what is left empty is read in {shared}, then in the main language."),
+        (Some(shared), _, false) => format!("Nothing of its own yet: its visitors read what {shared} says, then the main wording. Write only what this country says differently."),
+        (None, _, true) => "What is left empty is read in the main language.".to_owned(),
+        (None, _, false) => "Not translated yet: visitors in this language read the main wording.".to_owned(),
+    }
+}
+
 /// What the fields of the pictures' texts are named after: followed by the
 /// picture's id.
 pub const ALT_FIELD_PREFIX: &str = "alt:";
@@ -63,6 +76,10 @@ pub struct TranslationCard {
     pub ai_description: bool,
     /// Whether the thing has a translation in this language.
     pub set: bool,
+    /// What the card is headed with, and what it says of the fields left
+    /// empty.
+    heading: String,
+    note: String,
 }
 
 impl TranslationCard {
@@ -101,6 +118,8 @@ impl TranslationCard {
             ai_name: translation.is_some_and(|t| t.ai_name),
             ai_description: translation.is_some_and(|t| t.ai_description),
             set: translation.is_some(),
+            heading: wording_name(language),
+            note: card_note(language, translation.is_some(), false),
         }
     }
 }
@@ -199,10 +218,7 @@ impl WordCard {
     pub fn new(language: &str, words: Vec<(String, String)>) -> Self {
         WordCard {
             language: language.to_owned(),
-            title: format!(
-                "Options and facts in {}",
-                language_name(language).unwrap_or(language)
-            ),
+            title: format!("Options and facts in {}", wording_name(language)),
             words,
         }
     }
@@ -269,6 +285,10 @@ pub struct TextCard {
     pub set: bool,
     /// Whether that translation is still a seed's placeholder.
     pub placeholder: bool,
+    /// What the card is headed with, and what it says of the fields left
+    /// empty.
+    heading: String,
+    note: String,
 }
 
 /// The cards of `languages`, each with the translation among
@@ -291,6 +311,12 @@ pub fn text_cards_of(languages: &[String], translations: &[TextTranslationState]
                 meta_description: text(|t| &t.meta_description),
                 set: translation.is_some(),
                 placeholder: translation.is_some_and(|t| t.placeholder),
+                heading: wording_name(language),
+                note: card_note(
+                    language,
+                    translation.is_some(),
+                    translation.is_some_and(|t| t.placeholder),
+                ),
             }
         })
         .collect()
@@ -343,14 +369,8 @@ pub async fn text_translation_cards(
     Ok(view! {
         for card in cards {
             section_card(
-                title: Some(language_name(&card.language).unwrap_or(&card.language)),
-                description: Some(if card.placeholder {
-                    "A placeholder that says what to write: visitors in this language read it as it stands. Write your own text over it."
-                } else if card.set {
-                    "What is left empty is read in the main language."
-                } else {
-                    "Not translated yet: visitors in this language read the main wording."
-                }),
+                title: Some(&card.heading),
+                description: Some(&card.note),
                 attrs: attributes! {
                     id=(format!("translation-{}", card.language))
                     data-translation=(&card.language)
@@ -362,11 +382,11 @@ pub async fn text_translation_cards(
                         field(
                             field_label(attrs: attributes! { for=(format!("tr-{}-title", card.language)) }, "Translated title")
                             input(attrs: attributes! {
-                                id=(format!("tr-{}-title", card.language)) name="title" type="text" required=""
+                                id=(format!("tr-{}-title", card.language)) name="title" type="text" required=(!is_country_language(&card.language))
                                 maxlength=(timada_pages::MAX_TITLE_LEN) value=(&card.title) placeholder=(&main.title) lang=(&card.language)
                             })
                         )
-                        if let Some(summary) = &main.summary {
+                        if main.summary.is_some() && !is_country_language(&card.language) {
                             field(
                                 field_label(attrs: attributes! { for=(format!("tr-{}-slug", card.language)) }, "Address in this language")
                                 field_description(attrs: attributes! { id=(format!("tr-{}-slug-hint", card.language)) }, "The last part of its address under " <code>(format!("/{}/blog/", card.language))</code> ". Leave empty to make it from the title; changing it later redirects the old address.")
@@ -376,6 +396,8 @@ pub async fn text_translation_cards(
                                     aria-describedby=(format!("tr-{}-slug-hint", card.language)) autocomplete="off"
                                 })
                             )
+                        }
+                        if let Some(summary) = &main.summary {
                             field(
                                 field_label(attrs: attributes! { for=(format!("tr-{}-summary", card.language)) }, "Translated summary")
                                 textarea(
@@ -522,12 +544,8 @@ pub async fn translation_cards(
     Ok(view! {
         for card in cards {
             section_card(
-                title: Some(language_name(&card.language).unwrap_or(&card.language)),
-                description: Some(if card.set {
-                    "What is left empty is read in the main language."
-                } else {
-                    "Not translated yet: visitors in this language read the main wording."
-                }),
+                title: Some(&card.heading),
+                description: Some(&card.note),
                 attrs: attributes! { data-translation=(&card.language) data-translation-state=(if card.set { "set" } else { "none" }) },
                 <form method="post" action=(save) class="flex max-w-2xl flex-col gap-4">
                     <input type="hidden" name="language" value=(&card.language) />
@@ -535,19 +553,21 @@ pub async fn translation_cards(
                         field(
                             field_label(attrs: attributes! { for=(format!("tr-{}-name", card.language)) }, "Translated name")
                             input(attrs: attributes! {
-                                id=(format!("tr-{}-name", card.language)) name="name" type="text" required=""
+                                id=(format!("tr-{}-name", card.language)) name="name" type="text" required=(!is_country_language(&card.language))
                                 maxlength=(main.name_max) value=(&card.name) placeholder=(&main.name) lang=(&card.language)
                             })
                         )
-                        field(
-                            field_label(attrs: attributes! { for=(format!("tr-{}-slug", card.language)) }, "Address in this language")
-                            field_description(attrs: attributes! { id=(format!("tr-{}-slug-hint", card.language)) }, "The last part of its address under " <code>(format!("/{}/", card.language))</code> ". Leave empty to make it from the name; changing it later redirects the old address.")
-                            input(attrs: attributes! {
-                                id=(format!("tr-{}-slug", card.language)) name="slug" type="text"
-                                maxlength=(MAX_SLUG_LEN) value=(&card.slug)
-                                aria-describedby=(format!("tr-{}-slug-hint", card.language)) autocomplete="off"
-                            })
-                        )
+                        if !is_country_language(&card.language) {
+                            field(
+                                field_label(attrs: attributes! { for=(format!("tr-{}-slug", card.language)) }, "Address in this language")
+                                field_description(attrs: attributes! { id=(format!("tr-{}-slug-hint", card.language)) }, "The last part of its address under " <code>(format!("/{}/", card.language))</code> ". Leave empty to make it from the name; changing it later redirects the old address.")
+                                input(attrs: attributes! {
+                                    id=(format!("tr-{}-slug", card.language)) name="slug" type="text"
+                                    maxlength=(MAX_SLUG_LEN) value=(&card.slug)
+                                    aria-describedby=(format!("tr-{}-slug-hint", card.language)) autocomplete="off"
+                                })
+                            )
+                        }
                         field(
                             field_label(attrs: attributes! { for=(format!("tr-{}-description", card.language)) }, "Translated description")
                             textarea(
