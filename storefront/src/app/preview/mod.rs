@@ -181,6 +181,12 @@ async fn groups(cx: &Cx, sample: &Sample) -> Vec<Group> {
         href: english.write("en", internal),
         language: Some("en"),
     };
+    let in_british = |name, note, internal: &str| Case {
+        name,
+        note,
+        href: english.write("en-gb", internal),
+        language: Some("en-GB"),
+    };
 
     vec![
         Group {
@@ -741,6 +747,36 @@ async fn groups(cx: &Cx, sample: &Sample) -> Vec<Group> {
                 ),
             ],
         },
+        Group {
+            title: "In English, for the United Kingdom",
+            cases: vec![
+                in_british(
+                    "Home",
+                    "Its own addresses, told to search engines as en-GB.",
+                    "/",
+                ),
+                in_british(
+                    "A product the country words its own way",
+                    "Its description is the United Kingdom's, its name English's.",
+                    &format!("/p/{}", sample.in_english.product),
+                ),
+                in_british(
+                    "A product it does not",
+                    "Reads as English does.",
+                    &format!("/p/{}", sample.in_english.other_product),
+                ),
+                in_british(
+                    "A product worded in neither",
+                    "Reads in French: the shop's main language.",
+                    &format!("/p/{}", sample.products.few_left),
+                ),
+                in_british(
+                    "A category",
+                    "At English's address.",
+                    &format!("/c/{}", sample.in_english.category),
+                ),
+            ],
+        },
     ]
 }
 
@@ -960,6 +996,155 @@ mod tests {
             assert_eq!(page.status(), expected, "{link} -> {}", page.url());
             let html = page.text().await.unwrap();
             assert!(html.contains("</html>"), "{link}");
+        }
+
+        let _ = stop.send(());
+        server.await.unwrap().unwrap();
+        store.shutdown().await;
+    }
+
+    /// English as the United Kingdom reads it has its own addresses: what
+    /// the country says its own way over what English says, at English's
+    /// slug, told to search engines as `en-GB`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_language_worded_for_a_country_has_its_own_pages() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let store = Store::preview(pages(Preview::at(&url))).await.unwrap();
+        let service = RouterService::new(crate::app::router(
+            store.clone(),
+            Key::generate(),
+            Vec::new(),
+        ));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(topcoat::serve_until(listener, service, async {
+            let _ = stopped.await;
+        }));
+        let browser = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        // As a browser going to a page asks for it.
+        let page = async |path: &str| {
+            let answer = browser
+                .get(format!("{url}{path}"))
+                .header("sec-fetch-mode", "navigate")
+                .send()
+                .await
+                .unwrap();
+            let status = answer.status().as_u16();
+            let to = answer
+                .headers()
+                .get("location")
+                .map(|to| to.to_str().unwrap().to_owned());
+            (status, to, answer.text().await.unwrap())
+        };
+        // A product's page is read at its address under its category: the
+        // one a slug leads to, and what it shows.
+        let product = async |path: &str| {
+            let mut path = path.to_owned();
+            loop {
+                match page(&path).await {
+                    (308, Some(to), _) => path = to,
+                    (status, _, html) => {
+                        assert_eq!(status, 200, "{path}");
+                        return (path, html);
+                    }
+                }
+            }
+        };
+
+        let (at, british) = product("/en-gb/p/stoneware-mug").await;
+        assert!(
+            at.starts_with("/en-gb/") && at.ends_with("/stoneware-mug"),
+            "{at}"
+        );
+        assert!(british.contains(r#"<html lang="en-GB">"#), "{british}");
+        // The country's description, English's name.
+        assert!(british.contains("half a pint"), "{british}");
+        assert!(british.contains("Stoneware mug"), "{british}");
+        // Each address of the page, by what it is for: the country's is
+        // English's under its own code.
+        let (english_at, _) = product("/en/p/stoneware-mug").await;
+        let (french_at, _) = product("/p/tasse-en-gres").await;
+        assert_eq!(at, english_at.replacen("/en/", "/en-gb/", 1));
+        for (code, path) in [
+            ("fr", &french_at),
+            ("en", &english_at),
+            ("en-GB", &at),
+            ("x-default", &french_at),
+        ] {
+            // The preview has no public address: its links are paths.
+            let link = format!(r#"<link rel="alternate" hreflang="{code}" href="{path}">"#);
+            assert!(british.contains(&link), "{link}\n{british}");
+        }
+        assert!(
+            british.contains(&format!(r#"<link rel="canonical" href="{at}">"#)),
+            "{british}"
+        );
+        // Its links stay under the country's address, named as English
+        // names the pages.
+        assert!(british.contains(r#"href="/en-gb/shop""#), "{british}");
+        assert!(!british.contains(r#"href="/en/shop""#), "{british}");
+        assert!(british.contains("English (United Kingdom)"), "{british}");
+
+        // English alone keeps its own description.
+        let (_, english) = product("/en/p/stoneware-mug").await;
+        assert!(english.contains(r#"<html lang="en">"#));
+        assert!(english.contains("Holds 25 cl"), "{english}");
+        assert!(!english.contains("half a pint"), "{english}");
+
+        // A product the country does not word reads as English does, and
+        // one worded in neither as the main language does.
+        let (_, lamp) = product("/en-gb/p/desk-lamp").await;
+        assert!(lamp.contains("Articulated desk lamp"), "{lamp}");
+        // The pages are named as English names them, one address a page.
+        let (status, to, _) = page("/en-gb/boutique").await;
+        assert_eq!((status, to.as_deref()), (308, Some("/en-gb/shop")));
+        let (status, _, _) = page("/en-gb/shop").await;
+        assert_eq!(status, 200);
+        // Its own files for search engines, listed with the others.
+        let (status, _, files) = page("/sitemap.xml").await;
+        assert_eq!(status, 200);
+        assert!(files.contains("/en-gb/sitemap-pages.xml</loc>"), "{files}");
+        let (status, _, products) = page("/en-gb/sitemap-products.xml?part=1").await;
+        assert_eq!(status, 200);
+        assert!(products.contains("/en-gb/"), "{products}");
+        assert!(products.contains("stoneware-mug"), "{products}");
+
+        // Asked for by its country from English's address, the page is
+        // the country's own; an address already the country's drops the
+        // question.
+        let (status, to, _) = page("/en/p/stoneware-mug?country=GB").await;
+        assert_eq!(
+            (status, to.as_deref()),
+            (307, Some("/en-gb/p/stoneware-mug"))
+        );
+        let (status, to, _) = page("/en-gb/shop?country=gb&page=2").await;
+        assert_eq!((status, to.as_deref()), (307, Some("/en-gb/shop?page=2")));
+        // Another country's prices are read at English's own address.
+        let (status, to, _) = page("/en-gb/shop?country=DE").await;
+        assert_eq!((status, to.as_deref()), (307, Some("/en/shop?country=DE")));
+        // A script that asks stays where it is (the checkout priced
+        // again), whether the browser says what the request is or not; a
+        // browser that does not say is known by what a navigation accepts.
+        for (name, value, status) in [
+            ("sec-fetch-mode", "cors", 200),
+            ("accept", "text/html", 200),
+            ("accept", "*/*", 200),
+            (
+                "accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                307,
+            ),
+        ] {
+            let asked = browser
+                .get(format!("{url}/en-gb/shop?country=DE"))
+                .header(name, value)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(asked.status(), status, "{name}: {value}");
         }
 
         let _ = stop.send(());

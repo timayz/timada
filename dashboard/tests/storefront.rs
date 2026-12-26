@@ -3737,6 +3737,134 @@ async fn a_store_carries_what_a_product_and_a_category_say_in_other_languages() 
 }
 
 #[tokio::test]
+async fn a_store_reads_a_countrys_wording_over_its_languages() {
+    use timada_catalog::{TranslationKind, TranslationText};
+    use timada_storefront::{translated_slug, translation_of};
+
+    let h = harness(None).await;
+    let acme = h.create("acme").await;
+    let (token, _) = h.key(&acme).await;
+    let catalog = h.catalog(&acme);
+    let pages = h.pages(&acme);
+    let tree = catalog
+        .create_product(
+            "alice",
+            CreateProduct {
+                name: "Arbre à chat".into(),
+                slug: None,
+            },
+        )
+        .await
+        .unwrap();
+    let word = async |language: &str, name: &str, description: &str| {
+        catalog
+            .translate(
+                "alice",
+                TranslationKind::Product,
+                &tree.id,
+                language,
+                TranslationText {
+                    name: name.into(),
+                    description: description.into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    };
+    word("en", "Cat Tree", "Three floors.").await;
+    // The United Kingdom says one thing its own way; Belgium, which reads
+    // the main language, another.
+    word("en-gb", "", "Three storeys.").await;
+    word("fr-be", "", "Trois étages, livré en Belgique.").await;
+
+    let db = h.local_db("acme-shop").await;
+    let store = Store::connect(h.config(&token), db.clone()).await.unwrap();
+    let read = async |language: &str| {
+        translation_of(&db, TranslationKind::Product, &tree.id, language)
+            .await
+            .unwrap()
+            .map(|said| (said.name, said.slug, said.description))
+    };
+    let said = |name: &str, slug: &str, description: &str| {
+        Some((name.to_owned(), slug.to_owned(), description.to_owned()))
+    };
+    // What a country says over what its language says, in one row; a
+    // country of the main language has only its own, and the product's
+    // own address.
+    eventually("the countries' wordings reach the local copy", async || {
+        read("en-gb").await == said("Cat Tree", "cat-tree", "Three storeys.")
+            && read("fr-be").await == said("", "", "Trois étages, livré en Belgique.")
+    })
+    .await;
+    assert_eq!(read("en-us").await, None);
+    assert_eq!(
+        translated_slug(&db, TranslationKind::Product, "en-gb", "cat-tree")
+            .await
+            .unwrap(),
+        Some(tree.id.clone())
+    );
+
+    // Read in a country that says nothing of its own, the shop shows what
+    // the language says there from the first day.
+    pages
+        .set_languages(
+            "alice",
+            "fr",
+            &["en-us".to_owned(), "en-gb".to_owned(), "fr-be".to_owned()],
+        )
+        .await
+        .unwrap();
+    eventually(
+        "a country reads its language from its first day",
+        async || read("en-us").await == said("Cat Tree", "cat-tree", "Three floors."),
+    )
+    .await;
+    let languages = timada_storefront::published_languages(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(languages.others.is_empty());
+    assert_eq!(languages.countries, ["en-gb", "en-us", "fr-be"]);
+    assert_eq!(
+        read("en-gb").await,
+        said("Cat Tree", "cat-tree", "Three storeys.")
+    );
+
+    // What the language says next, its countries say too, each keeping
+    // its own; and one may name the product its own way.
+    word("en", "Cat Tower", "Three floors of sisal.").await;
+    word("en-us", "Cat Condo", "").await;
+    eventually("the countries follow their language", async || {
+        read("en-gb").await == said("Cat Tower", "cat-tree", "Three storeys.")
+            && read("en-us").await == said("Cat Condo", "cat-tree", "Three floors of sisal.")
+    })
+    .await;
+
+    // Without the language's wording, a country keeps what it said, at
+    // the product's own address; one that said nothing reads the main
+    // language again.
+    catalog
+        .drop_translation("alice", TranslationKind::Product, &tree.id, "en")
+        .await
+        .unwrap();
+    catalog
+        .drop_translation("alice", TranslationKind::Product, &tree.id, "en-us")
+        .await
+        .unwrap();
+    // The whole of it at once: an event still being copied may have read
+    // the countries' rows ahead of the language's own.
+    eventually("the countries follow a dropped translation", async || {
+        read("en").await.is_none()
+            && read("en-gb").await == said("", "", "Three storeys.")
+            && read("en-us").await.is_none()
+    })
+    .await;
+
+    store.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_store_carries_what_a_page_and_an_article_say_in_other_languages() {
     use timada_pages::{TextKind, TextTranslation};
     use timada_storefront::{text_translation_of, translated_article_slug};

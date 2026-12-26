@@ -53,20 +53,26 @@ async fn words_of(
     keys: Vec<String>,
 ) -> anyhow::Result<HashMap<String, String>> {
     let mut words = HashMap::with_capacity(keys.len());
-    for chunk in keys.chunks(WORDS_CHUNK) {
-        let ids: Vec<String> = chunk.iter().map(|key| row_id(language, key)).collect();
-        let rows: Vec<(String, String)> = db
-            .fetch_all(
-                &format!(
-                    "SELECT id, wording FROM storefront_words WHERE id IN ({})",
-                    placeholders(ids.len())
-                ),
-                ids,
-            )
-            .await?;
-        for (id, wording) in rows {
-            if let Some((_, key)) = id.split_once('\u{1f}') {
-                words.insert(key.to_owned(), wording);
+    // A language worded for a country (`en-gb`) reads its language's word
+    // (`en`) where it has none of its own: the language first, the
+    // country's over it.
+    let shared = timada_core::languages::fallback_of(language);
+    for language in shared.into_iter().chain([language]) {
+        for chunk in keys.chunks(WORDS_CHUNK) {
+            let ids: Vec<String> = chunk.iter().map(|key| row_id(language, key)).collect();
+            let rows: Vec<(String, String)> = db
+                .fetch_all(
+                    &format!(
+                        "SELECT id, wording FROM storefront_words WHERE id IN ({})",
+                        placeholders(ids.len())
+                    ),
+                    ids,
+                )
+                .await?;
+            for (id, wording) in rows {
+                if let Some((_, key)) = id.split_once('\u{1f}') {
+                    words.insert(key.to_owned(), wording);
+                }
             }
         }
     }
@@ -164,6 +170,25 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        // A country reads its language's words, and its own over them.
+        db.execute(
+            "INSERT INTO storefront_words (id, wording) VALUES (?1, ?2)",
+            (row_id("en-us", "couleur"), "Color"),
+        )
+        .await
+        .unwrap();
+        let american = published_words(&db, "en-us", ["Couleur", "Rose foncé"])
+            .await
+            .unwrap();
+        assert_eq!(
+            american,
+            HashMap::from([
+                ("couleur".to_owned(), "Color".to_owned()),
+                ("rose foncé".to_owned(), "Dark pink".to_owned()),
+            ])
+        );
+        let british = published_words(&db, "en-gb", ["Couleur"]).await.unwrap();
+        assert_eq!(british["couleur"], "Colour");
 
         // A seek a word, not a pass over the table.
         let plan: Vec<(i64, i64, i64, String)> = db

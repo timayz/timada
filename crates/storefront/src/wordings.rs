@@ -21,18 +21,25 @@ pub(crate) fn announcement_key(announcement_id: &str) -> String {
     format!("announcement:{announcement_id}")
 }
 
-/// What the shop worded in `language`, by key: a handful of rows.
+/// What the shop worded in `language`, by key: a handful of rows. A
+/// language worded for a country (`en-gb`) reads what its language says
+/// (`en`) for each text it does not word itself.
 pub(crate) async fn wordings_in(
     db: &Db,
     language: &str,
 ) -> anyhow::Result<HashMap<String, String>> {
-    let rows: Vec<(String, String)> = db
-        .fetch_all(
-            "SELECT key, text FROM storefront_wordings WHERE language = ?1",
-            (language,),
-        )
-        .await?;
-    Ok(rows.into_iter().collect())
+    let mut worded = HashMap::new();
+    let shared = timada_core::languages::fallback_of(language);
+    for language in shared.into_iter().chain([language]) {
+        let rows: Vec<(String, String)> = db
+            .fetch_all(
+                "SELECT key, text FROM storefront_wordings WHERE language = ?1",
+                (language,),
+            )
+            .await?;
+        worded.extend(rows);
+    }
+    Ok(worded)
 }
 
 /// Copies a language's short texts, whole.

@@ -55,6 +55,26 @@ impl AddressLanguage {
     }
 }
 
+/// The country an address is for, two letters, upper case: the one a
+/// language worded for a country names (`GB` at `/en-gb/…`). The host
+/// carries it in the request's context beside [`AddressLanguage`]; what
+/// the page shows is priced for it
+/// ([`shopper_country`](crate::browser::shopper_country)). An address in
+/// a language alone has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressCountry(String);
+
+impl AddressCountry {
+    pub fn new(country: impl Into<String>) -> Self {
+        AddressCountry(country.into())
+    }
+}
+
+/// The country the address of the request is for, if it is for one.
+pub fn address_country(cx: &Cx) -> Option<&str> {
+    try_context::<AddressCountry>(cx).map(|country| country.0.as_str())
+}
+
 /// The language the shop writes to a shopper in, for what they ask from
 /// this request: the order's mails, the sign-in code, the newsletter's
 /// confirmation, the answer to a message. In a shop read in several
@@ -77,8 +97,10 @@ fn said(theirs: String, main: &mut String) {
 
 /// Words a product as `translation` does.
 fn word_product(product: &mut Product, translation: Translation) {
-    product.name = translation.name;
-    product.slug = translation.slug;
+    // A country's wording may leave the name to the main language, and
+    // has the main address where its language has no translation.
+    said(translation.name, &mut product.name);
+    said(translation.slug, &mut product.slug);
     said(translation.description, &mut product.description);
     for image in &mut product.images {
         if let Some(alt) = translation.alts.get(&image.id) {
@@ -180,31 +202,35 @@ pub(crate) async fn cart_in(db: &Db, language: &str, cart: &mut CartView) -> any
     }
     for line in &mut cart.lines {
         if let Some(Some(translation)) = worded.get(&line.product_id) {
-            line.name = translation.name.clone();
+            said(translation.name.clone(), &mut line.name);
             // Only a product still on sale here has a page to link to.
-            if line.slug.is_some() {
+            if line.slug.is_some() && !translation.slug.is_empty() {
                 line.slug = Some(translation.slug.clone());
             }
         }
     }
     for offer in &mut cart.offers {
         if let Some(Some(translation)) = worded.get(&offer.product_id) {
-            offer.name = translation.name.clone();
-            if offer.slug.is_some() {
+            said(translation.name.clone(), &mut offer.name);
+            if offer.slug.is_some() && !translation.slug.is_empty() {
                 offer.slug = Some(translation.slug.clone());
             }
         }
     }
-    // The ways it ships, as the language calls them.
-    let names: Vec<(String, String)> = db
-        .fetch_all(
-            "SELECT method_id, name FROM storefront_shipping_names WHERE language = ?1",
-            (language,),
-        )
-        .await?;
-    for option in &mut cart.shipping_options {
-        if let Some((_, name)) = names.iter().find(|(id, _)| *id == option.id) {
-            option.name = name.clone();
+    // The ways it ships, as the language calls them: a country's own name
+    // (`en-gb`) over its language's.
+    let shared = timada_core::languages::fallback_of(language);
+    for language in shared.into_iter().chain([language]) {
+        let names: Vec<(String, String)> = db
+            .fetch_all(
+                "SELECT method_id, name FROM storefront_shipping_names WHERE language = ?1",
+                (language,),
+            )
+            .await?;
+        for option in &mut cart.shipping_options {
+            if let Some((_, name)) = names.iter().find(|(id, _)| *id == option.id) {
+                option.name = name.clone();
+            }
         }
     }
     // A variant's values, from the products still on sale here: one that
@@ -259,8 +285,8 @@ pub(crate) async fn category_in(
     if let Some(translation) =
         translation_of(db, TranslationKind::Category, &category.id, language).await?
     {
-        category.name = translation.name;
-        category.slug = translation.slug;
+        said(translation.name, &mut category.name);
+        said(translation.slug, &mut category.slug);
         said(translation.description, &mut category.description);
     }
     Ok(())
@@ -290,8 +316,8 @@ pub(crate) async fn categories_in(
     fn walk(nodes: &mut [CategoryNode], worded: &mut HashMap<String, (String, String, String)>) {
         for node in nodes {
             if let Some((name, slug, description)) = worded.remove(&node.category.id) {
-                node.category.name = name;
-                node.category.slug = slug;
+                said(name, &mut node.category.name);
+                said(slug, &mut node.category.slug);
                 said(description, &mut node.category.description);
             }
             walk(&mut node.children, worded);
@@ -358,11 +384,12 @@ pub struct Slugs {
 
 impl Slugs {
     /// The slug `language` reads it at: its translation's, or the main one
-    /// where it has none.
+    /// where it has none (a country worded where its language is not has a
+    /// translation without a slug).
     pub fn in_language(&self, language: &str) -> &str {
         self.translated
             .iter()
-            .find(|(theirs, _)| theirs == language)
+            .find(|(theirs, slug)| theirs == language && !slug.is_empty())
             .map_or(self.main.as_str(), |(_, slug)| slug.as_str())
     }
 }
@@ -426,17 +453,18 @@ pub(crate) async fn page_in(
     if !body.trim().is_empty() {
         page.html = render_markdown(&body, media_url.unwrap_or_default());
     }
-    page.meta_title = if meta_title.is_empty() {
-        title.clone()
-    } else {
-        meta_title
-    };
+    // A country's wording may leave the title to the main language.
+    if !meta_title.is_empty() {
+        page.meta_title = meta_title;
+    } else if !title.is_empty() {
+        page.meta_title = title.clone();
+    }
     if !meta_description.is_empty() {
         page.meta_description = meta_description;
     } else if !body.trim().is_empty() {
         page.meta_description = excerpt(&timada_pages::markdown_text(&body), DESCRIPTION_CHARS);
     }
-    page.title = title;
+    said(title, &mut page.title);
     Ok(())
 }
 
@@ -450,8 +478,8 @@ pub(crate) async fn article_cards_in(
         if let Some(translation) =
             text_translation_of(db, TextKind::Article, &card.id, language).await?
         {
-            card.title = translation.title;
-            card.slug = translation.slug;
+            said(translation.title, &mut card.title);
+            said(translation.slug, &mut card.slug);
             said(translation.summary, &mut card.summary);
         }
     }
@@ -476,17 +504,18 @@ pub(crate) async fn article_in(
         article.headings = rendered.headings;
     }
     said(translation.summary, &mut article.summary);
-    article.meta_title = if translation.meta_title.is_empty() {
-        translation.title.clone()
-    } else {
-        translation.meta_title
-    };
+    // A country's wording may leave the title to the main language.
+    if !translation.meta_title.is_empty() {
+        article.meta_title = translation.meta_title;
+    } else if !translation.title.is_empty() {
+        article.meta_title = translation.title.clone();
+    }
     if !translation.meta_description.is_empty() {
         article.meta_description = translation.meta_description;
     } else if !article.summary.is_empty() {
         article.meta_description = excerpt(&article.summary, DESCRIPTION_CHARS);
     }
-    article.title = translation.title;
-    article.slug = translation.slug;
+    said(translation.title, &mut article.title);
+    said(translation.slug, &mut article.slug);
     Ok(())
 }

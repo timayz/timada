@@ -1109,12 +1109,15 @@ fn found_statement(
     }];
     if let Some(language) = query.language.as_deref() {
         // Worded in the language, a product is found by those words alone
-        // ([`translated_statement`]). Its key is named: the planner would
-        // take the slug's index, led by `kind` too, and read every row.
+        // ([`translated_statement`]); one a country's wording leaves
+        // unnamed is still found by its own name. Its key is named: the
+        // planner would take the slug's index, led by `kind` too, and read
+        // every row.
         conditions.push(format!(
             "NOT EXISTS (SELECT 1 FROM storefront_translations t
                 INDEXED BY {}
-                WHERE t.kind = 'product' AND t.subject_id = p.id AND t.language = {})",
+                WHERE t.kind = 'product' AND t.subject_id = p.id AND t.language = {}
+                  AND t.name <> '')",
             crate::translations::TRANSLATIONS_KEY,
             statement.bind(language)
         ));
@@ -1136,7 +1139,7 @@ fn translated_statement(language: &str, search: &Search) -> Statement {
         Search::Phrase(phrase) => format!(
             "SELECT t.subject_id FROM storefront_translations t
              WHERE fts_match(t.slug_search, t.name_search, {})
-               AND t.kind = 'product' AND t.language = {language}",
+               AND t.kind = 'product' AND t.language = {language} AND t.name <> ''",
             statement.bind(phrase.as_str())
         ),
         Search::Pattern(pattern) => {
@@ -1144,7 +1147,7 @@ fn translated_statement(language: &str, search: &Search) -> Statement {
             format!(
                 "SELECT t.subject_id FROM storefront_translations t
                     INDEXED BY storefront_translations_slug
-                 WHERE t.kind = 'product' AND t.language = {language}
+                 WHERE t.kind = 'product' AND t.language = {language} AND t.name <> ''
                    AND (t.slug LIKE {pattern} ESCAPE '\\' OR t.name LIKE {pattern} ESCAPE '\\')"
             )
         }

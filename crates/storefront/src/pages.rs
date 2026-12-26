@@ -129,7 +129,9 @@ pub async fn search_published_pages_in(
             .await?;
         for (id, title, body) in worded {
             if let Some(page) = pages.iter_mut().find(|page| page.0 == id) {
-                page.2 = title;
+                if !title.is_empty() {
+                    page.2 = title;
+                }
                 // A translation that leaves the text empty reads the main one.
                 if !body.trim().is_empty() {
                     page.3 = timada_pages::markdown_text(&body);

@@ -111,37 +111,78 @@ fn country_asked(cx: &Cx) -> Option<Asked> {
     country_in(topcoat_router::request::original_uri(cx).query()?)
 }
 
-/// The country this visitor chose to be priced for, two letters, upper
-/// case: the one the address names (a link from a country's feed, the
-/// country chooser), else the one their browser kept. `None` for a visitor
-/// who chose none, who reads the shop's own prices, and for an address that
-/// asks for those, whatever the browser kept. Nothing is guessed from where
-/// the request comes from.
+/// The country this visitor is priced for, two letters, upper case: the
+/// one the address's query names (the checkout priced again, a link from a
+/// country's feed, the country chooser), else the one the address is for
+/// (`/en-gb/…`, [`AddressCountry`](crate::AddressCountry)), else the one
+/// their browser kept. `None` for a visitor who chose none, who reads the
+/// shop's own prices, and for an address that asks for those, whatever the
+/// browser kept. Nothing is guessed from where the request comes from.
+///
+/// A page shown at a country's address is priced for that country whatever
+/// the browser kept: one address, one price. What the shopper then does
+/// from it (a form posted: adding to the cart, paying) is priced for the
+/// country their browser was last shown, which is the address's
+/// ([`remember_country`]) unless they picked another at the checkout.
 ///
 /// A layer that runs outside the cookies (the one that finds what an
 /// address names) reads the address alone: it prices nothing.
 pub fn shopper_country(cx: &Cx) -> Option<String> {
+    let kept = || {
+        topcoat_cookie::try_cookies(cx)?
+            .get(COUNTRY_COOKIE)
+            .map(|cookie| cookie.value().to_ascii_uppercase())
+            .filter(|country| crate::cart::is_country_code(country))
+    };
+    let addressed = || crate::address_country(cx).map(str::to_owned);
     match country_asked(cx) {
         Some(Asked::Country(country)) => Some(country),
         Some(Asked::OwnPrices) => None,
-        None => topcoat_cookie::try_cookies(cx)?
-            .get(COUNTRY_COOKIE)
-            .map(|cookie| cookie.value().to_ascii_uppercase())
-            .filter(|country| crate::cart::is_country_code(country)),
+        None if shown(cx) => addressed().or_else(kept),
+        None => kept().or_else(addressed),
     }
 }
 
+/// Whether the request asks for a page to show, as opposed to posting what
+/// a shopper did on one.
+fn shown(cx: &Cx) -> bool {
+    topcoat_router::request::try_method(cx).is_none_or(|method| {
+        matches!(
+            *method,
+            topcoat_router::Method::GET | topcoat_router::Method::HEAD
+        )
+    })
+}
+
 /// Keeps what the address of this request says of the country, if it says
-/// anything: the country it names, or none any more when it asks for the
-/// shop's own prices, so the pages that follow are priced as this one.
-/// Called for every page asked for.
+/// anything: the country its query names, or none any more when it asks
+/// for the shop's own prices, else the country the address is for
+/// (`/en-gb/…`) when the visitor went to the page
+/// ([`navigating`](crate::navigating)), so what follows is priced as this
+/// page. Called for every page asked for.
 pub fn remember_country(cx: &Cx) {
-    let Some(asked) = country_asked(cx) else {
-        return;
+    let asked = match country_asked(cx) {
+        Some(asked) => asked,
+        // A page the visitor went to: what a script of another page asks
+        // for at the same address (a list of towns, the cart's drawer)
+        // leaves the browser's country as it is, the one the checkout was
+        // priced again for among them.
+        None => match crate::address_country(cx) {
+            Some(country) if crate::navigating(cx) => Asked::Country(country.to_owned()),
+            _ => return,
+        },
     };
     let Some(cookies) = topcoat_cookie::try_cookies(cx) else {
         return;
     };
+    // Most pages of a country's address find the browser already holds it.
+    if let Asked::Country(country) = &asked
+        && cookies
+            .get(COUNTRY_COOKIE)
+            .is_some_and(|kept| kept.value() == country)
+    {
+        return;
+    }
     match asked {
         Asked::Country(country) => cookies.add(
             Cookie::build((COUNTRY_COOKIE, country))

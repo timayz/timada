@@ -114,7 +114,9 @@ pub use phone::*;
 pub use places::*;
 pub use preview::{Preview, Sample};
 pub use query::*;
-pub use read_in::{AddressLanguage, ReadIn, Slugs, read_in, shopper_language};
+pub use read_in::{
+    AddressCountry, AddressLanguage, ReadIn, Slugs, address_country, read_in, shopper_language,
+};
 pub use read_model::*;
 pub use redirects::*;
 pub use reviews::*;

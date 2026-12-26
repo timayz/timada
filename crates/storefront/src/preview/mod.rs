@@ -204,6 +204,9 @@ pub struct SampleArticles {
 #[derive(Debug, Clone)]
 pub struct SampleInEnglish {
     pub product: String,
+    /// Another product worded in English, which no country words its
+    /// own way.
+    pub other_product: String,
     pub category: String,
     pub article: String,
 }
