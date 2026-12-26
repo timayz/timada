@@ -650,6 +650,31 @@ pub fn normalize_vat_number(vat_number: &str, siret: &str) -> Result<String, cra
     }
 }
 
+/// Strips spaces, dots and dashes, uppercases and checks a United Kingdom
+/// VAT registration number: nine digits, `GB` before them or not, the last
+/// two being the check HMRC gives the first seven (weighted 8 to 2, modulo
+/// 97, the numbers given since 2010 with 55 added). Returned as `GB` and the
+/// nine digits.
+pub fn normalize_uk_vat_number(vat_number: &str) -> Result<String, crate::TenancyError> {
+    let typed: String = vat_number
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '.' | '-'))
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let digits = typed.strip_prefix("GB").unwrap_or(&typed);
+    if digits.len() != 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(crate::TenancyError::InvalidUkVatNumber);
+    }
+    let digit = |index: usize| u32::from(digits.as_bytes()[index] - b'0');
+    let weighted: u32 = (0..7).map(|index| digit(index) * (8 - index as u32)).sum();
+    let check = digit(7) * 10 + digit(8);
+    if (weighted + check).is_multiple_of(97) || (weighted + 55 + check).is_multiple_of(97) {
+        Ok(format!("GB{digits}"))
+    } else {
+        Err(crate::TenancyError::InvalidUkVatNumber)
+    }
+}
+
 /// Trims a required piece of the legal identity and checks its length.
 pub(crate) fn normalize_legal_text(text: &str, max: usize) -> Result<String, crate::TenancyError> {
     let text = text.trim();
@@ -697,6 +722,30 @@ mod legal_tests {
         );
         assert!(normalize_vat_number("FR86120027016", "12002701600092").is_err());
         assert!(normalize_vat_number("FR85120027017", "12002701600092").is_err());
+    }
+
+    #[test]
+    fn a_uk_vat_number_passes_its_check_the_old_way_or_the_new() {
+        // 8×1 + 7×2 + … + 2×7 = 112: 82 completes it to 2 × 97, and 27
+        // does once 55 is added.
+        assert_eq!(
+            normalize_uk_vat_number("gb 123 4567 82").unwrap(),
+            "GB123456782"
+        );
+        assert_eq!(normalize_uk_vat_number("123456727").unwrap(), "GB123456727");
+        assert_eq!(
+            normalize_uk_vat_number("GB123.4567-82").unwrap(),
+            "GB123456782"
+        );
+        for refused in [
+            "GB123456783",
+            "GB12345678",
+            "GB1234567820",
+            "FR123456782",
+            "",
+        ] {
+            assert!(normalize_uk_vat_number(refused).is_err(), "{refused}");
+        }
     }
 }
 

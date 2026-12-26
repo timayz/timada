@@ -23,6 +23,11 @@ its VAT obligations.
       company is registered for the EU One-Stop Shop;
     - nothing, for the exemption for small businesses. The invoices then carry
       *TVA non applicable, art. 293 B du CGI*.
+- **Registered in the United Kingdom or not.** On its page, a company's owners
+  say whether it is registered for the United Kingdom's VAT, with the number
+  HMRC gave it (`GB` and nine digits, whose check digits are verified). It is
+  kept apart from the identity above: a company under the French exemption may
+  be registered there.
 - **A SIREN is unique on the platform.** A second registration of the same SIREN is
   refused (`siren_taken`). A platform administrator releases a SIREN someone
   registered without owning it, on `/admin/companies`.

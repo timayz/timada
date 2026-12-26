@@ -597,6 +597,7 @@ event timada-tenancy/Company::Created { siren: String, created_by: String }
 event timada-tenancy/Company::IdentitySet { legal_name: String, legal_form: String, share_capital_cents: Option<u64>, siret: String, rcs_city: Option<String>, line1: String, line2: Option<String>, postal_code: String, city: String, country: String, contact_email: String, vat_number: Option<String>, oss_registered: bool, set_by: String }
 event timada-tenancy/Company::OwnerAdded { user_id: String, added_by: String }
 event timada-tenancy/Company::OwnerRemoved { user_id: String, removed_by: String }
+event timada-tenancy/Company::UkVatSet { vat_number: Option<String>, set_by: String }
 event timada-tenancy/CompanySeries::Claimed { tenant_id: String }
 event timada-tenancy/CompanySiren::Claimed { company_id: String }
 event timada-tenancy/CompanySiren::Released { released_by: String }

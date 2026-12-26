@@ -748,6 +748,9 @@ pub fn describe_error(code: &str) -> &'static str {
             "No secret can be kept on this platform: the operator has to set secrets.key first."
         }
         "oss_without_vat_number" => "The One-Stop Shop needs a VAT number.",
+        "invalid_uk_vat_number" => {
+            "A United Kingdom VAT number is GB and nine digits; check it against your registration with HMRC."
+        }
         "company_not_found" => "This company does not exist.",
         "siren_taken" => {
             "A company with this SIREN is already registered: ask one of its owners to add you."

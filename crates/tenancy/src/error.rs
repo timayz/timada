@@ -56,6 +56,8 @@ pub enum TenancyError {
     InvalidVatNumber,
     #[error("the One-Stop Shop needs a VAT number")]
     OssWithoutVatNumber,
+    #[error("a United Kingdom VAT number is GB and nine digits that pass the check")]
+    InvalidUkVatNumber,
     #[error("company not found")]
     CompanyNotFound,
     #[error("a company with this SIREN is already registered: ask its owner to add you")]
@@ -197,6 +199,7 @@ impl TenancyError {
             Self::InvalidSiret => "invalid_siret",
             Self::InvalidVatNumber => "invalid_vat_number",
             Self::OssWithoutVatNumber => "oss_without_vat_number",
+            Self::InvalidUkVatNumber => "invalid_uk_vat_number",
             Self::CompanyNotFound => "company_not_found",
             Self::SirenTaken => "siren_taken",
             Self::SirenMismatch => "siren_mismatch",
