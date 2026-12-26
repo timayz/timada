@@ -926,7 +926,14 @@ shopper or a storefront is ever told:
   (`timada_invoicing::tax::home_rate_bps`, France's for the product's kind of goods, or
   none for an exempt seller). A shop that ships on both sides, or anywhere (a method
   that names no country, or no method), is read at home, and the product tab and
-  `get_product` say so. An order's own VAT follows its address, not this rule.
+  `get_product` say so. One place outside the EU has its VAT held (#969): a shop
+  whose methods name Great Britain only, of a company registered for the United
+  Kingdom's VAT, is read with that VAT (a parcel worth 135 £ or less), and a
+  country's own feed grades its margins with the VAT of a sale in that country
+  (`PriceVat::rate_in`). An order's own VAT follows its address, not this rule: a
+  sale to Great Britain keeps the United Kingdom's VAT it is expected to carry with
+  its costs, so the sales report, the profit after ads and the break-even return of
+  the country's campaign take it out.
 
 `timada_catalog::Margin` is the arithmetic, in one place: price, less VAT, cost,
 sending, border, fixed costs and payment fee; the break-even return on ad spend is the

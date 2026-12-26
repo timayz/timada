@@ -154,7 +154,9 @@ impl MarginView {
             ..costs.unit_costs(None)
         };
         let supplier_tax = usable.map_or(0, |shop| shop.supplier_tax_bps);
-        let read_for = if vat.exports_only() {
+        let read_for = if vat.uk_only() {
+            "One sold on its own, to Great Britain, the only place the shop's shipping methods deliver to, in a parcel worth 135 £ or less: its price less the United Kingdom's VAT in it, its cost, and what the sale costs the shop. The break-even return is what an ad must bring back for each unit of money spent on it before it loses money: the price over the margin."
+        } else if vat.exports_only() {
             "One sold on its own, outside the EU, the only place the shop's shipping methods deliver to: its price, which holds no VAT there, less its cost and what the sale costs the shop. The break-even return is what an ad must bring back for each unit of money spent on it before it loses money: the price over the margin."
         } else if vat.home_among_exports() {
             "One sold on its own, at home: its price less the VAT in it, its cost, and what the sale costs the shop. The shop also ships outside the EU, where a sale carries no VAT and leaves more than is said here. The break-even return is what an ad must bring back for each unit of money spent on it before it loses money: the price over the margin."

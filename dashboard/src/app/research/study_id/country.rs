@@ -100,10 +100,14 @@ async fn own_shop(
 }
 
 /// The VAT rate in a price in `country`, where the platform knows one: a
-/// member of the European Union has its standard rate. Elsewhere what the
-/// source said of its own is kept, for the owner to correct.
+/// member of the European Union has its standard rate, and so has the
+/// United Kingdom, whose VAT a seller from abroad owes on every parcel
+/// worth 135 £ or less (#969). Elsewhere what the source said of its own
+/// is kept, for the owner to correct.
 pub(crate) fn vat_there(country: &str) -> Option<u32> {
-    timada_invoicing::tax::in_eu(country).then(|| timada_invoicing::tax::rate_bps(country, ""))
+    let country = country.to_ascii_uppercase();
+    (timada_invoicing::tax::in_eu(&country) || country == timada_invoicing::tax::GREAT_BRITAIN)
+        .then(|| timada_invoicing::tax::rate_bps(&country, ""))
 }
 
 #[page]
@@ -464,5 +468,22 @@ pub async fn start(cx: &Cx, Form(form): Form<Vec<(String, String)>>) -> Result<S
             None,
         ))),
         Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vat_there;
+
+    #[test]
+    fn a_study_of_the_eu_or_the_united_kingdom_starts_with_the_standard_rate() {
+        assert_eq!(vat_there("DE"), Some(1_900));
+        assert_eq!(vat_there("fr"), Some(2_000));
+        // Owed by a seller from abroad on every parcel worth 135 £ or less.
+        assert_eq!(vat_there("GB"), Some(2_000));
+        assert_eq!(vat_there("gb"), Some(2_000));
+        // Elsewhere the platform knows none.
+        assert_eq!(vat_there("US"), None);
+        assert_eq!(vat_there("CH"), None);
     }
 }

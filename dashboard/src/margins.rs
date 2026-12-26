@@ -3,12 +3,14 @@
 //! taxes; a margin needs both, before any sale says where it goes, so it
 //! is worked out with the rate of where the shop sells: none for a shop
 //! that ships outside the EU VAT area only, the rate of a sale at home for
-//! every other (#867).
+//! every other (#867). One place outside has its VAT held: a shop that
+//! ships to Great Britain only, of a company registered for the United
+//! Kingdom's VAT, is read with that VAT in its prices (#969).
 
 use std::collections::BTreeMap;
 
 use timada_catalog::{FeedMargin, SaleCostsState, TAX_CATEGORIES};
-use timada_invoicing::tax::{TaxProfile, home_rate_bps, is_export};
+use timada_invoicing::tax::{TaxProfile, home_rate_bps, is_export, uk_rate_bps};
 use timada_orders::ShippingMethod;
 use timada_tenancy::TenantState;
 
@@ -34,6 +36,11 @@ pub enum Sells {
     Inside,
     /// Outside it only: every sale is an export.
     Outside,
+    /// To Great Britain only (the United Kingdom's VAT area but Northern
+    /// Ireland, which a country alone does not tell apart): every sale is
+    /// an export, on which the United Kingdom's VAT is due when the parcel
+    /// is worth 135 £ or less.
+    Britain,
     /// On both sides: its methods name countries of each, or one of them
     /// names none and so ships everywhere, or it has no method at all.
     Both,
@@ -46,13 +53,29 @@ impl Sells {
         }
         let mut countries = methods.iter().flat_map(|method| &method.countries);
         let outside = countries.clone().any(|country| is_export(country));
+        let britain = countries.clone().all(|country| in_britain(country));
         let inside = countries.any(|country| !is_export(country));
         match (inside, outside) {
             (true, false) => Self::Inside,
+            (false, true) if britain => Self::Britain,
             (false, true) => Self::Outside,
             _ => Self::Both,
         }
     }
+}
+
+/// Whether `country` is in the United Kingdom's VAT area: the one place
+/// outside the EU's whose VAT a registered seller charges.
+fn in_britain(country: &str) -> bool {
+    uk_rate_bps(
+        TaxProfile {
+            uk_vat_registered: true,
+            ..TaxProfile::default()
+        },
+        country,
+        "",
+    )
+    .is_some()
 }
 
 /// The VAT in a shop's prices, for a margin: the one rule every reader of
@@ -76,12 +99,42 @@ impl PriceVat {
     }
 
     /// The VAT in the price of a kind of goods, in basis points: none where
-    /// every sale is an export, the rate of a sale at home otherwise.
+    /// every sale is an export, the United Kingdom's where every sale goes
+    /// to Great Britain from a company registered there (a parcel worth
+    /// 135 £ or less, as most are), the rate of a sale at home otherwise.
     pub fn rate_bps(&self, category: &str) -> u32 {
         match self.sells {
             Sells::Outside => 0,
+            Sells::Britain => uk_rate_bps(self.profile, "GB", category).unwrap_or(0),
             Sells::Inside | Sells::Both => home_rate_bps(self.profile, category),
         }
+    }
+
+    /// The VAT in the price of a kind of goods sold in `country`, in basis
+    /// points, for what is read country by country (a market's feed): the
+    /// United Kingdom's in Great Britain for a company registered there,
+    /// none in any other country outside the EU VAT area, the rate of a
+    /// sale at home inside it.
+    pub fn rate_in(&self, country: &str, category: &str) -> u32 {
+        match uk_rate_bps(self.profile, country, category) {
+            Some(rate) => rate,
+            None if is_export(country) => 0,
+            None => home_rate_bps(self.profile, category),
+        }
+    }
+
+    /// [`Self::rate_in`] for each kind of goods.
+    pub fn by_category_in(&self, country: &str) -> BTreeMap<String, u32> {
+        TAX_CATEGORIES
+            .iter()
+            .map(|(category, _)| ((*category).to_owned(), self.rate_in(country, category)))
+            .collect()
+    }
+
+    /// Whether the margins are read for a sale to Great Britain under the
+    /// United Kingdom's VAT, the only place the shop sells.
+    pub fn uk_only(&self) -> bool {
+        self.sells == Sells::Britain && self.profile.uk_vat_registered
     }
 
     /// The same for each kind of goods.
@@ -102,7 +155,9 @@ impl PriceVat {
     /// Whether every sale is an export of a company that charges VAT at
     /// home: why its prices hold none.
     pub fn exports_only(&self) -> bool {
-        self.sells == Sells::Outside && self.profile.vat_registered
+        (self.sells == Sells::Outside
+            || (self.sells == Sells::Britain && !self.profile.uk_vat_registered))
+            && self.profile.vat_registered
     }
 }
 
@@ -180,6 +235,64 @@ mod tests {
         assert_eq!(both.rate_bps("standard"), 2_000);
         assert_eq!(both.by_category()["standard"], 2_000);
         assert!(both.home_among_exports());
+    }
+
+    /// A shop that ships to Great Britain only: an export with no VAT in
+    /// its prices until the company is registered there, the United
+    /// Kingdom's VAT from then on, by kind of goods.
+    #[test]
+    fn a_shop_that_sells_to_great_britain_only_has_uk_vat_once_registered() {
+        assert_eq!(Sells::of(&[to(&["GB"])]), Sells::Britain);
+        assert_eq!(Sells::of(&[to(&["GB", "IM"])]), Sells::Britain);
+        assert_eq!(Sells::of(&[to(&["GB", "US"])]), Sells::Outside);
+        assert_eq!(Sells::of(&[to(&["GB"]), to(&["FR"])]), Sells::Both);
+        let unregistered = vat(Sells::Britain);
+        assert_eq!(unregistered.rate_bps("standard"), 0);
+        assert!(unregistered.exports_only());
+        assert!(!unregistered.uk_only());
+        let registered = PriceVat {
+            profile: TaxProfile {
+                uk_vat_registered: true,
+                ..REGISTERED
+            },
+            sells: Sells::Britain,
+        };
+        assert_eq!(registered.rate_bps("standard"), 2_000);
+        assert_eq!(registered.rate_bps("books"), 0);
+        assert!(registered.uk_only());
+        assert!(!registered.exports_only());
+        assert!(!registered.home_among_exports());
+        // Registered there under the French exemption: the same.
+        let exempt_at_home = PriceVat {
+            profile: TaxProfile {
+                uk_vat_registered: true,
+                ..TaxProfile::default()
+            },
+            sells: Sells::Britain,
+        };
+        assert_eq!(exempt_at_home.rate_bps("standard"), 2_000);
+        assert!(exempt_at_home.uk_only());
+    }
+
+    /// Country by country, as a market's feed reads its margins.
+    #[test]
+    fn a_country_s_own_margin_takes_the_vat_of_a_sale_there() {
+        let registered = PriceVat {
+            profile: TaxProfile {
+                uk_vat_registered: true,
+                ..REGISTERED
+            },
+            sells: Sells::Both,
+        };
+        assert_eq!(registered.rate_in("GB", "standard"), 2_000);
+        assert_eq!(registered.rate_in("GB", "books"), 0);
+        assert_eq!(registered.rate_in("US", "standard"), 0);
+        assert_eq!(registered.rate_in("FR", "books"), 550);
+        assert_eq!(registered.rate_in("DE", "standard"), 2_000);
+        assert_eq!(registered.by_category_in("GB")["standard"], 2_000);
+        // Not registered there: an export like any other.
+        assert_eq!(vat(Sells::Both).rate_in("GB", "standard"), 0);
+        assert_eq!(vat(Sells::Both).rate_in("FR", "standard"), 2_000);
     }
 
     #[test]
