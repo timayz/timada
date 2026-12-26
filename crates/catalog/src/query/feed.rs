@@ -580,6 +580,78 @@ pub struct FeedMargin {
     /// The VAT rate of each kind of goods where the shop sells, in basis
     /// points; a kind it does not list carries none.
     pub vat_bps: BTreeMap<String, u32>,
+    /// What the feed's prices are worth in the currency of what the shop
+    /// pays, when the feed is priced in another: the feed of a country
+    /// priced apart. `None` reads a price as it stands.
+    pub rate: Option<FeedRate>,
+}
+
+/// How a feed's price in one currency is read against costs in another.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedRate {
+    /// The currency of the feed's prices.
+    pub from: String,
+    /// The currency of what the shop pays: its products' own.
+    pub into: String,
+    /// What one unit of `from` is worth in `into`, in millionths; `None`
+    /// when no rate could be read, and no margin is told then.
+    pub micros: Option<u64>,
+}
+
+impl FeedMargin {
+    /// `amount_cents` of `product` as a margin reads it: the amount and
+    /// its currency, turned into the costs' when the feed is priced in
+    /// another. `None` when it cannot be turned.
+    fn read<'a>(&'a self, product: &'a FeedProduct, amount_cents: u64) -> Option<(u64, &'a str)> {
+        match &self.rate {
+            Some(rate) if rate.from == product.currency => Some((
+                crate::margin::converted(amount_cents, rate.micros?),
+                rate.into.as_str(),
+            )),
+            _ => Some((amount_cents, product.currency.as_str())),
+        }
+    }
+
+    /// What each thing `product` sells leaves in this feed: itself when it
+    /// is sold as is, each of its variants otherwise, in the currency of
+    /// what the shop pays. `None` for one whose cost is not known.
+    pub fn item_margins(&self, product: &FeedProduct) -> Vec<Option<Margin>> {
+        let vat_bps = self.vat_of(product);
+        let of = |variant_id: Option<&str>, amount_cents: u64| {
+            let (amount_cents, currency) = self.read(product, amount_cents)?;
+            Margin::of(
+                amount_cents,
+                currency,
+                vat_bps,
+                product.costs.unit_costs(variant_id),
+                self.costs.as_ref(),
+            )
+        };
+        if product.variants.is_empty() {
+            product
+                .amount_cents
+                .map(|amount| of(None, amount))
+                .into_iter()
+                .collect()
+        } else {
+            product
+                .variants
+                .iter()
+                .map(|variant| of(Some(&variant.id), variant.amount_cents))
+                .collect()
+        }
+    }
+
+    /// The VAT in a price of `product`, in basis points.
+    fn vat_of(&self, product: &FeedProduct) -> u32 {
+        // A row written before it said its kind of goods is standard ones.
+        let category = if product.tax_category.is_empty() {
+            crate::TAX_CATEGORY_STANDARD
+        } else {
+            &product.tax_category
+        };
+        self.vat_bps.get(category).copied().unwrap_or(0)
+    }
 }
 
 /// What each thing a feed product sells leaves: itself when it is sold as
@@ -631,17 +703,11 @@ impl FeedMargin {
         variant_id: Option<&str>,
         amount_cents: u64,
     ) -> Option<&'static str> {
-        // A row written before it said its kind of goods is standard ones.
-        let category = if product.tax_category.is_empty() {
-            crate::TAX_CATEGORY_STANDARD
-        } else {
-            &product.tax_category
-        };
-        let vat_bps = self.vat_bps.get(category).copied().unwrap_or(0);
+        let (amount_cents, currency) = self.read(product, amount_cents)?;
         let margin = Margin::of(
             amount_cents,
-            &product.currency,
-            vat_bps,
+            currency,
+            self.vat_of(product),
             product.costs.unit_costs(variant_id),
             self.costs.as_ref(),
         )?;
@@ -1583,6 +1649,7 @@ mod tests {
                 ..ShopCosts::default()
             }),
             vat_bps: BTreeMap::from([("standard".to_owned(), 2_000)]),
+            rate: None,
         });
         let mut product = mug();
         // 12.50 with 2.08 of VAT, bought at 4.00 and sent for 1.00: 5.42
@@ -1621,6 +1688,44 @@ mod tests {
         );
         assert!(!blue.contains("custom_label_0"), "{out}");
         product.variants.clear();
+
+        // The feed of a country priced apart: a price in pounds is read
+        // against costs in euros at the rate. 11.00 £ at 1.15 is 12.65 €,
+        // with 2.11 of VAT, bought at 4.00 and sent for 1.00: 5.54 left.
+        let mut pounds = product.clone();
+        pounds.costs.cost_cents = Some(400);
+        pounds.currency = "GBP".into();
+        pounds.amount_cents = Some(1_100);
+        let margin = shop.margin.as_mut().unwrap();
+        margin.rate = Some(FeedRate {
+            from: "GBP".into(),
+            into: "EUR".into(),
+            micros: Some(1_150_000),
+        });
+        assert_eq!(
+            margin.item_margins(&pounds)[0].map(|margin| margin.margin_cents()),
+            Some(554)
+        );
+        // A product of the shop's own currency is read as it stands.
+        assert_eq!(
+            margin.item_margins(&product),
+            item_margins(&product, &margin.vat_bps, margin.costs.as_ref())
+        );
+        let out = items(&pounds, &shop);
+        assert!(
+            out.contains("<g:custom_label_0>high</g:custom_label_0>"),
+            "{out}"
+        );
+        // Without a rate nothing is said: a price in pounds less costs in
+        // euros means nothing.
+        shop.margin.as_mut().unwrap().rate = Some(FeedRate {
+            from: "GBP".into(),
+            into: "EUR".into(),
+            micros: None,
+        });
+        let out = items(&pounds, &shop);
+        assert!(!out.contains("custom_label_0"), "{out}");
+        shop.margin.as_mut().unwrap().rate = None;
 
         // Without it the label is the merchant's.
         shop.margin = None;

@@ -32,6 +32,7 @@ use topcoat::router::Body;
 
 use crate::cluster::Executor;
 use crate::db::Db;
+use crate::ecb::EuroRates;
 use crate::media::Media;
 
 /// How many products one read of the feed's rows takes.
@@ -197,6 +198,7 @@ pub async fn in_market(
     tenant: &TenantState,
     mut shop: FeedShop,
     market: &Market,
+    rates: &dyn EuroRates,
 ) -> anyhow::Result<Option<(FeedShop, Option<FeedWording>)>> {
     if !markets_of(store, tenant).await?.contains(market) {
         return Ok(None);
@@ -235,11 +237,43 @@ pub async fn in_market(
             .retain(|shipping| shipping.currency == priced.currency);
     }
     // The margins a label grades are those of a sale in this country: the
-    // VAT in its price is the one a sale there carries.
+    // VAT in its price is the one a sale there carries, its costs are what
+    // a sale there costs, and a price in the country's currency is read
+    // at the day's rate against what the shop pays (#970).
     if let Some(margin) = &mut shop.margin {
         margin.vat_bps = crate::margins::PriceVat::of(store, tenant)
             .await?
             .by_category_in(&market.country);
+        let costs = timada_catalog::load_sale_costs(store, &tenant.id).await?;
+        let own_currency = costs
+            .costs
+            .as_ref()
+            .map_or(timada_catalog::CURRENCIES[0], |costs| {
+                costs.currency.as_str()
+            })
+            .to_owned();
+        let markets: Vec<timada_catalog::Market> = shop
+            .market
+            .iter()
+            .map(|priced| timada_catalog::Market {
+                country: priced.country.clone(),
+                currency: priced.currency.clone(),
+                multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                ending: timada_catalog::PriceEnding::default(),
+            })
+            .collect();
+        let day = timada_core::civil::format_date(crate::auth::now());
+        let sale = crate::margins::sale_in(
+            rates,
+            &costs,
+            &markets,
+            &market.country,
+            &own_currency,
+            &day,
+        )
+        .await;
+        margin.rate = sale.feed_rate(&own_currency);
+        margin.costs = sale.costs;
     }
     let main = languages.is_none_or(|languages| languages.main == market.language);
     let mut read: Vec<String> = Vec::new();

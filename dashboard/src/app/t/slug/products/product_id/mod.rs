@@ -765,6 +765,35 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             let cents = timada_catalog::parse_amount(typed).ok()?;
             Some((cents, timada_core::format_amount(cents)))
         });
+        // Country by country: at the price each pays, with what a sale
+        // there costs, at the day's rate.
+        let rates = context::<std::sync::Arc<dyn crate::ecb::EuroRates>>(cx);
+        let own_currency = product
+            .currency()
+            .unwrap_or(timada_catalog::CURRENCIES[0])
+            .to_owned();
+        let day = timada_core::civil::format_date(crate::auth::now());
+        let sales =
+            crate::margins::sales_by_country(rates.as_ref(), &costs, &markets, &own_currency, &day)
+                .await;
+        let mut countries = Vec::with_capacity(sales.len());
+        for sale in &sales {
+            let held = match markets.iter().find(|market| market.country == sale.country) {
+                Some(market) => gateway
+                    .load_market_price(&product.id, market)
+                    .await
+                    .map_err(topcoat::Error::from_anyhow)?,
+                None => None,
+            };
+            countries.push(margin::CountryMargins::of(
+                &product,
+                &own,
+                costs.tiers(),
+                vat,
+                sale,
+                held.as_ref(),
+            ));
+        }
         Some(MarginView::of(
             &product,
             &own,
@@ -772,6 +801,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             costs.tiers(),
             vat,
             what_if,
+            countries,
         ))
     } else {
         None

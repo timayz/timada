@@ -697,6 +697,14 @@ test("a shop says what its goods and its sales cost, reads each margin, and its 
   await expect(row.locator("[data-margin]")).toHaveText("7.06 €");
   await expect(row).toHaveAttribute("data-tier", "high");
   await expect(row.locator("[data-break-even]")).toHaveText("1.78");
+  // In the United Kingdom the same mug leaves less: 0.66 to be paid, 0.25
+  // to turn the payment into euros, and still 1.00 to send it.
+  const inBritain = page.locator('[data-country-margin="GB"]');
+  await expect(inBritain).toContainText("United Kingdom");
+  await expect(inBritain.locator("[data-country-read-with]")).toContainText("payment fee 3.25 % and 0.25 €, 2.00 % to turn the payment into EUR.");
+  await expect(inBritain.locator("[data-price-there]")).toHaveText("12.50 €");
+  await expect(inBritain.locator("[data-margin]")).toHaveAttribute("data-margin", "659");
+  await expect(inBritain.locator("[data-break-even]")).toHaveText("1.90");
 
   // What if it sold at 6.00: 0.66 left.
   await page.getByLabel("What if it sold at (EUR)").fill("6");

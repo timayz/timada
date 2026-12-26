@@ -292,6 +292,7 @@ pub async fn get(
             None => Vec::new(),
         },
     };
+    let by_country = margins_by_country(caller, shop, &catalog, &product, &costs, vat).await?;
     let mut variants = Vec::with_capacity(product.variants.len());
     for held in &product.variants {
         let on_hand = timada_catalog::on_hand(db, tenant_id, product_id, Some(&held.id)).await?;
@@ -368,6 +369,9 @@ pub async fn get(
         "kept_out_of_ads": product.out_of_ads,
         // In the order of what it sells: itself, or its variants on sale.
         "margins": margins,
+        // The countries read apart: those the shop prices apart and those
+        // that said what a sale there costs.
+        "margins_by_country": by_country,
         "margins_read_for": if vat.uk_only() {
             "A sale to Great Britain, the only place the shop's shipping methods deliver to, in a parcel worth 135 £ or less: the United Kingdom's VAT taken out of the price."
         } else if vat.exports_only() {
@@ -378,6 +382,91 @@ pub async fn get(
             "A sale at home."
         },
     }))
+}
+
+/// What each thing the product sells leaves in each country read apart:
+/// at the price a shopper there pays, less the VAT of a sale there and
+/// what a sale there costs, in the product's own currency (a price paid in
+/// another is read at the day's reference rate).
+async fn margins_by_country(
+    caller: &Caller<'_>,
+    shop: &TenantState,
+    catalog: &timada_catalog::Command<crate::cluster::Executor>,
+    product: &ProductState,
+    costs: &timada_catalog::ProductCosts,
+    vat: crate::margins::PriceVat,
+) -> Result<Vec<Value>, Refused> {
+    let Some(own_currency) = product.currency().map(str::to_owned) else {
+        return Ok(Vec::new());
+    };
+    let sale_costs = timada_catalog::load_sale_costs(caller.store, &shop.id).await?;
+    let markets = catalog.load_markets().await?;
+    if markets.is_empty() && sale_costs.countries.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Without a source of rates, a country paid in another currency says
+    // so and tells no margin.
+    let no_rates = timada_invoicing::rates::RateTable::default();
+    let rates = caller.deps.rates.unwrap_or(&no_rates);
+    let day = timada_core::civil::format_date(crate::auth::now());
+    let sales =
+        crate::margins::sales_by_country(rates, &sale_costs, &markets, &own_currency, &day).await;
+    let mut countries = Vec::with_capacity(sales.len());
+    for sale in &sales {
+        let held = match markets.iter().find(|market| market.country == sale.country) {
+            Some(market) => catalog.load_market_price(&product.id, market).await?,
+            None => None,
+        };
+        let vat_bps = vat.rate_in(&sale.country, product.tax_category());
+        let item = |variant_id: Option<&str>| {
+            let price = if sale.priced_apart {
+                held.as_ref()
+                    .and_then(|held| held.amount_of(variant_id))
+                    .map(|amount| amount.amount_cents)
+            } else {
+                product.amount_of(variant_id)
+            };
+            let margin = price.and_then(|price| {
+                sale.margin(price, &own_currency, vat_bps, costs.unit_costs(variant_id))
+            });
+            json!({
+                "variant_id": variant_id,
+                "price": price.map(format_amount),
+                "margin": margin.map(|margin| amount(margin.margin_cents())),
+                "break_even_return_on_ad_spend": margin
+                    .and_then(|margin| margin.break_even_roas())
+                    .map(|even| even as f64 / 100.0),
+            })
+        };
+        let items: Vec<Value> = if product.variants.is_empty() {
+            vec![item(None)]
+        } else {
+            product
+                .sold_variants()
+                .map(|variant| item(Some(&variant.id)))
+                .collect()
+        };
+        let (rate, rate_day) = match &sale.turned {
+            crate::margins::Turned::At { micros, day } => {
+                (Some(*micros as f64 / 1_000_000.0), Some(day.clone()))
+            }
+            _ => (None, None),
+        };
+        countries.push(json!({
+            "country": sale.country,
+            "priced_apart": sale.priced_apart,
+            // What `price` is in; `margin` is in the product's own.
+            "paid_in": sale.currency,
+            "margin_in": own_currency,
+            // What one unit paid there is worth in the product's currency.
+            "rate": rate,
+            "rate_day": rate_day,
+            "no_rate": sale.turned == crate::margins::Turned::NoRate,
+            "vat_percent": f64::from(vat_bps) / 100.0,
+            "items": items,
+        }));
+    }
+    Ok(countries)
 }
 
 /// What the shop buys for at the supplier and how it prices what it
