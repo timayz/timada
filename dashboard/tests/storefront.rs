@@ -2110,6 +2110,28 @@ async fn a_store_shows_and_quotes_a_country_priced_apart_at_its_prices() {
     assert_eq!(currency, "EUR");
     assert_eq!(amounts[0].amount_cents, 5500);
 
+    // A listing narrowed to 50 to 60 € holds the mug at its German price,
+    // not at the shop's 49.90 €.
+    let band = ProductQuery::default().priced_between(Some(5000), Some(6000));
+    eventually("the mug is listed at its German price", async || {
+        published_products(&db, &band.clone().priced_in("DE"))
+            .await
+            .unwrap()
+            .total
+            == 1
+    })
+    .await;
+    assert_eq!(published_products(&db, &band).await.unwrap().total, 0);
+    let cheapest = published_products(
+        &db,
+        &ProductQuery::default()
+            .priced_in("DE")
+            .sort(ProductSort::PriceAsc),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cheapest.items.len(), 1);
+
     let cart_id = store
         .add_to_cart(None, &mug.id, None, 2, None)
         .await

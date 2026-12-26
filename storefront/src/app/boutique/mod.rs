@@ -77,7 +77,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 .resolve(cx),
         )
     };
-    let panel = filters::panel(cx, &filters, &values, |filters| link(filters, 1));
+    let panel = filters::panel(cx, &filters, &values, |filters| link(filters, 1)).await?;
     let title = match &q {
         Some(q) => t!(listing_results_for, q).resolve(cx).into_owned(),
         None => t!(footer_products).resolve(cx).into_owned(),

@@ -1186,6 +1186,9 @@ async fn file_product(
         )
         .await?;
     }
+    // What it costs in each country priced apart follows the pages that
+    // list it and the combinations it now has.
+    crate::markets::list_in_countries(conn, product_id).await?;
     Ok(())
 }
 
@@ -1623,6 +1626,7 @@ async fn refresh_category_counts(conn: &Connection) -> anyhow::Result<usize> {
     .into_iter()
     .collect();
     let mut changed = 0;
+    let mut relisted: BTreeSet<String> = BTreeSet::new();
     for (id, counts) in category_counts(links, &memberships) {
         changed += execute(
             conn,
@@ -1637,6 +1641,7 @@ async fn refresh_category_counts(conn: &Connection) -> anyhow::Result<usize> {
                 continue;
             }
             execute(conn, INSERT_LISTING, (id.as_str(), product_id.as_str())).await?;
+            relisted.insert(product_id.clone());
             changed += 1;
         }
     }
@@ -1660,9 +1665,11 @@ async fn refresh_category_counts(conn: &Connection) -> anyhow::Result<usize> {
             continue;
         }
         execute(conn, INSERT_LISTING, (WHOLE_SHOP, product_id.as_str())).await?;
+        relisted.insert(product_id.clone());
         changed += 1;
     }
     for (category_id, product_id) in stale {
+        relisted.insert(product_id.clone());
         execute(
             conn,
             DELETE_LISTING,
@@ -1670,6 +1677,11 @@ async fn refresh_category_counts(conn: &Connection) -> anyhow::Result<usize> {
         )
         .await?;
         changed += 1;
+    }
+    // The pages that list these changed: so do their rows in each country
+    // priced apart.
+    for product_id in &relisted {
+        crate::markets::list_in_countries(conn, product_id).await?;
     }
     changed += facets.write(conn).await?;
     Ok(changed)

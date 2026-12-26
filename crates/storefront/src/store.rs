@@ -114,6 +114,7 @@ impl Store {
     pub async fn connect(config: StoreConfig, db: impl Into<StoreDb>) -> anyhow::Result<Store> {
         let db = db.into();
         crate::migrate(db.db()).await?;
+        crate::markets::list_where_never_listed(db.db()).await?;
         let api = match &config.api_url {
             Some(url) => Some(crate::reviews::Api::new(
                 url,

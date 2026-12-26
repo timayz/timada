@@ -151,7 +151,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             ))
         }
     };
-    let panel = filters::panel(cx, &filters, &values, |filters| link(filters, 1));
+    let panel = filters::panel(cx, &filters, &values, |filters| link(filters, 1)).await?;
 
     // Search engines keep the plain listing for those, and each page of it
     // for itself.
