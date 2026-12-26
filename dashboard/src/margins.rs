@@ -288,7 +288,7 @@ pub async fn sale_in(
     let turned = if currency.eq_ignore_ascii_case(own_currency) {
         Turned::Same
     } else {
-        match crate::country_prices::cross(rates, currency, own_currency, day).await {
+        match crate::ecb::cross(rates, currency, own_currency, day).await {
             Ok(cross) => Turned::At {
                 micros: cross.micros,
                 day: cross.day,

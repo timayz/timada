@@ -65,6 +65,84 @@ fn answer_from(table: &RateTable, currency: &str, day: &str) -> RateAnswer {
     }
 }
 
+/// One unit of a currency against itself, in millionths.
+pub const SAME: u64 = 1_000_000;
+
+/// How much of one currency another is worth on a day.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cross {
+    /// Units of the second currency for one of the first, in millionths.
+    pub micros: u64,
+    /// The day the rates were published; empty between a currency and
+    /// itself.
+    pub day: String,
+}
+
+impl Cross {
+    /// `cents` of the first currency in the second's minor units, rounded
+    /// to the nearest, halves up.
+    pub fn convert(&self, cents: u64) -> Option<u64> {
+        let exact = u128::from(cents) * u128::from(self.micros);
+        u64::try_from((exact + u128::from(SAME) / 2) / u128::from(SAME)).ok()
+    }
+}
+
+/// Why two currencies have no rate between them.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoCross {
+    /// The Bank publishes no rate for one of them: nothing to wait for.
+    NoSuchCurrency(String),
+    /// The rates could not be read: to try again.
+    Unavailable(String),
+}
+
+/// How many euros of a day's reference rates one unit of `currency` is, as
+/// its millionths per euro and the day published.
+async fn per_euro(
+    rates: &dyn EuroRates,
+    currency: &str,
+    day: &str,
+) -> Result<(u64, String), NoCross> {
+    if currency.eq_ignore_ascii_case(timada_invoicing::rates::EURO) {
+        return Ok((SAME, String::new()));
+    }
+    match rates.rate_on(currency, day).await {
+        RateAnswer::Rate(rate) => match rate.per_euro_micros() {
+            Some(micros) if micros > 0 => Ok((micros, rate.date)),
+            _ => Err(NoCross::Unavailable(format!(
+                "the rate of {currency} does not read as a number"
+            ))),
+        },
+        RateAnswer::NoSuchCurrency => Err(NoCross::NoSuchCurrency(currency.to_owned())),
+        RateAnswer::Unavailable(reason) => Err(NoCross::Unavailable(reason)),
+    }
+}
+
+/// What one unit of `from` is worth in `to` at the euro reference rates of
+/// `day`, through the euro.
+pub async fn cross(
+    rates: &dyn EuroRates,
+    from: &str,
+    to: &str,
+    day: &str,
+) -> Result<Cross, NoCross> {
+    if from.eq_ignore_ascii_case(to) {
+        return Ok(Cross {
+            micros: SAME,
+            day: String::new(),
+        });
+    }
+    let (from_micros, from_day) = per_euro(rates, from, day).await?;
+    let (to_micros, to_day) = per_euro(rates, to, day).await?;
+    let micros = (u128::from(to_micros) * u128::from(SAME) + u128::from(from_micros) / 2)
+        / u128::from(from_micros);
+    Ok(Cross {
+        micros: u64::try_from(micros)
+            .map_err(|_| NoCross::Unavailable("a rate out of range".to_owned()))?,
+        day: if to_day.is_empty() { from_day } else { to_day },
+    })
+}
+
 struct Cache {
     table: RateTable,
     /// When the Bank's files were last read, whatever came of it.

@@ -659,6 +659,15 @@ pub struct OpenedPayment {
     pub publishable_key: String,
 }
 
+/// What reckoning a sale's costs came to.
+enum Reckoned {
+    /// What the sale costs, in the payment's currency; `None` when the
+    /// shop said the cost of none of the goods.
+    Costs(Option<OrderCosts>),
+    /// The costs are in this other currency: a rate is needed.
+    In(String),
+}
+
 /// A request to pay waiting for its answer, with the cart priced for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingPayment {
@@ -680,6 +689,12 @@ pub struct PendingPayment {
     /// cost it; the order keeps it. Its VAT is the dashboard's to say,
     /// before it records the payment: the orders know no tax.
     pub costs: Option<OrderCosts>,
+    /// The currency the shop's costs are in, when the payment is in
+    /// another (a country priced apart): `costs` is then left unsaid, for
+    /// whoever knows the day's rate between the two to say
+    /// ([`Command::costs_at_rate`]) before it records the payment. The
+    /// orders know no rate.
+    pub costs_currency: Option<String>,
     /// The checkout offer each of `lines` is priced by, in their order;
     /// empty when none is. The order keeps it.
     pub line_offers: Vec<Option<String>>,
@@ -761,9 +776,19 @@ impl<E: Executor> super::Command<E> {
             return Err(OrderError::PriceChanged { total_cents });
         }
         let currency = quote.currency.ok_or(OrderError::EmptyCart)?;
-        let costs = self
-            .reckon_costs(&quote.lines, &currency, total_cents)
-            .await?;
+        let (costs, costs_currency) = match self
+            .reckon_costs(
+                &quote.lines,
+                &request.shipping.country,
+                &currency,
+                total_cents,
+                None,
+            )
+            .await?
+        {
+            Reckoned::Costs(costs) => (costs, None),
+            Reckoned::In(theirs) => (None, Some(theirs)),
+        };
         let line_offers = if quote.line_offers.iter().any(Option::is_some) {
             quote
                 .line_offers
@@ -782,21 +807,53 @@ impl<E: Executor> super::Command<E> {
             shipping,
             supplier: None,
             costs,
+            costs_currency,
             line_offers,
         }))
     }
 
-    /// What a sale of `lines` for `total_cents` costs the shop, as the
-    /// catalog has it now: what it pays for each line's product, read from
-    /// the product's cost stream (one read a product), and what a sale
-    /// costs it beyond the goods. `None` when it said the cost of none of
-    /// them.
+    /// What a sale of `lines` delivered to `country` for `total_cents`
+    /// costs the shop when it is paid in another currency than the shop's
+    /// costs: `micros` millionths of the costs' currency are worth one
+    /// unit of the payment's. What a pending payment left unsaid
+    /// ([`PendingPayment::costs_currency`]), told in the payment's
+    /// currency. `None` when the shop said the cost of none of the goods.
+    pub async fn costs_at_rate(
+        &self,
+        lines: &[OrderLine],
+        country: &str,
+        total_cents: u64,
+        micros: u64,
+    ) -> Result<Option<OrderCosts>, OrderError> {
+        match self
+            .reckon_costs(lines, country, "", total_cents, Some(micros))
+            .await?
+        {
+            Reckoned::Costs(costs) => Ok(costs),
+            Reckoned::In(_) => Ok(None),
+        }
+    }
+
+    /// What a sale of `lines` delivered to `country` for `total_cents`
+    /// costs the shop, as the catalog has it now: what it pays for each
+    /// line's product, read from the product's cost stream (one read a
+    /// product), and what a sale there costs it beyond the goods (the
+    /// country's own where it said, #970). No costs when it said the cost
+    /// of none of them.
+    ///
+    /// The shop's costs are in one currency, its goods' with them. A sale
+    /// paid in another (a country priced apart) is reckoned at `micros`,
+    /// millionths of the costs' currency for one unit of the payment's;
+    /// without a rate the costs' currency is answered, for the caller to
+    /// come back with one.
     async fn reckon_costs(
         &self,
         lines: &[OrderLine],
+        country: &str,
         currency: &str,
         total_cents: u64,
-    ) -> Result<Option<OrderCosts>, OrderError> {
+        micros: Option<u64>,
+    ) -> Result<Reckoned, OrderError> {
         let mut products: Vec<(&str, timada_catalog::ProductCosts)> = Vec::new();
         for line in lines {
             if !products.iter().any(|(id, _)| *id == line.product_id) {
@@ -810,22 +867,48 @@ impl<E: Executor> super::Command<E> {
             }
         }
         if products.iter().all(|(_, costs)| costs.is_empty()) {
-            return Ok(None);
+            return Ok(Reckoned::Costs(None));
         }
-        let shop = timada_catalog::load_sale_costs(&self.executor, &self.tenant).await?;
-        Ok(OrderCosts::reckon(
+        let shop = timada_catalog::load_sale_costs(&self.executor, &self.tenant)
+            .await?
+            .costs_in(country);
+        let unit_costs = |line: &OrderLine| {
+            products
+                .iter()
+                .find(|(id, _)| *id == line.product_id)
+                .map(|(_, costs)| costs.unit_costs(line.variant_id.as_deref()))
+                .unwrap_or_default()
+        };
+        if let Some(micros) = micros {
+            return Ok(Reckoned::Costs(OrderCosts::reckon_at(
+                lines,
+                unit_costs,
+                shop.as_ref(),
+                total_cents,
+                micros,
+            )));
+        }
+        // Paid in another currency than the costs': a shop that said what
+        // a sale costs said in which; one that did not prices its goods in
+        // its own, which a country priced apart in another is not paid in.
+        let theirs = match (&shop, lines.first()) {
+            (Some(shop), _) => Some(shop.currency.clone()),
+            (None, Some(line)) => self
+                .load_product(&line.product_id)
+                .await?
+                .and_then(|product| product.currency().map(str::to_owned)),
+            (None, None) => None,
+        };
+        if let Some(theirs) = theirs.filter(|theirs| !theirs.eq_ignore_ascii_case(currency)) {
+            return Ok(Reckoned::In(theirs));
+        }
+        Ok(Reckoned::Costs(OrderCosts::reckon(
             lines,
-            |line| {
-                products
-                    .iter()
-                    .find(|(id, _)| *id == line.product_id)
-                    .map(|(_, costs)| costs.unit_costs(line.variant_id.as_deref()))
-                    .unwrap_or_default()
-            },
-            shop.costs.as_ref(),
+            unit_costs,
+            shop.as_ref(),
             currency,
             total_cents,
-        ))
+        )))
     }
 
     /// The shipping a request is charged: `None` in a shop without methods;

@@ -1340,6 +1340,100 @@ async fn a_sale_to_great_britain_keeps_the_uk_vat_expected() {
     h.finish().await;
 }
 
+/// A sale to a country priced apart in another currency than the shop's
+/// costs keeps what a sale there costs, reckoned at the day's reference
+/// rate and told in the currency it was paid in (#970).
+#[tokio::test]
+async fn a_sale_paid_in_pounds_keeps_its_costs_in_pounds() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let catalog = timada_catalog::Command::new(h.store(&acme), &acme.id);
+    catalog
+        .set_sale_costs(
+            "alice",
+            timada_catalog::ShopCosts {
+                currency: "EUR".into(),
+                shipping_cents: 300,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // A card from abroad, and pounds to turn into euros.
+    catalog
+        .set_country_costs(
+            "alice",
+            "GB",
+            timada_catalog::CountryCosts {
+                payment_fee_bps: Some(325),
+                conversion_bps: 200,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    catalog
+        .open_market(
+            "alice",
+            timada_catalog::Market {
+                country: "GB".into(),
+                currency: "GBP".into(),
+                multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                ending: timada_catalog::PriceEnding::Cent,
+            },
+        )
+        .await
+        .unwrap();
+    let (cart_id, mug) = h.cart(&acme).await;
+    catalog.set_cost("alice", &mug, Some(400)).await.unwrap();
+    catalog
+        .set_country_prices(
+            "alice",
+            &mug,
+            "GB",
+            &[timada_catalog::HandPrice {
+                variant_id: None,
+                amount_cents: Some(1_000),
+                compare_at_cents: None,
+            }],
+        )
+        .await
+        .unwrap();
+    let to_london = Checkout {
+        shipping: ShippingAddress {
+            country: "GB".into(),
+            postal_code: "SW1A 1AA".into(),
+            city: "London".into(),
+            ..checkout(None).shipping
+        },
+        ..checkout(Some(2000))
+    };
+    let PaymentAnswer::Requested(payment) = h.ask_with(&acme, &cart_id, to_london).await else {
+        panic!("a payment is opened");
+    };
+    h.stripe.authorize(&payment.payment_id);
+    let body = authorized(&payment.payment_id);
+    let Outcome::Placed { order_id } = h.webhook(&acme, &body, signed(&body)).await else {
+        panic!("the order is placed");
+    };
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.currency, "GBP");
+    assert_eq!(order.total_cents, 2_000);
+    // The rates' 0.80 pound a euro makes the 20.00 £ worth 25.00 €: 3.25 %
+    // to be paid (0.81) and 2 % to turn it (0.50), 3.00 to send it, 4.00 a
+    // mug; each told in pounds.
+    let costs = order.costs.clone().expect("the sale's costs");
+    assert_eq!(costs.unit_costs, vec![Some(320)]);
+    assert_eq!(costs.shipping_cents, 240);
+    assert_eq!(costs.payment_fee_cents, 105);
+    // An export by a company not registered in the United Kingdom.
+    assert_eq!(costs.vat_cents, 0);
+    assert_eq!(order.profit_cents(), Some(2_000 - 640 - 240 - 105));
+    h.finish().await;
+}
+
 /// Waits for what a subscription writes; generously, for a loaded machine.
 async fn eventually<T>(mut probe: impl AsyncFnMut() -> Option<T>) -> T {
     tokio::time::timeout(Duration::from_secs(30), async {
