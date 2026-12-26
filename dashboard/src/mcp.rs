@@ -28,6 +28,7 @@ mod bulk;
 mod catalog;
 mod drafts;
 mod imports;
+mod markets;
 mod orders;
 mod products;
 mod promotions;

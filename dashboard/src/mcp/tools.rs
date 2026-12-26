@@ -735,7 +735,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_product_change",
-        description: "Prepares a change to a product for a person to approve: any of its name, description, search engines' title and description, price, the category it is filed under, the facts of its table (attributes) and what its pictures are said to show. Nothing changes until it is approved. Give only the fields to change. A name or a description written through this tool is declared as written by a machine once approved, as Merchant Center asks; the merchant can take the mark off on the product's page.",
+        description: "Prepares a change to a product for a person to approve: any of its name, description, search engines' title and description, price, the category it is filed under, the facts of its table (attributes) and what its pictures are said to show; or, with « country », what it costs in a country the shop prices apart. Nothing changes until it is approved. Give only the fields to change. A name or a description written through this tool is declared as written by a machine once approved, as Merchant Center asks; the merchant can take the mark off on the product's page.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[
@@ -759,7 +759,19 @@ pub const TOOLS: &[Tool] = &[
                 "price",
                 "string",
                 false,
-                "Its new price, as 19.90, in the product's currency. Only for a product sold as is.",
+                "Its new price, as 19.90, in the product's currency. Only for a product sold as is. With « country »: what it costs there, in that country's currency, or empty to leave it to the country's rule again.",
+            ),
+            (
+                "country",
+                "string",
+                false,
+                "A country the shop prices apart, by its two letters, as GB: the change is the price typed for that country alone, which stands before the one its rule gives. Give « price » with it, and nothing else of the product.",
+            ),
+            (
+                "variant_id",
+                "string",
+                false,
+                "With « country », for a product that sells variants: the variant the price is for.",
             ),
             (
                 "category_id",
@@ -1276,16 +1288,40 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_pricing_rule",
-        description: "Prepares how the shop prices what it imports, for a person who may manage its AliExpress settings to approve: the whole rule, replacing the one supplier_settings answers. price = cost × multiplier + plus, then rounded; a band prices the costs up to its « up_to_cost » that no lower band takes, « above » the costs past the last band (or every cost when there is no band). Once approved, what the shop imports next is priced by it, and each read of the supplier brings a linked product's price to the rule's when it sits further from it than the shop's price tolerance: say in the reason what it does to the prices already there.",
-        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ALIEXPRESS_MANAGE],
+        description: "Two rules, by whether « country » is given. With « country » (the key needs products:read): prepares pricing that country apart, or changing how, for a person who may manage products to approve: its shoppers pay in « currency », and a price nobody typed is the shop's price in that currency × « multiplier », moved up to « ending »; once approved every product's price there is worked out again by it, the typed ones aside, and what is left out stays as it is (for a country not priced apart yet: its own currency, × 1.00, to the cent). Without « country » (the key needs aliexpress:manage): prepares how the shop prices what it imports, for a person who may manage its AliExpress settings to approve: the whole rule, replacing the one supplier_settings answers. price = cost × multiplier + plus, then rounded; a band prices the costs up to its « up_to_cost » that no lower band takes, « above » the costs past the last band (or every cost when there is no band). Once approved, what the shop imports next is priced by it, and each read of the supplier brings a linked product's price to the rule's when it sits further from it than the shop's price tolerance: say in the reason what it does to the prices already there.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE],
         writes: true,
         arguments: &[
             SHOP,
             (
+                "country",
+                "string",
+                false,
+                "A country's two letters, as GB: the rule is that country's prices, not the import rule. Give « currency », « multiplier » and « ending » with it, never « above » or « bands ».",
+            ),
+            (
+                "currency",
+                "string",
+                false,
+                "With « country »: the currency its shoppers pay in, as GBP. One of the currencies the shop prices in.",
+            ),
+            (
+                "multiplier",
+                "string",
+                false,
+                "With « country »: what the shop's price, once in that currency, is multiplied by, from 0.50 to 5.00, as 1.10.",
+            ),
+            (
+                "ending",
+                "string",
+                false,
+                "With « country »: what a price worked out is moved up to: cent (as it falls), 90, 99, whole (a whole unit) or 9 (a whole unit ending in 9).",
+            ),
+            (
                 "above",
                 "object",
-                true,
-                "The rule past the last band: « multiplier » (1 to 100, as 1.3), and where wanted « plus » (an amount added, as 1.00) and « rounding » (cent, 90, 99 or whole; cent when left out).",
+                false,
+                "Needed without « country ». The rule past the last band: « multiplier » (1 to 100, as 1.3), and where wanted « plus » (an amount added, as 1.00) and « rounding » (cent, 90, 99 or whole; cent when left out).",
             ),
             (
                 "bands",
@@ -2318,6 +2354,10 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         }
         "list_proposals" => super::proposals::list(caller, tenant_id, arguments).await?,
         "withdraw_proposal" => super::proposals::withdraw(caller, tenant_id, arguments).await?,
+        "propose_product_change" if is_given(arguments, "country") => {
+            let draft = super::markets::price_draft(caller, tenant_id, arguments).await?;
+            proposed(caller, tenant_id, draft).await?
+        }
         "propose_product_change" | "propose_category_change" => {
             let product = name == "propose_product_change";
             let (kind, id, fields): (&str, &str, &[&str]) = if product {
@@ -2413,7 +2453,17 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             proposed(caller, tenant_id, super::shop::name_draft(arguments)?).await?
         }
         "propose_pricing_rule" => {
-            let draft = super::shop::pricing_rule_draft(arguments)?;
+            // What it needs of the key depends on what it prices: a
+            // country's rule is the Markets page's, the import rule the
+            // AliExpress settings'.
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            let draft = if is_given(arguments, "country") {
+                caller.holds(shop, PERMISSION_PRODUCTS_READ)?;
+                super::markets::rule_draft(caller, tenant_id, arguments).await?
+            } else {
+                caller.holds(shop, PERMISSION_ALIEXPRESS_MANAGE)?;
+                super::shop::pricing_rule_draft(arguments)?
+            };
             proposed(caller, tenant_id, draft).await?
         }
         "propose_study_checks" => super::studies::suggest_checks(caller, arguments).await?,

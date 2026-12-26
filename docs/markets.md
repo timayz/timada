@@ -192,6 +192,28 @@ currency without a published rate and nothing typed, or a market opened a
 moment ago) is not made there, rather than at the shop's own price. Every
 other country gets the offer as the shop made it.
 
+## Proposed
+
+Two kinds of [proposal](proposals.md) are about markets, read and applied
+by `dashboard/src/market_proposals.rs`:
+
+| Kind | About | Once approved |
+|---|---|---|
+| `market` | a country, by its two letters | it is priced apart by the rule proposed, or changes how (`open_market`): every price there nobody typed is worked out again |
+| `country_price` | a product in a market | the price is typed for the country (`set_country_prices`), or left to the rule again |
+
+An agent prepares the first with `propose_pricing_rule` and a `country`
+(what is left out stays as the market has it; a country not priced apart
+yet starts from its own currency, × 1.00, to the cent), the second with
+`propose_product_change`, a `country` and a `price`, and `variant_id` for
+a product that sells variants. The second says beside the change what the
+shop charges and what the country's rule gives. A price proposed for a
+country that is no market is refused: its rule comes first. Typing a price
+keeps the one a reduction is shown against while it is still above the new
+price. Preparing asks `products:read`, approving `products:manage`, as the
+Markets page and the "Prices by country" tab do. Closing a market stays a
+person's.
+
 ## A country's feed
 
 The feed of a market (`/feeds/{token}/gb-en/google`, and the Meta and

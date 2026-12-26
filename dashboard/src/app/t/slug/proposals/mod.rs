@@ -260,6 +260,18 @@ pub fn subject_url(cx: &Cx, slug: &str, kind: &str, subject_id: &str) -> Option<
         timada_proposals::KIND_NEW_DISCOUNT | timada_proposals::KIND_DISCOUNT => {
             Some(href!(super::discounts::index, slug: slug.to_owned()).resolve(cx))
         }
+        // The Markets page, and the product's prices by country.
+        timada_proposals::KIND_MARKET => {
+            Some(href!(super::markets::index, slug: slug.to_owned()).resolve(cx))
+        }
+        timada_proposals::KIND_COUNTRY_PRICE => {
+            let (product, _) = crate::market_proposals::priced_in(subject_id)?;
+            Some(format!(
+                "{}?tab=countries",
+                href!(product_id::index, slug: slug.to_owned(), product_id::product_id: product.to_owned())
+                    .resolve(cx)
+            ))
+        }
         KIND_CATEGORY | timada_proposals::KIND_NEW_CATEGORY => Some(
             href!(category_id::index, slug: slug.to_owned(), category_id::category_id: subject_id.to_owned())
                 .resolve(cx),
