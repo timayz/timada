@@ -469,6 +469,12 @@ impl Aliexpress {
         })
     }
 
+    /// The euro's reference rates, for what is told in the currency an
+    /// order was paid in.
+    pub(crate) fn euro_rates(&self) -> &dyn crate::ecb::EuroRates {
+        self.euro_rates.as_ref()
+    }
+
     /// Why `lines` could not be bought on AliExpress for `order` now, if
     /// anything: what a shopper is about to be offered in place of goods
     /// AliExpress no longer has is checked as an order is before it is

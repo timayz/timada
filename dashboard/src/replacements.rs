@@ -9,6 +9,12 @@
 //! AliExpress itself, as an order is before it is placed there: still
 //! sold, enough of it, a delivery to the order's country that can be
 //! followed. Nothing reaches the shopper that could not be sent.
+//!
+//! An order is replaced as its country buys: where the shop prices that
+//! country apart, in the currency the order was paid in, a replacement
+//! costs the shopper what it costs there, and what has no price there is
+//! not offered. What it costs the shop is what its supplier asks for it
+//! delivered there, and its delivery time the one to that country.
 
 pub mod proposed;
 
@@ -108,6 +114,7 @@ pub async fn candidates(
             variant_id: missing.variant_id.as_deref(),
             variant_label: missing.variant_label.as_deref(),
             currency: &order.currency,
+            country: &order.shipping.country,
             unit_cents: missing.unit_cents,
             quantity: missing.quantity,
         },
@@ -228,7 +235,16 @@ pub async fn offer(
         return Ok(Err(Refused::Order(OrderError::LineNotFound)));
     };
     let catalog = timada_catalog::Command::new(store.clone(), tenant_id);
-    let shop_delivery = catalog.load_default_delivery_days().await?;
+    let country = order.shipping.country.as_str();
+    // The shop's time to that country, before its usual one.
+    let shop_delivery = match catalog
+        .load_country_delivery_defaults()
+        .await?
+        .get(&country.to_ascii_uppercase())
+    {
+        Some(days) => Some(*days),
+        None => catalog.load_default_delivery_days().await?,
+    };
     let mut choices = Vec::new();
     for (n, pick) in picks.iter().enumerate() {
         let place = n + 1;
@@ -236,12 +252,47 @@ pub async fn offer(
         let Some(product) = catalog.load_product(&pick.product_id).await? else {
             return Ok(Err(Refused::NotSold(place)));
         };
-        let sellable = Sellable::of(&product);
+        let mut sellable = Sellable::of(&product);
+        // What the shop pays is told in the currency it prices in.
+        let own_currency = sellable.currency().map(str::to_owned);
+        // As the order's country buys it, where the shop prices that
+        // country apart in the currency the order was paid in: an order
+        // made before that is replaced at the shop's own prices.
+        if let Some(there) = catalog
+            .load_country_prices(&pick.product_id, country)
+            .await?
+            .filter(|there| there.currency == order.currency)
+        {
+            sellable = sellable.priced_in(&there);
+        }
+        if let Some(days) = catalog
+            .load_country_delivery_days(&pick.product_id, country)
+            .await?
+        {
+            sellable.delivery_days = Some(days);
+        }
         let unit_cost = catalog
-            .load_product_costs(&pick.product_id)
+            .load_product_costs_in(&pick.product_id, country)
             .await?
             .unit_costs(variant)
             .cost_cents;
+        // Kept with the order's costs, which are in the currency it was
+        // paid in: turned at the day's reference rate, as a checkout's
+        // are. Without a rate the cost is not known.
+        let unit_cost = match (unit_cost, own_currency) {
+            (Some(cents), Some(own)) if own != order.currency => {
+                let day = timada_core::civil::format_date(now);
+                match crate::ecb::cross(aliexpress.euro_rates(), &own, &order.currency, &day).await
+                {
+                    Ok(rate) => rate.convert(cents),
+                    Err(reason) => {
+                        tracing::warn!(tenant = %tenant_id, order = %order_id, product = %pick.product_id, currency = %order.currency, costs_currency = %own, ?reason, "no rate between the order's currency and the shop's costs: the replacement is offered without its cost");
+                        None
+                    }
+                }
+            }
+            (cost, _) => cost,
+        };
         let choice = ReplacementChoice::of(&sellable, variant, shop_delivery, unit_cost)
             .filter(|_| sellable.currency() == Some(order.currency.as_str()));
         let Some(choice) = choice else {

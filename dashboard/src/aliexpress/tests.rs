@@ -3142,6 +3142,162 @@ async fn goods_aliexpress_ran_out_of_are_replaced_and_bought() {
     assert_eq!(placed.items[0].sku_id, "12000037002");
 }
 
+/// An order paid in a country the shop prices apart is offered what that
+/// country buys: at the country's price, in its currency, what has no
+/// price there left out, and the cost kept is turned into the currency the
+/// order was paid in (#973).
+#[tokio::test]
+async fn a_replacement_is_offered_as_the_orders_country_buys() {
+    use crate::replacements::{Pick, Refused, offer};
+
+    let shop = Shop::new().await;
+    let catalog = timada_catalog::Command::new(shop.store.clone(), &shop.tenant.id);
+    catalog
+        .publish_product(ALICE, &shop.product_id)
+        .await
+        .unwrap();
+    let product = catalog
+        .load_product(&shop.product_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let (rose, blue) = (
+        product.variants[0].id.clone(),
+        product.variants[1].id.clone(),
+    );
+    let now = crate::auth::now();
+    catalog
+        .open_market(
+            ALICE,
+            timada_catalog::Market {
+                country: "PL".into(),
+                currency: "PLN".into(),
+                multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                ending: timada_catalog::PriceEnding::Cent,
+            },
+        )
+        .await
+        .unwrap();
+
+    // An order to Poland, paid in zlotys, whose goods went.
+    let payment_id = "pi_a-polish-cart".to_owned();
+    shop.provider
+        .hold(&payment_id, &shop.tenant.id, "a-polish-cart", 4000);
+    evento::append("a-polish-order")
+        .tenant(&shop.tenant.id)
+        .original_version(0)
+        .event(&timada_orders::aggregator::Placed {
+            reference: "P7Q4-MZP2".to_owned(),
+            cart_id: "a-polish-cart".to_owned(),
+            email: "ada@example.com".to_owned(),
+            shipping: timada_orders::ShippingAddress {
+                name: "Ada Lovelace".into(),
+                line1: "ul. Nowy Swiat 1".into(),
+                postal_code: "00-001".into(),
+                city: "Warszawa".into(),
+                country: "PL".into(),
+                phone: Some("600 100 200".into()),
+                ..Default::default()
+            },
+            note: None,
+            lines: vec![timada_orders::OrderLine {
+                product_id: shop.product_id.clone(),
+                variant_id: Some(rose.clone()),
+                name: product.name.clone(),
+                unit_amount_cents: 4000,
+                quantity: 1,
+                ..Default::default()
+            }],
+            currency: "PLN".to_owned(),
+            total_cents: 4000,
+            payment: Payment {
+                provider: PROVIDER_STRIPE.to_owned(),
+                payment_id,
+                amount_cents: 4000,
+                currency: "PLN".to_owned(),
+                capture_before: None,
+            },
+            supplier: Some(timada_aliexpress::ALIEXPRESS_SUPPLIER.to_owned()),
+            placed_by: "storefront".to_owned(),
+        })
+        .commit(&shop.store)
+        .await
+        .unwrap();
+    shop.orders()
+        .record_unfilled_line(
+            ALICE,
+            "a-polish-order",
+            &shop.product_id,
+            Some(&rose),
+            "",
+            "",
+        )
+        .await
+        .unwrap();
+
+    let offering = async || {
+        offer(
+            &shop.aliexpress,
+            &shop.store,
+            &shop.tenant.id,
+            ALICE,
+            "a-polish-order",
+            &shop.product_id,
+            Some(&rose),
+            &[Pick {
+                product_id: shop.product_id.clone(),
+                variant_id: Some(blue.clone()),
+            }],
+            now,
+        )
+        .await
+        .unwrap()
+    };
+    // No price in Poland yet: not on sale there, not offered.
+    let unpriced = offering().await;
+    assert!(matches!(unpriced, Err(Refused::NotSold(1))), "{unpriced:?}");
+
+    catalog
+        .set_country_prices(
+            ALICE,
+            &shop.product_id,
+            "PL",
+            &[timada_catalog::HandPrice {
+                variant_id: Some(blue.clone()),
+                amount_cents: Some(3000),
+                compare_at_cents: None,
+            }],
+        )
+        .await
+        .unwrap();
+    offering().await.unwrap();
+
+    let order = shop
+        .orders()
+        .load_order("a-polish-order")
+        .await
+        .unwrap()
+        .unwrap();
+    let offered = order
+        .replacement_offer(&shop.product_id, Some(&rose))
+        .unwrap();
+    let [choice] = offered.choices.as_slice() else {
+        panic!("{:?}", offered.choices);
+    };
+    // What Poland pays for it, not the shop's own price in euros.
+    assert_eq!(choice.unit_amount_cents, 3000);
+    // What the shop pays, in euros, told in zlotys at the day's rate
+    // (4.25 to the euro).
+    let cost = catalog
+        .load_product_costs_in(&shop.product_id, "PL")
+        .await
+        .unwrap()
+        .unit_costs(Some(&blue))
+        .cost_cents
+        .expect("the import said what the product costs");
+    assert_eq!(choice.unit_cost_cents, Some((cost * 425 + 50) / 100));
+}
+
 /// An order asked for and taken on by no node is placed by the sweep once it
 /// waited a minute (#470).
 #[tokio::test]

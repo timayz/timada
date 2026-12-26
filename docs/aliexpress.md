@@ -596,6 +596,17 @@ bought and the shopper's money is still only held. The order page then has a
   where it is bought: a pick imported from AliExpress is read there as an order is
   before it is placed (still sold, enough of it, a delivery to the order's country
   that can be followed). A pick that fails is named, and nothing is offered.
+- **As the order's country buys.** Where the shop prices the order's country apart
+  ([markets](markets.md)), in the currency the order was paid in, what is
+  proposed and offered costs the shopper what it costs in that country, and what has
+  no price there is neither proposed nor offered. An order paid before the country
+  was priced apart in another currency is replaced at the shop's own prices. The
+  cost kept for the order's profit is what the supplier asks for the product
+  delivered to that country, where a read said, turned into the order's currency at
+  the day's reference rate when the shop's costs are in another (without a rate the
+  replacement carries no cost). Its delivery time is the one to that country: the
+  product's there, before its own, before the shop's for that country, before its
+  usual one.
 - **The offer** (`Order::ReplacementOffered`). The shopper is mailed, in the
   language they ordered in, the products offered, what each costs them, and the day
   they answer before (the *Replacement offered* mail, `docs/mail.md`): a day before
