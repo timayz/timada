@@ -163,6 +163,11 @@ pub struct ShopCosts {
     pub payment_fee_bps: u32,
     /// And for each payment whatever its amount.
     pub payment_fee_cents: u64,
+    /// What turning the amount paid into this currency costs, in basis
+    /// points of it: nothing for the shop as a whole, whose usual sale is
+    /// paid in its own currency; what a country paid in another says
+    /// ([`CountryCosts::conversion_bps`]).
+    pub conversion_bps: u32,
 }
 
 impl ShopCosts {
@@ -173,6 +178,36 @@ impl ShopCosts {
         share as u64 + self.payment_fee_cents
     }
 
+    /// What turning a payment of `amount_cents` into the shop's currency
+    /// costs, rounded to the nearest cent.
+    pub fn conversion(&self, amount_cents: u64) -> u64 {
+        let share = (u128::from(amount_cents) * u128::from(self.conversion_bps) + 5_000) / 10_000;
+        share as u64
+    }
+
+    /// What a sale to a country that said `there` costs: what the country
+    /// said, and the shop's usual for the rest.
+    pub fn in_country(&self, there: &CountryCosts) -> ShopCosts {
+        let border = match (there.import_cents, there.import_bps) {
+            (None, None) => self.border(),
+            (cents, bps) => Border {
+                bps: bps.unwrap_or(0),
+                cents: cents.unwrap_or(0),
+            },
+        };
+        ShopCosts {
+            currency: self.currency.clone(),
+            shipping_cents: there.shipping_cents.unwrap_or(self.shipping_cents),
+            import_cents: border.cents,
+            import_bps: border.bps,
+            supplier_tax_bps: self.supplier_tax_bps,
+            fixed_cents: self.fixed_cents,
+            payment_fee_bps: there.payment_fee_bps.unwrap_or(self.payment_fee_bps),
+            payment_fee_cents: there.payment_fee_cents.unwrap_or(self.payment_fee_cents),
+            conversion_bps: there.conversion_bps,
+        }
+    }
+
     /// What the border charges for the shop's goods, as a rule.
     pub fn border(&self) -> Border {
         Border {
@@ -180,6 +215,52 @@ impl ShopCosts {
             cents: self.import_cents,
         }
     }
+}
+
+/// What a sale to one country costs the shop where that is not its usual,
+/// in the currency of the shop's costs: a card from abroad costs more to
+/// take, a parcel costs more or less to send there, the border there
+/// charges its own way, and money paid in another currency costs something
+/// to turn into the shop's (#970). `None` is the shop's usual.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+pub struct CountryCosts {
+    /// What sending a parcel there costs the shop.
+    pub shipping_cents: Option<u64>,
+    /// What the border there charges for one kind of item in a parcel,
+    /// whatever it is worth. A country that says this or the share says the
+    /// whole of its border: the one left out is nothing.
+    pub import_cents: Option<u64>,
+    /// And as a share of what the goods are worth, in basis points.
+    pub import_bps: Option<u32>,
+    /// What the payment provider keeps of an amount paid from there, in
+    /// basis points.
+    pub payment_fee_bps: Option<u32>,
+    /// And for each payment whatever its amount.
+    pub payment_fee_cents: Option<u64>,
+    /// What turning the amount paid there into the shop's currency costs,
+    /// in basis points of it; nothing where the country pays in the shop's
+    /// currency.
+    pub conversion_bps: u32,
+}
+
+impl CountryCosts {
+    /// Whether the country says nothing of its own: the shop's usual
+    /// counts for all of it.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The most countries a shop says the costs of apart.
+pub const MAX_COST_COUNTRIES: usize = 60;
+
+/// An amount of `cents` in one currency turned into another at `micros`
+/// millionths of the second for one of the first, to the nearest minor
+/// unit, halves up: how a price paid in a country's currency is read
+/// against costs in the shop's.
+pub fn converted(cents: u64, micros: u64) -> u64 {
+    let exact = u128::from(cents) * u128::from(micros) + 500_000;
+    u64::try_from(exact / 1_000_000).unwrap_or(u64::MAX)
 }
 
 /// The largest share of the goods' value the border may be said to charge:
@@ -209,6 +290,9 @@ pub struct Margin {
     pub import_cents: u64,
     pub fixed_cents: u64,
     pub payment_fee_cents: u64,
+    /// What turning the price into the shop's currency costs, where it is
+    /// paid in another.
+    pub conversion_cents: u64,
 }
 
 impl Margin {
@@ -237,17 +321,23 @@ impl Margin {
             import_cents: unit.border(shop).on(cost_cents),
             fixed_cents: shop.map_or(0, |shop| shop.fixed_cents),
             payment_fee_cents: shop.map_or(0, |shop| shop.payment_fee(price_cents)),
+            conversion_cents: shop.map_or(0, |shop| shop.conversion(price_cents)),
         })
+    }
+
+    /// What the sale costs beyond the goods and the VAT: sending, the
+    /// border, the fixed costs, the payment and the conversion.
+    pub fn sale_costs_cents(&self) -> u64 {
+        self.shipping_cents
+            + self.import_cents
+            + self.fixed_cents
+            + self.payment_fee_cents
+            + self.conversion_cents
     }
 
     /// Everything the sale costs, VAT included.
     pub fn costs_cents(&self) -> u64 {
-        self.vat_cents
-            + self.cost_cents
-            + self.shipping_cents
-            + self.import_cents
-            + self.fixed_cents
-            + self.payment_fee_cents
+        self.vat_cents + self.cost_cents + self.sale_costs_cents()
     }
 
     /// What is left of the price; negative when the sale loses money.
@@ -352,6 +442,7 @@ mod tests {
             fixed_cents: 100,
             payment_fee_bps: 150,
             payment_fee_cents: 25,
+            conversion_bps: 0,
         }
     }
 
@@ -457,6 +548,63 @@ mod tests {
         // A shop that said no tax counts none.
         let margin = Margin::of(9_000, "EUR", 0, inside, Some(&self::shop())).unwrap();
         assert_eq!(margin.import_cents, 0);
+    }
+
+    /// A country says what differs there; the rest is the shop's usual.
+    #[test]
+    fn a_country_s_costs_stand_over_the_shop_s_where_it_says() {
+        let shop = ShopCosts {
+            import_bps: 1_000,
+            supplier_tax_bps: 800,
+            ..shop()
+        };
+        assert_eq!(shop.in_country(&CountryCosts::default()), shop);
+        // A card from abroad, a parcel that pays nothing at the border, and
+        // pounds to turn into euros.
+        let britain = CountryCosts {
+            shipping_cents: Some(250),
+            import_cents: Some(0),
+            payment_fee_bps: Some(325),
+            conversion_bps: 200,
+            ..CountryCosts::default()
+        };
+        let there = shop.in_country(&britain);
+        assert_eq!(there.shipping_cents, 250);
+        // The amount alone says the whole border: no share left.
+        assert_eq!(there.border(), Border::default());
+        assert_eq!(there.payment_fee_bps, 325);
+        assert_eq!(there.payment_fee_cents, 25);
+        assert_eq!(there.fixed_cents, 100);
+        assert_eq!(there.supplier_tax_bps, 800);
+        assert_eq!(there.currency, "EUR");
+        // 60.00: 3.25 % and 0.25 to the provider, 2 % to turn it.
+        let margin = Margin::of(6_000, "EUR", 0, cost(1_500), Some(&there)).unwrap();
+        assert_eq!(margin.payment_fee_cents, 220);
+        assert_eq!(margin.conversion_cents, 120);
+        assert_eq!(margin.import_cents, 0);
+        assert_eq!(margin.sale_costs_cents(), 250 + 100 + 220 + 120);
+        assert_eq!(margin.margin_cents(), 6_000 - 1_500 - 690);
+        // A share alone leaves the amount at nothing.
+        let states = CountryCosts {
+            import_bps: Some(2_500),
+            ..CountryCosts::default()
+        };
+        assert_eq!(
+            shop.in_country(&states).border(),
+            Border {
+                bps: 2_500,
+                cents: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_price_in_another_currency_is_turned_at_the_rate() {
+        // 43.90 £ at 1.1533 € a pound.
+        assert_eq!(converted(4_390, 1_153_300), 5_063);
+        assert_eq!(converted(4_390, 1_000_000), 4_390);
+        assert_eq!(converted(1, 499_999), 0);
+        assert_eq!(converted(1, 500_000), 1);
     }
 
     #[test]

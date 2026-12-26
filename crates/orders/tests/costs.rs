@@ -14,6 +14,7 @@ fn shop_costs() -> ShopCosts {
         fixed_cents: 100,
         payment_fee_bps: 150,
         payment_fee_cents: 25,
+        conversion_bps: 0,
     }
 }
 

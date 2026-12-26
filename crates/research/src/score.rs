@@ -118,6 +118,7 @@ impl Sale {
             fixed_cents: self.fixed_cents,
             payment_fee_bps: self.payment_fee_bps,
             payment_fee_cents: self.payment_fee_cents,
+            conversion_bps: 0,
         };
         let unit = UnitCosts {
             cost_cents: self.cost_cents,

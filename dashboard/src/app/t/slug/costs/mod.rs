@@ -2,12 +2,17 @@
 //! its margins are graded, for members with `products:read`; those with
 //! `products:manage` change them. Read from the tenant's own stream, so a
 //! change shows at once. What each product costs is said on its own page,
-//! where its margin is worked out from both.
+//! where its margin is worked out from both. A country where a sale costs
+//! something else says so here too (#970): `?country=GB` opens its form on
+//! what it said.
 
+pub mod country;
 pub mod set;
 pub mod tiers;
 
-use timada_catalog::{CURRENCIES, FEED_LABELS, parse_amount};
+use timada_catalog::{
+    CURRENCIES, CountryCosts, FEED_LABELS, ShopCosts, format_money, parse_amount,
+};
 use timada_tenancy::{PERMISSION_PRODUCTS_MANAGE, PERMISSION_PRODUCTS_READ};
 use topcoat::{
     Result,
@@ -19,7 +24,7 @@ use topcoat::{
 use super::products::catalog;
 use super::{TenantAccess, TenantNav, require_tenant, slug};
 use crate::app::auth::Flash;
-use crate::components::button::button;
+use crate::components::button::{ButtonSize, ButtonVariant, button};
 use crate::components::field::{field, field_description, field_label};
 use crate::components::input::input;
 use crate::components::select::select;
@@ -29,6 +34,60 @@ use crate::ui::{LINK, Shell, document, notice, page_header, section_card};
 struct CostsQuery {
     error: Option<String>,
     message: Option<String>,
+    /// The country whose costs the form opens on.
+    country: Option<String>,
+}
+
+/// A country's costs as its line says them: what differs from the shop's
+/// usual, in words.
+struct CountryLine {
+    code: String,
+    name: String,
+    says: Vec<String>,
+}
+
+impl CountryLine {
+    fn of(code: &str, there: &CountryCosts, shop: &ShopCosts) -> Self {
+        let money = |cents: u64| format_money(cents, &shop.currency);
+        let percent = |bps: u32| timada_core::format_amount(u64::from(bps));
+        let mut says = Vec::new();
+        if let Some(cents) = there.shipping_cents {
+            says.push(format!("sending a parcel {}", money(cents)));
+        }
+        if there.import_cents.is_some() || there.import_bps.is_some() {
+            let border = shop.in_country(there).border();
+            says.push(match (border.bps, border.cents) {
+                (0, 0) => "nothing at the border".to_owned(),
+                (0, cents) => format!("{} at the border", money(cents)),
+                (bps, 0) => format!("{} % of the goods at the border", percent(bps)),
+                (bps, cents) => format!(
+                    "{} % of the goods and {} at the border",
+                    percent(bps),
+                    money(cents)
+                ),
+            });
+        }
+        if there.payment_fee_bps.is_some() || there.payment_fee_cents.is_some() {
+            let costs = shop.in_country(there);
+            says.push(format!(
+                "payment fee {} % and {}",
+                percent(costs.payment_fee_bps),
+                money(costs.payment_fee_cents)
+            ));
+        }
+        if there.conversion_bps > 0 {
+            says.push(format!(
+                "{} % to turn the payment into {}",
+                percent(there.conversion_bps),
+                shop.currency
+            ));
+        }
+        Self {
+            code: code.to_owned(),
+            name: timada_core::languages::country_name(code).to_owned(),
+            says,
+        }
+    }
 }
 
 /// The page, with a flash error code or message.
@@ -36,6 +95,12 @@ pub fn costs_url(cx: &Cx, slug: &str, error: Option<&str>, message: Option<&str>
     href!(index, slug: slug.to_owned())
         .query(Flash { error, message })
         .resolve(cx)
+}
+
+/// What opens the page on a country's costs.
+#[derive(serde::Serialize)]
+struct OpenCountry<'a> {
+    country: &'a str,
 }
 
 /// A share typed as a percentage (`1.5`), in basis points; `None` for
@@ -60,6 +125,37 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .await
         .map_err(topcoat::Error::from_anyhow)?;
     let tiers = state.tiers();
+    let said = state.costs.is_some();
+    let lines: Vec<CountryLine> = state
+        .costs
+        .iter()
+        .flat_map(|shop| {
+            state
+                .countries
+                .iter()
+                .map(|(code, there)| CountryLine::of(code, there, shop))
+        })
+        .collect();
+    // The country the form opens on, and what it said.
+    let opened = query
+        .country
+        .as_deref()
+        .map(|country| country.trim().to_ascii_uppercase())
+        .filter(|country| country.len() == 2);
+    let there = opened
+        .as_deref()
+        .and_then(|country| state.countries.get(country))
+        .copied()
+        .unwrap_or_default();
+    let typed = |cents: Option<u64>| cents.map(timada_core::format_amount).unwrap_or_default();
+    let typed_share = |bps: Option<u32>| typed(bps.map(u64::from));
+    let there_shipping = typed(there.shipping_cents);
+    let there_import = typed(there.import_cents);
+    let there_import_share = typed_share(there.import_bps);
+    let there_fee_percent = typed_share(there.payment_fee_bps);
+    let there_fee_fixed = typed(there.payment_fee_cents);
+    let there_conversion = typed_share(Some(there.conversion_bps).filter(|bps| *bps > 0));
+    let countries = timada_core::languages::countries();
     let costs = state.costs.unwrap_or_default();
     let amount = timada_core::format_amount;
     let currency = if costs.currency.is_empty() {
@@ -164,6 +260,106 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         }
                     </fieldset>
                 </form>
+            )
+
+            section_card(
+                title: Some("What a sale costs in a country"),
+                description: Some("Only where a country differs from the above: a card from abroad costs more to take, a parcel costs more or less to send there, the border there charges its own way, a payment in another currency costs something to turn into the shop's. A field left empty counts the shop's usual. The margins of that country, the tiers of its feed and the profit of an order delivered there are worked out from it."),
+                attrs: attributes! { data-country-costs="" },
+                if !said {
+                    <p class="text-sm text-muted-foreground" data-country-costs-wait="">"Save what a sale costs the shop first: a country's costs are read against them."</p>
+                } else {
+                    if !lines.is_empty() {
+                        <ul class="mb-6 flex max-w-2xl flex-col gap-3" data-country-lines="">
+                            for line in &lines {
+                                <li class="flex flex-wrap items-center justify-between gap-2 text-sm" data-country-line=(&line.code)>
+                                    <span>
+                                        <span class="font-medium">(&line.name)</span>
+                                        ": " (line.says.join(", ")) "."
+                                    </span>
+                                    <span class="flex items-center gap-3">
+                                        <a class=(LINK) href=(href!(index, slug: slug.clone()).query(OpenCountry { country: &line.code }).resolve(cx))>
+                                            "Change" <span class="sr-only">" the costs of " (&line.name)</span>
+                                        </a>
+                                        if can_manage {
+                                            <form method="post" action=(href!(country::country, slug: slug.clone()))>
+                                                <input type="hidden" name="country" value=(&line.code) />
+                                                button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" },
+                                                    "Back to the shop's usual" <span class="sr-only">" in " (&line.name)</span>
+                                                )
+                                            </form>
+                                        }
+                                    </span>
+                                </li>
+                            }
+                        </ul>
+                    }
+                    <form method="post" action=(href!(country::country, slug: slug.clone())) data-country-costs-form="">
+                        <fieldset disabled=(!can_manage) class="flex max-w-xl flex-col gap-4">
+                            field(
+                                field_label(attrs: attributes! { for="there-country" }, "Country")
+                                select(
+                                    attrs: attributes! { id="there-country" name="country" class="w-64" required="" },
+                                    <option value="" selected=(opened.is_none())>"Choose a country"</option>
+                                    for (code, name) in &countries {
+                                        <option value=(*code) selected=(opened.as_deref() == Some(*code))>(*name)</option>
+                                    }
+                                )
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="there-shipping" }, "A parcel sent there (" (&currency) ")")
+                                field_description(attrs: attributes! { id="there-shipping-hint" }, "The shop's: " (&shipping) ".")
+                                input(attrs: attributes! {
+                                    id="there-shipping" name="shipping" type="text" inputmode="decimal" class="w-40"
+                                    aria-describedby="there-shipping-hint" value=(&there_shipping)
+                                })
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="there-import-share" }, "At the border there, in % of what the goods cost")
+                                field_description(attrs: attributes! { id="there-import-share-hint" }, "The shop's: " (&import_share) " %. This field and the next go together: one filled in alone leaves the other at nothing.")
+                                input(attrs: attributes! {
+                                    id="there-import-share" name="import_share" type="text" inputmode="decimal" class="w-40"
+                                    aria-describedby="there-import-share-hint" value=(&there_import_share)
+                                })
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="there-import" }, "At the border there, for each kind of item (" (&currency) ")")
+                                field_description(attrs: attributes! { id="there-import-hint" }, "The shop's: " (&import) ". Enter 0 where the border charges nothing for each parcel, as the United Kingdom does under 135 £.")
+                                input(attrs: attributes! {
+                                    id="there-import" name="import" type="text" inputmode="decimal" class="w-40"
+                                    aria-describedby="there-import-hint" value=(&there_import)
+                                })
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="there-fee-percent" }, "Payment fee there, in % of the amount paid")
+                                field_description(attrs: attributes! { id="there-fee-percent-hint" }, "The shop's: " (&fee_percent) " %. A card issued in another country than the shop's costs more to take.")
+                                input(attrs: attributes! {
+                                    id="there-fee-percent" name="fee_percent" type="text" inputmode="decimal" class="w-40"
+                                    aria-describedby="there-fee-percent-hint" value=(&there_fee_percent)
+                                })
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="there-fee-fixed" }, "Payment fee there, for each payment (" (&currency) ")")
+                                field_description(attrs: attributes! { id="there-fee-fixed-hint" }, "The shop's: " (&fee_fixed) ".")
+                                input(attrs: attributes! {
+                                    id="there-fee-fixed" name="fee_fixed" type="text" inputmode="decimal" class="w-40"
+                                    aria-describedby="there-fee-fixed-hint" value=(&there_fee_fixed)
+                                })
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="there-conversion" }, "Turning the payment into " (&currency) ", in % of the amount paid")
+                                field_description(attrs: attributes! { id="there-conversion-hint" }, "What the payment provider keeps to turn what a shopper there pays into the shop's currency. Leave it empty where the country pays in " (&currency) ".")
+                                input(attrs: attributes! {
+                                    id="there-conversion" name="conversion" type="text" inputmode="decimal" class="w-40"
+                                    aria-describedby="there-conversion-hint" value=(&there_conversion)
+                                })
+                            )
+                            if can_manage {
+                                <div>button(attrs: attributes! { type="submit" }, "Record this country")</div>
+                            }
+                        </fieldset>
+                    </form>
+                }
             )
 
             section_card(

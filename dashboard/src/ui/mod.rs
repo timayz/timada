@@ -162,6 +162,13 @@ pub fn describe_error(code: &str) -> &'static str {
         "invalid_supplier_tax" => {
             "The tax a supplier adds is a percentage of what the goods cost, from 0 to 100 (8)."
         }
+        "invalid_conversion" => {
+            "Turning a payment into the shop's currency costs a percentage of it, from 0 to 100 (2)."
+        }
+        "sale_costs_missing" => {
+            "Say what a sale costs the shop first: a country's costs are read against them."
+        }
+        "too_many_cost_countries" => "A shop says the costs of at most sixty countries apart.",
         "invalid_margin_tiers" => {
             "A high margin starts above a medium one, both between 0 and 100 % of the price."
         }

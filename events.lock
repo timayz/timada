@@ -144,6 +144,8 @@ event timada-catalog/ProductSku::Claimed { product_id: String, variant_id: Strin
 event timada-catalog/ProductSku::Released unit
 event timada-catalog/ProductSlug::Claimed { product_id: String, product_version: u16 }
 event timada-catalog/ProductSlug::Released unit
+event timada-catalog/SaleCosts::CountryCostsForgotten { country: String, forgotten_by: String }
+event timada-catalog/SaleCosts::CountryCostsSet { country: String, costs: CountryCosts, set_by: String }
 event timada-catalog/SaleCosts::ImportShareSet { import_bps: u32, set_by: String }
 event timada-catalog/SaleCosts::MarginTiersSet { medium_from_bps: u32, high_from_bps: u32, feed_label: Option<u8>, set_by: String }
 event timada-catalog/SaleCosts::SaleCostsSet { currency: String, shipping_cents: u64, import_cents: u64, fixed_cents: u64, payment_fee_bps: u32, payment_fee_cents: u64, set_by: String }
@@ -668,6 +670,7 @@ type timada_aliexpress::aggregator::NewSku { sku_id: String, selections: Vec<(St
 type timada_aliexpress::aggregator::SkuLink { sku_id: String, variant_id: Option<String>, cost_cents: u64 }
 type timada_aliexpress::aggregator::forward::ForwardItem { ae_product_id: String, sku_id: String, quantity: u32, service_name: String }
 type timada_aliexpress::value_object::RenewedTokens { access_token_sealed: Vec<u8>, refresh_token_sealed: Vec<u8>, expires_at: u64, refresh_expires_at: u64, account: String }
+type timada_catalog::margin::CountryCosts { shipping_cents: Option<u64>, import_cents: Option<u64>, import_bps: Option<u32>, payment_fee_bps: Option<u32>, payment_fee_cents: Option<u64>, conversion_bps: u32 }
 type timada_catalog::market::CountryAmount { variant_id: Option<String>, amount_cents: u64, compare_at_cents: Option<u64> }
 type timada_catalog::market::HandPrice { variant_id: Option<String>, amount_cents: Option<u64>, compare_at_cents: Option<u64> }
 type timada_catalog::market::PriceBasis { currency: String, amounts: Vec<CountryAmount>, multiplier_bps: u32, ending: String, rate_micros: u64, rate_day: String }
