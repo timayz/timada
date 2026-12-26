@@ -418,6 +418,13 @@ async fn margins_by_country(
             None => None,
         };
         let vat_bps = vat.rate_in(&sale.country, product.tax_category());
+        // What its supplier asks for it delivered there, where a read said.
+        let there = catalog
+            .load_supplier_costs(&product.id, &sale.country)
+            .await?;
+        let costs = there
+            .as_ref()
+            .map_or_else(|| costs.clone(), |there| costs.in_country(there));
         let item = |variant_id: Option<&str>| {
             let price = if sale.priced_apart {
                 held.as_ref()
@@ -463,6 +470,9 @@ async fn margins_by_country(
             "rate_day": rate_day,
             "no_rate": sale.turned == crate::margins::Turned::NoRate,
             "vat_percent": f64::from(vat_bps) / 100.0,
+            // Whether the cost counted is what the supplier asks for the
+            // product delivered to that country.
+            "supplier_cost_there": there.is_some(),
             "items": items,
         }));
     }

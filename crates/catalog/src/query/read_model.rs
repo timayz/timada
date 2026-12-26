@@ -32,6 +32,7 @@ use timada_core::db::{
 use timada_core::{Picture, Rendition};
 
 use crate::aggregator::category::Category;
+use crate::aggregator::country_cost::CountryCost;
 use crate::aggregator::feed::Feed;
 use crate::aggregator::market::{CountryPrice, Markets};
 use crate::aggregator::stock::StockItem;
@@ -64,6 +65,7 @@ pub fn read_model_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(on_word_event())
         .handler(on_markets_event())
         .handler(on_country_price_event())
+        .handler(on_country_cost_event())
         .any_routing_key()
 }
 
@@ -211,6 +213,35 @@ async fn on_word_event<E: Executor>(
     )
     .await?;
     Ok(())
+}
+
+/// What a supplier asks for a product delivered to a country, one row a
+/// product and a country a read said something of.
+#[evento::subscription_all]
+async fn on_country_cost_event<E: Executor>(
+    context: &Context<'_, E>,
+    event: RawEvent<CountryCost>,
+) -> anyhow::Result<()> {
+    let db: Db = context.extract();
+    let Some(state) = crate::command::country_cost_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+    else {
+        return Ok(());
+    };
+    if superseded(&event, state.aggregate_version) {
+        return Ok(());
+    }
+    crate::query::feed::settle_supplier_costs(
+        &db,
+        &event.tenant,
+        &state.product_id,
+        &state.country,
+        state.costs.as_ref(),
+    )
+    .await
 }
 
 /// What the shop pays for the things a product sells, one row a product
@@ -486,6 +517,7 @@ pub(crate) async fn delete_product_rows(
                 "DELETE FROM catalog_variants WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_feed_products WHERE tenant_id = ?1 AND id = ?2",
                 "DELETE FROM catalog_product_costs WHERE tenant_id = ?1 AND product_id = ?2",
+                "DELETE FROM catalog_country_costs WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_products WHERE tenant_id = ?1 AND id = ?2",
             ] {
                 execute(tx, statement, (*tenant_id, *product_id)).await?;

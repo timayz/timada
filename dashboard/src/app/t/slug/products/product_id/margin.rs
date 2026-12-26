@@ -109,10 +109,13 @@ pub struct CountryMargins {
 
 impl CountryMargins {
     /// The country `sale` for `product`: each thing at its price there
-    /// (`held`, in a country priced apart; the shop's own elsewhere).
+    /// (`held`, in a country priced apart; the shop's own elsewhere), with
+    /// what the shop pays for it there (`costs`: what its supplier asks
+    /// for it delivered there when `supplier_read`, its own otherwise).
     pub fn of(
         product: &ProductState,
         costs: &ProductCosts,
+        supplier_read: bool,
         tiers: MarginTiers,
         vat: PriceVat,
         sale: &CountrySale,
@@ -179,6 +182,9 @@ impl CountryMargins {
         } else {
             format!(" VAT in the price: {}.", format_rate_fr(vat_bps))
         });
+        if supplier_read {
+            read_with.push_str(" Cost: what the supplier asks for it delivered there.");
+        }
         if let Some(shop) = sale
             .costs
             .as_ref()

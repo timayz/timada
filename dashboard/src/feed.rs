@@ -274,6 +274,7 @@ pub async fn in_market(
         .await;
         margin.rate = sale.feed_rate(&own_currency);
         margin.costs = sale.costs;
+        margin.country = Some(sale.country);
     }
     let main = languages.is_none_or(|languages| languages.main == market.language);
     let mut read: Vec<String> = Vec::new();
@@ -455,16 +456,33 @@ fn review_pages_of(db: Db, tenant_id: String, shop: FeedShop, page: i64) -> Page
 /// (`None` once there is none left): the product's own, whatever it is
 /// called in the language. For a country the shop prices apart (`market`),
 /// each at that country's prices, without the ones that have none there.
+/// For a feed that grades margins for a country (`costed_for`), each with
+/// what its supplier asks for it delivered there.
 pub(crate) async fn worded_products(
     db: &Db,
     tenant_id: &str,
     wording: Option<&FeedWording>,
     market: Option<&timada_catalog::FeedMarket>,
+    costed_for: Option<&str>,
     after: Option<&str>,
     page: i64,
 ) -> anyhow::Result<(Vec<timada_catalog::FeedProduct>, Option<String>)> {
     let mut products = feed_products(db, tenant_id, after, page).await?;
     let last = products.last().map(|product| product.id.clone());
+    // What each costs the shop delivered to the country the feed grades
+    // its margins for, where a supplier's read said: a seek a product.
+    if let Some(country) = costed_for {
+        let mut costed = Vec::with_capacity(products.len());
+        for product in products {
+            costed.push(
+                match timada_catalog::supplier_costs(db, tenant_id, &product.id, country).await? {
+                    Some(there) => product.costed_in(&there),
+                    None => product,
+                },
+            );
+        }
+        products = costed;
+    }
     if let Some(market) = market {
         let mut priced = Vec::with_capacity(products.len());
         for product in products {
@@ -523,6 +541,9 @@ fn pages_of(
                     &tenant_id,
                     wording.as_ref(),
                     shop.market.as_ref(),
+                    shop.margin
+                        .as_ref()
+                        .and_then(|margin| margin.country.as_deref()),
                     after.as_deref(),
                     page,
                 )

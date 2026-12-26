@@ -4,8 +4,9 @@ use common::*;
 use evento::ProjectionAggregate;
 use timada_catalog::{
     CatalogError, Command, CountryCosts, DefineVariant, MAX_AMOUNT_CENTS, MAX_FEE_BPS,
-    MAX_IMPORT_BPS, MarginTiers, OptionSelection, OwnCosts, ProductCosts, ShopCosts, UnitCosts,
-    VariantCost, feed_products, product_cost_id, product_costs, read_model_subscription,
+    MAX_IMPORT_BPS, MarginTiers, OptionSelection, OwnCosts, ProductCosts, ShopCosts, SupplierCosts,
+    UnitCosts, VariantCost, feed_products, product_cost_id, product_costs, read_model_subscription,
+    unit_cost,
 };
 
 /// A product's own sending and border amounts, its share of the border left
@@ -568,6 +569,104 @@ async fn a_country_says_what_a_sale_there_costs() {
     assert_eq!(again.aggregate_version().unwrap(), version + 3);
 }
 
+/// What a supplier asks for a product delivered to a country is kept apart
+/// from its own costs, a stream a product and a country (#970).
+#[tokio::test]
+async fn a_supplier_s_read_says_what_a_product_costs_in_a_country() {
+    let cmd = command().await;
+    let (product_id, beige, blue) = harness(&cmd).await;
+    cmd.set_variant_costs(
+        ALICE,
+        &product_id,
+        &[cost(&beige, Some(400)), cost(&blue, Some(420))],
+    )
+    .await
+    .unwrap();
+    let read = |beige_cents: u64| SupplierCosts {
+        currency: "eur".into(),
+        costs: vec![unit_cost(Some(&beige), beige_cents)],
+        border_free: false,
+        shipped_inside: false,
+    };
+    assert_eq!(
+        cmd.load_supplier_costs(&product_id, "GB").await.unwrap(),
+        None
+    );
+    assert!(
+        cmd.record_supplier_costs("aliexpress", &product_id, "gb", read(310), 100)
+            .await
+            .unwrap()
+    );
+    let there = cmd
+        .load_supplier_costs(&product_id, "GB")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(there.currency, "EUR");
+    assert_eq!(there.cost_of(Some(&beige)), Some(310));
+    // In that country: the beige at what the supplier asks there, the blue,
+    // which it does not quote there, without a cost.
+    let british = cmd.load_product_costs_in(&product_id, "gb").await.unwrap();
+    assert_eq!(british.cost_of(Some(&beige)), Some(310));
+    assert_eq!(british.cost_of(Some(&blue)), None);
+    // Everywhere else, and at home, its own.
+    let own = cmd.load_product_costs(&product_id).await.unwrap();
+    assert_eq!(own.cost_of(Some(&beige)), Some(400));
+    assert_eq!(
+        cmd.load_product_costs_in(&product_id, "DE").await.unwrap(),
+        own
+    );
+
+    // Within the tolerance of what is kept: nothing written. Past it, or
+    // at another border, a new read.
+    assert!(
+        !cmd.record_supplier_costs("aliexpress", &product_id, "GB", read(313), 100)
+            .await
+            .unwrap()
+    );
+    assert!(
+        cmd.record_supplier_costs("aliexpress", &product_id, "GB", read(330), 100)
+            .await
+            .unwrap()
+    );
+    assert!(
+        cmd.record_supplier_costs(
+            "aliexpress",
+            &product_id,
+            "GB",
+            SupplierCosts {
+                border_free: true,
+                ..read(330)
+            },
+            100
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        cmd.load_product_costs_in(&product_id, "GB")
+            .await
+            .unwrap()
+            .border_free
+    );
+
+    // The supplier no longer delivers there: the product's own again.
+    cmd.forget_supplier_costs("aliexpress", &product_id, "GB")
+        .await
+        .unwrap();
+    cmd.forget_supplier_costs("aliexpress", &product_id, "GB")
+        .await
+        .unwrap();
+    assert_eq!(
+        cmd.load_product_costs_in(&product_id, "GB").await.unwrap(),
+        own
+    );
+    // A country nothing was kept for has nothing to forget.
+    cmd.forget_supplier_costs("aliexpress", &product_id, "US")
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn the_tiers_may_come_before_the_costs() {
     let cmd = command().await;
@@ -625,6 +724,45 @@ async fn the_rows_carry_the_costs_to_the_feed() {
     assert_eq!(of(&id).costs, wanted);
     assert_eq!(of(&id).costs.unit_costs(Some(&beige)).cost_cents, Some(700));
     assert!(of(&mug.id).costs.is_empty(), "nothing said, no row");
+
+    // What a supplier asks for it delivered to a country has a row of its
+    // own, which the feed of that country grades it with (#970).
+    let there = SupplierCosts {
+        currency: "EUR".into(),
+        costs: vec![unit_cost(Some(&beige), 610)],
+        border_free: true,
+        shipped_inside: false,
+    };
+    cmd.record_supplier_costs("aliexpress", &id, "GB", there.clone(), 0)
+        .await
+        .unwrap();
+    catch_up().await;
+    assert_eq!(
+        timada_catalog::supplier_costs(&pool, TENANT, &id, "GB")
+            .await
+            .unwrap(),
+        Some(there.clone())
+    );
+    assert_eq!(
+        timada_catalog::supplier_costs(&pool, TENANT, &id, "DE")
+            .await
+            .unwrap(),
+        None
+    );
+    let british = of(&id).clone().costed_in(&there);
+    assert_eq!(british.costs.unit_costs(Some(&beige)).cost_cents, Some(610));
+    assert!(british.costs.border_free);
+    assert_eq!(british.costs.own_shipping_cents, Some(250));
+    cmd.forget_supplier_costs("aliexpress", &id, "GB")
+        .await
+        .unwrap();
+    catch_up().await;
+    assert_eq!(
+        timada_catalog::supplier_costs(&pool, TENANT, &id, "GB")
+            .await
+            .unwrap(),
+        None
+    );
 
     // Costs forgotten leave no row behind.
     cmd.set_variant_costs(ALICE, &id, &[cost(&beige, None)])

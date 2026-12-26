@@ -785,9 +785,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     .map_err(topcoat::Error::from_anyhow)?,
                 None => None,
             };
+            // What its supplier asks for it delivered there, where a read
+            // said.
+            let there = gateway
+                .load_supplier_costs(&product.id, &sale.country)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?;
             countries.push(margin::CountryMargins::of(
                 &product,
-                &own,
+                &there
+                    .as_ref()
+                    .map_or_else(|| own.clone(), |there| own.in_country(there)),
+                there.is_some(),
                 costs.tiers(),
                 vat,
                 sale,

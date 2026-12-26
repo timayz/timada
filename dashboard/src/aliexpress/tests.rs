@@ -4014,22 +4014,51 @@ async fn a_market_priced_from_the_suppliers_cost_reads_the_item_for_that_country
         .unwrap();
     let price_countries = async || {
         shop.aliexpress
-            .price_countries(&shop.store, &shop.tenant, &company, &shop.link_id, false)
+            .read_countries(&shop.store, &shop.tenant, &company, &shop.link_id, false)
             .await
             .unwrap()
+            .priced
     };
 
-    // From the shop's price while the shop said nothing else: no read.
+    // A country the shop prices apart is read whatever its prices start
+    // from: what the supplier asks delivered there is kept as the
+    // product's costs in that country (#970), its prices left alone.
     let reads = shop.stand_in.reads();
     assert_eq!(price_countries().await, 0);
-    assert_eq!(shop.stand_in.reads(), reads);
+    assert_eq!(shop.stand_in.reads(), reads + 1);
+    let there = catalog
+        .load_supplier_costs(&shop.product_id, "CH")
+        .await
+        .unwrap()
+        .expect("what the supplier asks delivered to Switzerland");
+    assert_eq!(there.currency, "EUR");
+    // Each combination as the supplier quotes it there: 4.31 for the
+    // first, with none of the EU's charges the shop's own cost holds.
+    assert_eq!(there.costs.len(), 2);
+    assert_eq!(there.costs[0].cost_cents, 431);
+    let own = catalog.load_product_costs(&shop.product_id).await.unwrap();
+    let swiss = catalog
+        .load_product_costs_in(&shop.product_id, "ch")
+        .await
+        .unwrap();
+    let thing = there.costs[0].variant_id.as_deref();
+    assert_eq!(swiss.cost_of(thing), Some(431));
+    assert!(own.cost_of(thing).unwrap() > 431);
+    // A country nothing was read for costs what the product does.
+    assert_eq!(
+        catalog
+            .load_product_costs_in(&shop.product_id, "US")
+            .await
+            .unwrap(),
+        own
+    );
 
     catalog
         .set_market_cost_basis(ALICE, "CH", true)
         .await
         .unwrap();
     assert_eq!(price_countries().await, 1);
-    assert_eq!(shop.stand_in.reads(), reads + 1);
+    assert_eq!(shop.stand_in.reads(), reads + 2);
     assert_eq!(
         shop.stand_in
             .read_for
@@ -4067,6 +4096,14 @@ async fn a_market_priced_from_the_suppliers_cost_reads_the_item_for_that_country
         .unwrap()
         .unwrap();
     assert_eq!(held.amount_of(variant).unwrap().amount_cents, 1000);
+    assert_eq!(
+        catalog
+            .load_product_costs_in(&shop.product_id, "CH")
+            .await
+            .unwrap()
+            .cost_of(variant),
+        Some(500)
+    );
 
     // The country the shop buys for keeps the shop's own price: no read.
     catalog

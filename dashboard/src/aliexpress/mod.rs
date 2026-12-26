@@ -141,9 +141,11 @@ impl Borders {
             Met::Inside => Self::Inside,
             Met::Charged => Self::Charged,
         };
+        // What a sale to that country costs: its own border where it
+        // said (#970), the shop's usual otherwise.
         let shop = timada_catalog::load_sale_costs(store, &tenant.id)
             .await?
-            .costs
+            .costs_in(country)
             .filter(|costs| costs.currency.eq_ignore_ascii_case(&settings.currency));
         Ok(with_costs(shop))
     }
@@ -1134,62 +1136,77 @@ impl Aliexpress {
     }
 }
 
+/// What reading a linked product for the countries a shop reads apart came
+/// to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CountriesRead {
+    /// How many countries took new costs.
+    pub costed: usize,
+    /// How many countries took new prices.
+    pub priced: usize,
+}
+
 impl Aliexpress {
-    /// Prices a linked product in the markets of the shop that start from
-    /// the supplier's cost: for each, the item is read as delivered to
-    /// that country (the item, then its delivery: two calls), the shop's
-    /// price rule makes a price of each combination's cost there, and the
-    /// market's rule turns it into the country's
-    /// ([`crate::country_prices::work_out_from_cost`]). How many countries
-    /// took new prices.
+    /// Reads a linked product for each country the shop reads apart, the
+    /// one it buys for aside: those it prices apart and those that said
+    /// what a sale there costs. For each, the item is read as delivered
+    /// to that country (the item, then its delivery: two calls), and what
+    /// the supplier asks for each combination delivered there is kept as
+    /// the product's costs in that country, which its margins there are
+    /// read with (#970). In a market that starts from the supplier's
+    /// cost, the shop's price rule then makes a price of each
+    /// combination's cost there, and the market's rule turns it into the
+    /// country's ([`crate::country_prices::work_out_from_cost`]).
     ///
     /// `paced` waits for the products' lane before each country, as the
-    /// sweep does; a member who asked is not kept waiting. The country the
-    /// shop buys for is left to the shop's own price, which already comes
-    /// from that cost. A country AliExpress does not deliver the item to,
-    /// or did not answer for, keeps the prices it has.
-    pub async fn price_countries<E: evento::Executor + Clone>(
+    /// sweep does; a member who asked is not kept waiting. A country
+    /// AliExpress does not deliver the item to has its costs forgotten:
+    /// the product's own count there again. One it did not answer for
+    /// keeps what it has.
+    pub async fn read_countries<E: evento::Executor + Clone>(
         &self,
         store: &E,
         tenant: &TenantState,
         company: &CompanyState,
         link_id: &str,
         paced: bool,
-    ) -> anyhow::Result<usize> {
+    ) -> anyhow::Result<CountriesRead> {
+        let mut done = CountriesRead::default();
         let Some(settings) = &tenant.aliexpress else {
-            return Ok(0);
+            return Ok(done);
         };
         let catalog = timada_catalog::Command::new(store.clone(), &tenant.id);
+        let markets = catalog.load_markets().await?;
         let cost_based = catalog.load_cost_based_markets().await?;
-        if cost_based.is_empty() {
-            return Ok(0);
+        let countries: std::collections::BTreeSet<String> = markets
+            .iter()
+            .map(|market| market.country.clone())
+            .chain(catalog.load_sale_costs().await?.countries.into_keys())
+            .filter(|country| !country.eq_ignore_ascii_case(&settings.ship_to_country))
+            .collect();
+        if countries.is_empty() {
+            return Ok(done);
         }
         let links = timada_aliexpress::Command::new(store.clone(), &tenant.id);
         let Some((link, _)) = links.load_link_versioned(link_id).await? else {
-            return Ok(0);
+            return Ok(done);
         };
-        let pricing = link.pricing.as_ref().or(tenant.aliexpress_pricing.as_ref());
-        let (Some(product_id), Some(_), true) =
-            (link.product_id.as_deref(), pricing, link.is_linked())
-        else {
-            return Ok(0);
+        let (Some(product_id), true) = (link.product_id.as_deref(), link.is_linked()) else {
+            return Ok(done);
         };
         let Some(client) = self.client_of(store, company)? else {
-            return Ok(0);
+            return Ok(done);
         };
+        let pricing = link.pricing.as_ref().or(tenant.aliexpress_pricing.as_ref());
         let own = catalog.load_product_costs(product_id).await?;
-        let markets = catalog.load_markets().await?;
-        let mut priced = 0;
-        for market in markets.iter().filter(|market| {
-            cost_based.contains(&market.country) && market.country != settings.ship_to_country
-        }) {
+        for country in &countries {
             if paced && self.budget().spends() {
                 self.budget()
                     .ready_for(budget::Lane::Products, 2, || self.share())
                     .await;
             }
             let there = Market {
-                ship_to_country: market.country.clone(),
+                ship_to_country: country.clone(),
                 ..Self::market_of(settings)
             };
             let read = async {
@@ -1206,11 +1223,14 @@ impl Aliexpress {
             let product = match read.await {
                 Ok(Some(product)) => product,
                 Ok(None) => {
-                    tracing::debug!(tenant = %tenant.id, link = %link.id, country = %market.country, "AliExpress says no delivery of the item to this country: its prices there stay");
+                    tracing::debug!(tenant = %tenant.id, link = %link.id, country = %country, "AliExpress says no delivery of the item to this country: its costs there are forgotten, its prices there stay");
+                    catalog
+                        .forget_supplier_costs(ALIEXPRESS_ACTOR, product_id, country)
+                        .await?;
                     continue;
                 }
                 Err(err) => {
-                    tracing::warn!(tenant = %tenant.id, link = %link.id, country = %market.country, error = %err.message, "AliExpress not read for this country: its prices there stay");
+                    tracing::warn!(tenant = %tenant.id, link = %link.id, country = %country, error = %err.message, "AliExpress not read for this country: its costs and its prices there stay");
                     continue;
                 }
             };
@@ -1218,10 +1238,41 @@ impl Aliexpress {
                 store,
                 tenant,
                 settings,
-                &market.country,
+                country,
                 product.ships_from.as_deref(),
             )
             .await?;
+            let costs = timada_aliexpress::supplier_costs(
+                &link,
+                &product,
+                &settings.currency,
+                borders.at(),
+            );
+            if costs.costs.is_empty() {
+                catalog
+                    .forget_supplier_costs(ALIEXPRESS_ACTOR, product_id, country)
+                    .await?;
+            } else if catalog
+                .record_supplier_costs(
+                    ALIEXPRESS_ACTOR,
+                    product_id,
+                    country,
+                    costs,
+                    tenant.aliexpress_price_tolerance_bps,
+                )
+                .await?
+            {
+                done.costed += 1;
+            }
+            let Some(market) = markets
+                .iter()
+                .find(|market| &market.country == country && cost_based.contains(country))
+            else {
+                continue;
+            };
+            if pricing.is_none() {
+                continue;
+            }
             let amounts = timada_aliexpress::cost_amounts(
                 &link,
                 &product,
@@ -1247,10 +1298,10 @@ impl Aliexpress {
             )
             .await?
             {
-                priced += 1;
+                done.priced += 1;
             }
         }
-        Ok(priced)
+        Ok(done)
     }
 }
 

@@ -773,6 +773,7 @@ async fn a_checkout_key_reads_how_the_shop_sells_and_never_a_cart_or_order() {
     for costs in [
         <timada_catalog::aggregator::ProductCost as evento::Aggregate>::aggregate_type(),
         <timada_catalog::aggregator::SaleCosts as evento::Aggregate>::aggregate_type(),
+        <timada_catalog::aggregator::country_cost::CountryCost as evento::Aggregate>::aggregate_type(),
     ] {
         let refused = read_type(&shop, costs).await.unwrap_err();
         assert!(

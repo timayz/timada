@@ -836,9 +836,9 @@ impl<E: Executor> super::Command<E> {
 
     /// What a sale of `lines` delivered to `country` for `total_cents`
     /// costs the shop, as the catalog has it now: what it pays for each
-    /// line's product, read from the product's cost stream (one read a
-    /// product), and what a sale there costs it beyond the goods (the
-    /// country's own where it said, #970). No costs when it said the cost
+    /// line's product delivered there, read from the product's cost
+    /// streams (two reads a product), and what a sale there costs it
+    /// beyond the goods (the country's own where it said, #970). No costs when it said the cost
     /// of none of them.
     ///
     /// The shop's costs are in one currency, its goods' with them. A sale
@@ -857,10 +857,14 @@ impl<E: Executor> super::Command<E> {
         let mut products: Vec<(&str, timada_catalog::ProductCosts)> = Vec::new();
         for line in lines {
             if !products.iter().any(|(id, _)| *id == line.product_id) {
-                let costs = timada_catalog::load_product_costs(
+                // What its supplier asks for it delivered to that country,
+                // where a read said: not what it asks for the country the
+                // shop buys for.
+                let costs = timada_catalog::load_product_costs_in(
                     &self.executor,
                     &self.tenant,
                     &line.product_id,
+                    country,
                 )
                 .await?;
                 products.push((&line.product_id, costs));

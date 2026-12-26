@@ -221,6 +221,19 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             PRIMARY KEY (tenant_id, product_id, country)
         );",
         ),
+        // What a supplier asks for a product delivered to a country, a row
+        // a product and a country a read said something of, as JSON: what
+        // the feed of that country grades its margins with (#970).
+        Migration::up(
+            "0005_country_costs",
+            "CREATE TABLE catalog_country_costs (
+            tenant_id TEXT NOT NULL,
+            product_id TEXT NOT NULL,
+            country TEXT NOT NULL,
+            costs_json TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, product_id, country)
+        );",
+        ),
     ],
 );
 
@@ -241,4 +254,5 @@ pub const TABLES: &[&str] = &[
     "catalog_tallies",
     "catalog_markets",
     "catalog_country_prices",
+    "catalog_country_costs",
 ];

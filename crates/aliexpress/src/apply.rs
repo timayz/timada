@@ -506,6 +506,46 @@ pub fn cost_amounts(
         .collect()
 }
 
+/// What the supplier asks for each combination of `link` as `product` was
+/// read for another country than the shop's own, delivery and what it
+/// charges of the border included, in `currency` (what AliExpress was
+/// asked for), with what the goods meet at that country's border: what the
+/// margins of that country are read with (#970).
+///
+/// A combination AliExpress does not quote for that country, or quotes in
+/// another currency, is left out: its cost there is not known. Nothing at
+/// all for an item no longer sold.
+pub fn supplier_costs(
+    link: &LinkState,
+    product: &AeProduct,
+    currency: &str,
+    at_border: AtBorder<'_>,
+) -> timada_catalog::SupplierCosts {
+    let costs = if product.on_sale() {
+        link.skus
+            .iter()
+            .filter_map(|linked| {
+                let sku = product.sku(&linked.sku_id)?;
+                if quoted_elsewhere(sku, Some(currency)).is_some() {
+                    return None;
+                }
+                Some(timada_catalog::CountryUnitCost {
+                    variant_id: linked.variant_id.clone(),
+                    cost_cents: sku.cost_cents?,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    timada_catalog::SupplierCosts {
+        currency: currency.to_ascii_uppercase(),
+        costs,
+        border_free: at_border == AtBorder::Free,
+        shipped_inside: matches!(at_border, AtBorder::Inside(_)),
+    }
+}
+
 fn quoted_elsewhere(sku: &AeSku, currency: Option<&str>) -> Option<String> {
     let currency = currency?;
     let quoted = sku.currency.as_deref()?.to_ascii_uppercase();
