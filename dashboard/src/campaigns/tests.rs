@@ -1135,3 +1135,26 @@ fn the_ad_groups_are_the_categories_worth_advertising() {
         "Acme Moto Équipement des"
     );
 }
+
+#[test]
+fn a_brand_ad_leads_to_the_countrys_own_pages_when_the_shop_has_them() {
+    let shop = timada_pages::ShopLanguages {
+        main: "fr".to_owned(),
+        others: vec!["en".to_owned(), "de".to_owned()],
+        countries: vec!["en-gb".to_owned(), "fr-be".to_owned()],
+    };
+    let leads = |language: &str, country: &str| {
+        brand_address("https://shop.example/", Some(&shop), language, country)
+    };
+    assert_eq!(leads("en", "GB"), "https://shop.example/en-gb");
+    assert_eq!(leads("en", "IE"), "https://shop.example/en");
+    assert_eq!(leads("de", "DE"), "https://shop.example/de");
+    // The main language's pages carry no prefix, but a country's own do.
+    assert_eq!(leads("fr", "FR"), "https://shop.example/");
+    assert_eq!(leads("fr", "BE"), "https://shop.example/fr-be");
+    // A shop that never chose its languages is read at its address.
+    assert_eq!(
+        brand_address("https://shop.example", None, "en", "GB"),
+        "https://shop.example"
+    );
+}

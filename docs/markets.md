@@ -325,6 +325,14 @@ earlier visit, which may be another one's.
 - **A country's feed names the country** (`/p/blue-mug?country=GB`,
   `?v={id}&country=GB` for a variant), whether the shop prices it apart or
   not. A country it does not price apart is shown the shop's own prices.
+- **A country whose language the shop words for it** has its own address
+  (`/en-gb/…`, see [storefront](storefront.md#a-language-worded-for-a-country)):
+  the feed of that country and language (`gb-en`) leads under it
+  (`/en-gb/p/blue-mug`), which says the country by itself, and words each
+  product, each shared word and each shipping method as the country does,
+  over what the language says. A brand campaign's ad for that country leads
+  there too. The country's feed in another language (`gb-fr`) names the
+  country in its links as before.
 - **The shop's own feed** (`/feeds/{token}/google`) is for no country. Once
   the shop prices a country apart, its links ask for the shop's own prices
   (`?country=none`, `timada_catalog::OWN_PRICES`). In a shop that prices no

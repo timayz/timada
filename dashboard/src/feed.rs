@@ -166,10 +166,14 @@ pub async fn markets_of(store: &Executor, tenant: &TenantState) -> anyhow::Resul
         .collect())
 }
 
-/// What a feed in another language words its products with.
+/// What a feed in another language, or at a country's own address, words
+/// its products with.
 pub struct FeedWording {
-    language: String,
-    /// What the language reads for the words the products share.
+    /// What the products are read in, each over the one before: the
+    /// language, unless it is the shop's main one, then the language as
+    /// the country words it (`en-gb`), when the shop has that.
+    languages: Vec<String>,
+    /// What these read for the words the products share.
     words: HashMap<String, String>,
 }
 
@@ -181,6 +185,12 @@ pub struct FeedWording {
 /// currency, with the delivery prices given in that currency alone. The
 /// links name the country, priced apart or not: the page they lead to is
 /// then priced for it, whatever country the visitor's browser kept.
+///
+/// When the shop words the language for that very country (`en-gb` for
+/// the United Kingdom's English feed), the feed is that address's: its
+/// links lead under it (`/en-gb/…`, which says the country by itself), and
+/// each product, each word and each method is read as the country says it,
+/// over what the language does.
 pub async fn in_market(
     store: &Executor,
     db: &Db,
@@ -193,7 +203,24 @@ pub async fn in_market(
     }
     shop.shippings
         .retain(|shipping| shipping.country == market.country);
-    shop.links = FeedLinks::Country(market.country.clone());
+    let languages = timada_pages::Command::new(store.clone(), &tenant.id)
+        .languages()
+        .await?;
+    // The language as this country words it, when the shop has that.
+    let theirs = format!(
+        "{}-{}",
+        market.language,
+        market.country.to_ascii_lowercase()
+    );
+    let addressed = languages
+        .as_ref()
+        .is_some_and(|languages| languages.countries.contains(&theirs));
+    shop.links = if addressed {
+        // The address says the country.
+        FeedLinks::Bare
+    } else {
+        FeedLinks::Country(market.country.clone())
+    };
     // The read model's markets: the prices a feed lists come from it too.
     shop.market = timada_catalog::markets_of_tenant(db, &tenant.id)
         .await?
@@ -207,18 +234,29 @@ pub async fn in_market(
         shop.shippings
             .retain(|shipping| shipping.currency == priced.currency);
     }
-    let main = timada_pages::Command::new(store.clone(), &tenant.id)
-        .languages()
-        .await?
-        .is_none_or(|languages| languages.main == market.language);
-    if main {
+    let main = languages.is_none_or(|languages| languages.main == market.language);
+    let mut read: Vec<String> = Vec::new();
+    if !main {
+        read.push(market.language.clone());
+    }
+    if addressed {
+        read.push(theirs.clone());
+    }
+    if read.is_empty() {
         return Ok(Some((shop, None)));
     }
-    // A method's name in the language, by the name it has in the main one:
-    // a shop's methods are few, and a feed's lines carry no id.
+    // A method's name there, by the name it has in the main language: a
+    // shop's methods are few, and a feed's lines carry no id. The
+    // country's name for it goes over the language's.
     let orders = timada_orders::Command::new(store.clone(), &tenant.id);
-    let named = orders.shipping_names(&market.language).await?;
-    for method in orders.shipping_methods().await? {
+    let methods = orders.shipping_methods().await?;
+    let mut named: HashMap<String, String> = HashMap::new();
+    let mut words: HashMap<String, String> = HashMap::new();
+    for language in &read {
+        named.extend(orders.shipping_names(language).await?);
+        words.extend(timada_catalog::words_in(db, &tenant.id, language).await?);
+    }
+    for method in methods {
         if let Some(theirs) = named.get(&method.id) {
             for shipping in &mut shop.shippings {
                 if shipping.service == method.name {
@@ -227,13 +265,19 @@ pub async fn in_market(
             }
         }
     }
-    shop.paths = timada_catalog::category_paths_in(db, &tenant.id, &market.language).await?;
-    shop.prefix = format!("/{}", market.language);
-    let words = timada_catalog::words_in(db, &tenant.id, &market.language).await?;
+    // A country's addresses go by its language's slugs.
+    if !main {
+        shop.paths = timada_catalog::category_paths_in(db, &tenant.id, &market.language).await?;
+    }
+    shop.prefix = if addressed {
+        format!("/{theirs}")
+    } else {
+        format!("/{}", market.language)
+    };
     Ok(Some((
         shop,
         Some(FeedWording {
-            language: market.language.clone(),
+            languages: read,
             words,
         }),
     )))
@@ -397,9 +441,14 @@ pub(crate) async fn worded_products(
     }
     if let Some(wording) = wording {
         let mut worded = Vec::with_capacity(products.len());
-        for product in products {
-            let theirs = product_wording(db, tenant_id, &product.id, &wording.language).await?;
-            worded.push(product.worded(theirs, &wording.words));
+        for mut product in products {
+            // What a country says goes over what its language does, part
+            // by part; the words they share are read once.
+            for language in &wording.languages {
+                let theirs = product_wording(db, tenant_id, &product.id, language).await?;
+                product = product.worded(theirs, &HashMap::new());
+            }
+            worded.push(product.worded(None, &wording.words));
         }
         products = worded;
     }
@@ -806,6 +855,26 @@ mod tests {
             .word("user-alice", "en", "Rose", "Pink")
             .await
             .unwrap();
+        // The United Kingdom words the description and the colour its own
+        // way, and leaves the name to English.
+        catalog
+            .translate(
+                "user-alice",
+                TranslationKind::Product,
+                &collar,
+                "en-gb",
+                TranslationText {
+                    description: "A collar for a cat, sized as the United Kingdom sizes them."
+                        .into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        catalog
+            .word("user-alice", "en-gb", "Rose", "Rose pink")
+            .await
+            .unwrap();
         // A bowl with no English wording.
         let bowl = create("Gamelle").await;
         catalog
@@ -828,7 +897,7 @@ mod tests {
             ..shop()
         };
         let wording = FeedWording {
-            language: "en".into(),
+            languages: vec!["en".into()],
             words: timada_catalog::words_in(&db, TENANT, "en").await.unwrap(),
         };
         let (xml, whole) = read(pages_of(
@@ -863,6 +932,54 @@ mod tests {
         );
         assert!(xml.contains("<g:title>Gamelle</g:title>"), "{xml}");
         assert!(!xml.contains("Collier") && !xml.contains("Rose"), "{xml}");
+
+        // The feed of the United Kingdom's own address: under it, at
+        // English's slugs, each part as the country words it over English.
+        let mut words = timada_catalog::words_in(&db, TENANT, "en").await.unwrap();
+        words.extend(
+            timada_catalog::words_in(&db, TENANT, "en-gb")
+                .await
+                .unwrap(),
+        );
+        let british = FeedShop {
+            paths: timada_catalog::category_paths_in(&db, TENANT, "en")
+                .await
+                .unwrap(),
+            prefix: "/en-gb".into(),
+            ..shop()
+        };
+        let (xml, whole) = read(pages_of(
+            FeedReader::Google,
+            db.clone(),
+            media(),
+            TENANT.into(),
+            british,
+            Some(FeedWording {
+                languages: vec!["en".into(), "en-gb".into()],
+                words,
+            }),
+            1,
+        ))
+        .await;
+        assert!(whole);
+        assert!(
+            xml.contains("<g:link>https://shop.example/en-gb/cats/collar?v="),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<g:title>Collar – Rose pink</g:title>"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("A collar for a cat, sized as the United Kingdom sizes them."),
+            "{xml}"
+        );
+        // A person wrote the country's description: nothing is declared.
+        assert!(!xml.contains("structured_description"), "{xml}");
+        assert!(
+            xml.contains("<g:link>https://shop.example/en-gb/cats/gamelle</g:link>"),
+            "{xml}"
+        );
 
         // The main language's feed is as it was.
         let french = FeedShop {
