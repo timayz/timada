@@ -9,12 +9,18 @@
 
 use std::collections::BTreeMap;
 
-use timada_catalog::{FeedMargin, SaleCostsState, TAX_CATEGORIES};
-use timada_invoicing::tax::{TaxProfile, home_rate_bps, is_export, uk_rate_bps};
+use timada_catalog::{
+    FeedMargin, FeedRate, Margin, Market, SaleCostsState, ShopCosts, TAX_CATEGORIES, UnitCosts,
+    converted,
+};
+use timada_invoicing::tax::{
+    SELLER_COUNTRY, TaxProfile, home_rate_bps, in_eu, is_export, rate_bps, uk_rate_bps,
+};
 use timada_orders::ShippingMethod;
 use timada_tenancy::TenantState;
 
 use crate::cluster::Executor;
+use crate::ecb::EuroRates;
 
 /// The tenant as far as VAT goes: exempt until the company it sells as has
 /// a VAT number.
@@ -113,12 +119,23 @@ impl PriceVat {
     /// The VAT in the price of a kind of goods sold in `country`, in basis
     /// points, for what is read country by country (a market's feed): the
     /// United Kingdom's in Great Britain for a company registered there,
-    /// none in any other country outside the EU VAT area, the rate of a
-    /// sale at home inside it.
+    /// none in any other country outside the EU VAT area; inside it, the
+    /// country's own rate for a company in the One-Stop Shop, the rate of
+    /// a sale at home for every other.
     pub fn rate_in(&self, country: &str, category: &str) -> u32 {
-        match uk_rate_bps(self.profile, country, category) {
+        let country = country.to_ascii_uppercase();
+        match uk_rate_bps(self.profile, &country, category) {
             Some(rate) => rate,
-            None if is_export(country) => 0,
+            None if is_export(&country) => 0,
+            // A seller in the One-Stop Shop charges the VAT of where the
+            // goods go: each country of the EU its own rate (#970).
+            None if self.profile.vat_registered
+                && self.profile.oss_registered
+                && country != SELLER_COUNTRY
+                && in_eu(&country) =>
+            {
+                rate_bps(&country, category)
+            }
             None => home_rate_bps(self.profile, category),
         }
     }
@@ -177,7 +194,136 @@ pub async fn feed_margin(
         tiers,
         costs: costs.costs.clone(),
         vat_bps: PriceVat::of(store, tenant).await?.by_category(),
+        rate: None,
     }))
+}
+
+/// What a price paid in a country is worth in the currency of what the
+/// shop pays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Turned {
+    /// The country pays in that currency.
+    Same,
+    /// One unit of the country's currency is worth `micros` millionths of
+    /// it, at the reference rates published on `day`.
+    At { micros: u64, day: String },
+    /// No rate could be read: nothing is told of a sale there.
+    NoRate,
+}
+
+/// A country whose sales are read apart from the shop's usual: one it
+/// prices apart, or one that said what a sale there costs (#970).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CountrySale {
+    /// Two letters, upper case.
+    pub country: String,
+    /// What a shopper there pays in: the market's currency, or the shop's.
+    pub currency: String,
+    /// Whether the shop prices the country apart.
+    pub priced_apart: bool,
+    /// What a sale there costs beyond the goods; `None` while the shop
+    /// said nothing.
+    pub costs: Option<ShopCosts>,
+    pub turned: Turned,
+}
+
+impl CountrySale {
+    /// What one of a thing sold there at `price_cents`, in the country's
+    /// currency and VAT included at `vat_bps`, leaves in `own_currency`,
+    /// the one of what the shop pays for it. `None` when its cost is not
+    /// known, when no rate turns the price, or when the shop's costs are
+    /// in another currency than its goods.
+    pub fn margin(
+        &self,
+        price_cents: u64,
+        own_currency: &str,
+        vat_bps: u32,
+        unit: UnitCosts,
+    ) -> Option<Margin> {
+        let price_cents = match &self.turned {
+            Turned::Same => price_cents,
+            Turned::At { micros, .. } => converted(price_cents, *micros),
+            Turned::NoRate => return None,
+        };
+        Margin::of(
+            price_cents,
+            own_currency,
+            vat_bps,
+            unit,
+            self.costs.as_ref(),
+        )
+    }
+
+    /// How a feed of the country reads its prices against the shop's
+    /// costs; `None` where it pays in the shop's currency.
+    pub fn feed_rate(&self, own_currency: &str) -> Option<FeedRate> {
+        let micros = match &self.turned {
+            Turned::Same => return None,
+            Turned::At { micros, .. } => Some(*micros),
+            Turned::NoRate => None,
+        };
+        Some(FeedRate {
+            from: self.currency.clone(),
+            into: own_currency.to_owned(),
+            micros,
+        })
+    }
+}
+
+/// A sale to `country` as a margin reads it: priced as its market says
+/// when the shop prices it apart, in the shop's `own_currency` otherwise,
+/// with what a sale there costs, and the reference rate of `day`
+/// (`2026-12-26`) between the two currencies.
+pub async fn sale_in(
+    rates: &dyn EuroRates,
+    costs: &SaleCostsState,
+    markets: &[Market],
+    country: &str,
+    own_currency: &str,
+    day: &str,
+) -> CountrySale {
+    let country = country.to_ascii_uppercase();
+    let market = markets.iter().find(|market| market.country == country);
+    let currency = market.map_or(own_currency, |market| market.currency.as_str());
+    let turned = if currency.eq_ignore_ascii_case(own_currency) {
+        Turned::Same
+    } else {
+        match crate::country_prices::cross(rates, currency, own_currency, day).await {
+            Ok(cross) => Turned::At {
+                micros: cross.micros,
+                day: cross.day,
+            },
+            Err(_) => Turned::NoRate,
+        }
+    };
+    CountrySale {
+        costs: costs.costs_in(&country),
+        currency: currency.to_owned(),
+        priced_apart: market.is_some(),
+        turned,
+        country,
+    }
+}
+
+/// The countries whose sales are read apart, by their letters: those the
+/// shop prices apart and those that said what a sale there costs.
+pub async fn sales_by_country(
+    rates: &dyn EuroRates,
+    costs: &SaleCostsState,
+    markets: &[Market],
+    own_currency: &str,
+    day: &str,
+) -> Vec<CountrySale> {
+    let countries: std::collections::BTreeSet<&str> = markets
+        .iter()
+        .map(|market| market.country.as_str())
+        .chain(costs.countries.keys().map(String::as_str))
+        .collect();
+    let mut sales = Vec::with_capacity(countries.len());
+    for country in countries {
+        sales.push(sale_in(rates, costs, markets, country, own_currency, day).await);
+    }
+    sales
 }
 
 #[cfg(test)]
@@ -289,10 +435,122 @@ mod tests {
         assert_eq!(registered.rate_in("US", "standard"), 0);
         assert_eq!(registered.rate_in("FR", "books"), 550);
         assert_eq!(registered.rate_in("DE", "standard"), 2_000);
+        // In the One-Stop Shop, the VAT of where the goods go.
+        let one_stop = PriceVat {
+            profile: TaxProfile {
+                oss_registered: true,
+                ..REGISTERED
+            },
+            sells: Sells::Both,
+        };
+        assert_eq!(one_stop.rate_in("DE", "standard"), 1_900);
+        assert_eq!(one_stop.rate_in("de", "standard"), 1_900);
+        assert_eq!(one_stop.rate_in("FR", "standard"), 2_000);
+        assert_eq!(one_stop.rate_in("US", "standard"), 0);
         assert_eq!(registered.by_category_in("GB")["standard"], 2_000);
         // Not registered there: an export like any other.
         assert_eq!(vat(Sells::Both).rate_in("GB", "standard"), 0);
         assert_eq!(vat(Sells::Both).rate_in("FR", "standard"), 2_000);
+    }
+
+    /// A country priced apart in another currency is read at the day's
+    /// rate, with what a sale there costs; one that only said its costs is
+    /// read at the shop's price.
+    #[tokio::test]
+    async fn a_country_s_sale_is_read_with_its_costs_and_its_rate() {
+        let rates = timada_invoicing::rates::RateTable::from_ecb_xml(
+            "<Envelope><Cube><Cube time='2026-12-24'><Cube currency='GBP' rate='0.8'/></Cube></Cube></Envelope>",
+        )
+        .unwrap();
+        let shop = ShopCosts {
+            currency: "EUR".into(),
+            shipping_cents: 100,
+            payment_fee_bps: 150,
+            payment_fee_cents: 25,
+            ..ShopCosts::default()
+        };
+        let costs = SaleCostsState {
+            costs: Some(shop.clone()),
+            countries: BTreeMap::from([
+                (
+                    "GB".to_owned(),
+                    timada_catalog::CountryCosts {
+                        payment_fee_bps: Some(325),
+                        conversion_bps: 200,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "DE".to_owned(),
+                    timada_catalog::CountryCosts {
+                        shipping_cents: Some(250),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+            ..SaleCostsState::default()
+        };
+        let markets = [Market {
+            country: "GB".into(),
+            currency: "GBP".into(),
+            multiplier_bps: 10_000,
+            ending: timada_catalog::PriceEnding::Cent,
+        }];
+        let sales = sales_by_country(&rates, &costs, &markets, "EUR", "2026-12-26").await;
+        assert_eq!(
+            sales
+                .iter()
+                .map(|sale| sale.country.as_str())
+                .collect::<Vec<_>>(),
+            ["DE", "GB"]
+        );
+        let unit = UnitCosts {
+            cost_cents: Some(400),
+            ..UnitCosts::default()
+        };
+        // Germany at the shop's price, a dearer parcel: 12.50 less 4.00,
+        // 2.50 and 0.44.
+        let germany = &sales[0];
+        assert!(!germany.priced_apart);
+        assert_eq!(germany.turned, Turned::Same);
+        assert_eq!(germany.feed_rate("EUR"), None);
+        let margin = germany.margin(1_250, "EUR", 0, unit).unwrap();
+        assert_eq!(margin.margin_cents(), 1_250 - 400 - 250 - 44);
+        // Great Britain: 10.00 £ is 12.50 €; 3.25 % and 0.25 to be paid
+        // (0.66), 2 % to turn it (0.25), the shop's parcel.
+        let britain = &sales[1];
+        assert!(britain.priced_apart);
+        assert_eq!(britain.currency, "GBP");
+        assert_eq!(
+            britain.turned,
+            Turned::At {
+                micros: 1_250_000,
+                day: "2026-12-24".into()
+            }
+        );
+        let margin = britain.margin(1_000, "EUR", 0, unit).unwrap();
+        assert_eq!(margin.price_cents, 1_250);
+        assert_eq!(margin.payment_fee_cents, 66);
+        assert_eq!(margin.conversion_cents, 25);
+        assert_eq!(margin.margin_cents(), 1_250 - 400 - 100 - 66 - 25);
+        assert_eq!(
+            britain.feed_rate("EUR"),
+            Some(FeedRate {
+                from: "GBP".into(),
+                into: "EUR".into(),
+                micros: Some(1_250_000)
+            })
+        );
+        // No rate for the day: nothing is told.
+        let none = timada_invoicing::rates::RateTable::default();
+        let blind = sale_in(&none, &costs, &markets, "gb", "EUR", "2026-12-26").await;
+        assert_eq!(blind.turned, Turned::NoRate);
+        assert_eq!(blind.margin(1_000, "EUR", 0, unit), None);
+        assert_eq!(blind.feed_rate("EUR").unwrap().micros, None);
+        // A country nothing was said of is the shop's usual.
+        let spain = sale_in(&rates, &costs, &markets, "ES", "EUR", "2026-12-26").await;
+        assert_eq!(spain.costs, Some(shop));
+        assert_eq!(spain.turned, Turned::Same);
     }
 
     #[test]

@@ -210,7 +210,10 @@ pub async fn check(
                 country: country.to_owned(),
                 language: language.clone(),
             };
-            in_market(store, db, tenant, shop, &market).await?
+            // The check reads the feed's prices and addresses, not its
+            // margins: no rate is asked for.
+            let no_rates = timada_invoicing::rates::RateTable::default();
+            in_market(store, db, tenant, shop, &market, &no_rates).await?
         }
         _ => None,
     };

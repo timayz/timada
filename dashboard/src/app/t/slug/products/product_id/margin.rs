@@ -3,8 +3,8 @@
 //! they are not the shop's usual, and what a sale of each leaves.
 
 use timada_catalog::{
-    Border, Margin, MarginTiers, ProductCosts, ProductState, ShopCosts, UnitCosts, format_money,
-    tax_category_label,
+    Border, CountryPriceState, Margin, MarginTiers, ProductCosts, ProductState, ShopCosts,
+    UnitCosts, format_money, tax_category_label,
 };
 use timada_invoicing::format_rate_fr;
 use topcoat::{
@@ -22,7 +22,7 @@ use crate::components::input::input;
 use crate::components::table::{
     table, table_body, table_cell, table_head, table_header, table_row,
 };
-use crate::margins::PriceVat;
+use crate::margins::{CountrySale, PriceVat, Turned};
 use crate::ui::{LINK, fact, facts, section_card, signed_money};
 
 /// The form field of one combination's cost: `cost:<variant id>`.
@@ -76,6 +76,143 @@ pub struct MarginView {
     pub other_currency: Option<String>,
     /// The sale the margins are read for, as the table's heading says it.
     pub read_for: &'static str,
+    /// What a sale leaves in each country read apart: those the shop
+    /// prices apart and those that said what a sale there costs.
+    pub countries: Vec<CountryMargins>,
+}
+
+/// One thing the product sells, in a country.
+pub struct CountryRow {
+    /// The combination's id; empty for a product sold as is.
+    pub id: String,
+    pub label: String,
+    /// What a shopper there pays for it, in their currency; `None` when it
+    /// has no price there.
+    pub price: Option<String>,
+    /// What a sale of it there leaves, in the product's own currency.
+    pub margin: Option<Margin>,
+    pub tier: &'static str,
+}
+
+/// What a sale of the product leaves in one country.
+pub struct CountryMargins {
+    pub country: String,
+    pub name: String,
+    /// How a sale there is read: what it is paid in and at which rate, the
+    /// VAT in its price, what it costs beyond the goods.
+    pub read_with: String,
+    /// No rate turns the country's currency into the product's: nothing
+    /// is told.
+    pub no_rate: bool,
+    pub rows: Vec<CountryRow>,
+}
+
+impl CountryMargins {
+    /// The country `sale` for `product`: each thing at its price there
+    /// (`held`, in a country priced apart; the shop's own elsewhere).
+    pub fn of(
+        product: &ProductState,
+        costs: &ProductCosts,
+        tiers: MarginTiers,
+        vat: PriceVat,
+        sale: &CountrySale,
+        held: Option<&CountryPriceState>,
+    ) -> Self {
+        let own_currency = product
+            .currency()
+            .unwrap_or(timada_catalog::CURRENCIES[0])
+            .to_owned();
+        let vat_bps = vat.rate_in(&sale.country, product.tax_category());
+        let row = |id: Option<&str>, label: String| {
+            let price = if sale.priced_apart {
+                held.and_then(|held| held.amount_of(id))
+                    .map(|amount| amount.amount_cents)
+            } else {
+                product.amount_of(id)
+            };
+            let margin = price
+                .and_then(|price| sale.margin(price, &own_currency, vat_bps, costs.unit_costs(id)));
+            CountryRow {
+                id: id.unwrap_or_default().to_owned(),
+                label,
+                price: price.map(|price| format_money(price, &sale.currency)),
+                tier: margin
+                    .as_ref()
+                    .map_or("", |margin| tiers.tier(margin).as_str()),
+                margin,
+            }
+        };
+        let rows = if product.variants.is_empty() {
+            vec![row(None, product.name.clone())]
+        } else {
+            product
+                .sold_variants()
+                .map(|variant| {
+                    let label = variant
+                        .selections
+                        .iter()
+                        .map(|selection| selection.value.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    row(Some(&variant.id), label)
+                })
+                .collect()
+        };
+        let money = |cents: u64| format_money(cents, &own_currency);
+        let mut read_with = match &sale.turned {
+            Turned::Same if sale.priced_apart => "Priced apart, in the shop's currency.".to_owned(),
+            Turned::Same => "Sold at the shop's price.".to_owned(),
+            Turned::At { micros, day } => format!(
+                "Paid in {}, read at {} {} for 1 {} (European Central Bank, {day}).",
+                sale.currency,
+                rate_label(*micros),
+                own_currency,
+                sale.currency
+            ),
+            Turned::NoRate => format!(
+                "Paid in {}: no rate could be read to turn it into {}.",
+                sale.currency, own_currency
+            ),
+        };
+        read_with.push_str(&if vat_bps == 0 {
+            " No VAT in the price.".to_owned()
+        } else {
+            format!(" VAT in the price: {}.", format_rate_fr(vat_bps))
+        });
+        if let Some(shop) = sale
+            .costs
+            .as_ref()
+            .filter(|shop| shop.currency == own_currency)
+        {
+            read_with.push_str(&format!(
+                " Sending a parcel {}, payment fee {} % and {}",
+                money(shop.shipping_cents),
+                percent(shop.payment_fee_bps),
+                money(shop.payment_fee_cents)
+            ));
+            if shop.conversion_bps > 0 {
+                read_with.push_str(&format!(
+                    ", {} % to turn the payment into {}",
+                    percent(shop.conversion_bps),
+                    own_currency
+                ));
+            }
+            read_with.push('.');
+        }
+        Self {
+            name: timada_core::languages::country_name(&sale.country).to_owned(),
+            country: sale.country.clone(),
+            read_with,
+            no_rate: sale.turned == Turned::NoRate,
+            rows,
+        }
+    }
+}
+
+/// A rate in millionths as a person reads it, four decimals: `1.1533`.
+fn rate_label(micros: u64) -> String {
+    let rounded = (micros + 50) / 100;
+    format!("{}.{:04}", rounded / 10_000, rounded % 10_000)
 }
 
 impl MarginView {
@@ -90,6 +227,7 @@ impl MarginView {
         tiers: MarginTiers,
         vat: PriceVat,
         what_if: Option<(u64, String)>,
+        countries: Vec<CountryMargins>,
     ) -> Self {
         let vat_bps = vat.rate_bps(product.tax_category());
         let currency = product
@@ -227,6 +365,7 @@ impl MarginView {
                 .filter(|shop| shop.currency != currency)
                 .map(|shop| shop.currency.clone()),
             currency,
+            countries,
         }
     }
 }
@@ -447,6 +586,75 @@ pub async fn margin_tab(cx: &Cx, editable: bool, margin: &MarginView) -> Result<
                 )
             )
         )
+
+        if !margin.countries.is_empty() {
+            section_card(
+                title: Some("What a sale leaves in each country"),
+                description: Some("The countries the shop prices apart, and those where a sale costs something else: each thing at its price there, less the VAT of a sale there and what a sale there costs. Amounts are in the product's currency; a price paid in another is read at the European Central Bank's reference rate of the day."),
+                attrs: attributes! { data-country-margins="" },
+                <p class="text-sm text-muted-foreground">
+                    "A country's costs are set on the " <a class=(LINK) href=(&costs_page)>"Costs"</a> " page."
+                </p>
+                for there in &margin.countries {
+                    <div class="mt-6" data-country-margin=(&there.country)>
+                        <h3 class="text-sm font-medium">(&there.name)</h3>
+                        <p class="mt-1 text-sm text-muted-foreground" data-country-read-with="">(&there.read_with)</p>
+                        table(
+                            attrs: attributes! { class="mt-2" },
+                            table_header(
+                                table_row(
+                                    table_head("Sold")
+                                    table_head(attrs: attributes! { class="text-right" }, "Price there")
+                                    table_head(attrs: attributes! { class="text-right" }, "VAT")
+                                    table_head(attrs: attributes! { class="text-right" }, "Cost")
+                                    table_head(attrs: attributes! { class="text-right" }, "Sale costs")
+                                    table_head(attrs: attributes! { class="text-right" }, "Margin")
+                                    table_head(attrs: attributes! { class="text-right" }, "Of the price")
+                                    table_head(attrs: attributes! { class="text-right" }, "Break-even return")
+                                    table_head("Tier")
+                                )
+                            )
+                            table_body(
+                                for row in &there.rows {
+                                    table_row(
+                                        attrs: attributes! { data-country-margin-row=(&row.id) data-tier=(row.tier) },
+                                        table_cell((&row.label))
+                                        if let Some(sale) = &row.margin {
+                                            table_cell(attrs: attributes! { class="text-right tabular-nums" data-price-there="" }, (row.price.as_deref().unwrap_or_default()))
+                                            table_cell(attrs: attributes! { class="text-right tabular-nums" }, (format_money(sale.vat_cents, currency)))
+                                            table_cell(attrs: attributes! { class="text-right tabular-nums" }, (format_money(sale.cost_cents, currency)))
+                                            table_cell(attrs: attributes! { class="text-right tabular-nums" }, (format_money(sale.sale_costs_cents(), currency)))
+                                            table_cell(attrs: attributes! { class="text-right font-medium tabular-nums" data-margin=(sale.margin_cents()) }, (signed_money(sale.margin_cents(), currency)))
+                                            table_cell(attrs: attributes! { class="text-right tabular-nums" }, (sale.rate_bps().map(share_label).unwrap_or_default()))
+                                            table_cell(attrs: attributes! { class="text-right tabular-nums" data-break-even="" },
+                                                if let Some(roas) = sale.break_even_roas() {
+                                                    (roas_label(roas))
+                                                } else {
+                                                    "None: it loses money"
+                                                }
+                                            )
+                                            table_cell((row.tier))
+                                        } else {
+                                            <td class="p-3 text-muted-foreground" colspan="8">
+                                                if row.price.is_none() {
+                                                    "Not told: it has no price there yet."
+                                                } else if there.no_rate {
+                                                    "Not told: no rate for its currency today."
+                                                } else if margin.other_currency.is_some() {
+                                                    "Not told: another currency than the shop's costs."
+                                                } else {
+                                                    "Not told: its cost is not known."
+                                                }
+                                            </td>
+                                        }
+                                    )
+                                }
+                            )
+                        )
+                    </div>
+                }
+            )
+        }
     })
 }
 
@@ -463,5 +671,8 @@ mod tests {
         assert_eq!(share_label(0), "0.0 %");
         assert_eq!(roas_label(252), "2.52");
         assert_eq!(roas_label(1_000), "10.00");
+        assert_eq!(rate_label(1_153_349), "1.1533");
+        assert_eq!(rate_label(1_153_350), "1.1534");
+        assert_eq!(rate_label(999_960), "1.0000");
     }
 }

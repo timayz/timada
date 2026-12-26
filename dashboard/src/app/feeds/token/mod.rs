@@ -59,7 +59,8 @@ pub async fn products(
     let (shop, wording) = match market {
         Some(code) => {
             let market = Market::parse(code).ok_or_else(not_found)?;
-            in_market(store, db, &tenant, shop, &market)
+            let rates = context::<Arc<dyn crate::ecb::EuroRates>>(cx);
+            in_market(store, db, &tenant, shop, &market, rates.as_ref())
                 .await
                 .map_err(topcoat::Error::from_anyhow)?
                 .ok_or_else(not_found)?

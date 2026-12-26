@@ -428,7 +428,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_product",
-        description: "One product as the shop holds it: its texts, what search engines show, its categories, the facts of its table (attributes), the ways it varies (options) and for each variant its price, the value it takes of each option, its code, its picture, whether it is on sale and in stock and what it costs the shop; its pictures with their addresses and what each is said to show; the supplier's item it came from; whether it is kept out of ads; and for each thing it sells what it leaves and the return on ad spend at which an ad pays for itself, when its cost is known, for a draft too.",
+        description: "One product as the shop holds it: its texts, what search engines show, its categories, the facts of its table (attributes), the ways it varies (options) and for each variant its price, the value it takes of each option, its code, its picture, whether it is on sale and in stock and what it costs the shop; its pictures with their addresses and what each is said to show; the supplier's item it came from; whether it is kept out of ads; and for each thing it sells what it leaves and the return on ad spend at which an ad pays for itself, when its cost is known, for a draft too; and the same in each country the shop prices apart or said the costs of (`margins_by_country`): at the price paid there, with the VAT and the costs of a sale there, in the product's currency.",
         permissions: &[PERMISSION_PRODUCTS_READ],
         writes: false,
         arguments: &[SHOP, ("product_id", "string", true, "The product's id.")],
