@@ -1024,8 +1024,14 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
+        // As a browser going to a page asks for it.
         let page = async |path: &str| {
-            let answer = browser.get(format!("{url}{path}")).send().await.unwrap();
+            let answer = browser
+                .get(format!("{url}{path}"))
+                .header("sec-fetch-mode", "navigate")
+                .send()
+                .await
+                .unwrap();
             let status = answer.status().as_u16();
             let to = answer
                 .headers()
@@ -1119,14 +1125,27 @@ mod tests {
         // Another country's prices are read at English's own address.
         let (status, to, _) = page("/en-gb/shop?country=DE").await;
         assert_eq!((status, to.as_deref()), (307, Some("/en/shop?country=DE")));
-        // A script that asks stays where it is (the checkout priced again).
-        let asked = browser
-            .get(format!("{url}/en-gb/shop?country=DE"))
-            .header("sec-fetch-mode", "cors")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(asked.status(), 200);
+        // A script that asks stays where it is (the checkout priced
+        // again), whether the browser says what the request is or not; a
+        // browser that does not say is known by what a navigation accepts.
+        for (name, value, status) in [
+            ("sec-fetch-mode", "cors", 200),
+            ("accept", "text/html", 200),
+            ("accept", "*/*", 200),
+            (
+                "accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                307,
+            ),
+        ] {
+            let asked = browser
+                .get(format!("{url}/en-gb/shop?country=DE"))
+                .header(name, value)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(asked.status(), status, "{name}: {value}");
+        }
 
         let _ = stop.send(());
         server.await.unwrap().unwrap();

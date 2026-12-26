@@ -4,6 +4,7 @@ import { mailCountOf, mailTo, registerWithEmail, uniqueEmail } from "./email";
 import { productTab } from "./forms";
 import {
   BERLIN,
+  PARIS,
   addShippingMethod,
   addToCart,
   confirmPayment,
@@ -2462,6 +2463,21 @@ test("a country's own address shows and charges that country's prices", async ({
     await expect(page.locator("[data-checkout-subtotal]")).toHaveText("49,90€");
     await expect(page.locator("[data-checkout-total]")).toHaveText("54,80€");
     await expect(page).toHaveURL(`${SHOP}/fr-be/checkout`);
+    // And paid at France's price, the one the page shows: what the page's
+    // scripts ask for meanwhile (the towns of a postal code) leaves the
+    // country picked as it is.
+    await emailField(page).fill("ada@example.org");
+    await page.getByLabel("Nom complet").fill("Ada Lovelace");
+    await page.getByLabel("Téléphone").fill("06 12 34 56 78");
+    await page.getByLabel("Adresse", { exact: true }).fill("1 rue de la Paix");
+    await fillPlace(page, PARIS);
+    await expect(page.locator("[data-checkout-total]")).toHaveText("54,80€");
+    await payButton(page).click();
+    await expect(page).toHaveURL(
+      /\/fr-be\/checkout\/complete\?.*redirect_status=succeeded/,
+      { timeout: 30_000 },
+    );
+    expect(stripe.lastIntent()!.amount).toBe(5480);
   } finally {
     await stripe.stop();
   }

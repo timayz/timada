@@ -157,14 +157,19 @@ fn shown(cx: &Cx) -> bool {
 /// Keeps what the address of this request says of the country, if it says
 /// anything: the country its query names, or none any more when it asks
 /// for the shop's own prices, else the country the address is for
-/// (`/en-gb/…`), so what follows is priced as this page. Called for every
-/// page asked for.
+/// (`/en-gb/…`) when the visitor went to the page
+/// ([`navigating`](crate::navigating)), so what follows is priced as this
+/// page. Called for every page asked for.
 pub fn remember_country(cx: &Cx) {
     let asked = match country_asked(cx) {
         Some(asked) => asked,
+        // A page the visitor went to: what a script of another page asks
+        // for at the same address (a list of towns, the cart's drawer)
+        // leaves the browser's country as it is, the one the checkout was
+        // priced again for among them.
         None => match crate::address_country(cx) {
-            Some(country) => Asked::Country(country.to_owned()),
-            None => return,
+            Some(country) if crate::navigating(cx) => Asked::Country(country.to_owned()),
+            _ => return,
         },
     };
     let Some(cookies) = topcoat_cookie::try_cookies(cx) else {

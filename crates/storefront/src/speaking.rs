@@ -33,7 +33,7 @@ use topcoat_router::{
     Body, HeaderValue, Layer, LayerFuture, Method, Next, Path,
     error::{RedirectError, SeeOther, redirect, redirect_permanent, rewrite},
     header::{CONTENT_LENGTH, CONTENT_TYPE, LOCATION},
-    request::{headers, method, original_uri, uri},
+    request::{method, original_uri, uri},
     response::{IntoResponse, Response},
     to_bytes,
 };
@@ -405,6 +405,24 @@ fn wording(spoken: Spoken, language: &str) -> Option<Locale> {
         .or_else(|| spoken.base.parse().ok())
 }
 
+/// Whether the request is a browser going to a page, as opposed to a
+/// script of a page asking for something: what the browser says
+/// (`Sec-Fetch-Mode: navigate`), and for one that does not say, whether it
+/// asks for a page the way a navigation does (`Accept` names
+/// `application/xhtml+xml`, which a script's request never does unasked).
+pub fn navigating(cx: &Cx) -> bool {
+    let Some(headers) = topcoat_router::request::try_headers(cx) else {
+        return false;
+    };
+    match headers.get("sec-fetch-mode") {
+        Some(mode) => mode.as_bytes() == b"navigate",
+        None => headers
+            .get(topcoat_router::header::ACCEPT)
+            .and_then(|accept| accept.to_str().ok())
+            .is_some_and(|accept| accept.contains("application/xhtml+xml")),
+    }
+}
+
 /// `address` without what chooses a country in its query (`country=GB`),
 /// and what that was.
 fn without_country(address: &str) -> (String, Option<String>) {
@@ -524,11 +542,8 @@ impl Layer for Localized {
             // A visitor who picks another country goes to its address, or
             // leaves a country's: a page a script asks for (the checkout,
             // priced again in place) stays where it is.
-            let navigating = headers(cx)
-                .get("sec-fetch-mode")
-                .is_none_or(|mode| mode.as_bytes() == b"navigate");
             if uri(cx) == asked
-                && navigating
+                && navigating(cx)
                 && matches!(*method(cx), Method::GET | Method::HEAD)
                 && let Some(there) = languages.elsewhere_for(language, &internal)
                 && there != visible
