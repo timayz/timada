@@ -17,14 +17,12 @@ use crate::cluster::Executor;
 /// The tenant as far as VAT goes: exempt until the company it sells as has
 /// a VAT number.
 pub async fn tax_profile(store: &Executor, tenant: &TenantState) -> anyhow::Result<TaxProfile> {
-    let legal = timada_tenancy::Command(store.clone())
+    let company = timada_tenancy::Command(store.clone())
         .load_company_of(tenant)
-        .await?
-        .and_then(|company| company.identity);
-    Ok(legal.map_or_else(TaxProfile::default, |legal| TaxProfile {
-        vat_registered: legal.is_vat_registered(),
-        oss_registered: legal.oss_registered,
-    }))
+        .await?;
+    Ok(company
+        .as_ref()
+        .map_or_else(TaxProfile::default, crate::invoicing::tax_profile_of))
 }
 
 /// Where a shop sells, as far as the VAT in its prices goes. Its shipping
@@ -134,6 +132,7 @@ mod tests {
     const REGISTERED: TaxProfile = TaxProfile {
         vat_registered: true,
         oss_registered: false,
+        uk_vat_registered: false,
     };
 
     fn to(countries: &[&str]) -> ShippingMethod {

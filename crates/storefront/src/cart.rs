@@ -395,7 +395,9 @@ impl CartView {
     /// An estimate for a page to show: the invoice decides, from the
     /// merchant's VAT standing, the year's sales abroad, the postal code and
     /// the buyer's VAT number. `None` when no VAT would apply (outside the
-    /// EU) or the cart has nothing priced.
+    /// EU) or the cart has nothing priced. A storefront does not know
+    /// whether the merchant is registered for the United Kingdom's VAT: a
+    /// cart for Great Britain is estimated as an export, with none.
     pub fn vat_estimate(&self, country: &str) -> Option<VatEstimate> {
         self.vat_estimate_with(country, None)
     }
@@ -422,6 +424,7 @@ impl CartView {
             tax::TaxProfile {
                 vat_registered: true,
                 oss_registered: false,
+                uk_vat_registered: false,
             },
             &tax::Destination {
                 country: country.to_ascii_uppercase(),

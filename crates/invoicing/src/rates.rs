@@ -20,6 +20,8 @@ use timada_core::civil::parse_date;
 
 /// The one currency nothing converts.
 pub const EURO: &str = "EUR";
+/// The pound sterling, which the United Kingdom's VAT is told in.
+pub const POUND: &str = "GBP";
 /// The source [`ExchangeRate::source`] names for the Bank's reference rates.
 pub const ECB_SOURCE: &str = "ecb";
 /// How many days before the one asked for a published rate may be and still
@@ -92,6 +94,30 @@ impl ExchangeRate {
     pub fn converts(&self, currency: &str) -> bool {
         self.currency.eq_ignore_ascii_case(currency) && self.per_euro_micros().is_some()
     }
+}
+
+/// What `cents` of `currency` are worth in pence, rounded to the nearest,
+/// halves up: themselves in pounds, at `pound_rate` (the pound's euro rate)
+/// from euros, and through the euro from any other currency, whose own
+/// `euro_rate` is then needed too. `None` when a rate it needs is missing,
+/// is another currency's or does not parse.
+pub fn pence(
+    cents: u64,
+    currency: &str,
+    euro_rate: Option<&ExchangeRate>,
+    pound_rate: Option<&ExchangeRate>,
+) -> Option<u64> {
+    if currency.eq_ignore_ascii_case(POUND) {
+        return Some(cents);
+    }
+    let pound = pound_rate.filter(|rate| rate.converts(POUND))?;
+    if currency.eq_ignore_ascii_case(EURO) {
+        return pound.from_euro_cents(cents);
+    }
+    let euro = euro_rate.filter(|rate| rate.converts(currency))?;
+    let per_euro = u128::from(euro.per_euro_micros()?);
+    let exact = u128::from(cents) * u128::from(pound.per_euro_micros()?);
+    u64::try_from((exact + per_euro / 2) / per_euro).ok()
 }
 
 /// A positive decimal (`1.0850`, `162.08`, `17500`) in millionths; `None`
@@ -479,5 +505,25 @@ mod tests {
         assert_eq!(attribute("<Cube xrate='1'", "rate"), None);
         assert_eq!(attribute("<Cube rate=1", "rate"), None);
         assert_eq!(attribute("<Cube rate='1", "rate"), None);
+    }
+    #[test]
+    fn pence_come_from_pounds_euros_or_through_the_euro() {
+        let pound = ExchangeRate::ecb("GBP", "0.86", "2026-12-26");
+        let dollar = ExchangeRate::ecb("USD", "1.25", "2026-12-26");
+        assert_eq!(pence(1_234, "GBP", None, None), Some(1_234));
+        assert_eq!(pence(1_234, "gbp", None, Some(&pound)), Some(1_234));
+        // 100.00 € at 0.86.
+        assert_eq!(pence(10_000, "EUR", None, Some(&pound)), Some(8_600));
+        // 100.00 $ is 80.00 €, 68.80 £; one rounding, not two.
+        assert_eq!(
+            pence(10_000, "USD", Some(&dollar), Some(&pound)),
+            Some(6_880)
+        );
+        assert_eq!(pence(1, "USD", Some(&dollar), Some(&pound)), Some(1));
+        // A rate that is missing, or another currency's, converts nothing.
+        assert_eq!(pence(10_000, "EUR", None, None), None);
+        assert_eq!(pence(10_000, "EUR", None, Some(&dollar)), None);
+        assert_eq!(pence(10_000, "USD", None, Some(&pound)), None);
+        assert_eq!(pence(10_000, "USD", Some(&pound), Some(&pound)), None);
     }
 }

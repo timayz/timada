@@ -1,5 +1,5 @@
 //! `GET /store/orders/{order_id}/documents`: the invoice and credit notes of
-//! the order so far (a `Vec<IssuedDocument>`), or 404 `{"error":
+//! the order so far (a `Vec<TaxDocument>`), or 404 `{"error":
 //! "order_not_found"}`. The storefront draws the PDF itself.
 
 use topcoat::{

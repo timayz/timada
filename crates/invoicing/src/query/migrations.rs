@@ -1,4 +1,4 @@
-//! Schema of the read models: one migration, applied by the composition root
+//! Schema of the read models: its migrations, applied by the composition root
 //! in the store's database next to evento's own.
 
 use evento::turso::migrate::{Migration, Migrations};
@@ -9,8 +9,9 @@ pub const MIGRATION_APP: &str = "invoicing";
 /// The read models of this context, one table each (see the columns).
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
-    &[Migration::up(
-        "0001_documents",
+    &[
+        Migration::up(
+            "0001_documents",
         "CREATE TABLE invoicing_documents (
                 tenant_id TEXT NOT NULL,
                 id TEXT NOT NULL,
@@ -55,7 +56,25 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
                 n INTEGER NOT NULL,
                 PRIMARY KEY (tenant_id, name)
             );",
-    )],
+        ),
+        // The United Kingdom's VAT, by document and rate, in pence: what a
+        // company's return to HMRC sums (#969).
+        Migration::up(
+            "0002_uk_vat",
+            "CREATE TABLE invoicing_uk_vat_lines (
+                tenant_id TEXT NOT NULL,
+                document_id TEXT NOT NULL,
+                credit_note INTEGER NOT NULL,
+                rate_bps INTEGER NOT NULL,
+                base_pence INTEGER NOT NULL,
+                vat_pence INTEGER NOT NULL,
+                issued_at INTEGER NOT NULL,
+                company_id TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, document_id, rate_bps)
+            );
+        CREATE INDEX invoicing_uk_vat_lines_company ON invoicing_uk_vat_lines (company_id, issued_at);",
+        ),
+    ],
 );
 
 /// The tables the migration creates: what a node empties before copying its
@@ -64,4 +83,5 @@ pub const TABLES: &[&str] = &[
     "invoicing_documents",
     "invoicing_vat_lines",
     "invoicing_tallies",
+    "invoicing_uk_vat_lines",
 ];

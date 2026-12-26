@@ -110,5 +110,6 @@
 #v(1em)
 #if d.vat_mention != "" [#strong(d.vat_mention) \ ]
 #if d.at("vat_in_euros", default: "") != "" [#d.vat_in_euros \ ]
+#if d.at("vat_in_pounds", default: "") != "" [#d.vat_in_pounds \ ]
 #d.settlement
 

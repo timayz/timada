@@ -11,12 +11,12 @@ use typst_as_lib::{TypstEngine, TypstTemplateMainFile};
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards};
 
 use crate::countries::country_name_fr;
-use crate::rates::{ECB_SOURCE, EURO};
-use crate::tax::Regime;
+use crate::rates::{ECB_SOURCE, EURO, POUND};
+use crate::tax::TaxRegime;
 use crate::value_object::{
-    Address, DocumentKind, InvoiceLine, IssuedDocument, PAYMENT_METHOD_CARD,
-    PAYMENT_METHOD_OUTSIDE, civil_date, excl_vat, format_amount_fr, format_date_fr, format_rate_fr,
-    lines_breakdown, spread,
+    Address, DocumentKind, InvoiceLine, PAYMENT_METHOD_CARD, PAYMENT_METHOD_OUTSIDE, TaxDocument,
+    civil_date, excl_vat, format_amount_fr, format_date_fr, format_rate_fr, lines_breakdown,
+    spread,
 };
 
 /// Layout version 1 (see [`TEMPLATE_VERSION`](crate::TEMPLATE_VERSION)).
@@ -34,13 +34,13 @@ fn engine_v1() -> &'static TypstEngine<TypstTemplateMainFile> {
 }
 
 /// The file name a browser saves it under: `F2026-000042.pdf`.
-pub fn file_name(document: &IssuedDocument) -> String {
+pub fn file_name(document: &TaxDocument) -> String {
     format!("{}.pdf", document.label)
 }
 
 /// Draws a document as PDF/A-2b. Typst works synchronously and takes some
 /// milliseconds: a server calls it off its async threads.
-pub fn render(document: &IssuedDocument) -> anyhow::Result<Vec<u8>> {
+pub fn render(document: &TaxDocument) -> anyhow::Result<Vec<u8>> {
     let engine = match document.template {
         1 => engine_v1(),
         other => anyhow::bail!("no layout version {other}"),
@@ -89,7 +89,7 @@ impl PdfCache {
     }
 
     /// The PDF of a document drawn before, now the most recently asked for.
-    pub fn get(&self, document: &IssuedDocument) -> Option<Arc<[u8]>> {
+    pub fn get(&self, document: &TaxDocument) -> Option<Arc<[u8]>> {
         let mut entries = self.entries.lock().expect("pdf cache poisoned");
         let at = entries.iter().position(|cached| {
             cached.document_id == document.document_id && cached.template == document.template
@@ -102,7 +102,7 @@ impl PdfCache {
 
     /// Keeps the PDF of a document, dropping the ones asked for longest ago
     /// past the size. A PDF larger than the whole cache is not kept.
-    pub fn put(&self, document: &IssuedDocument, bytes: Arc<[u8]>) {
+    pub fn put(&self, document: &TaxDocument, bytes: Arc<[u8]>) {
         if bytes.len() > self.max_bytes {
             return;
         }
@@ -127,7 +127,7 @@ impl PdfCache {
 
 /// [`render`], off the async threads, through the process's [`PdfCache`]: a
 /// document opened again is served from memory.
-pub async fn render_cached(document: IssuedDocument) -> anyhow::Result<Arc<[u8]>> {
+pub async fn render_cached(document: TaxDocument) -> anyhow::Result<Arc<[u8]>> {
     static CACHE: OnceLock<PdfCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| PdfCache::new(CACHE_BYTES));
     if let Some(bytes) = cache.get(&document) {
@@ -147,7 +147,11 @@ pub async fn render_cached(document: IssuedDocument) -> anyhow::Result<Arc<[u8]>
 /// law asks (CGI art. 289; directive 2006/112/CE art. 230): the amount, the
 /// rate it was converted at and the day of that rate. Empty for a document
 /// in euros, one without VAT, or one issued without a rate.
-fn vat_in_euros(document: &IssuedDocument) -> String {
+fn vat_in_euros(document: &TaxDocument) -> String {
+    // The United Kingdom's VAT is told in pounds ([`vat_in_pounds`]).
+    if document.regime == TaxRegime::UkVat {
+        return String::new();
+    }
     let (Some(rate), Some(eur_cents)) = (&document.euro_rate, document.total_vat_eur_cents) else {
         return String::new();
     };
@@ -165,6 +169,45 @@ fn vat_in_euros(document: &IssuedDocument) -> String {
         rate.per_euro.replace('.', ","),
         rate.currency,
         source,
+        iso_date_fr(&rate.date)
+    )
+}
+
+/// What a document under the United Kingdom's VAT in another currency than
+/// the pound says of that VAT in pounds; empty for every other document.
+fn vat_in_pounds(document: &TaxDocument) -> String {
+    let Some(uk_vat) = &document.uk_vat else {
+        return String::new();
+    };
+    let Some(rate) = &uk_vat.pound_rate else {
+        return String::new();
+    };
+    if uk_vat.total_vat_pence() == 0 {
+        return String::new();
+    }
+    let source = if rate.source == ECB_SOURCE {
+        "taux de référence de la Banque centrale européenne"
+    } else {
+        "taux de change"
+    };
+    // Through the euro for a document that is in neither currency.
+    let through = match &document.euro_rate {
+        Some(euro) if !document.currency.eq_ignore_ascii_case(EURO) => format!(
+            "1\u{a0}€ = {}\u{a0}{} = {}\u{a0}{}",
+            euro.per_euro.replace('.', ","),
+            euro.currency,
+            rate.per_euro.replace('.', ","),
+            rate.currency
+        ),
+        _ => format!(
+            "1\u{a0}€ = {}\u{a0}{}",
+            rate.per_euro.replace('.', ","),
+            rate.currency
+        ),
+    };
+    format!(
+        "TVA du Royaume-Uni en livres sterling : {} ({through}, {source} du {}).",
+        format_amount_fr(uk_vat.total_vat_pence(), POUND),
         iso_date_fr(&rate.date)
     )
 }
@@ -197,7 +240,7 @@ fn address_lines(address: &Address) -> Vec<String> {
 }
 
 /// `SAS au capital de 10 000,00 €`, or the form alone.
-fn form_and_capital(document: &IssuedDocument) -> String {
+fn form_and_capital(document: &TaxDocument) -> String {
     let seller = &document.seller;
     match seller.share_capital_cents {
         Some(capital) => format!(
@@ -209,7 +252,7 @@ fn form_and_capital(document: &IssuedDocument) -> String {
     }
 }
 
-fn inputs(document: &IssuedDocument) -> Dict {
+fn inputs(document: &TaxDocument) -> Dict {
     let money = |cents: u64| format_amount_fr(cents, &document.currency);
     let seller = &document.seller;
     let credit = document.kind == DocumentKind::CreditNote;
@@ -464,14 +507,26 @@ fn inputs(document: &IssuedDocument) -> Dict {
         }),
     );
     let mention = match document.regime {
-        Regime::Oss => format!(
+        TaxRegime::Oss => format!(
             "TVA due en {} au taux de ce pays (guichet unique OSS).",
             country_name_fr(&document.tax_country)
+        ),
+        // The United Kingdom's VAT, under the seller's number there; for
+        // France the goods are exported all the same.
+        TaxRegime::UkVat => format!(
+            "TVA du Royaume-Uni{} : envoi d'une valeur de 135\u{a0}£ au plus. {}.",
+            document
+                .uk_vat
+                .as_ref()
+                .map(|uk_vat| format!(", n° de TVA du vendeur {}", uk_vat.vat_number))
+                .unwrap_or_default(),
+            TaxRegime::Export.mention().unwrap_or_default()
         ),
         regime => regime.mention().unwrap_or_default().to_owned(),
     };
     put("vat_mention", text(mention));
     put("vat_in_euros", text(vat_in_euros(document)));
+    put("vat_in_pounds", text(vat_in_pounds(document)));
     put(
         "buyer_vat",
         text(document.buyer_vat_number.clone().unwrap_or_default()),
@@ -545,7 +600,7 @@ mod tests {
         assert!(cache.get(&second).is_none());
     }
 
-    fn invoice(vat_number: Option<&str>) -> IssuedDocument {
+    fn invoice(vat_number: Option<&str>) -> TaxDocument {
         let rate = vat_number.map(|_| 2000);
         let lines = vec![
             InvoiceLine {
@@ -566,7 +621,7 @@ mod tests {
         ];
         let vat = lines_breakdown(&lines);
         let total_vat_cents: u64 = vat.iter().map(|v| v.vat_cents).sum();
-        IssuedDocument {
+        TaxDocument {
             document_id: "doc".into(),
             kind: DocumentKind::Invoice,
             series: "F2026".into(),
@@ -618,9 +673,9 @@ mod tests {
             vat,
             template: 1,
             regime: if vat_number.is_some() {
-                Regime::Domestic
+                TaxRegime::Domestic
             } else {
-                Regime::Franchise
+                TaxRegime::Franchise
             },
             tax_country: "FR".into(),
             ..Default::default()
@@ -671,7 +726,7 @@ mod tests {
         assert!(get(&d, "vat").contains("5,5"));
 
         // Money the merchant collected outside the platform.
-        let outside = IssuedDocument {
+        let outside = TaxDocument {
             payment_method: Some(PAYMENT_METHOD_OUTSIDE.into()),
             ..invoice(Some("FR85120027016"))
         };
@@ -695,8 +750,8 @@ mod tests {
 
     #[test]
     fn each_regime_says_why_its_vat_is_what_it_is() {
-        let oss = IssuedDocument {
-            regime: Regime::Oss,
+        let oss = TaxDocument {
+            regime: TaxRegime::Oss,
             tax_country: "DE".into(),
             ..invoice(Some("FR85120027016"))
         };
@@ -704,8 +759,8 @@ mod tests {
             get(&inputs(&oss), "vat_mention"),
             "TVA due en Allemagne au taux de ce pays (guichet unique OSS)."
         );
-        let business = IssuedDocument {
-            regime: Regime::ReverseCharge,
+        let business = TaxDocument {
+            regime: TaxRegime::ReverseCharge,
             tax_country: "DE".into(),
             buyer_vat_number: Some("DE123456789".into()),
             ..invoice(Some("FR85120027016"))
@@ -716,8 +771,8 @@ mod tests {
         assert_eq!(get(&d, "buyer_vat_unchecked"), "");
         // VIES could not be asked: taxed as to a consumer, the number given
         // shown as not checked.
-        let unchecked = IssuedDocument {
-            regime: Regime::DistanceOrigin,
+        let unchecked = TaxDocument {
+            regime: TaxRegime::DistanceOrigin,
             tax_country: "FR".into(),
             unchecked_vat_number: Some("DE123456789".into()),
             ..invoice(Some("FR85120027016"))
@@ -726,8 +781,8 @@ mod tests {
         assert_eq!(get(&d, "buyer_vat"), "");
         assert_eq!(get(&d, "buyer_vat_unchecked"), "DE123456789");
         assert!(render(&unchecked).unwrap().starts_with(b"%PDF-"));
-        let export = IssuedDocument {
-            regime: Regime::Export,
+        let export = TaxDocument {
+            regime: TaxRegime::Export,
             ..invoice(Some("FR85120027016"))
         };
         assert!(get(&inputs(&export), "vat_mention").contains("art. 262 I du CGI"));
@@ -739,7 +794,7 @@ mod tests {
     #[test]
     fn a_document_in_another_currency_says_its_vat_in_euros() {
         let rate = ExchangeRate::ecb("USD", "1.0850", "2026-10-14");
-        let usd = IssuedDocument {
+        let usd = TaxDocument {
             currency: "USD".into(),
             euro_rate: Some(rate.clone()),
             total_vat_eur_cents: Some(480),
@@ -754,12 +809,12 @@ mod tests {
         );
         let euros = inputs(&invoice(Some("FR85120027016")));
         assert_eq!(get(&euros, "vat_in_euros"), "");
-        let unconverted = IssuedDocument {
+        let unconverted = TaxDocument {
             currency: "USD".into(),
             ..invoice(Some("FR85120027016"))
         };
         assert_eq!(get(&inputs(&unconverted), "vat_in_euros"), "");
-        let exempt = IssuedDocument {
+        let exempt = TaxDocument {
             currency: "USD".into(),
             euro_rate: Some(rate),
             total_vat_eur_cents: Some(0),
@@ -769,11 +824,88 @@ mod tests {
         assert!(render(&usd).is_ok());
     }
 
+    /// An invoice under the United Kingdom's VAT names the seller's number
+    /// there and says why; in euros, it says that VAT in pounds, not in
+    /// euros.
+    #[test]
+    fn a_document_under_uk_vat_names_the_number_and_says_it_in_pounds() {
+        use crate::value_object::UkVat;
+        let pounds = TaxDocument {
+            currency: "GBP".into(),
+            regime: TaxRegime::UkVat,
+            tax_country: "GB".into(),
+            // What every document in another currency than the euro holds.
+            euro_rate: Some(ExchangeRate::ecb("GBP", "0.86", "2026-12-26")),
+            total_vat_eur_cents: Some(606),
+            uk_vat: Some(UkVat {
+                vat_number: "GB123456782".into(),
+                vat: vec![VatSubtotal {
+                    rate_bps: 2000,
+                    base_cents: 2604,
+                    vat_cents: 521,
+                }],
+                pound_rate: None,
+            }),
+            ..invoice(Some("FR85120027016"))
+        };
+        let d = inputs(&pounds);
+        assert_eq!(
+            get(&d, "vat_mention"),
+            "TVA du Royaume-Uni, n° de TVA du vendeur GB123456782 : envoi d'une valeur de \
+             135\u{a0}£ au plus. Exonération de TVA, art. 262 I du CGI (exportation)."
+        );
+        assert_eq!(get(&d, "vat_in_euros"), "");
+        assert_eq!(get(&d, "vat_in_pounds"), "");
+        assert!(render(&pounds).is_ok());
+
+        let pound = ExchangeRate::ecb("GBP", "0.86", "2026-12-26");
+        let euros = TaxDocument {
+            currency: "EUR".into(),
+            euro_rate: None,
+            total_vat_eur_cents: None,
+            uk_vat: Some(UkVat {
+                vat_number: "GB123456782".into(),
+                vat: vec![VatSubtotal {
+                    rate_bps: 2000,
+                    base_cents: 2239,
+                    vat_cents: 448,
+                }],
+                pound_rate: Some(pound.clone()),
+            }),
+            ..pounds.clone()
+        };
+        assert_eq!(
+            get(&inputs(&euros), "vat_in_pounds"),
+            "TVA du Royaume-Uni en livres sterling : 4,48\u{a0}£ (1\u{a0}€ = 0,86\u{a0}GBP, taux \
+             de référence de la Banque centrale européenne du 26/12/2026)."
+        );
+        assert!(render(&euros).is_ok());
+        // In dollars, through the euro.
+        let dollars = TaxDocument {
+            currency: "USD".into(),
+            euro_rate: Some(ExchangeRate::ecb("USD", "1.25", "2026-12-26")),
+            total_vat_eur_cents: Some(417),
+            ..euros.clone()
+        };
+        let d = inputs(&dollars);
+        assert_eq!(get(&d, "vat_in_euros"), "");
+        assert_eq!(
+            get(&d, "vat_in_pounds"),
+            "TVA du Royaume-Uni en livres sterling : 4,48\u{a0}£ (1\u{a0}€ = 1,25\u{a0}USD = \
+             0,86\u{a0}GBP, taux de référence de la Banque centrale européenne du 26/12/2026)."
+        );
+        // No other document says anything in pounds.
+        assert_eq!(
+            get(&inputs(&invoice(Some("FR85120027016"))), "vat_in_pounds"),
+            ""
+        );
+    }
+
     #[test]
     fn shipping_reads_as_a_row_after_the_discount() {
         let full = invoice(Some("FR85120027016"));
         // 10 % off and 6.90 shipping: 2250 + 383 at 20 %, 1799 + 307 at 5.5 %.
-        let document = IssuedDocument {
+        let document = TaxDocument {
             discount: Some(crate::value_object::InvoiceDiscount {
                 code: "TEN".into(),
                 amount_cents: 450,
@@ -821,7 +953,7 @@ mod tests {
     #[test]
     fn a_discount_reads_as_a_negative_row_under_the_lines() {
         let full = invoice(Some("FR85120027016"));
-        let document = IssuedDocument {
+        let document = TaxDocument {
             discount: Some(crate::value_object::InvoiceDiscount {
                 code: "TEN".into(),
                 amount_cents: 450,
@@ -866,7 +998,7 @@ mod tests {
         let vat = lines_breakdown(std::slice::from_ref(&line));
         let total = line.total_cents();
         let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
-        let credit = IssuedDocument {
+        let credit = TaxDocument {
             kind: DocumentKind::CreditNote,
             label: "A2026-000001".into(),
             invoice_document_id: Some(first.document_id.clone()),
@@ -898,7 +1030,7 @@ mod tests {
         assert!(get(&d, "settlement").contains("avoir sans remboursement"));
         assert!(render(&credit).unwrap().starts_with(b"%PDF-"));
 
-        let sent = IssuedDocument {
+        let sent = TaxDocument {
             label: "F2026-000043".into(),
             invoice_document_id: Some(first.document_id.clone()),
             invoice_label: Some(first.label.clone()),
@@ -933,7 +1065,7 @@ mod tests {
         assert_eq!(render(&document).unwrap(), first);
         assert_eq!(file_name(&document), "F2026-000042.pdf");
 
-        let credit = IssuedDocument {
+        let credit = TaxDocument {
             kind: DocumentKind::CreditNote,
             label: "A2026-000001".into(),
             invoice_label: Some("F2026-000042".into()),

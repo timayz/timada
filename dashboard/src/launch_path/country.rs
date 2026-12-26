@@ -454,14 +454,30 @@ pub async fn country_path(
     );
 
     // VAT.
-    let company = timada_tenancy::Command(store.clone())
+    let sells_as = timada_tenancy::Command(store.clone())
         .load_company_of(tenant)
-        .await?
-        .and_then(|company| company.identity);
+        .await?;
+    let uk_vat_number = sells_as
+        .as_ref()
+        .and_then(|company| company.uk_vat_number.clone())
+        .filter(|_| country == "GB");
+    let company = sells_as.and_then(|company| company.identity);
     let no_company = || "The shop has no company with its legal identity.".to_owned();
     let vat_label = "The VAT of a sale there is settled";
     steps.push(
         match &company {
+            // Registered for the United Kingdom's VAT: timada charges it on
+            // the parcels it is the seller's to charge on.
+            Some(_) if uk_vat_number.is_some() => checked(
+                STEP_COUNTRY_VAT,
+                "VAT",
+                vat_label,
+                None,
+                &format!(
+                    "The company is registered for the United Kingdom's VAT ({}): a parcel to Great Britain worth 135 £ or less carries it, declared to HMRC from the company's United Kingdom VAT return. A dearer parcel carries none: its VAT and duty are asked of the shopper at the border.",
+                    uk_vat_number.as_deref().unwrap_or_default()
+                ),
+            ),
             // Inside the EU VAT area, registered with the One-Stop Shop:
             // timada charges the country's VAT from the first sale.
             Some(company) if !is_export(country) && company.oss_registered => checked(
@@ -483,7 +499,7 @@ pub async fn country_path(
                     format!(
                         "{name} is outside the EU VAT area: timada charges no VAT on a sale there. What {name} asks of a seller from abroad (a registration, its own VAT or sales tax, what is paid at the border) is yours to settle{}.",
                         if country == "GB" {
-                            ": the United Kingdom asks a seller from abroad to register for its VAT from the first parcel worth 135 £ or less"
+                            ": the United Kingdom asks a seller from abroad to register for its VAT from the first parcel worth 135 £ or less. Once registered, enter the number on the company's page: timada then charges that VAT and this step holds by itself"
                         } else {
                             ""
                         }

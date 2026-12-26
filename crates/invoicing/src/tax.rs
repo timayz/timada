@@ -11,6 +11,18 @@
 //! sales (the crate checks a threshold per sale). The threshold is counted
 //! in euros: a sale in another currency counts for what it is worth at the
 //! euro rate of the day ([`crate::rates`]).
+//!
+//! One country outside the EU has its VAT held too, the United Kingdom's
+//! (#969). A seller from abroad owes it on every parcel to Great Britain
+//! whose goods are worth [`UK_CONSIGNMENT_LIMIT_PENCE`] or less, excluding
+//! VAT and delivery, and registers with HMRC for it; a dearer parcel is
+//! taxed at the border, to the shopper. So a company registered there
+//! ([`TaxProfile::uk_vat_registered`]) invoices such a parcel with the
+//! United Kingdom's VAT ([`TaxRegime::UkVat`]), taken out of the same
+//! price, and every other parcel there stays an export. Northern Ireland
+//! follows the EU's rules for goods: a sale there is an EU distance sale,
+//! taxed and counted like one to any member, at the United Kingdom's rates
+//! and under the code the EU gives it, [`NORTHERN_IRELAND`].
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -18,7 +30,7 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 use world_tax::TaxDatabase;
 
-use crate::rates::{EURO, ExchangeRate};
+use crate::rates::{EURO, ExchangeRate, POUND, pence};
 use crate::value_object::vat_breakdown;
 
 /// The seller's country: every rule here is French law.
@@ -26,6 +38,17 @@ pub const SELLER_COUNTRY: &str = "FR";
 /// Sales to consumers in other EU countries, all together, excluding VAT,
 /// above which their VAT applies instead of France's (art. 258 A du CGI).
 pub const EU_DISTANCE_THRESHOLD_CENTS: u64 = 1_000_000;
+/// Great Britain, and the United Kingdom as a whole where its VAT is told:
+/// England, Scotland and Wales, and the Isle of Man, which is in the United
+/// Kingdom's VAT area.
+pub const GREAT_BRITAIN: &str = "GB";
+/// Northern Ireland as the EU names it for VAT on goods (`XI`): no ISO
+/// country, an address there is in `GB` with a postcode in `BT`.
+pub const NORTHERN_IRELAND: &str = "XI";
+/// What the goods of a parcel to Great Britain may be worth, excluding VAT
+/// and delivery, for the United Kingdom's VAT to be the seller's to charge:
+/// 135 £. Above, it is charged at the border with the duty.
+pub const UK_CONSIGNMENT_LIMIT_PENCE: u64 = 13_500;
 /// The category of goods with no particular rate.
 const STANDARD: &str = "standard";
 const CATEGORIES_JSON: &str = include_str!("../data/tax_categories.json");
@@ -42,6 +65,45 @@ struct RateOverride {
     rate_bps: u32,
 }
 
+/// How a document recorded before the United Kingdom's VAT was held (#969)
+/// says it is taxed: read as a [`TaxRegime`]. Frozen in `events.lock`
+/// ([`IssuedDocument`](crate::value_object::IssuedDocument) carries it): the
+/// variants never change, and nothing new is written with it.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    bitcode::Encode,
+    bitcode::Decode,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum Regime {
+    #[default]
+    Domestic,
+    Franchise,
+    DistanceOrigin,
+    Oss,
+    ReverseCharge,
+    Export,
+}
+
+impl From<Regime> for TaxRegime {
+    fn from(regime: Regime) -> Self {
+        match regime {
+            Regime::Domestic => Self::Domestic,
+            Regime::Franchise => Self::Franchise,
+            Regime::DistanceOrigin => Self::DistanceOrigin,
+            Regime::Oss => Self::Oss,
+            Regime::ReverseCharge => Self::ReverseCharge,
+            Regime::Export => Self::Export,
+        }
+    }
+}
+
 /// How a sale is taxed. Frozen in `events.lock` (a document carries it):
 /// the variants never change.
 #[derive(
@@ -56,7 +118,7 @@ struct RateOverride {
     serde::Serialize,
     serde::Deserialize,
 )]
-pub enum Regime {
+pub enum TaxRegime {
     /// Sold in France, French VAT.
     #[default]
     Domestic,
@@ -73,9 +135,14 @@ pub enum Regime {
     ReverseCharge,
     /// Leaves the EU VAT area: no VAT (art. 262 I du CGI).
     Export,
+    /// To Great Britain, in a parcel worth
+    /// [`UK_CONSIGNMENT_LIMIT_PENCE`] or less, from a seller registered for
+    /// the United Kingdom's VAT: that VAT, which the seller declares to
+    /// HMRC. For France the sale is an export all the same.
+    UkVat,
 }
 
-impl Regime {
+impl TaxRegime {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Domestic => "domestic",
@@ -84,6 +151,7 @@ impl Regime {
             Self::Oss => "oss",
             Self::ReverseCharge => "reverse_charge",
             Self::Export => "export",
+            Self::UkVat => "uk_vat",
         }
     }
 
@@ -95,11 +163,14 @@ impl Regime {
             "oss" => Self::Oss,
             "reverse_charge" => Self::ReverseCharge,
             "export" => Self::Export,
+            "uk_vat" => Self::UkVat,
             _ => return None,
         })
     }
 
-    /// What a document taxed this way must say, if anything.
+    /// What a document taxed this way must say, if anything. A document
+    /// under the United Kingdom's VAT says it with the seller's number
+    /// there, which the document holds ([`crate::pdf`]).
     pub fn mention(self) -> Option<&'static str> {
         match self {
             Self::Franchise => Some("TVA non applicable, art. 293 B du CGI"),
@@ -107,7 +178,7 @@ impl Regime {
                 Some("Autoliquidation : exonération de TVA, art. 262 ter I du CGI")
             }
             Self::Export => Some("Exonération de TVA, art. 262 I du CGI (exportation)"),
-            Self::Domestic | Self::DistanceOrigin | Self::Oss => None,
+            Self::Domestic | Self::DistanceOrigin | Self::Oss | Self::UkVat => None,
         }
     }
 }
@@ -120,6 +191,10 @@ pub struct TaxProfile {
     /// Registered for the EU One-Stop Shop: destination VAT from the first
     /// euro of EU distance sales.
     pub oss_registered: bool,
+    /// Registered with HMRC for the United Kingdom's VAT, whatever it is
+    /// in France: that VAT on the parcels to Great Britain worth
+    /// [`UK_CONSIGNMENT_LIMIT_PENCE`] or less.
+    pub uk_vat_registered: bool,
 }
 
 /// Where the goods go and who buys them.
@@ -144,7 +219,7 @@ pub struct DistanceSales {
 /// How one sale is taxed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Decision {
-    pub regime: Regime,
+    pub regime: TaxRegime,
     /// The country whose VAT applies (or where the goods go, when none does).
     pub tax_country: String,
     /// The rate of each line, in basis points; `None` when no VAT applies.
@@ -154,20 +229,34 @@ pub struct Decision {
     /// The euro rate this sale was counted at, when it was priced in another
     /// currency and could be.
     pub euro_rate: Option<ExchangeRate>,
+    /// For a parcel to Great Britain from a seller registered there: what
+    /// its goods are worth in pence, excluding VAT and delivery, which is
+    /// what [`UK_CONSIGNMENT_LIMIT_PENCE`] is held against. `None` for any
+    /// other sale, and for one that could not be measured (priced in
+    /// another currency, no rate given).
+    pub uk_consignment_pence: Option<u64>,
+    /// The pound's euro rate that parcel was measured at, when it was not
+    /// priced in pounds.
+    pub pound_rate: Option<ExchangeRate>,
 }
 
 /// Where a destination stands for VAT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Territory {
     France,
-    /// Another EU country's VAT area.
+    /// Another EU country's VAT area, Northern Ireland among them
+    /// ([`NORTHERN_IRELAND`]).
     Eu(String),
+    /// The United Kingdom's VAT area but Northern Ireland: outside the EU's.
+    GreatBritain,
     /// Outside the EU VAT area.
     Outside,
 }
 
 /// Places in an EU country that are outside its VAT area (or, for Monaco,
-/// inside France's), by country and postal code.
+/// inside France's), by country and postal code; and the United Kingdom,
+/// whose Northern Ireland (postcodes in `BT`) follows the EU's rules for
+/// goods.
 fn territory(country: &str, postal_code: &str) -> Territory {
     let postal: String = postal_code
         .chars()
@@ -190,6 +279,8 @@ fn territory(country: &str, postal_code: &str) -> Territory {
         "GR" if starts(&["63086", "63087"]) => return Territory::Outside,
         // Åland.
         "FI" if starts(&["22"]) => return Territory::Outside,
+        "GB" if starts(&["BT"]) => return Territory::Eu(NORTHERN_IRELAND.to_owned()),
+        "GB" | "IM" => return Territory::GreatBritain,
         _ => {}
     }
     if eu_members().iter().any(|member| member == country) {
@@ -252,8 +343,14 @@ fn overrides() -> &'static HashMap<String, RateOverride> {
 /// The rate of a kind of goods in a country, in basis points. A level the
 /// country does not have, or a kind it does not list, is its standard rate.
 /// A kind mapped to one of the file's `_overrides` carries that rate, when
-/// the override is the country's own.
+/// the override is the country's own. Northern Ireland
+/// ([`NORTHERN_IRELAND`]) has the United Kingdom's rates.
 pub fn rate_bps(country: &str, category: &str) -> u32 {
+    let country = if country == NORTHERN_IRELAND {
+        GREAT_BRITAIN
+    } else {
+        country
+    };
     let Ok(rates) = database().get_country(country) else {
         tracing::warn!(country, "no VAT rates for this country: 0 %");
         return 0;
@@ -301,12 +398,12 @@ pub fn rate_bps(country: &str, category: &str) -> u32 {
 /// `tax_country`, as [`decide`] gave the lines of the sale theirs: what a
 /// later document of the same sale (goods sent in place of others) is
 /// taxed at, without deciding the sale again.
-pub fn rate_under(regime: Regime, tax_country: &str, category: &str) -> Option<u32> {
+pub fn rate_under(regime: TaxRegime, tax_country: &str, category: &str) -> Option<u32> {
     match regime {
-        Regime::Domestic | Regime::DistanceOrigin | Regime::Oss => {
+        TaxRegime::Domestic | TaxRegime::DistanceOrigin | TaxRegime::Oss | TaxRegime::UkVat => {
             Some(rate_bps(tax_country, category))
         }
-        Regime::Franchise | Regime::ReverseCharge | Regime::Export => None,
+        TaxRegime::Franchise | TaxRegime::ReverseCharge | TaxRegime::Export => None,
     }
 }
 
@@ -364,12 +461,44 @@ pub fn is_distance_sale(profile: TaxProfile, destination: &Destination) -> bool 
     ) && !(profile.vat_registered && destination.vat_number.is_some())
 }
 
+/// Whether the tax of a sale hangs on what it is worth in pounds: a parcel
+/// to Great Britain, in another currency, from a seller registered for the
+/// United Kingdom's VAT carries that VAT or none according to what its
+/// goods are worth against [`UK_CONSIGNMENT_LIMIT_PENCE`], and states it
+/// in pounds.
+pub fn needs_pound_rate(profile: TaxProfile, destination: &Destination, currency: &str) -> bool {
+    profile.uk_vat_registered
+        && !currency.eq_ignore_ascii_case(POUND)
+        && territory(&destination.country, &destination.postal_code) == Territory::GreatBritain
+}
+
+/// A sale as [`decide_sale`] taxes it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Sale<'a> {
+    /// `(tax category, what the line is taxed on)`: its price VAT included,
+    /// with the share of delivery it carries.
+    pub lines: &'a [(&'a str, u64)],
+    /// What the goods of each line were sold for, VAT included, delivery
+    /// left out: what a parcel to Great Britain is worth. Empty when
+    /// `lines` hold no delivery, and are that already.
+    pub goods: &'a [u64],
+    pub currency: &'a str,
+    /// The euro rate of `currency` on the day, when it is not the euro.
+    pub euro_rate: Option<&'a ExchangeRate>,
+    /// The pound's euro rate on the day, for a sale to Great Britain in
+    /// another currency.
+    pub pound_rate: Option<&'a ExchangeRate>,
+}
+
 /// The tax of a sale whose lines are `(tax category, price VAT included)`,
 /// in `currency`, given the year's distance sales before it. A sale in
 /// another currency than the euro counts towards the threshold for what it
 /// is worth at `euro_rate` (the rate of that currency on the day); without
 /// one it cannot be counted and is taxed at destination, which [`accepts`]
 /// lets through for a seller registered for the One-Stop Shop alone.
+///
+/// The lines carry no delivery and no pound rate is given: see
+/// [`decide_sale`] for a sale that has either.
 pub fn decide(
     profile: TaxProfile,
     destination: &Destination,
@@ -378,6 +507,40 @@ pub fn decide(
     euro_rate: Option<&ExchangeRate>,
     before: DistanceSales,
 ) -> Decision {
+    decide_sale(
+        profile,
+        destination,
+        &Sale {
+            lines,
+            goods: &[],
+            currency,
+            euro_rate,
+            pound_rate: None,
+        },
+        before,
+    )
+}
+
+/// The tax of `sale`, given the year's distance sales before it: what
+/// [`decide`] says, and for a parcel to Great Britain from a seller
+/// registered for the United Kingdom's VAT, that VAT when its goods are
+/// worth [`UK_CONSIGNMENT_LIMIT_PENCE`] or less, excluding VAT and
+/// delivery, in pounds at the day's rates. A parcel that cannot be
+/// measured (another currency, no rate) is taken to be under the limit, as
+/// most are: an invoice is not issued without the rate
+/// ([`needs_pound_rate`]), an expectation is.
+pub fn decide_sale(
+    profile: TaxProfile,
+    destination: &Destination,
+    sale: &Sale<'_>,
+    before: DistanceSales,
+) -> Decision {
+    let Sale {
+        lines,
+        currency,
+        euro_rate,
+        ..
+    } = *sale;
     let in_euros = currency.eq_ignore_ascii_case(EURO);
     let euro_rate = euro_rate.filter(|rate| {
         if in_euros {
@@ -433,44 +596,94 @@ pub fn decide(
     let none = || vec![None; lines.len()];
     match territory(&destination.country, &destination.postal_code) {
         Territory::Outside => Decision {
-            regime: Regime::Export,
+            regime: TaxRegime::Export,
             tax_country: destination.country.clone(),
             rates: none(),
             distance: before,
-            euro_rate: None,
+            ..Decision::default()
         },
+        Territory::GreatBritain => {
+            let export = Decision {
+                regime: TaxRegime::Export,
+                tax_country: destination.country.clone(),
+                rates: none(),
+                distance: before,
+                ..Decision::default()
+            };
+            if !profile.uk_vat_registered {
+                return export;
+            }
+            let rates = rates_in(GREAT_BRITAIN);
+            // What the goods are worth without their VAT, delivery left out.
+            let goods: Vec<u64> = if sale.goods.len() == lines.len() {
+                sale.goods.to_vec()
+            } else {
+                lines.iter().map(|(_, amount)| *amount).collect()
+            };
+            let vat: u64 = vat_breakdown(
+                goods
+                    .iter()
+                    .zip(&rates)
+                    .filter_map(|(amount, rate)| rate.map(|rate| (rate, *amount))),
+            )
+            .iter()
+            .map(|subtotal| subtotal.vat_cents)
+            .sum();
+            let worth = goods.iter().sum::<u64>() - vat;
+            let uk_consignment_pence = pence(worth, currency, euro_rate, sale.pound_rate);
+            let pound_rate = uk_consignment_pence
+                .filter(|_| !currency.eq_ignore_ascii_case(POUND))
+                .and(sale.pound_rate.cloned());
+            if uk_consignment_pence.is_some_and(|worth| worth > UK_CONSIGNMENT_LIMIT_PENCE) {
+                return Decision {
+                    uk_consignment_pence,
+                    pound_rate,
+                    ..export
+                };
+            }
+            Decision {
+                regime: TaxRegime::UkVat,
+                tax_country: GREAT_BRITAIN.to_owned(),
+                rates,
+                distance: before,
+                euro_rate: None,
+                uk_consignment_pence,
+                pound_rate,
+            }
+        }
         Territory::France if !profile.vat_registered => Decision {
-            regime: Regime::Franchise,
+            regime: TaxRegime::Franchise,
             tax_country: SELLER_COUNTRY.to_owned(),
             rates: none(),
             distance: before,
-            euro_rate: None,
+            ..Decision::default()
         },
         Territory::France => Decision {
-            regime: Regime::Domestic,
+            regime: TaxRegime::Domestic,
             tax_country: SELLER_COUNTRY.to_owned(),
             rates: rates_in(SELLER_COUNTRY),
             distance: before,
-            euro_rate: None,
+            ..Decision::default()
         },
         Territory::Eu(country) if profile.vat_registered && destination.vat_number.is_some() => {
             Decision {
-                regime: Regime::ReverseCharge,
+                regime: TaxRegime::ReverseCharge,
                 tax_country: country,
                 rates: none(),
                 distance: before,
-                euro_rate: None,
+                ..Decision::default()
             }
         }
         Territory::Eu(_) if !profile.vat_registered => {
             let rates = none();
             let distance = count(excl_vat(&rates));
             Decision {
-                regime: Regime::Franchise,
+                regime: TaxRegime::Franchise,
                 tax_country: SELLER_COUNTRY.to_owned(),
                 rates,
                 distance,
                 euro_rate: counted_at(),
+                ..Decision::default()
             }
         }
         Territory::Eu(country) => {
@@ -484,20 +697,22 @@ pub fn decide(
                 let rates = rates_in(&country);
                 let distance = count(excl_vat(&rates));
                 Decision {
-                    regime: Regime::Oss,
+                    regime: TaxRegime::Oss,
                     tax_country: country,
                     rates,
                     distance,
                     euro_rate: counted_at(),
+                    ..Decision::default()
                 }
             } else {
                 let distance = count(excl_vat(&origin));
                 Decision {
-                    regime: Regime::DistanceOrigin,
+                    regime: TaxRegime::DistanceOrigin,
                     tax_country: SELLER_COUNTRY.to_owned(),
                     rates: origin,
                     distance,
                     euro_rate: counted_at(),
+                    ..Decision::default()
                 }
             }
         }
@@ -516,11 +731,25 @@ pub fn home_rate_bps(profile: TaxProfile, category: &str) -> u32 {
 }
 
 /// Whether goods sent to `country` (ISO 3166 alpha-2) leave the EU VAT
-/// area: a sale there is an export, and carries no VAT. Told of the country
-/// alone, so the few places a postal code sets apart ([`territory`]) stand
-/// with their country.
+/// area: a sale there is an export, and carries no VAT of the EU. Told of
+/// the country alone, so the few places a postal code sets apart
+/// ([`territory`]) stand with their country, Northern Ireland with the
+/// United Kingdom.
 pub fn is_export(country: &str) -> bool {
-    territory(&country.to_ascii_uppercase(), "") == Territory::Outside
+    matches!(
+        territory(&country.to_ascii_uppercase(), ""),
+        Territory::Outside | Territory::GreatBritain
+    )
+}
+
+/// The VAT in the price of a kind of goods sold to `country` in a parcel
+/// worth [`UK_CONSIGNMENT_LIMIT_PENCE`] or less, in basis points, when that
+/// is the United Kingdom's and the seller is registered for it; `None` for
+/// every other country and seller.
+pub fn uk_rate_bps(profile: TaxProfile, country: &str, category: &str) -> Option<u32> {
+    (profile.uk_vat_registered
+        && territory(&country.to_ascii_uppercase(), "") == Territory::GreatBritain)
+        .then(|| rate_bps(GREAT_BRITAIN, category))
 }
 
 /// The VAT a sale is expected to carry before it is invoiced: its lines
@@ -630,6 +859,14 @@ mod tests {
     const REGISTERED: TaxProfile = TaxProfile {
         vat_registered: true,
         oss_registered: false,
+        uk_vat_registered: false,
+    };
+
+    /// Registered in France and with HMRC.
+    const IN_UK: TaxProfile = TaxProfile {
+        vat_registered: true,
+        oss_registered: false,
+        uk_vat_registered: true,
     };
 
     fn to(country: &str, postal_code: &str) -> Destination {
@@ -762,8 +999,9 @@ mod tests {
         );
     }
 
-    /// The effective rate of every kind of goods in every EU country, as
-    /// `docs/invoicing.md` shows it to whoever reviews the table.
+    /// The effective rate of every kind of goods in every EU country and in
+    /// the United Kingdom, as `docs/invoicing.md` shows it to whoever
+    /// reviews the table.
     fn rates_table() -> String {
         let mut kinds: Vec<&str> = categories().keys().map(String::as_str).collect();
         kinds.sort_unstable();
@@ -776,6 +1014,7 @@ mod tests {
             }
         };
         let mut members: Vec<&str> = eu_members().iter().map(String::as_str).collect();
+        members.push(GREAT_BRITAIN);
         members.sort_unstable();
         let mut table = format!(
             "| Country | {} |\n|---|{}\n",
@@ -847,7 +1086,7 @@ mod tests {
             None,
             below(),
         );
-        assert_eq!(decision.regime, Regime::Domestic);
+        assert_eq!(decision.regime, TaxRegime::Domestic);
         assert_eq!(decision.rates, vec![Some(550)]);
         assert_eq!(decision.distance, below());
         // Monaco is France for VAT.
@@ -859,7 +1098,7 @@ mod tests {
             None,
             below(),
         );
-        assert_eq!(monaco.regime, Regime::Domestic);
+        assert_eq!(monaco.regime, TaxRegime::Domestic);
         let exempt = TaxProfile::default();
         let franchise = decide(
             exempt,
@@ -869,7 +1108,7 @@ mod tests {
             None,
             below(),
         );
-        assert_eq!(franchise.regime, Regime::Franchise);
+        assert_eq!(franchise.regime, TaxRegime::Franchise);
         assert_eq!(franchise.rates, vec![None]);
     }
 
@@ -893,7 +1132,7 @@ mod tests {
                 None,
                 below(),
             );
-            assert_eq!(decision.regime, Regime::Export, "{country} {postal}");
+            assert_eq!(decision.regime, TaxRegime::Export, "{country} {postal}");
             assert_eq!(decision.rates, vec![None]);
         }
         let exempt = decide(
@@ -904,7 +1143,7 @@ mod tests {
             None,
             below(),
         );
-        assert_eq!(exempt.regime, Regime::Export);
+        assert_eq!(exempt.regime, TaxRegime::Export);
     }
 
     #[test]
@@ -921,7 +1160,7 @@ mod tests {
             None,
             below(),
         );
-        assert_eq!(decision.regime, Regime::ReverseCharge);
+        assert_eq!(decision.regime, TaxRegime::ReverseCharge);
         assert_eq!(decision.tax_country, "DE");
         assert_eq!(decision.rates, vec![None]);
         assert_eq!(
@@ -944,7 +1183,7 @@ mod tests {
                 below()
             )
             .regime,
-            Regime::Domestic
+            TaxRegime::Domestic
         );
     }
 
@@ -953,7 +1192,7 @@ mod tests {
         let lines = [("standard", 12_000)];
         // 100.00 excluding VAT at 20 %.
         let first = decide(REGISTERED, &to("DE", "10115"), &lines, "EUR", None, below());
-        assert_eq!(first.regime, Regime::DistanceOrigin);
+        assert_eq!(first.regime, TaxRegime::DistanceOrigin);
         assert_eq!(first.tax_country, "FR");
         assert_eq!(first.rates, vec![Some(2000)]);
         assert_eq!(first.distance.sales_cents, 10_000);
@@ -965,7 +1204,7 @@ mod tests {
             passed: false,
         };
         let crossing = decide(REGISTERED, &to("DE", "10115"), &lines, "EUR", None, near);
-        assert_eq!(crossing.regime, Regime::Oss);
+        assert_eq!(crossing.regime, TaxRegime::Oss);
         assert_eq!(crossing.tax_country, "DE");
         assert_eq!(crossing.rates, vec![Some(1900)]);
         assert!(crossing.distance.passed);
@@ -993,10 +1232,11 @@ mod tests {
         let oss = TaxProfile {
             vat_registered: true,
             oss_registered: true,
+            uk_vat_registered: false,
         };
         assert_eq!(
             decide(oss, &to("DE", "10115"), &lines, "EUR", None, below()).regime,
-            Regime::Oss
+            TaxRegime::Oss
         );
         // A book and a lamp to Latvia: 5 % through the override, then 21 %.
         let latvia = decide(
@@ -1007,14 +1247,14 @@ mod tests {
             None,
             below(),
         );
-        assert_eq!(latvia.regime, Regime::Oss);
+        assert_eq!(latvia.regime, TaxRegime::Oss);
         assert_eq!(latvia.tax_country, "LV");
         assert_eq!(latvia.rates, vec![Some(500), Some(2100)]);
         // Another currency is taxed at destination and not counted (and
         // only taken from a seller registered for the One-Stop Shop, see
         // `accepts`).
         let usd = decide(oss, &to("DE", "10115"), &lines, "USD", None, below());
-        assert_eq!(usd.regime, Regime::Oss);
+        assert_eq!(usd.regime, TaxRegime::Oss);
         assert_eq!(usd.distance, below());
     }
 
@@ -1026,6 +1266,7 @@ mod tests {
         let oss = TaxProfile {
             vat_registered: true,
             oss_registered: true,
+            uk_vat_registered: false,
         };
         let germany = to("DE", "10115");
         assert!(needs_euro_rate(REGISTERED, &germany, "USD"));
@@ -1078,7 +1319,7 @@ mod tests {
             Some(&usd),
             below(),
         );
-        assert_eq!(first.regime, Regime::DistanceOrigin);
+        assert_eq!(first.regime, TaxRegime::DistanceOrigin);
         assert_eq!(first.rates, vec![Some(2000)]);
         assert_eq!(first.distance.sales_cents, 8_000);
         assert_eq!(first.euro_rate.as_ref(), Some(&usd));
@@ -1098,7 +1339,7 @@ mod tests {
             Some(&usd),
             near,
         );
-        assert_eq!(crossing.regime, Regime::Oss);
+        assert_eq!(crossing.regime, TaxRegime::Oss);
         assert_eq!(crossing.tax_country, "DE");
         assert_eq!(crossing.rates, vec![Some(1900)]);
         assert!(crossing.distance.passed);
@@ -1116,7 +1357,7 @@ mod tests {
             Some(&usd),
             short,
         );
-        assert_eq!(under.regime, Regime::DistanceOrigin);
+        assert_eq!(under.regime, TaxRegime::DistanceOrigin);
         assert_eq!(under.distance.sales_cents, 999_000);
         assert!(!under.distance.passed);
 
@@ -1131,11 +1372,11 @@ mod tests {
             Some(&gbp),
             below(),
         );
-        assert_eq!(unconverted.regime, Regime::Oss);
+        assert_eq!(unconverted.regime, TaxRegime::Oss);
         assert_eq!(unconverted.distance, below());
         assert_eq!(unconverted.euro_rate, None);
         let without = decide(REGISTERED, &to("DE", "10115"), &lines, "USD", None, below());
-        assert_eq!(without.regime, Regime::Oss);
+        assert_eq!(without.regime, TaxRegime::Oss);
         assert_eq!(without.distance, below());
         // A rate given with euros changes nothing and is not recorded.
         let euros = decide(
@@ -1153,9 +1394,10 @@ mod tests {
         let oss = TaxProfile {
             vat_registered: true,
             oss_registered: true,
+            uk_vat_registered: false,
         };
         let joined = decide(oss, &to("DE", "10115"), &lines, "USD", Some(&usd), below());
-        assert_eq!(joined.regime, Regime::Oss);
+        assert_eq!(joined.regime, TaxRegime::Oss);
         assert_eq!(joined.distance.sales_cents, 8_067);
         assert_eq!(joined.euro_rate.as_ref(), Some(&usd));
         // An exempt seller's sale counts the same way.
@@ -1167,7 +1409,7 @@ mod tests {
             Some(&usd),
             below(),
         );
-        assert_eq!(exempt.regime, Regime::Franchise);
+        assert_eq!(exempt.regime, TaxRegime::Franchise);
         assert_eq!(exempt.distance.sales_cents, 9_600);
         // A French sale in dollars: neither counted nor recorded.
         let french = decide(
@@ -1178,7 +1420,7 @@ mod tests {
             Some(&usd),
             below(),
         );
-        assert_eq!(french.regime, Regime::Domestic);
+        assert_eq!(french.regime, TaxRegime::Domestic);
         assert_eq!(french.euro_rate, None);
     }
 
@@ -1195,11 +1437,341 @@ mod tests {
                 passed: false,
             },
         );
-        assert_eq!(decision.regime, Regime::Franchise);
+        assert_eq!(decision.regime, TaxRegime::Franchise);
         assert_eq!(decision.distance.sales_cents, 1_003_000);
         assert!(
             decision.distance.passed,
             "past the threshold: it must register"
         );
+    }
+    #[test]
+    fn the_united_kingdom_has_its_rates_by_kind_of_goods() {
+        assert_eq!(rate_bps("GB", "standard"), 2000);
+        assert_eq!(rate_bps("GB", "books"), 0);
+        assert_eq!(rate_bps("GB", "food"), 0);
+        assert_eq!(rate_bps("GB", "press"), 0);
+        // Sold without a prescription.
+        assert_eq!(rate_bps("GB", "medicines"), 2000);
+        // Northern Ireland has the same.
+        for kind in ["standard", "books", "food", "medicines", "press"] {
+            assert_eq!(rate_bps(NORTHERN_IRELAND, kind), rate_bps("GB", kind));
+        }
+    }
+
+    /// A parcel to Great Britain from a seller registered there carries the
+    /// United Kingdom's VAT when its goods are worth 135 £ or less without
+    /// it, and none above: that one is taxed at the border.
+    #[test]
+    fn a_parcel_to_great_britain_carries_uk_vat_up_to_135_pounds() {
+        let london = to("GB", "SW1A 1AA");
+        // 120.00 £ at 20 %: 100.00 £ of goods.
+        let under = decide(
+            IN_UK,
+            &london,
+            &[("standard", 12_000)],
+            "GBP",
+            None,
+            below(),
+        );
+        assert_eq!(under.regime, TaxRegime::UkVat);
+        assert_eq!(under.tax_country, "GB");
+        assert_eq!(under.rates, vec![Some(2000)]);
+        assert_eq!(under.uk_consignment_pence, Some(10_000));
+        assert_eq!(under.pound_rate, None);
+        assert_eq!(under.distance, below(), "no EU distance sale");
+        // 162.00 £ is 135.00 £ of goods, the limit itself; a penny more is
+        // above it.
+        let at = decide(
+            IN_UK,
+            &london,
+            &[("standard", 16_200)],
+            "GBP",
+            None,
+            below(),
+        );
+        assert_eq!(at.regime, TaxRegime::UkVat);
+        assert_eq!(at.uk_consignment_pence, Some(UK_CONSIGNMENT_LIMIT_PENCE));
+        let over = decide(
+            IN_UK,
+            &london,
+            &[("standard", 16_202)],
+            "GBP",
+            None,
+            below(),
+        );
+        assert_eq!(over.regime, TaxRegime::Export);
+        assert_eq!(over.tax_country, "GB");
+        assert_eq!(over.rates, vec![None]);
+        assert_eq!(over.uk_consignment_pence, Some(13_502));
+        // Each kind at its rate: a book carries none, and is worth its
+        // whole price.
+        let mixed = decide(
+            IN_UK,
+            &london,
+            &[("books", 3_000), ("standard", 12_000)],
+            "GBP",
+            None,
+            below(),
+        );
+        assert_eq!(mixed.regime, TaxRegime::UkVat);
+        assert_eq!(mixed.rates, vec![Some(0), Some(2000)]);
+        assert_eq!(mixed.uk_consignment_pence, Some(13_000));
+        let books = decide(IN_UK, &london, &[("books", 13_501)], "GBP", None, below());
+        assert_eq!(books.regime, TaxRegime::Export);
+        // The Isle of Man is in the United Kingdom's VAT area.
+        let man = decide(
+            IN_UK,
+            &to("IM", "IM1 1AA"),
+            &[("standard", 12_000)],
+            "GBP",
+            None,
+            below(),
+        );
+        assert_eq!(man.regime, TaxRegime::UkVat);
+        assert_eq!(man.tax_country, "GB");
+        // Jersey is not.
+        let jersey = decide(
+            IN_UK,
+            &to("JE", "JE2 3AB"),
+            &[("standard", 12_000)],
+            "GBP",
+            None,
+            below(),
+        );
+        assert_eq!(jersey.regime, TaxRegime::Export);
+        // A seller not registered there charges none: an export, as ever.
+        let unregistered = decide(
+            REGISTERED,
+            &london,
+            &[("standard", 12_000)],
+            "GBP",
+            None,
+            below(),
+        );
+        assert_eq!(unregistered.regime, TaxRegime::Export);
+        assert_eq!(unregistered.uk_consignment_pence, None);
+        // Registered there and exempt in France: the United Kingdom's VAT
+        // all the same.
+        let exempt = TaxProfile {
+            uk_vat_registered: true,
+            ..TaxProfile::default()
+        };
+        assert_eq!(
+            decide(
+                exempt,
+                &london,
+                &[("standard", 12_000)],
+                "GBP",
+                None,
+                below()
+            )
+            .regime,
+            TaxRegime::UkVat
+        );
+        // A business buyer's EU number changes nothing there.
+        let business = Destination {
+            vat_number: Some("DE123456789".into()),
+            ..london.clone()
+        };
+        assert_eq!(
+            decide(
+                IN_UK,
+                &business,
+                &[("standard", 12_000)],
+                "GBP",
+                None,
+                below()
+            )
+            .regime,
+            TaxRegime::UkVat
+        );
+    }
+
+    /// The limit is on the goods: delivery, which the lines carry their
+    /// share of, is left out of what the parcel is worth, and taxed with
+    /// the goods.
+    #[test]
+    fn delivery_is_left_out_of_what_a_parcel_is_worth() {
+        // 160.00 £ of goods and 8.00 £ of delivery: 133.33 £ without VAT.
+        let sale = Sale {
+            lines: &[("standard", 16_800)],
+            goods: &[16_000],
+            currency: "GBP",
+            euro_rate: None,
+            pound_rate: None,
+        };
+        let decision = decide_sale(IN_UK, &to("GB", "M1 1AE"), &sale, below());
+        assert_eq!(decision.regime, TaxRegime::UkVat);
+        assert_eq!(decision.uk_consignment_pence, Some(13_333));
+        assert_eq!(decision.rates, vec![Some(2000)]);
+        // Without the goods apart, the lines are the goods.
+        let whole = decide_sale(
+            IN_UK,
+            &to("GB", "M1 1AE"),
+            &Sale { goods: &[], ..sale },
+            below(),
+        );
+        assert_eq!(whole.regime, TaxRegime::Export);
+        assert_eq!(whole.uk_consignment_pence, Some(14_000));
+    }
+
+    /// A parcel priced in another currency is held against the 135 £ at the
+    /// day's rates, which the decision keeps.
+    #[test]
+    fn a_parcel_in_another_currency_is_measured_in_pounds() {
+        let london = to("GB", "SW1A 1AA");
+        let pound = ExchangeRate::ecb("GBP", "0.86", "2026-12-26");
+        let dollar = ExchangeRate::ecb("USD", "1.25", "2026-12-26");
+        let in_euros = |amount: u64| {
+            decide_sale(
+                IN_UK,
+                &london,
+                &Sale {
+                    lines: &[("standard", amount)],
+                    goods: &[],
+                    currency: "EUR",
+                    euro_rate: None,
+                    pound_rate: Some(&pound),
+                },
+                below(),
+            )
+        };
+        // 180.00 € is 150.00 € of goods, 129.00 £.
+        let under = in_euros(18_000);
+        assert_eq!(under.regime, TaxRegime::UkVat);
+        assert_eq!(under.uk_consignment_pence, Some(12_900));
+        assert_eq!(under.pound_rate.as_ref(), Some(&pound));
+        assert_eq!(under.euro_rate, None);
+        // 190.00 € is 158.33 € of goods, 136.16 £.
+        let over = in_euros(19_000);
+        assert_eq!(over.regime, TaxRegime::Export);
+        assert_eq!(over.uk_consignment_pence, Some(13_616));
+        assert_eq!(over.pound_rate.as_ref(), Some(&pound));
+        // Dollars go through the euro: 120.00 $ is 100.00 $ of goods,
+        // 80.00 €, 68.80 £.
+        let dollars = decide_sale(
+            IN_UK,
+            &london,
+            &Sale {
+                lines: &[("standard", 12_000)],
+                goods: &[],
+                currency: "USD",
+                euro_rate: Some(&dollar),
+                pound_rate: Some(&pound),
+            },
+            below(),
+        );
+        assert_eq!(dollars.regime, TaxRegime::UkVat);
+        assert_eq!(dollars.uk_consignment_pence, Some(6_880));
+        // Without a rate the parcel cannot be measured: taken to be under
+        // the limit, and an invoice is not issued so.
+        let unmeasured = decide(
+            IN_UK,
+            &london,
+            &[("standard", 99_000)],
+            "EUR",
+            None,
+            below(),
+        );
+        assert_eq!(unmeasured.regime, TaxRegime::UkVat);
+        assert_eq!(unmeasured.uk_consignment_pence, None);
+        assert!(needs_pound_rate(IN_UK, &london, "EUR"));
+        assert!(!needs_pound_rate(IN_UK, &london, "gbp"));
+        assert!(!needs_pound_rate(REGISTERED, &london, "EUR"));
+        assert!(!needs_pound_rate(IN_UK, &to("GB", "BT1 1AA"), "EUR"));
+        assert!(!needs_pound_rate(IN_UK, &to("US", "10001"), "EUR"));
+    }
+
+    /// Northern Ireland follows the EU's rules for goods: a sale there is
+    /// an EU distance sale, at the United Kingdom's rates past the
+    /// threshold, whatever the seller is in the United Kingdom.
+    #[test]
+    fn northern_ireland_is_an_eu_distance_sale() {
+        let belfast = to("GB", "bt1 1aa");
+        let lines = [("standard", 12_000), ("books", 1_000)];
+        assert!(is_distance_sale(REGISTERED, &belfast));
+        assert!(!is_distance_sale(REGISTERED, &to("GB", "SW1A 1AA")));
+        for profile in [REGISTERED, IN_UK] {
+            let first = decide(profile, &belfast, &lines, "EUR", None, below());
+            assert_eq!(first.regime, TaxRegime::DistanceOrigin);
+            assert_eq!(first.tax_country, "FR");
+            assert_eq!(first.rates, vec![Some(2000), Some(550)]);
+            // 100.00 € and 9.48 €.
+            assert_eq!(first.distance.sales_cents, 10_948);
+            assert_eq!(first.uk_consignment_pence, None);
+        }
+        let oss = TaxProfile {
+            vat_registered: true,
+            oss_registered: true,
+            uk_vat_registered: false,
+        };
+        let there = decide(oss, &belfast, &lines, "EUR", None, below());
+        assert_eq!(there.regime, TaxRegime::Oss);
+        assert_eq!(there.tax_country, NORTHERN_IRELAND);
+        assert_eq!(there.rates, vec![Some(2000), Some(0)]);
+        assert_eq!(
+            rate_under(TaxRegime::Oss, NORTHERN_IRELAND, "books"),
+            Some(0)
+        );
+        // A business there with a number VIES confirms (XI…) accounts for
+        // the VAT itself.
+        let business = Destination {
+            vat_number: Some("XI123456789".into()),
+            ..belfast.clone()
+        };
+        assert_eq!(
+            decide(REGISTERED, &business, &lines, "EUR", None, below()).regime,
+            TaxRegime::ReverseCharge
+        );
+        // Told of the country alone, the United Kingdom is outside the EU.
+        assert!(is_export("GB"));
+        assert!(is_export("IM"));
+    }
+
+    #[test]
+    fn a_sale_to_great_britain_is_expected_to_carry_uk_vat() {
+        let london = to("GB", "SW1A 1AA");
+        let lines = [("standard", 6_000), ("books", 2_000)];
+        // 10.00 £ on the lamp, none on the book.
+        assert_eq!(
+            expected_vat_cents(IN_UK, &london, &lines, "GBP", 8_000),
+            1_000
+        );
+        assert_eq!(
+            expected_vat_cents(REGISTERED, &london, &lines, "GBP", 8_000),
+            0
+        );
+        // Above the limit: none, it is asked at the border.
+        assert_eq!(
+            expected_vat_cents(IN_UK, &london, &[("standard", 30_000)], "GBP", 30_000),
+            0
+        );
+        // In euros, before any rate is read: taken to be under the limit.
+        assert_eq!(
+            expected_vat_cents(IN_UK, &london, &lines, "EUR", 8_000),
+            1_000
+        );
+        assert_eq!(uk_rate_bps(IN_UK, "gb", "standard"), Some(2_000));
+        assert_eq!(uk_rate_bps(IN_UK, "GB", "books"), Some(0));
+        assert_eq!(uk_rate_bps(IN_UK, "FR", "standard"), None);
+        assert_eq!(uk_rate_bps(REGISTERED, "GB", "standard"), None);
+    }
+
+    #[test]
+    fn a_regime_reads_back_from_its_text() {
+        for regime in [
+            TaxRegime::Domestic,
+            TaxRegime::Franchise,
+            TaxRegime::DistanceOrigin,
+            TaxRegime::Oss,
+            TaxRegime::ReverseCharge,
+            TaxRegime::Export,
+            TaxRegime::UkVat,
+        ] {
+            assert_eq!(TaxRegime::parse(regime.as_str()), Some(regime));
+        }
+        assert_eq!(TaxRegime::parse("ioss"), None);
+        assert_eq!(rate_under(TaxRegime::UkVat, "GB", "standard"), Some(2000));
+        assert_eq!(rate_under(TaxRegime::UkVat, "GB", "press"), Some(0));
     }
 }

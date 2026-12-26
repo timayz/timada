@@ -12,6 +12,10 @@ pub enum InvoicingError {
     CreditTooLarge,
     #[error("no euro rate for {currency}: the sale cannot be counted against the EU threshold")]
     EuroRateMissing { currency: String },
+    #[error(
+        "no pound rate for {currency}: the parcel cannot be held against the United Kingdom's 135 £"
+    )]
+    PoundRateMissing { currency: String },
     #[error("another node is writing to the same series; try again")]
     Busy,
     #[error(transparent)]
@@ -26,7 +30,7 @@ impl InvoicingError {
     /// racing on (`Busy`, or a version conflict past the retries), a read
     /// that failed. A saga fails its pass on these, and on these only; the
     /// rest (an empty invoice, lines that do not add up, a credit note too
-    /// large, no euro rate for a sale that needs one) is the order's own and
+    /// large, no euro or pound rate for a sale that needs one) is the order's own and
     /// is recorded on it.
     pub fn is_store_fault(&self) -> bool {
         match self {

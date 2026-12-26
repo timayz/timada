@@ -26,7 +26,7 @@ use std::time::Duration;
 use evento::EventFilter;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use timada_invoicing::IssuedDocument;
+use timada_invoicing::TaxDocument;
 use timada_orders::wire::{
     CartAnswer, ParcelAnswer, Refusal, RequestAnswer, Started, TrackingAnswer,
 };
@@ -433,7 +433,7 @@ pub async fn tracking(
 
 /// `GET /store/orders/{order_id}/documents`: the invoice of the order, then
 /// the credit notes of its refunds, as far as the dashboard has issued them
-/// (a `Vec<IssuedDocument>`, empty for an order just placed); 404 for an
+/// (a `Vec<TaxDocument>`, empty for an order just placed); 404 for an
 /// order the tenant has not. Each document is read whole from its own index
 /// stream (the storefront draws the PDF, so it needs all of it; the
 /// invoicing read model keeps a summary row only). The documents live in
@@ -456,7 +456,7 @@ pub async fn documents(
             };
             let invoicing =
                 timada_invoicing::Command::new(reads.executor().clone(), reads.tenant());
-            let mut documents: Vec<IssuedDocument> = Vec::new();
+            let mut documents: Vec<TaxDocument> = Vec::new();
             documents.extend(invoicing.load_invoice_of_order(order_id).await?);
             for refund_id in &order.refund_ids {
                 documents.extend(invoicing.load_credit_note_of_refund(refund_id).await?);

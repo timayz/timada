@@ -13,7 +13,7 @@ use std::net::IpAddr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use timada_invoicing::IssuedDocument;
+use timada_invoicing::TaxDocument;
 use topcoat_core::context::Cx;
 use topcoat_core::error::Result;
 use topcoat_router::error::too_many_requests;
@@ -35,7 +35,7 @@ pub struct DocumentPdf {
 
 impl Store {
     /// See [`documents`].
-    pub async fn documents(&self, order_id: &str) -> anyhow::Result<Vec<IssuedDocument>> {
+    pub async fn documents(&self, order_id: &str) -> anyhow::Result<Vec<TaxDocument>> {
         match self
             .cart_call(
                 reqwest::Method::GET,
@@ -43,7 +43,7 @@ impl Store {
                 NO_BODY,
             )
             .await?
-            .parsed::<Vec<IssuedDocument>>()?
+            .parsed::<Vec<TaxDocument>>()?
         {
             Some(Ok(documents)) => Ok(documents),
             Some(Err(err)) => Err(err.into()),
@@ -79,7 +79,7 @@ impl Store {
 /// The invoice of an order, then its credit notes, as far as they are
 /// issued. Like [`order`](crate::order), anyone holding the order id can
 /// read them: the host decides who may.
-pub async fn documents(cx: &Cx, order_id: &str) -> Result<Vec<IssuedDocument>> {
+pub async fn documents(cx: &Cx, order_id: &str) -> Result<Vec<TaxDocument>> {
     store(cx).documents(order_id).await.map_err(into_error)
 }
 

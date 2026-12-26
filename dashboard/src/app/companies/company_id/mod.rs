@@ -278,6 +278,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             value=(company.uk_vat_number.as_deref().unwrap_or("")) class="font-mono sm:max-w-sm"
                         })
                     )
+                    <p class="text-sm text-muted-foreground" data-uk-vat-effect="">
+                        if company.uk_vat_number.is_some() {
+                            "With this number, a sale delivered to Great Britain in a parcel whose goods are worth 135 £ or less carries the United Kingdom's VAT, taken out of the price the shopper pays, and its invoice names the number. A dearer parcel carries none: its VAT and duty are asked of the shopper at the border. Northern Ireland follows the EU's rules instead."
+                        } else {
+                            "Without a number, a sale delivered to Great Britain is invoiced as an export, with no VAT. If your shops send parcels there, register with HMRC first, then enter the number here: the VAT of those sales is owed whether or not it was charged."
+                        }
+                    </p>
                     <div>
                         button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Save the United Kingdom VAT number")
                     </div>

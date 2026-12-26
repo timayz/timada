@@ -247,6 +247,8 @@ const NAMES: &[(&str, &str)] = &[
     ("VU", "Vanuatu"),
     ("WF", "Wallis-et-Futuna"),
     ("WS", "Samoa"),
+    // Not a country: Northern Ireland as the EU names it for VAT on goods.
+    ("XI", "Irlande du Nord"),
     ("YE", "Yémen"),
     ("YT", "Mayotte"),
     ("ZA", "Afrique du Sud"),

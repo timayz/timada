@@ -19,7 +19,7 @@ use crate::aggregator::ledger::{
     Converted, Counted, DistanceLedger, LedgerPointer, Opened, Rolled,
 };
 use crate::error::InvoicingError;
-use crate::tax::{Decision, DistanceSales, EU_DISTANCE_THRESHOLD_CENTS, Regime};
+use crate::tax::{Decision, DistanceSales, EU_DISTANCE_THRESHOLD_CENTS, TaxRegime};
 use crate::value_object::{ledger_id, ledger_pointer_id};
 
 use super::{ATTEMPTS, chunk_size};
@@ -67,11 +67,11 @@ async fn on_counted(event: Event<Counted>, ledger: &mut LedgerState) -> anyhow::
     ledger.counted.insert(
         sale_key(&data.tenant_id, &data.document_id),
         Decision {
-            regime: Regime::parse(&data.regime).unwrap_or_default(),
+            regime: TaxRegime::parse(&data.regime).unwrap_or_default(),
             tax_country: data.tax_country.to_owned(),
             rates: data.rates.to_owned(),
             distance,
-            euro_rate: None,
+            ..Decision::default()
         },
     );
     Ok(())

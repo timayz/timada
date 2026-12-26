@@ -23,7 +23,7 @@ pub struct DocumentRow {
     pub currency: String,
     /// Unix seconds.
     pub issued_at: i64,
-    /// [`Regime`](crate::tax::Regime) as text.
+    /// [`TaxRegime`](crate::tax::TaxRegime) as text.
     pub regime: String,
     pub tax_country: String,
     pub eu_distance_sales_cents: i64,
@@ -113,6 +113,38 @@ pub async fn oss_return(
          WHERE company_id = ?1 AND regime = 'oss' AND issued_at >= ?2 AND issued_at < ?3
          GROUP BY country, rate_bps, currency
          ORDER BY country, rate_bps DESC",
+        (company_id, from, to),
+    )
+    .await
+}
+
+/// One line of a return to HMRC: the sales under the United Kingdom's VAT
+/// at a rate, in pence, credit notes deducted.
+#[derive(Debug, Clone, FromRow, PartialEq, Eq)]
+pub struct UkVatRow {
+    pub rate_bps: i64,
+    pub base_pence: i64,
+    pub vat_pence: i64,
+}
+
+/// What a company owes HMRC for `[from, to)` (Unix seconds), every tenant
+/// of it together: the United Kingdom's VAT charged on the parcels to Great
+/// Britain worth 135 £ or less, by rate, in pounds (a document in another
+/// currency counts for what it stated in pounds).
+pub async fn uk_vat_return(
+    db: &Db,
+    company_id: &str,
+    from: i64,
+    to: i64,
+) -> anyhow::Result<Vec<UkVatRow>> {
+    db.fetch_all(
+        "SELECT rate_bps,
+            SUM(CASE credit_note WHEN 1 THEN -base_pence ELSE base_pence END) AS base_pence,
+            SUM(CASE credit_note WHEN 1 THEN -vat_pence ELSE vat_pence END) AS vat_pence
+         FROM invoicing_uk_vat_lines
+         WHERE company_id = ?1 AND issued_at >= ?2 AND issued_at < ?3
+         GROUP BY rate_bps
+         ORDER BY rate_bps DESC",
         (company_id, from, to),
     )
     .await

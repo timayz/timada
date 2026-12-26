@@ -35,7 +35,7 @@ use timada_catalog::{CatalogError, TranslationKind};
 use timada_discounts::{
     DISCOUNT_ALREADY_USED, DISCOUNT_EXHAUSTED, DISCOUNT_UNKNOWN, DiscountError, RESERVATION_SECS,
 };
-use timada_invoicing::tax::{self, Destination, TaxProfile, TaxRefusal};
+use timada_invoicing::tax::{self, Destination, TaxRefusal};
 use timada_orders::aggregator::CheckoutRequested;
 use timada_orders::{
     CheckoutClaim, CheckoutHolds, INVOICING_NOT_CONFIGURED, OSS_REQUIRED_FOR_CURRENCY,
@@ -473,10 +473,10 @@ impl Checkouts {
             return Ok(());
         };
         // No sale without an invoice that can name the merchant.
-        let Some(legal) = payments
+        let Some(company) = payments
             .company_of(&self.store, &merchant)
             .await?
-            .and_then(|company| company.identity)
+            .filter(|company| company.identity.is_some())
         else {
             refuse(INVOICING_NOT_CONFIGURED).await?;
             return Ok(());
@@ -486,10 +486,7 @@ impl Checkouts {
         // European Central Bank's euro rate, so a currency the Bank publishes
         // no rate for needs the One-Stop Shop. The buyer's VAT number is taken
         // at its word here; invoicing checks it with VIES.
-        let profile = TaxProfile {
-            vat_registered: legal.is_vat_registered(),
-            oss_registered: legal.oss_registered,
-        };
+        let profile = crate::invoicing::tax_profile_of(&company);
         let destination = Destination {
             country: pending.request.shipping.country.clone(),
             postal_code: pending.request.shipping.postal_code.clone(),
