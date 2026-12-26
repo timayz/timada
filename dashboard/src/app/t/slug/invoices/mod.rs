@@ -46,6 +46,26 @@ pub fn invoicing(access: &TenantAccess) -> Result<timada_invoicing::Command<Exec
     ))
 }
 
+/// What an order's page says of the United Kingdom's VAT on its invoice,
+/// taxed under `regime` in `tax_country`, for a company that is
+/// `registered` there today or not: that it carries it, or plainly why it
+/// does not (#969). `None` for a sale that is nothing of the United
+/// Kingdom's.
+pub fn uk_vat_note(regime: &str, tax_country: &str, registered: bool) -> Option<&'static str> {
+    match (regime, tax_country) {
+        ("uk_vat", _) => Some(
+            "This sale carries the United Kingdom's VAT, taken out of the price the shopper paid: it is counted on the company's United Kingdom VAT return.",
+        ),
+        ("export", "GB" | "IM") if registered => Some(
+            "No United Kingdom VAT on this sale: the goods of its parcel were worth more than 135 £ when it was invoiced (or the company was not registered yet). Its VAT and duty are asked of the shopper at the border, unless the supplier sends it duty paid.",
+        ),
+        ("export", "GB" | "IM") => Some(
+            "No United Kingdom VAT on this sale: the company is not registered for it. The United Kingdom asks a seller from abroad to charge its VAT on every parcel worth 135 £ or less: register with HMRC, then enter the number on the company's page.",
+        ),
+        _ => None,
+    }
+}
+
 /// How a document is taxed, as a page says it.
 pub fn regime_label(regime: &str, country: &str) -> String {
     match regime {
@@ -159,4 +179,27 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             )
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sale_to_great_britain_says_what_became_of_its_vat() {
+        let charged = uk_vat_note("uk_vat", "GB", true).unwrap();
+        assert!(charged.contains("carries the United Kingdom's VAT"));
+        let dear = uk_vat_note("export", "GB", true).unwrap();
+        assert!(dear.contains("more than 135 £"));
+        let unregistered = uk_vat_note("export", "GB", false).unwrap();
+        assert!(unregistered.contains("not registered"));
+        assert!(uk_vat_note("export", "IM", false).is_some());
+        // Nothing of the United Kingdom's: another export, Northern
+        // Ireland through the One-Stop Shop, a sale at home.
+        assert_eq!(uk_vat_note("export", "US", true), None);
+        assert_eq!(uk_vat_note("oss", "XI", true), None);
+        assert_eq!(uk_vat_note("distance_origin", "FR", false), None);
+        assert_eq!(uk_vat_note("domestic", "FR", true), None);
+        assert_eq!(regime_label("uk_vat", "GB"), "United Kingdom VAT");
+    }
 }

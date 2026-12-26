@@ -173,6 +173,25 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let documents = documents_of_order(db, access.tenant_id(), &order.id)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    // What its invoice says of the United Kingdom's VAT, when the goods
+    // went there: charged, or plainly why not.
+    let uk_vat_note = match documents.iter().find(|doc| !doc.is_credit_note()) {
+        Some(invoice) if matches!(invoice.regime.as_str(), "uk_vat" | "export") => {
+            let registered = crate::margins::tax_profile(
+                context::<crate::cluster::Executor>(cx),
+                &access.tenant,
+            )
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+            .uk_vat_registered;
+            crate::app::t::slug::invoices::uk_vat_note(
+                &invoice.regime,
+                &invoice.tax_country,
+                registered,
+            )
+        }
+        _ => None,
+    };
     // Where each mail to the shopper about it stands, by kind.
     let sent = order_mails(db, access.tenant_id(), &order.id)
         .await
@@ -600,6 +619,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     } else {
                         "The invoice is issued once the payment is taken."
                     })</p>
+                }
+                if let Some(note) = uk_vat_note {
+                    <p class="mb-3 text-sm text-muted-foreground" data-order-uk-vat="">(note)</p>
                 }
                 <ul class="space-y-1 text-sm">
                     for doc in &documents {
