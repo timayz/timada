@@ -55,6 +55,7 @@ async fn candidates_come_from_the_same_shelves_nearest_in_price_first() {
         variant_id: None,
         variant_label: None,
         currency: "EUR",
+        country: "",
         unit_cents: 3000,
         quantity: 2,
     };
@@ -109,4 +110,71 @@ async fn candidates_come_from_the_same_shelves_nearest_in_price_first() {
     .await
     .unwrap();
     assert!(none.is_empty());
+
+    // The United Kingdom is priced apart, in pounds: an order paid there is
+    // offered what has a price there, at that price.
+    cmd.open_market(
+        ALICE,
+        timada_catalog::Market {
+            country: "GB".into(),
+            currency: "GBP".into(),
+            multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+            ending: timada_catalog::PriceEnding::Cent,
+        },
+    )
+    .await
+    .unwrap();
+    cmd.set_country_prices(
+        ALICE,
+        &cushion,
+        "GB",
+        &[timada_catalog::HandPrice {
+            variant_id: None,
+            amount_cents: Some(2500),
+            compare_at_cents: None,
+        }],
+    )
+    .await
+    .unwrap();
+    read_model_subscription::<evento::Turso>(pool.clone())
+        .run_once(&executor)
+        .await
+        .unwrap();
+    let there = replacement_candidates(
+        &pool,
+        TENANT,
+        Replaced {
+            currency: "GBP",
+            country: "GB",
+            unit_cents: 2600,
+            ..replaced
+        },
+        10,
+    )
+    .await
+    .unwrap();
+    let names: Vec<_> = there
+        .iter()
+        .map(|candidate| (candidate.name.as_str(), candidate.amount_cents))
+        .collect();
+    assert_eq!(names, vec![("Cushion", 2500)]);
+
+    // An order paid in euros before the country was priced apart is
+    // replaced at the shop's own prices.
+    let before = replacement_candidates(
+        &pool,
+        TENANT,
+        Replaced {
+            country: "GB",
+            ..replaced
+        },
+        10,
+    )
+    .await
+    .unwrap();
+    let names: Vec<_> = before
+        .iter()
+        .map(|candidate| candidate.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["Igloo", "Cushion", "Hammock"]);
 }

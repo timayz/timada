@@ -9,6 +9,7 @@ use timada_core::db::Db;
 
 use crate::value_object::DeliveryDays;
 
+use super::markets::market_prices;
 use super::{filed_under, on_hand, product_costs, sellable};
 
 /// How many products of the same shelves are looked at: a shelf holds a few
@@ -57,6 +58,10 @@ pub struct Replaced<'a> {
     pub variant_label: Option<&'a str>,
     /// The currency it was sold in: a candidate is priced in it.
     pub currency: &'a str,
+    /// The country it was sold to: where the shop prices that country
+    /// apart, in that currency, a candidate costs what it costs there, and
+    /// what has no price there is none. Empty when it is not known.
+    pub country: &'a str,
     /// What one of it was sold for.
     pub unit_cents: u64,
     /// How many are needed: a candidate whose shelf is counted holds as
@@ -65,7 +70,8 @@ pub struct Replaced<'a> {
 }
 
 /// Up to `limit` things the tenant sells that could go in place of
-/// `replaced`: published, priced in its currency, with enough on the shelf,
+/// `replaced`: published, priced in its currency (at its country's prices
+/// where the shop prices that country apart), with enough on the shelf,
 /// the other combinations of its product and what the categories it is
 /// filed under hold (the main one first), the nearest in price first, a
 /// combination that reads as the one that went before another of the same
@@ -96,11 +102,36 @@ pub async fn replacement_candidates(
             }
         }
     }
+    // Whether the order's country pays prices of its own, in the currency
+    // the order was paid in: an order made before the country was priced
+    // apart in another currency is replaced at the shop's own prices.
+    let market: Option<(String,)> = match replaced.country {
+        "" => None,
+        country => {
+            db.fetch_optional(
+                "SELECT currency FROM catalog_markets WHERE tenant_id = ?1 AND country = ?2",
+                (tenant_id, country),
+            )
+            .await?
+        }
+    };
+    let priced_apart = market.is_some_and(|(currency,)| currency == replaced.currency);
     let mut candidates = Vec::new();
     for product_id in &product_ids {
-        let Some(product) = sellable(db, tenant_id, product_id).await? else {
+        let Some(mut product) = sellable(db, tenant_id, product_id).await? else {
             continue;
         };
+        if priced_apart {
+            let there = market_prices(
+                db,
+                tenant_id,
+                product_id,
+                replaced.country,
+                replaced.currency,
+            )
+            .await?;
+            product = product.priced_in(&there);
+        }
         if !product.published || product.currency() != Some(replaced.currency) {
             continue;
         }
