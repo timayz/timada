@@ -483,7 +483,8 @@ pub struct OrderCosts {
     pub import_cents: u64,
     /// The share of the shop's fixed costs the sale carries.
     pub fixed_cents: u64,
-    /// What the payment provider keeps of the total.
+    /// What the payment provider keeps of the total, with what turning it
+    /// into the shop's currency costs where it is paid in another.
     pub payment_fee_cents: u64,
     /// The VAT the sale was expected to carry when it was made, by the
     /// rate of each line where it goes. The invoice says what it carried:
@@ -548,7 +549,54 @@ impl OrderCosts {
             shipping_cents: sent_apart + if sent_together { usual_shipping } else { 0 },
             import_cents: by_kind + by_value,
             fixed_cents: shop.map_or(0, |shop| shop.fixed_cents),
-            payment_fee_cents: shop.map_or(0, |shop| shop.payment_fee(total_cents)),
+            // Turning the payment into the shop's currency is the payment
+            // provider's to charge as well: the order keeps one figure.
+            payment_fee_cents: shop.map_or(0, |shop| {
+                shop.payment_fee(total_cents) + shop.conversion(total_cents)
+            }),
+            vat_cents: 0,
+        })
+    }
+
+    /// [`reckon`](Self::reckon) for a cart paid in another currency than
+    /// the one the shop's costs and its goods' are in (a country priced
+    /// apart): `micros` millionths of the costs' currency are worth one
+    /// unit of the payment's. The sale is reckoned in the costs' currency,
+    /// with the total turned into it, and every amount is turned back into
+    /// the payment's, the one an order is told in. `None` as `reckon`, or
+    /// for a rate of nothing.
+    pub fn reckon_at(
+        lines: &[OrderLine],
+        unit_costs: impl Fn(&OrderLine) -> timada_catalog::UnitCosts,
+        shop: Option<&timada_catalog::ShopCosts>,
+        total_cents: u64,
+        micros: u64,
+    ) -> Option<Self> {
+        if micros == 0 {
+            return None;
+        }
+        let theirs = shop.map_or("", |shop| shop.currency.as_str());
+        let reckoned = Self::reckon(
+            lines,
+            unit_costs,
+            shop,
+            theirs,
+            timada_catalog::converted(total_cents, micros),
+        )?;
+        let back = |cents: u64| {
+            let exact = u128::from(cents) * 1_000_000 + u128::from(micros) / 2;
+            u64::try_from(exact / u128::from(micros)).unwrap_or(u64::MAX)
+        };
+        Some(Self {
+            unit_costs: reckoned
+                .unit_costs
+                .iter()
+                .map(|cost| cost.map(back))
+                .collect(),
+            shipping_cents: back(reckoned.shipping_cents),
+            import_cents: back(reckoned.import_cents),
+            fixed_cents: back(reckoned.fixed_cents),
+            payment_fee_cents: back(reckoned.payment_fee_cents),
             vat_cents: 0,
         })
     }

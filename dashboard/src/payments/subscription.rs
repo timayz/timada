@@ -492,6 +492,30 @@ impl Checkouts {
             postal_code: pending.request.shipping.postal_code.clone(),
             vat_number: pending.request.vat_number.clone(),
         };
+        // A sale paid in another currency than the shop's costs (a country
+        // priced apart) is reckoned at the day's reference rate: the orders
+        // know no rate. Without one the order keeps no costs, and what it
+        // left is not told.
+        if let Some(theirs) = pending.costs_currency.take() {
+            let day = timada_core::civil::format_date(now);
+            match crate::ecb::cross(self.euro_rates.as_ref(), &pending.currency, &theirs, &day)
+                .await
+            {
+                Ok(rate) => {
+                    pending.costs = orders
+                        .costs_at_rate(
+                            &pending.lines,
+                            &pending.request.shipping.country,
+                            pending.total_cents,
+                            rate.micros,
+                        )
+                        .await?;
+                }
+                Err(reason) => {
+                    tracing::warn!(tenant = %tenant_id, %cart_id, currency = %pending.currency, costs_currency = %theirs, ?reason, "no rate between the payment's currency and the shop's costs: the order keeps no costs");
+                }
+            }
+        }
         // What the sale leaves is told from the order on, so the VAT it is
         // expected to carry is kept with its costs: the orders know no tax.
         if let Some(costs) = &mut pending.costs {

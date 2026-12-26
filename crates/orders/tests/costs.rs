@@ -137,6 +137,132 @@ async fn an_order_keeps_what_its_sale_cost_when_it_was_made() {
     );
 }
 
+/// A sale to a country that said what a sale there costs counts that, and
+/// one paid in another currency than the shop's costs is left for whoever
+/// knows the rate, then told in the payment's currency (#970).
+#[tokio::test]
+async fn a_sale_to_another_country_keeps_what_a_sale_there_costs() {
+    let (orders, catalog) = store().await;
+    let mug = product(&catalog, "Mug", 1250, "EUR").await;
+    catalog.set_cost(ALICE, &mug, Some(400)).await.unwrap();
+    catalog.set_sale_costs(ALICE, shop_costs()).await.unwrap();
+    // The United Kingdom: a dearer card, nothing for each parcel at the
+    // border, pounds to turn into euros.
+    catalog
+        .set_country_costs(
+            ALICE,
+            "GB",
+            timada_catalog::CountryCosts {
+                import_cents: Some(0),
+                payment_fee_bps: Some(325),
+                conversion_bps: 200,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // Germany: a dearer parcel, paid in euros like the shop.
+    catalog
+        .set_country_costs(
+            ALICE,
+            "DE",
+            timada_catalog::CountryCosts {
+                shipping_cents: Some(650),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let to = |country: &str| {
+        let mut checkout = checkout();
+        checkout.shipping.country = country.into();
+        checkout
+    };
+
+    // To Germany: reckoned at once, with its parcel.
+    let cart_id = cart_with(&orders, &mug, 2).await;
+    let request_id = orders
+        .request_checkout(SHOPPER, &cart_id, to("DE"))
+        .await
+        .unwrap();
+    let pending = orders
+        .pending_payment(&cart_id, &request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.costs_currency, None);
+    let costs = pending.costs.expect("a sale in the costs' currency");
+    assert_eq!(costs.shipping_cents, 650);
+    assert_eq!(costs.import_cents, 500);
+    assert_eq!(costs.payment_fee_cents, 38 + 25);
+
+    // The United Kingdom is priced apart, in pounds: 10.00 £ a mug.
+    catalog
+        .open_market(
+            ALICE,
+            timada_catalog::Market {
+                country: "GB".into(),
+                currency: "GBP".into(),
+                multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                ending: timada_catalog::PriceEnding::Cent,
+            },
+        )
+        .await
+        .unwrap();
+    catalog
+        .set_country_prices(
+            ALICE,
+            &mug,
+            "GB",
+            &[timada_catalog::HandPrice {
+                variant_id: None,
+                amount_cents: Some(1_000),
+                compare_at_cents: None,
+            }],
+        )
+        .await
+        .unwrap();
+    let cart_id = cart_with(&orders, &mug, 2).await;
+    let request_id = orders
+        .request_checkout(SHOPPER, &cart_id, to("GB"))
+        .await
+        .unwrap();
+    let pending = orders
+        .pending_payment(&cart_id, &request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.currency, "GBP");
+    assert_eq!(pending.total_cents, 2_000);
+    // Pounds less euros would say nothing true: left to the rate.
+    assert_eq!(pending.costs, None);
+    assert_eq!(pending.costs_currency.as_deref(), Some("EUR"));
+    // At 1.25 € a pound the sale is worth 25.00 €: 3.25 % and 0.25 to be
+    // paid (1.06), 2 % to turn it (0.50), 4.00 to send it, 1.00 of fixed
+    // costs, nothing at the border; all of it told in pounds.
+    let costs = orders
+        .costs_at_rate(&pending.lines, "GB", pending.total_cents, 1_250_000)
+        .await
+        .unwrap()
+        .expect("the sale's costs");
+    assert_eq!(
+        costs,
+        OrderCosts {
+            unit_costs: vec![Some(320)],
+            shipping_cents: 320,
+            import_cents: 0,
+            fixed_cents: 80,
+            // 1.56 € is 1.248 £.
+            payment_fee_cents: 125,
+            vat_cents: 0,
+        }
+    );
+    assert_eq!(
+        costs.profit_cents(&pending.lines, pending.total_cents),
+        Some(2_000 - 640 - 320 - 80 - 125)
+    );
+}
+
 #[tokio::test]
 async fn a_shop_that_said_no_cost_keeps_none() {
     let (orders, catalog) = store().await;
@@ -257,6 +383,37 @@ fn the_border_and_the_carrier_charge_by_product() {
     );
     assert_eq!(
         OrderCosts::reckon(&lines, |_| unit(None, Some(1), Some(1)), None, "EUR", 4_000),
+        None
+    );
+}
+
+#[test]
+fn a_sale_paid_in_another_currency_is_reckoned_at_the_rate_and_told_in_its_own() {
+    let lines = vec![line("mug", 2)];
+    let unit = |_: &OrderLine| UnitCosts {
+        cost_cents: Some(400),
+        ..UnitCosts::default()
+    };
+    let shop = ShopCosts {
+        conversion_bps: 200,
+        ..shop_costs()
+    };
+    // 20.00 paid, each unit worth 1.25 of the costs' currency: 25.00.
+    let costs = OrderCosts::reckon_at(&lines, unit, Some(&shop), 2_000, 1_250_000).unwrap();
+    assert_eq!(costs.unit_costs, vec![Some(320)]);
+    assert_eq!(costs.shipping_cents, 320);
+    assert_eq!(costs.import_cents, 400);
+    assert_eq!(costs.fixed_cents, 80);
+    // 1.5 % of 25.00 (0.38), 0.25 and 2 % (0.50): 1.13, or 0.904.
+    assert_eq!(costs.payment_fee_cents, 90);
+    // At one for one it is the plain reckoning.
+    assert_eq!(
+        OrderCosts::reckon_at(&lines, unit, Some(&shop), 2_000, 1_000_000),
+        OrderCosts::reckon(&lines, unit, Some(&shop), "EUR", 2_000)
+    );
+    // No rate, nothing said.
+    assert_eq!(
+        OrderCosts::reckon_at(&lines, unit, Some(&shop), 2_000, 0),
         None
     );
 }
