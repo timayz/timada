@@ -2478,6 +2478,36 @@ test("a country's own address shows and charges that country's prices", async ({
       { timeout: 30_000 },
     );
     expect(stripe.lastIntent()!.amount).toBe(5480);
+
+    // Belgium's feed in French is that address's: Belgium's price, a link
+    // under the address, which says the country by itself, and the
+    // description as Belgium reads it.
+    await page.goto(`/t/${slug}/api-keys`);
+    await page.getByLabel("Where shoppers find the shop").fill("https://shop.example");
+    await page.getByRole("button", { name: "Save address" }).click();
+    await page.goto(`/t/${slug}/feed`);
+    await page.getByRole("button", { name: "Open the feed" }).click();
+    await expect(page.getByRole("status")).toContainText("The feed is open at a new address.");
+    const own = await page.getByLabel("Feed address").inputValue();
+    const feed = async (market: string) => {
+      let xml = "";
+      await expect(async () => {
+        const answer = await request.get(own.replace(/google$/, `${market}/google`));
+        expect(answer.status()).toBe(200);
+        xml = await answer.text();
+        expect(xml).toContain("<g:link>");
+      }).toPass({ timeout: 20_000 });
+      return xml;
+    };
+    const belgium = await feed("be-fr");
+    expect(belgium).toContain("<g:link>https://shop.example/fr-be/p/blue-mug</g:link>");
+    expect(belgium).toContain("<g:price>55.00 EUR</g:price>");
+    expect(belgium).toContain("Livré en Belgique en trois jours.");
+    // France's feed keeps the main address, and names its country.
+    const france = await feed("fr-fr");
+    expect(france).toContain("<g:link>https://shop.example/p/blue-mug?country=FR</g:link>");
+    expect(france).toContain("<g:price>49.90 EUR</g:price>");
+    expect(france).not.toContain("Livré en Belgique");
   } finally {
     await stripe.stop();
   }

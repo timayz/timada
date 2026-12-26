@@ -105,7 +105,8 @@ type ByPath = HashMap<String, String>;
 pub struct Landings<'a> {
     db: &'a Db,
     tenant_id: &'a str,
-    /// The languages the storefront is read in beside the main one.
+    /// What the storefront's addresses start with beside the main
+    /// language's: its other languages, and the ones worded for a country.
     others: &'a [String],
     /// By language (empty for the main one).
     categories: HashMap<String, ByPath>,
@@ -140,6 +141,9 @@ impl<'a> Landings<'a> {
             Some(first) if self.others.iter().any(|other| other == first) => parts.remove(0),
             _ => String::new(),
         };
+        // The addresses of a language worded for a country (`/en-gb/…`) go
+        // by its language's slugs.
+        let language = timada_core::languages::language_of(&language).to_owned();
         let Some(last) = parts.last().cloned() else {
             return Ok(Landing::Home);
         };
@@ -376,7 +380,7 @@ mod tests {
     #[tokio::test]
     async fn a_page_is_told_for_what_it_is_in_the_shop() {
         let db = shop().await;
-        let others = vec!["en".to_owned()];
+        let others = vec!["en".to_owned(), "en-gb".to_owned(), "fr-be".to_owned()];
         let mut landings = Landings::new(&db, "shop", &others);
         let category = |id: &str, name: &str| Landing::Category {
             id: id.to_owned(),
@@ -415,6 +419,14 @@ mod tests {
                 "/en/blog/choisir-un-arbre",
                 Landing::Article("Choisir un arbre à chat".to_owned()),
             ),
+            // A language worded for a country goes by its language's slugs,
+            // the main one's for a country of the main language.
+            ("/en-gb", Landing::Home),
+            ("/en-gb/toys/mice", category("c2", "Souris")),
+            ("/en-gb/toys/mice/plush-mouse", product("Plush mouse")),
+            ("/fr-be/jeux/souris", category("c2", "Souris")),
+            ("/fr-be/p/plumeau", product("Plumeau")),
+            ("/en-us/toys", Landing::Other),
             // Nothing live at these.
             ("/anciens", Landing::Other),
             ("/bientot", Landing::Other),

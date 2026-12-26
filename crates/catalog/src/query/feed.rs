@@ -137,9 +137,15 @@ impl FeedProduct {
         words: &HashMap<String, String>,
     ) -> Self {
         if let Some(wording) = wording {
-            self.name = wording.name;
-            self.ai_title = wording.ai_name;
-            self.slug = wording.slug;
+            // A country's wording (`en-gb`) may leave the name to its
+            // language's, and has no address of its own.
+            if !wording.name.is_empty() {
+                self.name = wording.name;
+                self.ai_title = wording.ai_name;
+            }
+            if !wording.slug.is_empty() {
+                self.slug = wording.slug;
+            }
             if !wording.description.is_empty() {
                 self.description = wording.description;
                 self.ai_description = wording.ai_description;

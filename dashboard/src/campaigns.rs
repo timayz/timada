@@ -181,6 +181,29 @@ pub async fn held(
     }))
 }
 
+/// Where a brand ad in `language` shown in `country` leads: the shop's
+/// address, under the language worded for that country when the shop has
+/// it (`/en-gb`), else under the language, but for the main one.
+fn brand_address(
+    address: &str,
+    languages: Option<&timada_pages::ShopLanguages>,
+    language: &str,
+    country: &str,
+) -> String {
+    let Some(languages) = languages else {
+        return address.to_owned();
+    };
+    let theirs = format!("{language}-{}", country.to_ascii_lowercase());
+    let under = if languages.countries.contains(&theirs) {
+        theirs.as_str()
+    } else if languages.main == language {
+        return address.to_owned();
+    } else {
+        language
+    };
+    format!("{}/{under}", address.trim_end_matches('/'))
+}
+
 /// The shop's campaign of `kind` in its home country: the one made before
 /// each country had its own, for a shop that has one.
 pub async fn held_at_home(
@@ -972,16 +995,12 @@ pub async fn create(
             return refused("The shop has no address for the ad to lead to.");
         };
         // The shop's pages in the ad's language: under its two letters,
-        // but for the main one.
-        let main = timada_pages::Command::new(store.clone(), tenant_id)
+        // but for the main one; and the ones worded for the ad's country
+        // (`/en-gb`), when the shop has them.
+        let languages = timada_pages::Command::new(store.clone(), tenant_id)
             .languages()
-            .await?
-            .is_none_or(|languages| languages.main == plan.language);
-        context.final_url = if main {
-            address
-        } else {
-            format!("{}/{}", address.trim_end_matches('/'), plan.language)
-        };
+            .await?;
+        context.final_url = brand_address(&address, languages.as_ref(), &plan.language, country);
     }
     // A campaign of that name already there is this one, created by an
     // attempt that did not get to record it, or it is someone else's.
