@@ -10,7 +10,7 @@ use ulid::Ulid;
 
 use crate::aggregator::company::{
     AliexpressAuthorized, AliexpressDisconnected, AliexpressLapsed, Created, IdentitySet,
-    OwnerAdded, OwnerRemoved,
+    OwnerAdded, OwnerRemoved, UkVatSet,
 };
 use crate::aggregator::company_series::Claimed as SeriesClaimed;
 use crate::aggregator::company_siren::{Claimed as SirenClaimed, Released as SirenReleased};
@@ -18,6 +18,7 @@ use crate::aggregator::{CompanyLinked, CompanyUnlinked};
 use crate::error::TenancyError;
 use crate::value_object::{
     PERMISSION_TENANT_MANAGE, company_series_id, company_siren_id, normalize_series_code,
+    normalize_uk_vat_number,
 };
 
 use super::{AliexpressAuthorization, Command, LegalIdentity, TenantState, normalize_identity};
@@ -40,6 +41,9 @@ pub struct CompanyState {
     pub owners: BTreeSet<String>,
     /// Its AliExpress account, once it said yes to the platform's app.
     pub aliexpress: Option<AliexpressAuthorization>,
+    /// Its United Kingdom VAT registration number (`GB` and nine digits),
+    /// when it is registered there.
+    pub uk_vat_number: Option<String>,
 }
 
 impl CompanyState {
@@ -72,7 +76,14 @@ pub fn company_projection<E: Executor>() -> Projection<E, CompanyState> {
         .handler(on_aliexpress_authorized())
         .handler(on_aliexpress_disconnected())
         .handler(on_aliexpress_lapsed())
+        .handler(on_uk_vat_set())
         .strict()
+}
+
+#[evento::handler]
+async fn on_uk_vat_set(event: Event<UkVatSet>, company: &mut CompanyState) -> anyhow::Result<()> {
+    company.uk_vat_number = event.data.vat_number.to_owned();
+    Ok(())
 }
 
 #[evento::handler]
@@ -314,6 +325,39 @@ impl<E: Executor> super::Command<E> {
             .write()?
             .routing_key_opt(routing_key)
             .event(&identity_set(identity, actor_user_id))
+            .commit(&self.0)
+            .await?;
+        Ok(())
+    }
+
+    /// Says whether the company is registered for the United Kingdom's
+    /// VAT: its number there, or `None` (or blank) when it has none. Owners
+    /// only; the same answer is a no-op.
+    pub async fn set_company_uk_vat(
+        &self,
+        actor_user_id: &str,
+        company_id: &str,
+        vat_number: Option<&str>,
+        routing_key: Option<String>,
+    ) -> Result<(), TenancyError> {
+        let vat_number = vat_number
+            .map(str::trim)
+            .filter(|number| !number.is_empty())
+            .map(normalize_uk_vat_number)
+            .transpose()?;
+        let company = self
+            .require_company_owner(company_id, actor_user_id)
+            .await?;
+        if company.uk_vat_number == vat_number {
+            return Ok(());
+        }
+        company
+            .write()?
+            .routing_key_opt(routing_key)
+            .event(&UkVatSet {
+                vat_number,
+                set_by: actor_user_id.to_owned(),
+            })
             .commit(&self.0)
             .await?;
         Ok(())

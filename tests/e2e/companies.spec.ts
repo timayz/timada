@@ -43,6 +43,17 @@ test("two shops sell as one company, each in its own series", async ({ page, bro
     "",
   );
 
+  // Registered for the United Kingdom's VAT: the owner says so with the
+  // number HMRC gave, which is checked.
+  await expect(page.locator("[data-uk-vat]")).toHaveAttribute("data-uk-vat", "");
+  await page.getByLabel("United Kingdom VAT number (blank when not registered)").fill("GB123456783");
+  await page.getByRole("button", { name: "Record the United Kingdom VAT number" }).click();
+  await expect(page).toHaveURL(/error=invalid_uk_vat_number/);
+  await page.getByLabel("United Kingdom VAT number (blank when not registered)").fill("gb 123 4567 82");
+  await page.getByRole("button", { name: "Record the United Kingdom VAT number" }).click();
+  await expect(page.getByRole("status")).toContainText("United Kingdom VAT number saved.");
+  await expect(page.locator("[data-uk-vat]")).toHaveAttribute("data-uk-vat", "GB123456782");
+
   // Someone else typing the same SIREN is turned away, until an
   // administrator releases it.
   const other = await (await browser.newContext()).newPage();

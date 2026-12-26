@@ -475,6 +475,15 @@ pub mod company {
         AliexpressLapsed {
             noticed_by: String,
         },
+        /// Whether the company is registered for the United Kingdom's VAT,
+        /// and under which number (`GB` and nine digits): `None` when it is
+        /// not, or no longer. With one, a parcel of its tenants to Great
+        /// Britain worth 135 £ or less carries the United Kingdom's VAT,
+        /// which the company declares to HMRC (#969).
+        UkVatSet {
+            vat_number: Option<String>,
+            set_by: String,
+        },
     }
 }
 

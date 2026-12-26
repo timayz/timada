@@ -9,6 +9,7 @@ pub mod oss;
 pub mod owners;
 pub mod remove_owner;
 pub mod save;
+pub mod uk_vat;
 
 use std::sync::Arc;
 
@@ -31,6 +32,7 @@ use crate::app::tenants::tenancy;
 use crate::auth::{require_user, user_labels};
 use crate::components::alert::{AlertVariant, alert, alert_description};
 use crate::components::button::{ButtonSize, ButtonVariant, button, button_variants};
+use crate::components::field::{field, field_label};
 use crate::components::input::input;
 use crate::db::Db;
 use crate::ui::{
@@ -263,6 +265,24 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 identity_fields(legal: &legal)
                 button(attrs: attributes! { type="submit" }, "Save")
             </form>
+
+            section_card(
+                title: Some("United Kingdom VAT"),
+                description: Some("The United Kingdom asks a seller from abroad to register with HMRC and to charge its VAT on every parcel to Great Britain worth 135 £ or less, from the first one."),
+                attrs: attributes! { data-uk-vat=(company.uk_vat_number.as_deref().unwrap_or("")) },
+                <form method="post" action=(href!(uk_vat::uk_vat, company_id: id.clone())) class="grid gap-4">
+                    field(
+                        field_label(attrs: attributes! { for="uk-vat-number" }, "United Kingdom VAT number (blank when not registered)")
+                        input(attrs: attributes! {
+                            id="uk-vat-number" name="vat_number" maxlength="20" placeholder="GB123456789"
+                            value=(company.uk_vat_number.as_deref().unwrap_or("")) class="font-mono sm:max-w-sm"
+                        })
+                    )
+                    <div>
+                        button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Record the United Kingdom VAT number")
+                    </div>
+                </form>
+            )
         )
     })
 }

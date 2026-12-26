@@ -75,6 +75,33 @@ async fn a_company_holds_the_identity_and_its_siren_is_unique() {
     let renamed = cmd.load_company(&company.id).await.unwrap().unwrap();
     assert_eq!(renamed.name(), "Chatounette");
 
+    // Registered for the United Kingdom's VAT or not: its owners say, the
+    // number checked and kept as HMRC writes it.
+    assert_eq!(renamed.uk_vat_number, None);
+    let err = cmd
+        .set_company_uk_vat(&mallory, &company.id, Some("GB123456782"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TenancyError::NotCompanyOwner), "{err}");
+    let err = cmd
+        .set_company_uk_vat(&alice, &company.id, Some("GB123456783"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TenancyError::InvalidUkVatNumber), "{err}");
+    assert_eq!(err.code(), Some("invalid_uk_vat_number"));
+    cmd.set_company_uk_vat(&alice, &company.id, Some("gb 123 4567 82"))
+        .await
+        .unwrap();
+    let registered = cmd.load_company(&company.id).await.unwrap().unwrap();
+    assert_eq!(registered.uk_vat_number.as_deref(), Some("GB123456782"));
+    // The identity is another matter: changing one leaves the other.
+    assert_eq!(registered.name(), "Chatounette");
+    cmd.set_company_uk_vat(&alice, &company.id, Some("  "))
+        .await
+        .unwrap();
+    let left = cmd.load_company(&company.id).await.unwrap().unwrap();
+    assert_eq!(left.uk_vat_number, None);
+
     // A wrong identity is refused before anything is written.
     let err = cmd
         .create_company(
