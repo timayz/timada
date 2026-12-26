@@ -4,12 +4,19 @@
 
 use evento::{Executor, Projection, ProjectionAggregate, metadata::Event};
 
+use std::collections::BTreeMap;
+
 use crate::aggregator::{
-    BorderFreeSet, CostSet, ImportShareSet, MarginTiersSet, OwnCostsSet, OwnImportShareSet,
-    SaleCostsSet, ShippedInsideSet, SupplierTaxSet, VariantCostsSet,
+    BorderFreeSet, CostSet, CountryCostsForgotten, CountryCostsSet, ImportShareSet, MarginTiersSet,
+    OwnCostsSet, OwnImportShareSet, SaleCostsSet, ShippedInsideSet, SupplierTaxSet,
+    VariantCostsSet,
 };
+use crate::command::normalize_country;
 use crate::error::CatalogError;
-use crate::margin::{MAX_FEE_BPS, MAX_IMPORT_BPS, MarginTiers, ProductCosts, ShopCosts};
+use crate::margin::{
+    CountryCosts, MAX_COST_COUNTRIES, MAX_FEE_BPS, MAX_IMPORT_BPS, MarginTiers, ProductCosts,
+    ShopCosts,
+};
 use crate::value_object::{
     FEED_LABELS, MAX_AMOUNT_CENTS, VariantCost, normalize_currency, product_cost_id, sale_costs_id,
 };
@@ -136,9 +143,34 @@ pub struct SaleCostsState {
     pub costs: Option<ShopCosts>,
     /// How its margins are graded; `None` is [`MarginTiers::default`].
     pub tiers: Option<MarginTiers>,
+    /// What a sale costs in the countries that are not the shop's usual,
+    /// by country.
+    pub countries: BTreeMap<String, CountryCosts>,
 }
 
 impl SaleCostsState {
+    /// What a sale to `country` costs the shop beyond the goods: what the
+    /// country said where it said, the shop's usual for the rest and for a
+    /// country that said nothing. `None` while the shop said nothing.
+    pub fn costs_in(&self, country: &str) -> Option<ShopCosts> {
+        let costs = self.costs.as_ref()?;
+        Some(
+            match self.countries.get(country.to_ascii_uppercase().as_str()) {
+                Some(there) => costs.in_country(there),
+                None => costs.clone(),
+            },
+        )
+    }
+
+    /// [`Self::costs_in`] for a sale whose country may not be known: the
+    /// shop's usual then.
+    pub fn costs_for(&self, country: Option<&str>) -> Option<ShopCosts> {
+        match country {
+            Some(country) => self.costs_in(country),
+            None => self.costs.clone(),
+        }
+    }
+
     /// How the shop grades its margins, as it set them or as a shop that
     /// set nothing does.
     pub fn tiers(&self) -> MarginTiers {
@@ -151,6 +183,8 @@ pub fn sale_costs_projection<E: Executor>() -> Projection<E, SaleCostsState> {
         .handler(on_sale_costs_set())
         .handler(on_import_share_set())
         .handler(on_supplier_tax_set())
+        .handler(on_country_costs_set())
+        .handler(on_country_costs_forgotten())
         .handler(on_margin_tiers_set())
         .strict()
 }
@@ -175,7 +209,30 @@ async fn on_sale_costs_set(
         fixed_cents: event.data.fixed_cents,
         payment_fee_bps: event.data.payment_fee_bps,
         payment_fee_cents: event.data.payment_fee_cents,
+        conversion_bps: 0,
     });
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_country_costs_set(
+    event: Event<CountryCostsSet>,
+    state: &mut SaleCostsState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    state
+        .countries
+        .insert(event.data.country.to_owned(), event.data.costs);
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_country_costs_forgotten(
+    event: Event<CountryCostsForgotten>,
+    state: &mut SaleCostsState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    state.countries.remove(&event.data.country);
     Ok(())
 }
 
@@ -516,7 +573,13 @@ impl<E: Executor> super::Command<E> {
         if costs.supplier_tax_bps > MAX_FEE_BPS {
             return Err(CatalogError::InvalidSupplierTax);
         }
-        let costs = ShopCosts { currency, ..costs };
+        // The shop's usual sale is paid in its own currency: only a country
+        // says what turning a payment costs.
+        let costs = ShopCosts {
+            currency,
+            conversion_bps: 0,
+            ..costs
+        };
         let state = self.load_sale_costs().await?;
         if state.costs.as_ref() == Some(&costs) {
             return Ok(());
@@ -554,6 +617,68 @@ impl<E: Executor> super::Command<E> {
         if known_tax != costs.supplier_tax_bps {
             write.event(&SupplierTaxSet {
                 tax_bps: costs.supplier_tax_bps,
+                set_by: actor.to_owned(),
+            });
+        }
+        write
+            .routing_key_opt(routing_key)
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(())
+    }
+
+    /// Says what a sale to `country` costs where that is not the shop's
+    /// usual, in the currency of the shop's costs, which are said first;
+    /// what the country said before is replaced. Costs that say nothing
+    /// forget the country: it counts the shop's usual again. The same is a
+    /// no-op.
+    pub async fn set_country_costs(
+        &self,
+        actor: &str,
+        country: &str,
+        costs: CountryCosts,
+        routing_key: Option<String>,
+    ) -> Result<(), CatalogError> {
+        let country = normalize_country(country)?;
+        for amount in [
+            costs.shipping_cents,
+            costs.import_cents,
+            costs.payment_fee_cents,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            require_amount(amount)?;
+        }
+        if costs.payment_fee_bps.is_some_and(|bps| bps > MAX_FEE_BPS) {
+            return Err(CatalogError::InvalidFee);
+        }
+        costs.import_bps.map(require_import_share).transpose()?;
+        if costs.conversion_bps > MAX_FEE_BPS {
+            return Err(CatalogError::InvalidConversion);
+        }
+        let state = self.load_sale_costs().await?;
+        let known = state.countries.get(&country).copied();
+        if known.unwrap_or_default() == costs {
+            return Ok(());
+        }
+        let mut write = self.write_sale_costs(&state)?;
+        if costs.is_empty() {
+            write.event(&CountryCostsForgotten {
+                country,
+                forgotten_by: actor.to_owned(),
+            });
+        } else {
+            if state.costs.is_none() {
+                return Err(CatalogError::SaleCostsMissing);
+            }
+            if known.is_none() && state.countries.len() >= MAX_COST_COUNTRIES {
+                return Err(CatalogError::TooManyCostCountries);
+            }
+            write.event(&CountryCostsSet {
+                country,
+                costs,
                 set_by: actor.to_owned(),
             });
         }

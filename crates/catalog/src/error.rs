@@ -59,6 +59,12 @@ pub enum CatalogError {
     InvalidImportShare,
     #[error("a supplier adds between 0 and 100 % of what goods cost as tax")]
     InvalidSupplierTax,
+    #[error("turning a payment into the shop's currency costs between 0 and 100 % of it")]
+    InvalidConversion,
+    #[error("the shop says what a sale costs before what one costs in a country")]
+    SaleCostsMissing,
+    #[error("a shop says the costs of at most 60 countries apart")]
+    TooManyCostCountries,
     #[error(
         "a high margin starts above a medium one, both under 100 %, and a feed has labels 0 to 4"
     )]
@@ -227,6 +233,9 @@ impl CatalogError {
             Self::InvalidFee => "invalid_fee",
             Self::InvalidImportShare => "invalid_import_share",
             Self::InvalidSupplierTax => "invalid_supplier_tax",
+            Self::InvalidConversion => "invalid_conversion",
+            Self::SaleCostsMissing => "sale_costs_missing",
+            Self::TooManyCostCountries => "too_many_cost_countries",
             Self::InvalidMarginTiers => "invalid_margin_tiers",
             Self::InvalidCurrency => "invalid_currency",
             Self::InvalidCountry => "invalid_country",

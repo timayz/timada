@@ -2,6 +2,7 @@
 //! a change of shape is a new variant, never a changed field. Each event
 //! carries who did it, so the stream is its own audit trail.
 
+use crate::margin::CountryCosts;
 use crate::value_object::{DeliveryDays, OptionSelection, VariantCost, VariantPrice};
 
 /// A product of the tenant's catalog. Its id is a ULID.
@@ -409,6 +410,20 @@ pub enum SaleCosts {
     /// a warehouse in the United States (#887). Counts for what is sold in
     /// the currency of `SaleCostsSet`, which comes first.
     SupplierTaxSet { tax_bps: u32, set_by: String },
+    /// What a sale to `country` (two letters, upper case) costs where that
+    /// is not the shop's usual, whole: what the country said before is
+    /// replaced. In the currency of `SaleCostsSet`, which comes first
+    /// (#970).
+    CountryCostsSet {
+        country: String,
+        costs: CountryCosts,
+        set_by: String,
+    },
+    /// A sale to `country` costs the shop's usual again.
+    CountryCostsForgotten {
+        country: String,
+        forgotten_by: String,
+    },
     /// From which share of the price, in basis points, a margin is
     /// `medium` and `high` ([`MarginTier`](crate::MarginTier)), and which of
     /// the feed's labels carries the tier (from 0) so campaigns group

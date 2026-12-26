@@ -3,9 +3,9 @@ mod common;
 use common::*;
 use evento::ProjectionAggregate;
 use timada_catalog::{
-    CatalogError, Command, DefineVariant, MAX_AMOUNT_CENTS, MAX_IMPORT_BPS, MarginTiers,
-    OptionSelection, OwnCosts, ProductCosts, ShopCosts, UnitCosts, VariantCost, feed_products,
-    product_cost_id, product_costs, read_model_subscription,
+    CatalogError, Command, CountryCosts, DefineVariant, MAX_AMOUNT_CENTS, MAX_FEE_BPS,
+    MAX_IMPORT_BPS, MarginTiers, OptionSelection, OwnCosts, ProductCosts, ShopCosts, UnitCosts,
+    VariantCost, feed_products, product_cost_id, product_costs, read_model_subscription,
 };
 
 /// A product's own sending and border amounts, its share of the border left
@@ -282,6 +282,7 @@ async fn a_shop_says_what_a_sale_costs_it_and_grades_its_margins() {
         fixed_cents: 100,
         payment_fee_bps: 150,
         payment_fee_cents: 25,
+        conversion_bps: 0,
     };
     cmd.set_sale_costs(ALICE, costs.clone()).await.unwrap();
     let known = cmd.load_sale_costs().await.unwrap();
@@ -455,6 +456,118 @@ async fn a_shop_says_what_a_sale_costs_it_and_grades_its_margins() {
 
 /// A shop may grade its margins before it said any cost: the stream's
 /// first event is either.
+/// A country says what a sale there costs where that is not the shop's
+/// usual (#970): one event a country, whole; nothing said forgets it.
+#[tokio::test]
+async fn a_country_says_what_a_sale_there_costs() {
+    let cmd = command().await;
+    let britain = CountryCosts {
+        shipping_cents: Some(250),
+        import_cents: Some(0),
+        payment_fee_bps: Some(325),
+        conversion_bps: 200,
+        ..CountryCosts::default()
+    };
+    // The shop's own costs come first: a country's are read against them.
+    assert!(matches!(
+        cmd.set_country_costs(ALICE, "gb", britain).await,
+        Err(CatalogError::SaleCostsMissing)
+    ));
+    let shop = ShopCosts {
+        currency: "EUR".into(),
+        shipping_cents: 400,
+        import_cents: 500,
+        fixed_cents: 100,
+        payment_fee_bps: 150,
+        payment_fee_cents: 25,
+        ..ShopCosts::default()
+    };
+    cmd.set_sale_costs(ALICE, shop.clone()).await.unwrap();
+    let version = cmd
+        .load_sale_costs()
+        .await
+        .unwrap()
+        .aggregate_version()
+        .unwrap();
+
+    cmd.set_country_costs(ALICE, " gb ", britain).await.unwrap();
+    let known = cmd.load_sale_costs().await.unwrap();
+    assert_eq!(known.aggregate_version().unwrap(), version + 1);
+    assert_eq!(known.countries.get("GB"), Some(&britain));
+    let there = known.costs_in("gb").unwrap();
+    assert_eq!(there.shipping_cents, 250);
+    assert_eq!(there.import_cents, 0);
+    assert_eq!(there.payment_fee_bps, 325);
+    assert_eq!(there.payment_fee_cents, 25);
+    assert_eq!(there.fixed_cents, 100);
+    assert_eq!(there.conversion_bps, 200);
+    // A country that said nothing, and a sale whose country is not known,
+    // cost the shop's usual.
+    assert_eq!(known.costs_in("DE"), Some(shop.clone()));
+    assert_eq!(known.costs_for(None), Some(shop.clone()));
+    assert_eq!(known.costs_for(Some("GB")), Some(there));
+
+    // The same again writes nothing; the shop's own change leaves it.
+    cmd.set_country_costs(ALICE, "GB", britain).await.unwrap();
+    cmd.set_sale_costs(
+        ALICE,
+        ShopCosts {
+            shipping_cents: 450,
+            ..shop.clone()
+        },
+    )
+    .await
+    .unwrap();
+    let known = cmd.load_sale_costs().await.unwrap();
+    assert_eq!(known.aggregate_version().unwrap(), version + 2);
+    assert_eq!(known.costs_in("GB").unwrap().shipping_cents, 250);
+    assert_eq!(known.costs_in("DE").unwrap().shipping_cents, 450);
+
+    for (costs, refused) in [
+        (
+            CountryCosts {
+                payment_fee_bps: Some(MAX_FEE_BPS + 1),
+                ..britain
+            },
+            "invalid_fee",
+        ),
+        (
+            CountryCosts {
+                import_bps: Some(MAX_IMPORT_BPS + 1),
+                ..britain
+            },
+            "invalid_import_share",
+        ),
+        (
+            CountryCosts {
+                conversion_bps: MAX_FEE_BPS + 1,
+                ..britain
+            },
+            "invalid_conversion",
+        ),
+    ] {
+        let err = cmd.set_country_costs(ALICE, "GB", costs).await.unwrap_err();
+        assert_eq!(err.code(), Some(refused));
+    }
+    assert!(matches!(
+        cmd.set_country_costs(ALICE, "GBR", britain).await,
+        Err(CatalogError::InvalidCountry)
+    ));
+
+    // Nothing said: the shop's usual again, and once only.
+    cmd.set_country_costs(ALICE, "GB", CountryCosts::default())
+        .await
+        .unwrap();
+    let known = cmd.load_sale_costs().await.unwrap();
+    assert!(known.countries.is_empty());
+    assert_eq!(known.aggregate_version().unwrap(), version + 3);
+    cmd.set_country_costs(ALICE, "GB", CountryCosts::default())
+        .await
+        .unwrap();
+    let again = cmd.load_sale_costs().await.unwrap();
+    assert_eq!(again.aggregate_version().unwrap(), version + 3);
+}
+
 #[tokio::test]
 async fn the_tiers_may_come_before_the_costs() {
     let cmd = command().await;

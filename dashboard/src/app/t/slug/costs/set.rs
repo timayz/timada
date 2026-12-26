@@ -62,6 +62,7 @@ impl CostsForm {
             fixed_cents: amount(&self.fixed)?,
             payment_fee_bps,
             payment_fee_cents: amount(&self.fee_fixed)?,
+            conversion_bps: 0,
             currency: self.currency,
         })
     }

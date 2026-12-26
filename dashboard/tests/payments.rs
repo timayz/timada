@@ -1225,6 +1225,7 @@ async fn an_order_keeps_what_its_sale_cost_with_the_vat_expected() {
                 fixed_cents: 50,
                 payment_fee_bps: 150,
                 payment_fee_cents: 25,
+                conversion_bps: 0,
             },
         )
         .await
@@ -1283,6 +1284,7 @@ async fn a_sale_to_great_britain_keeps_the_uk_vat_expected() {
                 fixed_cents: 0,
                 payment_fee_bps: 0,
                 payment_fee_cents: 0,
+                conversion_bps: 0,
             },
         )
         .await

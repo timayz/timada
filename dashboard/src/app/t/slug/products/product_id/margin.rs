@@ -420,7 +420,7 @@ pub async fn margin_tab(cx: &Cx, editable: bool, margin: &MarginView) -> Result<
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" }, (format_money(sale.price_cents, currency)))
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" }, (format_money(sale.vat_cents, currency)))
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" }, (format_money(sale.cost_cents, currency)))
-                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (format_money(sale.shipping_cents + sale.import_cents + sale.fixed_cents + sale.payment_fee_cents, currency)))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (format_money(sale.sale_costs_cents(), currency)))
                                 table_cell(attrs: attributes! { class="text-right font-medium tabular-nums" data-margin=(sale.margin_cents()) }, (signed_money(sale.margin_cents(), currency)))
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" }, (sale.rate_bps().map(share_label).unwrap_or_default()))
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" data-break-even="" },

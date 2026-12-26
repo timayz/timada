@@ -655,6 +655,33 @@ test("a shop says what its goods and its sales cost, reads each margin, and its 
   await expect(page.getByRole("status")).toContainText("Tiers saved.");
   await expect(page.getByLabel("Feed label that says the tier")).toHaveValue("1");
 
+  // A sale to the United Kingdom costs something else: a dearer card, no
+  // charge for each parcel at the border, pounds to turn into euros.
+  const there = page.locator("[data-country-costs]");
+  await there.getByLabel("Country").selectOption("GB");
+  await there.getByLabel("Payment fee there, in % of the amount paid").fill("3.25");
+  await there.getByLabel("At the border there, for each kind of item (EUR)").fill("0");
+  await there.getByLabel("Turning the payment into EUR, in % of the amount paid").fill("2");
+  await there.getByRole("button", { name: "Record this country" }).click();
+  await expect(page.getByRole("status")).toContainText("The country's costs are saved.");
+  const britain = page.locator('[data-country-line="GB"]');
+  await expect(britain).toContainText("United Kingdom: nothing at the border, payment fee 3.25 % and 0.25 €, 2.00 % to turn the payment into EUR.");
+  // Its form opens on what it said, and nothing said forgets it.
+  await britain.getByRole("link", { name: "Change" }).click();
+  await expect(page).toHaveURL(/country=GB/);
+  await expect(there.getByLabel("Country")).toHaveValue("GB");
+  await expect(there.getByLabel("Payment fee there, in % of the amount paid")).toHaveValue("3.25");
+  await expect(there.getByLabel("A parcel sent there (EUR)")).toHaveValue("");
+  await page.goto(`/t/${slug}/costs`);
+  await there.getByLabel("Country").selectOption("DE");
+  await there.getByLabel("A parcel sent there (EUR)").fill("2.5");
+  await there.getByRole("button", { name: "Record this country" }).click();
+  await expect(page.locator('[data-country-line="DE"]')).toContainText("Germany: sending a parcel 2.50 €.");
+  await page.locator('[data-country-line="DE"]').getByRole("button", { name: "Back to the shop's usual" }).click();
+  await expect(page.getByRole("status")).toContainText("The country counts the shop's usual costs.");
+  await expect(page.locator('[data-country-line="DE"]')).toHaveCount(0);
+  await expect(britain).toHaveCount(1);
+
   // The mug: no margin until it has a cost.
   await page.goto(mugUrl);
   await productTab(page, "Cost & margin");
