@@ -34,7 +34,8 @@ its VAT obligations.
   registered without owning it, on `/admin/companies`.
 - **Owners.** A company's owners, and nobody else, see and edit its page
   `/companies/<id>`: its identity, its owners (added by the e-mail of a registered
-  user), its tenants, its EU sales of the year and its One-Stop Shop return.
+  user), its tenants, its EU sales of the year, its One-Stop Shop return and
+  its United Kingdom VAT return.
 - **Linking a tenant.** On the tenant's `/t/<slug>/invoicing`, which needs
   `tenant:manage`, the member links the tenant to one of the companies they own.
   - The tenant takes a **series code**:
@@ -231,8 +232,17 @@ professional opinion: **have an accountant confirm it** before selling there.
 - **Later documents.** A credit note, and the two documents of goods sent in
   place of others, are taxed as the invoice was and carry the same number.
 - **What HMRC is owed.** Each such document says its VAT by rate in pence
-  (`Book::UkVatCharged`), kept in `invoicing_uk_vat_lines` for the company's
-  return.
+  (`Book::UkVatCharged`), kept in `invoicing_uk_vat_lines`.
+  `/companies/<id>/uk-vat-return?ending=2026-12` sums three months of them
+  across every tenant of the company, credit notes deducted: the VAT due on
+  sales (box 1 of the return), the sales excluding VAT (box 6), and both by
+  rate. HMRC gives each company the months its quarters end in, so a period is
+  named by its last month and moves by three months, or by one to reach
+  quarters that end in other months. The company's page links to it.
+- **Said on the order.** The order's page says, under its invoices, that the
+  sale carries the United Kingdom's VAT, or plainly why it does not: the
+  company is not registered, or the parcel was worth more than 135 £ and is
+  taxed at the border.
 - **Northern Ireland** (an address in `GB` with a postcode in `BT`) follows the
   EU's rules for goods: a sale there is an EU distance sale like one to any
   member, counted against the 10,000 € threshold, then taxed at the United

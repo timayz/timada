@@ -53,6 +53,25 @@ test("two shops sell as one company, each in its own series", async ({ page, bro
   await page.getByRole("button", { name: "Record the United Kingdom VAT number" }).click();
   await expect(page.getByRole("status")).toContainText("United Kingdom VAT number saved.");
   await expect(page.locator("[data-uk-vat]")).toHaveAttribute("data-uk-vat", "GB123456782");
+  await expect(page.locator("[data-uk-vat-effect]")).toContainText("135 £ or less carries the United Kingdom's VAT");
+
+  // Its return to HMRC: three months at a time, nothing sold there yet.
+  await page.locator("[data-uk-vat-return]").click();
+  await expect(page.getByRole("heading", { name: "United Kingdom VAT return" })).toBeVisible();
+  await expect(page.locator("[data-uk-vat-empty]")).toBeVisible();
+  await expect(page.locator("[data-uk-vat-due]")).toHaveAttribute("data-uk-vat-due", "0");
+  const now = new Date();
+  const quarterEnd = Math.ceil((now.getUTCMonth() + 1) / 3) * 3;
+  const ending = `${now.getUTCFullYear()}-${String(quarterEnd).padStart(2, "0")}`;
+  await expect(page.locator("[data-uk-vat-period]")).toHaveAttribute("data-uk-vat-period", ending);
+  // A company whose quarters end a month later moves the period by one.
+  await page.getByRole("link", { name: "a month later" }).click();
+  const later = new Date(Date.UTC(now.getUTCFullYear(), quarterEnd, 1));
+  await expect(page.locator("[data-uk-vat-period]")).toHaveAttribute(
+    "data-uk-vat-period",
+    `${later.getUTCFullYear()}-${String(later.getUTCMonth() + 1).padStart(2, "0")}`,
+  );
+  await page.getByRole("link", { name: /^Back to / }).click();
 
   // Someone else typing the same SIREN is turned away, until an
   // administrator releases it.

@@ -1,7 +1,8 @@
 //! `/companies/{company_id}`: one company, for its owners: its identity,
 //! its owners, the tenants selling as it with their series codes, its EU
-//! distance sales of the year (every tenant together), and the AliExpress
-//! account its tenants buy through.
+//! distance sales of the year (every tenant together), the AliExpress
+//! account its tenants buy through, and whether it is registered for the
+//! United Kingdom's VAT.
 
 pub mod aliexpress;
 pub mod live;
@@ -10,6 +11,7 @@ pub mod owners;
 pub mod remove_owner;
 pub mod save;
 pub mod uk_vat;
+pub mod uk_vat_return;
 
 use std::sync::Arc;
 
@@ -285,8 +287,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             "Without a number, a sale delivered to Great Britain is invoiced as an export, with no VAT. If your shops send parcels there, register with HMRC first, then enter the number here: the VAT of those sales is owed whether or not it was charged."
                         }
                     </p>
-                    <div>
+                    <div class="flex flex-wrap items-center gap-3">
                         button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Record the United Kingdom VAT number")
+                        <a class=(LINK) href=(href!(uk_vat_return::uk_vat_return, company_id: id.clone())) data-uk-vat-return="">"United Kingdom VAT return"</a>
                     </div>
                 </form>
             )

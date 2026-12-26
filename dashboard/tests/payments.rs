@@ -3373,6 +3373,30 @@ async fn invoices_follow_where_the_goods_go() {
         Some("0.80")
     );
     assert_eq!(uk_vat.total_vat_pence(), 334);
+    // The company's return to HMRC sums it, in pounds: 20.83 € and 4.17 €
+    // at 0.80. The export of before is not on it.
+    timada_invoicing::read_model_subscription::<cluster::Executor>(h.db.clone())
+        .run_once(&h.store(&acme))
+        .await
+        .unwrap();
+    let owed = timada_invoicing::uk_vat_return(&h.db, &company_id, 0, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        owed,
+        vec![timada_invoicing::UkVatRow {
+            rate_bps: 2000,
+            base_pence: 1666,
+            vat_pence: 334,
+        }]
+    );
+    assert!(
+        timada_invoicing::uk_vat_return(&h.db, &company_id, 0, 1)
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing in a period it was not invoiced in"
+    );
     // Northern Ireland follows the EU's rules: a distance sale, French VAT
     // under the threshold.
     let belfast = h.buy(&acme, shipped_to("GB", "BT1 1AA", None)).await;
