@@ -3983,3 +3983,110 @@ async fn an_order_the_checkout_did_not_place_is_not_placed_on_aliexpress() {
     ));
     assert_eq!(shop.placed(), 1);
 }
+
+/// A market that starts from the supplier's cost (#967): the item is read
+/// as delivered to that country, and the shop's rule prices from what it
+/// costs there. Switzerland pays in euros here, so no rate is read; goods
+/// shipped there meet none of the EU's charges the shop's own price holds.
+#[tokio::test]
+async fn a_market_priced_from_the_suppliers_cost_reads_the_item_for_that_country() {
+    let shop = Shop::charging(300, 200).await;
+    let synced = shop.sync(SyncMode::Asked { by: ALICE }).await;
+    assert!(matches!(synced, SyncResult::Synced { .. }), "{synced:?}");
+    let catalog = timada_catalog::Command::new(shop.store.clone(), &shop.tenant.id);
+    catalog
+        .open_market(
+            ALICE,
+            timada_catalog::Market {
+                country: "CH".into(),
+                currency: "EUR".into(),
+                multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                ending: timada_catalog::PriceEnding::Cent,
+            },
+        )
+        .await
+        .unwrap();
+    let company = shop
+        .aliexpress
+        .company_of(&shop.store, &shop.tenant)
+        .await
+        .unwrap()
+        .unwrap();
+    let price_countries = async || {
+        shop.aliexpress
+            .price_countries(&shop.store, &shop.tenant, &company, &shop.link_id, false)
+            .await
+            .unwrap()
+    };
+
+    // From the shop's price while the shop said nothing else: no read.
+    let reads = shop.stand_in.reads();
+    assert_eq!(price_countries().await, 0);
+    assert_eq!(shop.stand_in.reads(), reads);
+
+    catalog
+        .set_market_cost_basis(ALICE, "CH", true)
+        .await
+        .unwrap();
+    assert_eq!(price_countries().await, 1);
+    assert_eq!(shop.stand_in.reads(), reads + 1);
+    assert_eq!(
+        shop.stand_in
+            .read_for
+            .lock()
+            .unwrap()
+            .last()
+            .map(String::as_str),
+        Some("CH")
+    );
+    let link = shop
+        .links()
+        .load_link_by_id(&shop.link_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let variant = link.skus[0].variant_id.as_deref();
+    let held = catalog
+        .load_country_price(&shop.product_id, "CH")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(held.from_cost);
+    // 4.31 with no charge on the way, doubled; the shop's own price holds
+    // the EU's duty, its VAT and the fee on top.
+    assert_eq!(held.amount_of(variant).unwrap().amount_cents, 862);
+    assert!(shop.rose().await.0 > 862);
+
+    // The same cost again writes nothing; a new one moves the price there.
+    assert_eq!(price_countries().await, 0);
+    *shop.stand_in.cost.lock().unwrap() = "5.00".to_owned();
+    assert_eq!(price_countries().await, 1);
+    let held = catalog
+        .load_country_price(&shop.product_id, "CH")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.amount_of(variant).unwrap().amount_cents, 1000);
+
+    // The country the shop buys for keeps the shop's own price: no read.
+    catalog
+        .open_market(
+            ALICE,
+            timada_catalog::Market {
+                country: "FR".into(),
+                currency: "EUR".into(),
+                multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                ending: timada_catalog::PriceEnding::Cent,
+            },
+        )
+        .await
+        .unwrap();
+    catalog
+        .set_market_cost_basis(ALICE, "FR", true)
+        .await
+        .unwrap();
+    let reads = shop.stand_in.reads();
+    assert_eq!(price_countries().await, 0);
+    // Switzerland's read alone, which finds the same cost.
+    assert_eq!(shop.stand_in.reads(), reads + 1);
+}

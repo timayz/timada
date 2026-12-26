@@ -47,7 +47,7 @@ use tokio::task::JoinHandle;
 use super::budget::Lane;
 use super::forward::{CheckResult, ForwardResult, MAY_HAVE_PLACED};
 
-use super::{ALIEXPRESS_ACTOR, Aliexpress, SyncMode};
+use super::{ALIEXPRESS_ACTOR, Aliexpress, SyncMode, SyncResult};
 use crate::cluster::Executor;
 
 /// The most accounts or orders one pass of the timer goes through, over
@@ -220,7 +220,7 @@ impl AliexpressSync {
             budget
                 .ready(Lane::Products, || self.aliexpress.share())
                 .await;
-            if let Err(err) = self
+            match self
                 .aliexpress
                 .sync_link(
                     &self.db,
@@ -232,7 +232,21 @@ impl AliexpressSync {
                 )
                 .await
             {
-                tracing::warn!(tenant = %tenant_id, link = %link.id, error = %err, "AliExpress product not read");
+                // Then for each country the shop prices from the
+                // supplier's cost there, at the lane's pace.
+                Ok(SyncResult::Synced { offline: false, .. }) => {
+                    if let Err(err) = self
+                        .aliexpress
+                        .price_countries(&self.store, tenant, company, &link.id, true)
+                        .await
+                    {
+                        tracing::warn!(tenant = %tenant_id, link = %link.id, error = %err, "AliExpress product not priced by country");
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(tenant = %tenant_id, link = %link.id, error = %err, "AliExpress product not read");
+                }
             }
         }
         Ok(due.len())

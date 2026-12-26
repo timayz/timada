@@ -20,6 +20,7 @@ stream a shop (`timada-catalog/Markets`, id `markets_id()`):
 |---|---|
 | `MarketOpened` | The country is priced apart, or changes how: `currency`, `multiplier_bps`, `ending` |
 | `MarketClosed` | The country pays the shop's price again |
+| `MarketCostBasisSet` | What the market starts from for imported products: the supplier's cost for the country, or the shop's price |
 
 - **Currency**: one of the shop's currencies (`timada_core::CURRENCIES`).
   The form offers the country's own (`currency_of_country`); another may be
@@ -44,6 +45,7 @@ product itself when it is sold as is, or one of its variants.
 |---|---|
 | `WorkedOut` | The prices of every thing, as the rule gave them, with what they came from (`PriceBasis`: the shop's amounts, the rule, the rate and its day) |
 | `SetByHand` | The things a person typed a price for, or left to the rule again |
+| `WorkedFromCost` | As `WorkedOut`, from what the shop's price rule makes of the supplier's cost for the country |
 
 A typed price stands before the one worked out
 (`CountryPriceState::amount_of`). Each price may carry the one a reduction
@@ -82,6 +84,47 @@ When the rates cannot be read, the pass fails and is run again: the one
 fault of an outside service this saga fails on, since nothing else would
 work the prices out later. A currency the Bank publishes no rate for is
 left to be typed.
+
+## From the supplier's cost
+
+A product imported from AliExpress costs the shop something else in each
+country: the delivery differs, and so does what the border takes. A market
+may start from that cost instead of the shop's price, for the products
+linked to an item of the supplier's. The Markets page says which a market
+starts from, and changes it (`set_market_cost_basis`, the event
+`MarketCostBasisSet` on the shop's markets).
+
+For such a market and a linked product (`Aliexpress::price_countries`):
+
+1. the item is read as delivered to the country, in the currency the shop
+   buys in: its combinations, then its delivery there, with the EU's
+   charges on imports where the country is in the EU;
+2. the shop's price rule (the product's own, else the shop's) makes a price
+   of each combination's cost there, with what the border adds for that
+   country (`timada_aliexpress::cost_amounts`): what the shop would ask
+   were that country its own;
+3. the market's rule turns those amounts into the country's, as it does the
+   shop's own prices: converted at the day's rate, multiplied, moved up to
+   the ending (`work_out_from_cost`), and kept as `WorkedFromCost` in the
+   product's stream for the country.
+
+The prices stand while the cost there and the market's rule do: they do
+not follow the rate, and the shop's own price moving does not move them
+(the saga leaves a linked product alone in such a market once the
+supplier was read for it). A typed price still stands before them. A
+combination AliExpress does not quote for the country has no price there,
+and is not on sale there.
+
+This happens after each read of the product by the sweep, at the pace of
+the supplier's call budget, and when a member asks for a read
+(see [AliExpress](aliexpress.md#a-country-priced-from-its-own-cost)). So a
+market that turns to the supplier's cost keeps its prices until its
+products are next read. One that goes back to the shop's price is worked
+out again at once. What stays from the shop's price: a product that is not
+linked, a shop that prices by hand (no rule to price a cost with), the
+country the shop buys for (its own price already comes from that cost),
+and a country AliExpress does not deliver the item to or did not answer
+for.
 
 ## What a shopper sees and pays
 

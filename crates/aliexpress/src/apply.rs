@@ -465,6 +465,47 @@ fn within(current: u64, price: u64, tolerance_bps: u32) -> bool {
 }
 
 /// The currency `sku` quotes its price in when that is not `currency`.
+/// What the shop's rule makes of each combination of `link` as `product`
+/// was read for another country than the shop's own: the price the shop
+/// would ask were that country's cost its own, in `currency` (what
+/// AliExpress was asked for). `own` is what the product says of its own
+/// costs; where the border stands is the pricer's, for that country.
+///
+/// Nothing for an item no longer sold, or a shop that prices by hand: no
+/// rule, nothing to start from. A combination AliExpress does not quote
+/// for that country, or quotes in another currency, is left out: the
+/// thing has no price there.
+pub fn cost_amounts(
+    link: &LinkState,
+    product: &AeProduct,
+    currency: &str,
+    pricer: Pricer<'_>,
+    own: &timada_catalog::ProductCosts,
+) -> Vec<timada_catalog::CountryAmount> {
+    if pricer.pricing.is_none() || !product.on_sale() {
+        return Vec::new();
+    }
+    link.skus
+        .iter()
+        .filter_map(|linked| {
+            let sku = product.sku(&linked.sku_id)?;
+            if quoted_elsewhere(sku, Some(currency)).is_some() {
+                return None;
+            }
+            let costs = timada_catalog::UnitCosts {
+                border_free: pricer.at_border == AtBorder::Free,
+                inside: matches!(pricer.at_border, AtBorder::Inside(_)),
+                ..own.unit_costs(linked.variant_id.as_deref())
+            };
+            Some(timada_catalog::CountryAmount {
+                variant_id: linked.variant_id.clone(),
+                amount_cents: pricer.price(sku.cost_cents?, &costs),
+                compare_at_cents: None,
+            })
+        })
+        .collect()
+}
+
 fn quoted_elsewhere(sku: &AeSku, currency: Option<&str>) -> Option<String> {
     let currency = currency?;
     let quoted = sku.currency.as_deref()?.to_ascii_uppercase();

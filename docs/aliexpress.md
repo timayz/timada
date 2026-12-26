@@ -310,6 +310,18 @@ A combination AliExpress dropped goes to 0. A read that fails is shown on the li
 the product keeps what it had. Unlinking stops the reads and leaves the product as it
 is.
 
+### A country priced from its own cost
+
+A market of the shop may start from what the supplier asks for the item
+delivered to that country, instead of the shop's price (see
+[markets](markets.md#from-the-suppliers-cost)). After the sweep read a
+linked product, it reads it again for each such country: the item, then
+its delivery there, two calls, each pair waited for in the products'
+lane. A member's own read does the same without waiting. Reads before a
+payment and a cart's do not: they go by the prices kept. A shop with a
+thousand linked products and two such countries spends four thousand
+more calls each time the sweep goes round.
+
 ### The day's calls
 
 `[aliexpress] calls_per_day` (12,000 by default) is what the app may spend in a day,
