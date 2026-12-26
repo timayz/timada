@@ -29,6 +29,17 @@ async fn store() -> (Turso, Executor, Db) {
         .await
         .map_err(|(_, err)| err)
         .unwrap();
+    // A market's pass asks which products are linked to the supplier.
+    timada_aliexpress::MIGRATIONS
+        .to_latest(&mut conn)
+        .await
+        .map_err(|(_, err)| err)
+        .unwrap();
+    timada_aliexpress::NODE_MIGRATIONS
+        .to_latest(&mut conn)
+        .await
+        .map_err(|(_, err)| err)
+        .unwrap();
     (turso.clone(), Evento::new(turso.clone()), Db::from(turso))
 }
 
@@ -114,7 +125,7 @@ async fn a_product_is_priced_in_each_market_and_keeps_its_price() {
     let rates = rates();
 
     // No market: nothing is worked out.
-    work_out(&store, &rates, TENANT, &mug, None, NOW)
+    work_out(&store, &rates, TENANT, &mug, None, NOW, false)
         .await
         .unwrap();
     assert_eq!(price_in(&catalog, &mug, "GB").await, None);
@@ -138,7 +149,7 @@ async fn a_product_is_priced_in_each_market_and_keeps_its_price() {
         )
         .await
         .unwrap();
-    work_out(&store, &rates, TENANT, &mug, None, NOW)
+    work_out(&store, &rates, TENANT, &mug, None, NOW, false)
         .await
         .unwrap();
     // 49.90 € is 43.27 £, sold 43.90 £; 62.38 $, sold 62.99 $; 54.89 €,
@@ -161,7 +172,7 @@ async fn a_product_is_priced_in_each_market_and_keeps_its_price() {
     let mut later = RateTable::default();
     later.insert("2026-06-16", "GBP", "0.9500");
     later.insert("2026-06-16", "USD", "1.2500");
-    work_out(&store, &later, TENANT, &mug, None, NOW + 86_400)
+    work_out(&store, &later, TENANT, &mug, None, NOW + 86_400, false)
         .await
         .unwrap();
     assert_eq!(price_in(&catalog, &mug, "GB").await, Some(4390));
@@ -171,9 +182,17 @@ async fn a_product_is_priced_in_each_market_and_keeps_its_price() {
         .price_product(ALICE, &mug, 5990, "EUR")
         .await
         .unwrap();
-    work_out(&store, &later, TENANT, &mug, Some("GB"), NOW + 86_400)
-        .await
-        .unwrap();
+    work_out(
+        &store,
+        &later,
+        TENANT,
+        &mug,
+        Some("GB"),
+        NOW + 86_400,
+        false,
+    )
+    .await
+    .unwrap();
     // 59.90 € at 0.95 is 56.91 £, sold 57.90 £.
     assert_eq!(price_in(&catalog, &mug, "GB").await, Some(5790));
     // Only the country asked for.
@@ -206,12 +225,12 @@ async fn a_typed_price_stays_and_rates_out_of_reach_fail_the_pass() {
     // No rates read: the pass fails, to be run again.
     let nothing = RateTable::default();
     assert!(
-        work_out(&store, &nothing, TENANT, &mug, None, NOW)
+        work_out(&store, &nothing, TENANT, &mug, None, NOW, false)
             .await
             .is_err()
     );
 
-    work_out(&store, &rates(), TENANT, &mug, None, NOW)
+    work_out(&store, &rates(), TENANT, &mug, None, NOW, false)
         .await
         .unwrap();
     let held = catalog
@@ -227,7 +246,7 @@ async fn a_typed_price_stays_and_rates_out_of_reach_fail_the_pass() {
         .open_market(ALICE, market("SE", "SEK", PriceEnding::Nine))
         .await
         .unwrap();
-    work_out(&store, &rates(), TENANT, &mug, None, NOW)
+    work_out(&store, &rates(), TENANT, &mug, None, NOW, false)
         .await
         .unwrap();
     assert_eq!(price_in(&catalog, &mug, "SE").await, None);
@@ -263,4 +282,92 @@ async fn a_market_that_opens_prices_the_whole_catalog() {
     // 9.90 € is 8.58 £, sold 8.90 £.
     assert_eq!(price_in(&catalog, &cup, "GB").await, Some(890));
     assert_eq!(price_in(&catalog, &draft.id, "GB").await, None);
+}
+
+#[tokio::test]
+async fn a_linked_product_is_priced_from_the_suppliers_cost_where_the_market_says_so() {
+    let (_, store, _) = store().await;
+    let catalog = timada_catalog::Command::new(store.clone(), TENANT);
+    let mug = product(&catalog, "Mug", 4990).await;
+    let pounds = market("GB", "GBP", PriceEnding::Ninety);
+    catalog.open_market(ALICE, pounds.clone()).await.unwrap();
+    let rates = rates();
+    // What the shop's rule makes of the mug delivered to the United
+    // Kingdom: 59.90 €, dearer than at home.
+    let there = |cents: u64| {
+        vec![CountryAmount {
+            variant_id: None,
+            amount_cents: cents,
+            compare_at_cents: None,
+        }]
+    };
+    let from_cost = async |cents: u64, rates: &RateTable| {
+        work_out_from_cost(
+            &store,
+            rates,
+            TENANT,
+            &mug,
+            &pounds,
+            "EUR",
+            there(cents),
+            NOW,
+        )
+        .await
+        .unwrap()
+    };
+
+    // The market starts from the shop's price: the supplier's cost there
+    // changes nothing.
+    work_out(&store, &rates, TENANT, &mug, None, NOW, false)
+        .await
+        .unwrap();
+    assert!(!from_cost(5990, &rates).await);
+    assert_eq!(price_in(&catalog, &mug, "GB").await, Some(4390));
+
+    catalog
+        .set_market_cost_basis(ALICE, "GB", true)
+        .await
+        .unwrap();
+    // 59.90 € is 51.94 £, sold 52.90 £, once.
+    assert!(from_cost(5990, &rates).await);
+    assert!(!from_cost(5990, &rates).await);
+    assert_eq!(price_in(&catalog, &mug, "GB").await, Some(5290));
+    // The pound moves: the price does not.
+    let mut later = RateTable::default();
+    later.insert("2026-06-15", "GBP", "0.5000");
+    assert!(!from_cost(5990, &later).await);
+    // Rates out of reach leave the prices to the next read.
+    assert!(!from_cost(6990, &RateTable::default()).await);
+    assert_eq!(price_in(&catalog, &mug, "GB").await, Some(5290));
+
+    // The shop's own price moves: a linked product's price there stays
+    // the supplier's reads' to work out.
+    catalog
+        .price_product(ALICE, &mug, 3990, "EUR")
+        .await
+        .unwrap();
+    work_out(&store, &rates, TENANT, &mug, None, NOW, true)
+        .await
+        .unwrap();
+    assert_eq!(price_in(&catalog, &mug, "GB").await, Some(5290));
+    // One no longer linked follows the shop's price again: 39.90 € is
+    // 34.60 £, sold 34.90 £.
+    work_out(&store, &rates, TENANT, &mug, None, NOW, false)
+        .await
+        .unwrap();
+    assert_eq!(price_in(&catalog, &mug, "GB").await, Some(3490));
+
+    // The cost there moves: the price follows.
+    assert!(from_cost(6990, &rates).await);
+    // 69.90 € is 60.61 £, sold 60.90 £.
+    assert_eq!(price_in(&catalog, &mug, "GB").await, Some(6090));
+    // Back to the shop's price for the whole market.
+    catalog
+        .set_market_cost_basis(ALICE, "GB", false)
+        .await
+        .unwrap();
+    work_out(&store, &rates, TENANT, &mug, None, NOW, true)
+        .await
+        .unwrap();
+    assert_eq!(price_in(&catalog, &mug, "GB").await, Some(3490));
 }

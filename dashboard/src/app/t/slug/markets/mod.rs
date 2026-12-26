@@ -4,6 +4,7 @@
 //! worked out once from the shop's and kept (`country_prices.rs`), or typed
 //! on a product's page.
 
+pub mod basis;
 pub mod close;
 pub mod open;
 
@@ -135,6 +136,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .load_markets()
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    let cost_based = catalog(&access)?
+        .load_cost_based_markets()
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let title = format!("Markets · {}", tenant.name);
@@ -168,7 +173,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("Countries priced apart"),
-                description: Some("A shopper of one of these countries is shown and charged its prices, in its currency. A price nobody typed is worked out once from the shop's price, at the euro reference rate of that day, then kept: it moves when the shop's price or the rule here changes, not with the rate. Every other country pays the shop's own price."),
+                description: Some("A shopper of one of these countries is shown and charged its prices, in its currency. A price nobody typed is worked out once from the shop's price, at the euro reference rate of that day, then kept: it moves when the shop's price or the rule here changes, not with the rate. Every other country pays the shop's own price. A country may start from the supplier's cost instead, for the products imported from AliExpress: each is then read as delivered to that country (two more calls a product and country at each read), the shop's price rule makes a price of that cost, and the rule here turns it into the country's."),
                 table(
                     table_header(
                         table_row(
@@ -176,12 +181,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             table_head("Currency")
                             table_head("Multiplier")
                             table_head("Prices end")
+                            table_head("Imported products start from")
                             table_head(attrs: attributes! { class="text-right" }, <span class="sr-only">"Actions"</span>)
                         )
                     )
                     table_body(
                         if markets.is_empty() {
-                            empty_row(colspan: 5, text: "No country is priced apart: every shopper pays the shop's price.")
+                            empty_row(colspan: 6, text: "No country is priced apart: every shopper pays the shop's price.")
                         }
                         for market in &markets {
                             table_row(
@@ -190,6 +196,29 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 table_cell(attrs: attributes! { data-market-currency="" }, (&market.currency))
                                 table_cell(attrs: attributes! { class="tabular-nums" data-market-multiplier="" }, "× " (multiplier_label(market.multiplier_bps)))
                                 table_cell(attrs: attributes! { data-market-ending="" }, (ending_label(market.ending)))
+                                table_cell(
+                                    attrs: attributes! { data-market-basis=(if cost_based.contains(&market.country) { "cost" } else { "price" }) },
+                                    <form method="post" action=(href!(basis::basis, slug: slug.clone())) class="flex items-center gap-2">
+                                        <input type="hidden" name="country" value=(&market.country) />
+                                        if cost_based.contains(&market.country) {
+                                            <span>"The supplier's cost there"</span>
+                                            <input type="hidden" name="from" value="price" />
+                                            button(
+                                                variant: ButtonVariant::Outline, size: ButtonSize::Sm,
+                                                attrs: attributes! { type="submit" aria-label=(format!("Price imported products in {} from the shop's price", country_name(&market.country))) },
+                                                "Use the shop's price"
+                                            )
+                                        } else {
+                                            <span>"The shop's price"</span>
+                                            <input type="hidden" name="from" value="cost" />
+                                            button(
+                                                variant: ButtonVariant::Outline, size: ButtonSize::Sm,
+                                                attrs: attributes! { type="submit" aria-label=(format!("Price imported products in {} from the supplier's cost there", country_name(&market.country))) },
+                                                "Use the supplier's cost"
+                                            )
+                                        }
+                                    </form>
+                                )
                                 table_cell(
                                     attrs: attributes! { class="text-right" },
                                     <form method="post" action=(href!(close::close, slug: slug.clone()))>

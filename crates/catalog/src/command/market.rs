@@ -3,7 +3,8 @@
 use evento::{Executor, Projection, ProjectionAggregate, metadata::Event};
 
 use crate::aggregator::market::{
-    CountryPrice, MarketClosed, MarketOpened, Markets, SetByHand, WorkedOut,
+    CountryPrice, MarketClosed, MarketCostBasisSet, MarketOpened, Markets, SetByHand,
+    WorkedFromCost, WorkedOut,
 };
 use crate::error::CatalogError;
 use crate::market::{
@@ -22,9 +23,17 @@ use super::Command;
 pub struct MarketsState {
     pub id: String,
     pub markets: Vec<Market>,
+    /// The markets whose rule starts from the supplier's cost for the
+    /// country, for the products linked to one of its items.
+    pub cost_based: Vec<String>,
 }
 
 impl MarketsState {
+    /// Whether the market of `country` starts from the supplier's cost.
+    pub fn is_cost_based(&self, country: &str) -> bool {
+        self.cost_based.iter().any(|based| based == country)
+    }
+
     /// The market of `country`, when the shop prices it apart.
     pub fn market(&self, country: &str) -> Option<&Market> {
         self.markets.iter().find(|market| market.country == country)
@@ -35,7 +44,23 @@ pub fn markets_projection<E: Executor>() -> Projection<E, MarketsState> {
     Projection::new::<Markets>()
         .handler(on_market_opened())
         .handler(on_market_closed())
+        .handler(on_market_cost_basis_set())
         .strict()
+}
+
+#[evento::handler]
+async fn on_market_cost_basis_set(
+    event: Event<MarketCostBasisSet>,
+    state: &mut MarketsState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    state
+        .cost_based
+        .retain(|country| *country != event.data.country);
+    if event.data.from_cost {
+        state.cost_based.push(event.data.country.to_owned());
+    }
+    Ok(())
 }
 
 #[evento::handler]
@@ -70,6 +95,10 @@ async fn on_market_closed(
     state
         .markets
         .retain(|market| market.country != event.data.country);
+    // A country priced apart again later starts from the shop's price.
+    state
+        .cost_based
+        .retain(|country| *country != event.data.country);
     Ok(())
 }
 
@@ -89,6 +118,9 @@ pub struct CountryPriceState {
     pub by_hand: Vec<CountryAmount>,
     /// What `worked` was worked out from.
     pub basis: Option<PriceBasis>,
+    /// Whether the prices worked out came from the supplier's cost for the
+    /// country (`WorkedFromCost`), not from the shop's own prices.
+    pub from_cost: bool,
 }
 
 impl CountryPriceState {
@@ -139,6 +171,7 @@ impl CountryPriceState {
             self.worked.clear();
             self.by_hand.clear();
             self.basis = None;
+            self.from_cost = false;
             self.currency = currency.to_owned();
         }
     }
@@ -148,7 +181,23 @@ pub fn country_price_projection<E: Executor>() -> Projection<E, CountryPriceStat
     Projection::new::<CountryPrice>()
         .handler(on_worked_out())
         .handler(on_set_by_hand())
+        .handler(on_worked_from_cost())
         .strict()
+}
+
+#[evento::handler]
+async fn on_worked_from_cost(
+    event: Event<WorkedFromCost>,
+    state: &mut CountryPriceState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    state.product_id = event.data.product_id.to_owned();
+    state.country = event.data.country.to_owned();
+    state.turn_to(&event.data.currency);
+    state.worked = event.data.amounts.to_vec();
+    state.basis = Some(event.data.basis.clone());
+    state.from_cost = true;
+    Ok(())
 }
 
 #[evento::handler]
@@ -162,6 +211,7 @@ async fn on_worked_out(
     state.turn_to(&event.data.currency);
     state.worked = event.data.amounts.to_vec();
     state.basis = Some(event.data.basis.clone());
+    state.from_cost = false;
     Ok(())
 }
 
@@ -268,6 +318,12 @@ impl<E: Executor> Command<E> {
     /// The countries the shop prices apart, in the order it opened them.
     pub async fn load_markets(&self) -> anyhow::Result<Vec<Market>> {
         load_markets(&self.executor, &self.tenant).await
+    }
+
+    /// The markets whose rule starts from the supplier's cost for the
+    /// country, by their two letters.
+    pub async fn load_cost_based_markets(&self) -> anyhow::Result<Vec<String>> {
+        Ok(self.load_markets_state().await?.cost_based)
     }
 
     async fn load_markets_state(&self) -> anyhow::Result<MarketsState> {
@@ -511,6 +567,7 @@ impl<E: Executor> Command<E> {
         let state = self.load_country_price(product_id, &country).await?;
         if state.as_ref().is_some_and(|state| {
             state.currency == currency
+                && !state.from_cost
                 && state
                     .basis
                     .as_ref()
@@ -521,6 +578,104 @@ impl<E: Executor> Command<E> {
         write_country_price(state.as_ref(), product_id, &country)?
             .routing_key_opt(routing_key)
             .event(&WorkedOut {
+                product_id: product_id.to_owned(),
+                country,
+                currency,
+                amounts,
+                basis,
+                worked_by: actor.to_owned(),
+            })
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(true)
+    }
+
+    /// Says what the market of `country` starts from for the products
+    /// linked to an item of the supplier's: what the supplier asks for the
+    /// item delivered there (`from_cost`), or the shop's price like every
+    /// other product. The same is a no-op.
+    pub async fn set_market_cost_basis(
+        &self,
+        actor: &str,
+        country: &str,
+        from_cost: bool,
+        routing_key: Option<String>,
+    ) -> Result<(), CatalogError> {
+        let country = normalize_country(country)?;
+        let state = self.load_markets_state().await?;
+        if state.market(&country).is_none() {
+            return Err(CatalogError::MarketNotFound);
+        }
+        if state.is_cost_based(&country) == from_cost {
+            return Ok(());
+        }
+        self.write_markets(&state)?
+            .routing_key_opt(routing_key)
+            .event(&MarketCostBasisSet {
+                country,
+                from_cost,
+                set_by: actor.to_owned(),
+            })
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(())
+    }
+
+    /// [`keep_worked_prices`](Self::keep_worked_prices) for a product
+    /// linked to an item of the supplier's, in a market that starts from
+    /// its cost: the amounts of the basis are what the shop's price rule
+    /// makes of the item delivered to the country. Nothing is written, and
+    /// `false` answered, for a market that starts from the shop's price,
+    /// and while the prices held came from the same amounts and the same
+    /// rule.
+    pub async fn keep_cost_prices(
+        &self,
+        actor: &str,
+        product_id: &str,
+        worked: WorkedPrices,
+        routing_key: Option<String>,
+    ) -> Result<bool, CatalogError> {
+        let WorkedPrices {
+            country,
+            currency,
+            amounts,
+            basis,
+        } = worked;
+        let country = normalize_country(&country)?;
+        let currency = normalize_currency(&currency)?;
+        let markets = self.load_markets_state().await?;
+        let Some(market) = markets.market(&country) else {
+            return Ok(false);
+        };
+        if !markets.is_cost_based(&country)
+            || market.currency != currency
+            || market.multiplier_bps != basis.multiplier_bps
+            || market.ending.as_str() != basis.ending
+        {
+            return Ok(false);
+        }
+        if amounts
+            .iter()
+            .any(|amount| amount.amount_cents > MAX_AMOUNT_CENTS)
+        {
+            return Err(CatalogError::InvalidAmount);
+        }
+        let state = self.load_country_price(product_id, &country).await?;
+        if state.as_ref().is_some_and(|state| {
+            state.currency == currency
+                && state.from_cost
+                && state
+                    .basis
+                    .as_ref()
+                    .is_some_and(|held| held.same_source(&basis))
+        }) {
+            return Ok(false);
+        }
+        write_country_price(state.as_ref(), product_id, &country)?
+            .routing_key_opt(routing_key)
+            .event(&WorkedFromCost {
                 product_id: product_id.to_owned(),
                 country,
                 currency,

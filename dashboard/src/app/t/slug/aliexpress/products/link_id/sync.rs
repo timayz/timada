@@ -49,7 +49,7 @@ pub async fn sync(cx: &Cx, Form(form): Form<Back>) -> Result<SeeOther> {
     };
     let member = access.user_id.clone();
     let read = tokio::spawn(async move {
-        aliexpress
+        let read = aliexpress
             .sync_link(
                 &db,
                 &store,
@@ -58,7 +58,18 @@ pub async fn sync(cx: &Cx, Form(form): Form<Back>) -> Result<SeeOther> {
                 &link_id,
                 SyncMode::Asked { by: &member },
             )
-            .await
+            .await?;
+        // Then the countries priced from the supplier's cost there. What
+        // the member asked for is read by now: a country not read keeps
+        // its prices.
+        if matches!(read, SyncResult::Synced { offline: false, .. })
+            && let Err(err) = aliexpress
+                .price_countries(&store, &tenant, &company, &link_id, false)
+                .await
+        {
+            tracing::warn!(tenant = %tenant.id, link = %link_id, error = %err, "AliExpress product not priced by country");
+        }
+        Ok::<_, anyhow::Error>(read)
     });
     let read = match tokio::time::timeout(READ_WAIT, read).await {
         Ok(Ok(read)) => Some(read.map_err(topcoat::Error::from_anyhow)?),

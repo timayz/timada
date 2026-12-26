@@ -115,11 +115,26 @@ impl Borders {
         settings: &AliexpressSettings,
         ships_from: Option<&str>,
     ) -> anyhow::Result<Self> {
-        let met = Met::of(
+        Self::to(
+            store,
+            tenant,
+            settings,
             &settings.ship_to_country,
-            tenant.aliexpress_duty_paid,
             ships_from,
-        );
+        )
+        .await
+    }
+
+    /// [`of`](Self::of) for goods delivered to `country`, which may be
+    /// another than the one the shop buys for.
+    pub async fn to<E: evento::Executor>(
+        store: &E,
+        tenant: &TenantState,
+        settings: &AliexpressSettings,
+        country: &str,
+        ships_from: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        let met = Met::of(country, tenant.aliexpress_duty_paid, ships_from);
         let with_costs = match met {
             Met::InCost => return Ok(Self::InCost),
             Met::Free => return Ok(Self::Free),
@@ -1116,6 +1131,126 @@ impl Aliexpress {
             product.add_delivery(&delivery, &market.currency, charge.as_ref());
         }
         Ok(product)
+    }
+}
+
+impl Aliexpress {
+    /// Prices a linked product in the markets of the shop that start from
+    /// the supplier's cost: for each, the item is read as delivered to
+    /// that country (the item, then its delivery: two calls), the shop's
+    /// price rule makes a price of each combination's cost there, and the
+    /// market's rule turns it into the country's
+    /// ([`crate::country_prices::work_out_from_cost`]). How many countries
+    /// took new prices.
+    ///
+    /// `paced` waits for the products' lane before each country, as the
+    /// sweep does; a member who asked is not kept waiting. The country the
+    /// shop buys for is left to the shop's own price, which already comes
+    /// from that cost. A country AliExpress does not deliver the item to,
+    /// or did not answer for, keeps the prices it has.
+    pub async fn price_countries<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        tenant: &TenantState,
+        company: &CompanyState,
+        link_id: &str,
+        paced: bool,
+    ) -> anyhow::Result<usize> {
+        let Some(settings) = &tenant.aliexpress else {
+            return Ok(0);
+        };
+        let catalog = timada_catalog::Command::new(store.clone(), &tenant.id);
+        let cost_based = catalog.load_cost_based_markets().await?;
+        if cost_based.is_empty() {
+            return Ok(0);
+        }
+        let links = timada_aliexpress::Command::new(store.clone(), &tenant.id);
+        let Some((link, _)) = links.load_link_versioned(link_id).await? else {
+            return Ok(0);
+        };
+        let pricing = link.pricing.as_ref().or(tenant.aliexpress_pricing.as_ref());
+        let (Some(product_id), Some(_), true) =
+            (link.product_id.as_deref(), pricing, link.is_linked())
+        else {
+            return Ok(0);
+        };
+        let Some(client) = self.client_of(store, company)? else {
+            return Ok(0);
+        };
+        let own = catalog.load_product_costs(product_id).await?;
+        let markets = catalog.load_markets().await?;
+        let mut priced = 0;
+        for market in markets.iter().filter(|market| {
+            cost_based.contains(&market.country) && market.country != settings.ship_to_country
+        }) {
+            if paced && self.budget().spends() {
+                self.budget()
+                    .ready_for(budget::Lane::Products, 2, || self.share())
+                    .await;
+            }
+            let there = Market {
+                ship_to_country: market.country.clone(),
+                ..Self::market_of(settings)
+            };
+            let read = async {
+                let mut product = client.product(&link.ae_product_id, &there).await?;
+                let Some(delivery) = client.delivery(&product, &there).await? else {
+                    return Ok(None);
+                };
+                let charge = self
+                    .import_charge(&there, delivery.ships_from.as_deref(), crate::auth::now())
+                    .await;
+                product.add_delivery(&delivery, &there.currency, charge.as_ref());
+                Ok::<_, AeError>(Some(product))
+            };
+            let product = match read.await {
+                Ok(Some(product)) => product,
+                Ok(None) => {
+                    tracing::debug!(tenant = %tenant.id, link = %link.id, country = %market.country, "AliExpress says no delivery of the item to this country: its prices there stay");
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(tenant = %tenant.id, link = %link.id, country = %market.country, error = %err.message, "AliExpress not read for this country: its prices there stay");
+                    continue;
+                }
+            };
+            let borders = Borders::to(
+                store,
+                tenant,
+                settings,
+                &market.country,
+                product.ships_from.as_deref(),
+            )
+            .await?;
+            let amounts = timada_aliexpress::cost_amounts(
+                &link,
+                &product,
+                &settings.currency,
+                Pricer {
+                    pricing,
+                    at_border: borders.at(),
+                },
+                &own,
+            );
+            if amounts.is_empty() {
+                continue;
+            }
+            if crate::country_prices::work_out_from_cost(
+                store,
+                self.euro_rates.as_ref(),
+                &tenant.id,
+                product_id,
+                market,
+                &settings.currency,
+                amounts,
+                crate::auth::now(),
+            )
+            .await?
+            {
+                priced += 1;
+            }
+        }
+        Ok(priced)
     }
 }
 

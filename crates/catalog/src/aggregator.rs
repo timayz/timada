@@ -878,6 +878,15 @@ pub mod market {
         /// The country pays the shop's own price again. What its products
         /// cost there stays in their streams, read by nobody.
         MarketClosed { country: String, closed_by: String },
+        /// What the market's rule starts from for a product linked to an
+        /// item of the supplier's: `from_cost`, what the supplier asks for
+        /// the item delivered to the country; else the shop's price, as
+        /// for every other product.
+        MarketCostBasisSet {
+            country: String,
+            from_cost: bool,
+            set_by: String,
+        },
     }
 
     /// What a product costs in a country the shop prices apart: one stream
@@ -910,6 +919,20 @@ pub mod market {
             currency: String,
             prices: Vec<HandPrice>,
             set_by: String,
+        },
+        /// [`WorkedOut`](Self::WorkedOut) for a product linked to an item
+        /// of the supplier's, in a market that starts from its cost: the
+        /// amounts of `basis` are what the shop's price rule makes of the
+        /// item delivered to the country, in the shop's currency, not the
+        /// shop's own prices. They stand until that or the market's rule
+        /// changes.
+        WorkedFromCost {
+            product_id: String,
+            country: String,
+            currency: String,
+            amounts: Vec<CountryAmount>,
+            basis: PriceBasis,
+            worked_by: String,
         },
     }
 }

@@ -391,3 +391,97 @@ async fn each_variant_has_its_price_in_a_country() {
     assert!(held.is_by_hand(Some(&variants[1])));
     assert!(!held.is_by_hand(Some(&variants[0])));
 }
+
+/// What the supplier's read keeps for a product in `market`: `amounts` in
+/// euros, what the shop's rule makes of the item delivered there.
+async fn work_out_from_cost(
+    cmd: &Command<evento::Turso>,
+    product_id: &str,
+    market: &Market,
+    amounts: Vec<CountryAmount>,
+) -> bool {
+    let worked = market
+        .work_out(&amounts, |cents| Some(cents * 8671 / 10_000))
+        .unwrap();
+    cmd.keep_cost_prices(
+        "supplier",
+        product_id,
+        WorkedPrices {
+            country: market.country.clone(),
+            currency: market.currency.clone(),
+            amounts: worked,
+            basis: PriceBasis {
+                currency: "EUR".into(),
+                amounts,
+                multiplier_bps: market.multiplier_bps,
+                ending: market.ending.as_str().to_owned(),
+                rate_micros: 867_100,
+                rate_day: "2026-12-24".into(),
+            },
+        },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_market_starts_from_the_suppliers_cost_once_the_shop_says_so() {
+    let cmd = command().await;
+    let mug = create_product(&cmd, "Mug").await;
+    let id = mug.id.as_str();
+    cmd.price_product(ALICE, id, 4990, "EUR").await.unwrap();
+    let dearer = |cents: u64| {
+        vec![CountryAmount {
+            variant_id: None,
+            amount_cents: cents,
+            compare_at_cents: None,
+        }]
+    };
+
+    // A country that is no market has nothing to start from.
+    let err = cmd
+        .set_market_cost_basis(ALICE, "GB", true)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CatalogError::MarketNotFound));
+    cmd.open_market(ALICE, pounds()).await.unwrap();
+    assert!(work_out(&cmd, id, &pounds()).await);
+    // From the shop's price while the shop said nothing else.
+    assert!(!work_out_from_cost(&cmd, id, &pounds(), dearer(5990)).await);
+    assert!(cmd.load_cost_based_markets().await.unwrap().is_empty());
+
+    cmd.set_market_cost_basis(ALICE, "gb", true).await.unwrap();
+    cmd.set_market_cost_basis(ALICE, "GB", true).await.unwrap();
+    assert_eq!(cmd.load_cost_based_markets().await.unwrap(), ["GB"]);
+    // 59.90 € is 51.93 £, sold 52.90 £; the same amounts again write
+    // nothing.
+    assert!(work_out_from_cost(&cmd, id, &pounds(), dearer(5990)).await);
+    assert!(!work_out_from_cost(&cmd, id, &pounds(), dearer(5990)).await);
+    let held = cmd.load_country_price(id, "GB").await.unwrap().unwrap();
+    assert!(held.from_cost);
+    assert_eq!(held.amount_of(None).unwrap().amount_cents, 5290);
+    // A typed price still stands before it.
+    cmd.set_country_prices(ALICE, id, "GB", &[typed(None, Some(4999))])
+        .await
+        .unwrap();
+    let held = cmd.load_country_price(id, "GB").await.unwrap().unwrap();
+    assert_eq!(held.amount_of(None).unwrap().amount_cents, 4999);
+    cmd.set_country_prices(ALICE, id, "GB", &[typed(None, None)])
+        .await
+        .unwrap();
+
+    // Back to the shop's price: worked out from it again, even though the
+    // prices held came from other amounts of the same rule.
+    cmd.set_market_cost_basis(ALICE, "GB", false).await.unwrap();
+    assert!(cmd.load_cost_based_markets().await.unwrap().is_empty());
+    assert!(work_out(&cmd, id, &pounds()).await);
+    let held = cmd.load_country_price(id, "GB").await.unwrap().unwrap();
+    assert!(!held.from_cost);
+    assert_eq!(held.amount_of(None).unwrap().amount_cents, 4390);
+
+    // A market closed and opened again starts from the shop's price.
+    cmd.set_market_cost_basis(ALICE, "GB", true).await.unwrap();
+    cmd.close_market(ALICE, "GB").await.unwrap();
+    cmd.open_market(ALICE, pounds()).await.unwrap();
+    assert!(cmd.load_cost_based_markets().await.unwrap().is_empty());
+}

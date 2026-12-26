@@ -78,6 +78,7 @@ event timada-catalog/Category::Unpublished { unpublished_by: String }
 event timada-catalog/CategorySlug::Claimed { category_id: String }
 event timada-catalog/CategorySlug::Released unit
 event timada-catalog/CountryPrice::SetByHand { product_id: String, country: String, currency: String, prices: Vec<HandPrice>, set_by: String }
+event timada-catalog/CountryPrice::WorkedFromCost { product_id: String, country: String, currency: String, amounts: Vec<CountryAmount>, basis: PriceBasis, worked_by: String }
 event timada-catalog/CountryPrice::WorkedOut { product_id: String, country: String, currency: String, amounts: Vec<CountryAmount>, basis: PriceBasis, worked_by: String }
 event timada-catalog/DeliveryDefault::DefaultDeliveryDaysSet { days: Option<DeliveryDays>, set_by: String }
 event timada-catalog/Feed::AdsLabelSet { label: Option<u8>, set_by: String }
@@ -85,6 +86,7 @@ event timada-catalog/Feed::Closed { closed_by: String }
 event timada-catalog/Feed::Opened { token: String, opened_by: String }
 event timada-catalog/ListingFilters::FiltersSet { names: Vec<String>, set_by: String }
 event timada-catalog/Markets::MarketClosed { country: String, closed_by: String }
+event timada-catalog/Markets::MarketCostBasisSet { country: String, from_cost: bool, set_by: String }
 event timada-catalog/Markets::MarketOpened { country: String, currency: String, multiplier_bps: u32, ending: String, opened_by: String }
 event timada-catalog/Product::AdsAllowed { allowed_by: String }
 event timada-catalog/Product::AdsExcluded { excluded_by: String }
