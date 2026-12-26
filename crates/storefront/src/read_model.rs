@@ -91,6 +91,8 @@ pub fn catalog_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(on_listing_filters_event())
         .handler(crate::markets::on_markets_event())
         .handler(crate::markets::on_country_price_event())
+        .handler(crate::delivery::on_country_delivery_event())
+        .handler(crate::delivery::on_country_delivery_defaults_event())
         .any_routing_key()
 }
 

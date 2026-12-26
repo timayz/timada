@@ -101,6 +101,7 @@ pub async fn shop_of(
         ads,
         market: None,
         links,
+        country: None,
     }))
 }
 
@@ -205,6 +206,14 @@ pub async fn in_market(
     }
     shop.shippings
         .retain(|shipping| shipping.country == market.country);
+    // How long delivery takes there: the shop's time for that country,
+    // where it has one, before its usual.
+    shop.country = Some(market.country.clone());
+    if let Some(days) =
+        timada_catalog::country_default_delivery_days(db, &tenant.id, &market.country).await?
+    {
+        shop.delivery_days = Some(days);
+    }
     let languages = timada_pages::Command::new(store.clone(), &tenant.id)
         .languages()
         .await?;
@@ -454,21 +463,37 @@ fn review_pages_of(db: Db, tenant_id: String, shop: FeedShop, page: i64) -> Page
 /// The `page` products a feed lists after the one of id `after`, each as
 /// the feed of `wording` says it, and the id the next ones are read after
 /// (`None` once there is none left): the product's own, whatever it is
-/// called in the language. For a country the shop prices apart (`market`),
-/// each at that country's prices, without the ones that have none there.
-/// For a feed that grades margins for a country (`costed_for`), each with
-/// what its supplier asks for it delivered there.
+/// called in the language. For a country the shop prices apart (the
+/// `shop`'s market), each at that country's prices, without the ones that
+/// have none there. For the feed of a country, each with how long its
+/// delivery takes there, and, where the feed grades margins, with what its
+/// supplier asks for it delivered there.
 pub(crate) async fn worded_products(
     db: &Db,
     tenant_id: &str,
     wording: Option<&FeedWording>,
-    market: Option<&timada_catalog::FeedMarket>,
-    costed_for: Option<&str>,
+    shop: &FeedShop,
     after: Option<&str>,
     page: i64,
 ) -> anyhow::Result<(Vec<timada_catalog::FeedProduct>, Option<String>)> {
     let mut products = feed_products(db, tenant_id, after, page).await?;
     let last = products.last().map(|product| product.id.clone());
+    // How long delivery of each takes to the country the feed is for,
+    // where something was said of the product there: a seek a product.
+    if let Some(country) = shop.country.as_deref() {
+        for product in &mut products {
+            if let Some(days) =
+                timada_catalog::country_delivery_days(db, tenant_id, &product.id, country).await?
+            {
+                product.delivery_days = Some((days.min, days.max));
+            }
+        }
+    }
+    let market = shop.market.as_ref();
+    let costed_for = shop
+        .margin
+        .as_ref()
+        .and_then(|margin| margin.country.as_deref());
     // What each costs the shop delivered to the country the feed grades
     // its margins for, where a supplier's read said: a seek a product.
     if let Some(country) = costed_for {
@@ -540,10 +565,7 @@ fn pages_of(
                     &db,
                     &tenant_id,
                     wording.as_ref(),
-                    shop.market.as_ref(),
-                    shop.margin
-                        .as_ref()
-                        .and_then(|margin| margin.country.as_deref()),
+                    &shop,
                     after.as_deref(),
                     page,
                 )

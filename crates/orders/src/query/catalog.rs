@@ -47,4 +47,19 @@ impl QuoteSource for CatalogReadModel<'_> {
     ) -> anyhow::Result<Option<CountryPrices>> {
         timada_catalog::country_prices(self.db, self.tenant_id, product_id, country).await
     }
+
+    async fn country_delivery_days(
+        &self,
+        product_id: &str,
+        country: &str,
+    ) -> anyhow::Result<Option<DeliveryDays>> {
+        timada_catalog::country_delivery_days(self.db, self.tenant_id, product_id, country).await
+    }
+
+    async fn country_default_delivery_days(
+        &self,
+        country: &str,
+    ) -> anyhow::Result<Option<DeliveryDays>> {
+        timada_catalog::country_default_delivery_days(self.db, self.tenant_id, country).await
+    }
 }

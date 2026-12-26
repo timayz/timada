@@ -206,6 +206,20 @@ pub trait QuoteSource: Sync {
         product_id: &str,
         country: &str,
     ) -> impl Future<Output = anyhow::Result<Option<CountryPrices>>> + Send;
+    /// How long delivery of the product takes to `country`, when something
+    /// was said of the product for that country.
+    fn country_delivery_days(
+        &self,
+        product_id: &str,
+        country: &str,
+    ) -> impl Future<Output = anyhow::Result<Option<DeliveryDays>>> + Send;
+
+    /// The shop's delivery time to `country` for a product that gives none
+    /// there, when the country has one of its own.
+    fn country_default_delivery_days(
+        &self,
+        country: &str,
+    ) -> impl Future<Output = anyhow::Result<Option<DeliveryDays>>> + Send;
 }
 
 /// The catalog as the store has it now, read through the orders gateway.
@@ -237,6 +251,32 @@ impl<E: Executor> QuoteSource for StoreCatalog<'_, E> {
 
     async fn default_delivery_days(&self) -> anyhow::Result<Option<DeliveryDays>> {
         self.0.load_default_delivery_days().await
+    }
+
+    async fn country_delivery_days(
+        &self,
+        product_id: &str,
+        country: &str,
+    ) -> anyhow::Result<Option<DeliveryDays>> {
+        timada_catalog::load_country_delivery_days(
+            &self.0.executor,
+            &self.0.tenant,
+            product_id,
+            country,
+        )
+        .await
+    }
+
+    async fn country_default_delivery_days(
+        &self,
+        country: &str,
+    ) -> anyhow::Result<Option<DeliveryDays>> {
+        Ok(
+            timada_catalog::load_country_delivery_defaults(&self.0.executor, &self.0.tenant)
+                .await?
+                .get(country.to_ascii_uppercase().as_str())
+                .copied(),
+        )
     }
 
     async fn country_prices(
@@ -468,12 +508,36 @@ impl<E: Executor> super::Command<E> {
                 unit_amount_cents: price.amount_cents,
                 quantity: line.quantity,
                 tax_category: product.tax_category.clone(),
-                delivery_days: match product.delivery_days {
-                    Some(days) => Some(days),
-                    None => match default_days {
-                        Some(days) => days,
-                        None => *default_days.insert(catalog.default_delivery_days().await?),
-                    },
+                delivery_days: {
+                    // To the country the cart is priced for, when it is
+                    // known: what was said of the product there, before
+                    // its own time; the shop's for that country, before
+                    // its usual (#970).
+                    let theirs = match country {
+                        Some(country) => {
+                            catalog.country_delivery_days(&product.id, country).await?
+                        }
+                        None => None,
+                    };
+                    match theirs.or(product.delivery_days) {
+                        Some(days) => Some(days),
+                        None => match default_days {
+                            Some(days) => days,
+                            None => {
+                                let there = match country {
+                                    Some(country) => {
+                                        catalog.country_default_delivery_days(country).await?
+                                    }
+                                    None => None,
+                                };
+                                let days = match there {
+                                    Some(days) => Some(days),
+                                    None => catalog.default_delivery_days().await?,
+                                };
+                                *default_days.insert(days)
+                            }
+                        },
+                    }
                 },
             });
         }

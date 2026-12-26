@@ -867,6 +867,48 @@ pub mod stock_take {
     }
 }
 
+/// The events of how long delivery takes to a country, in their own
+/// module: the macro names an event struct after its variant.
+pub mod country_delivery {
+    use crate::value_object::DeliveryDays;
+
+    /// How long delivery of one product takes to one country: one stream
+    /// per product and country, with the deterministic id
+    /// [`country_delivery_id`](crate::country_delivery_id). Away from the
+    /// product's own stream, whose delivery time is the one to the country
+    /// the shop buys for, and which has its versions to spend on the
+    /// shop's prices and stock. A storefront reads it: a shopper is shown
+    /// the delivery time to their country (#970).
+    #[evento::aggregate(name = "timada-catalog/CountryDelivery")]
+    pub enum CountryDelivery {
+        /// `None` says nothing of that country any more: the product's own
+        /// delivery time counts there again.
+        CountryDaysSet {
+            product_id: String,
+            country: String,
+            days: Option<DeliveryDays>,
+            set_by: String,
+        },
+    }
+
+    /// The delivery time to each country of a product that gives none
+    /// there, where it is not the shop's usual
+    /// ([`DeliveryDefault`](super::DeliveryDefault)): one stream per tenant
+    /// store, with the id
+    /// [`country_delivery_defaults_id`](crate::country_delivery_defaults_id).
+    /// A stream of its own, not more events of the shop's default: a
+    /// storefront built before it reads that one whole.
+    #[evento::aggregate(name = "timada-catalog/CountryDeliveryDefaults")]
+    pub enum CountryDeliveryDefaults {
+        /// `None` goes back to the shop's usual for that country.
+        CountryDefaultDaysSet {
+            country: String,
+            days: Option<DeliveryDays>,
+            set_by: String,
+        },
+    }
+}
+
 /// The events of what a product costs the shop in a country, in their own
 /// module: the macro names an event struct after its variant.
 pub mod country_cost {

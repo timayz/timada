@@ -65,6 +65,8 @@ pub enum CatalogError {
     SaleCostsMissing,
     #[error("a shop says the costs of at most 60 countries apart")]
     TooManyCostCountries,
+    #[error("a shop gives at most 60 countries a delivery time of their own")]
+    TooManyDeliveryCountries,
     #[error(
         "a high margin starts above a medium one, both under 100 %, and a feed has labels 0 to 4"
     )]
@@ -236,6 +238,7 @@ impl CatalogError {
             Self::InvalidConversion => "invalid_conversion",
             Self::SaleCostsMissing => "sale_costs_missing",
             Self::TooManyCostCountries => "too_many_cost_countries",
+            Self::TooManyDeliveryCountries => "too_many_delivery_countries",
             Self::InvalidMarginTiers => "invalid_margin_tiers",
             Self::InvalidCurrency => "invalid_currency",
             Self::InvalidCountry => "invalid_country",

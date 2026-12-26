@@ -79,6 +79,8 @@ event timada-catalog/CategorySlug::Claimed { category_id: String }
 event timada-catalog/CategorySlug::Released unit
 event timada-catalog/CountryCost::CostForgotten { product_id: String, country: String, forgotten_by: String }
 event timada-catalog/CountryCost::SupplierRead { product_id: String, country: String, currency: String, costs: Vec<CountryUnitCost>, border_free: bool, shipped_inside: bool, read_by: String }
+event timada-catalog/CountryDelivery::CountryDaysSet { product_id: String, country: String, days: Option<DeliveryDays>, set_by: String }
+event timada-catalog/CountryDeliveryDefaults::CountryDefaultDaysSet { country: String, days: Option<DeliveryDays>, set_by: String }
 event timada-catalog/CountryPrice::SetByHand { product_id: String, country: String, currency: String, prices: Vec<HandPrice>, set_by: String }
 event timada-catalog/CountryPrice::WorkedFromCost { product_id: String, country: String, currency: String, amounts: Vec<CountryAmount>, basis: PriceBasis, worked_by: String }
 event timada-catalog/CountryPrice::WorkedOut { product_id: String, country: String, currency: String, amounts: Vec<CountryAmount>, basis: PriceBasis, worked_by: String }

@@ -4,6 +4,7 @@
 //! it is not, a shopper picks one of the methods that ship to their country.
 
 pub mod add;
+pub mod country_delivery_days;
 pub mod delivery_days;
 pub mod method_id;
 pub mod names;
@@ -27,7 +28,7 @@ use topcoat::{
 use super::{TenantAccess, TenantNav, require_tenant, slug};
 use crate::app::auth::Flash;
 use crate::cluster::Executor;
-use crate::components::button::button;
+use crate::components::button::{ButtonSize, ButtonVariant, button};
 use crate::components::checkbox::checkbox;
 use crate::components::field::{field, field_label};
 use crate::components::input::input;
@@ -207,6 +208,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .load_default_delivery_days()
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    // The countries that have a delivery time of their own, by name.
+    let mut country_days: Vec<(String, String, timada_catalog::DeliveryDays)> =
+        crate::app::t::slug::products::catalog(&access)?
+            .load_country_delivery_defaults()
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+            .into_iter()
+            .map(|(code, days)| {
+                let name = timada_core::languages::country_name(&code).to_owned();
+                (code, name, days)
+            })
+            .collect();
+    country_days.sort_by(|a, b| a.1.cmp(&b.1));
+    let every_country = timada_core::languages::countries();
     let return_terms = orders(&access)?
         .return_policy()
         .await
@@ -328,6 +343,52 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     </fieldset>
                     <div>
                         button(attrs: attributes! { type="submit" }, "Set default delivery time")
+                    </div>
+                </form>
+            )
+
+            section_card(
+                title: Some("Delivery time by country"),
+                description: Some("Where delivery to a country takes another time than the shop's usual: a shopper of that country sees it, and the country's feed says it, for every product that gives no time of its own. A product imported from AliExpress takes its time to a country from there, when the shop prices that country apart or said what a sale there costs."),
+                attrs: attributes! { data-country-delivery="" },
+                if !country_days.is_empty() {
+                    <ul class="mb-6 flex max-w-2xl flex-col gap-3">
+                        for (code, name, days) in &country_days {
+                            <li class="flex flex-wrap items-center justify-between gap-2 text-sm" data-country-delivery-line=(code)>
+                                <span><span class="font-medium">(name)</span> ": " (crate::ui::delivery_days_label(*days))</span>
+                                <form method="post" action=(href!(country_delivery_days::country_delivery_days, slug: slug.clone()))>
+                                    <input type="hidden" name="country" value=(code) />
+                                    button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" },
+                                        "Back to the shop's usual" <span class="sr-only">" for " (name)</span>
+                                    )
+                                </form>
+                            </li>
+                        }
+                    </ul>
+                }
+                <form method="post" action=(href!(country_delivery_days::country_delivery_days, slug: slug.clone())) class="flex max-w-xl flex-col gap-4">
+                    field(
+                        field_label(attrs: attributes! { for="country-delivery-country" }, "Country delivered to")
+                        select(
+                            attrs: attributes! { id="country-delivery-country" name="country" class="w-64" required="" },
+                            <option value="" selected="">"Choose a country"</option>
+                            for (code, name) in &every_country {
+                                <option value=(*code)>(*name)</option>
+                            }
+                        )
+                    )
+                    <fieldset class="grid gap-2">
+                        <legend class="text-sm font-medium">"Time to that country, in days"</legend>
+                        <div class="flex items-center gap-2">
+                            <label class="sr-only" for="country-delivery-min">"Shortest to that country, in days"</label>
+                            input(attrs: attributes! { id="country-delivery-min" name="min" type="number" min="1" max=(MAX_DELIVERY_DAYS) inputmode="numeric" class="w-24" })
+                            <span aria-hidden="true">"to"</span>
+                            <label class="sr-only" for="country-delivery-max">"Longest to that country, in days"</label>
+                            input(attrs: attributes! { id="country-delivery-max" name="max" type="number" min="1" max=(MAX_DELIVERY_DAYS) inputmode="numeric" class="w-24" })
+                        </div>
+                    </fieldset>
+                    <div>
+                        button(attrs: attributes! { type="submit" }, "Record this country's time")
                     </div>
                 </form>
             )

@@ -461,6 +461,25 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             "0004_language_countries",
             "ALTER TABLE storefront_languages ADD COLUMN countries_json TEXT NOT NULL DEFAULT '[]';",
         ),
+        // How long delivery takes to a country: of a product, a row a
+        // country and a product something was said of, and of the shop, a
+        // row a country that has a time of its own. What a visitor who
+        // chose that country is shown.
+        Migration::up(
+            "0005_country_delivery",
+            "CREATE TABLE storefront_country_delivery (
+            country TEXT NOT NULL,
+            product_id TEXT NOT NULL,
+            min_days INTEGER NOT NULL,
+            max_days INTEGER NOT NULL,
+            PRIMARY KEY (country, product_id)
+        );
+        CREATE TABLE storefront_country_delivery_defaults (
+            country TEXT NOT NULL PRIMARY KEY,
+            min_days INTEGER NOT NULL,
+            max_days INTEGER NOT NULL
+        );",
+        ),
     ],
 );
 
@@ -497,6 +516,8 @@ pub const TABLES: &[&str] = &[
     "storefront_markets",
     "storefront_country_prices",
     "storefront_country_listings",
+    "storefront_country_delivery",
+    "storefront_country_delivery_defaults",
 ];
 
 /// Applies the library's pending migrations to the local database (evento's

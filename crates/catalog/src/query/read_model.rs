@@ -33,6 +33,7 @@ use timada_core::{Picture, Rendition};
 
 use crate::aggregator::category::Category;
 use crate::aggregator::country_cost::CountryCost;
+use crate::aggregator::country_delivery::{CountryDelivery, CountryDeliveryDefaults};
 use crate::aggregator::feed::Feed;
 use crate::aggregator::market::{CountryPrice, Markets};
 use crate::aggregator::stock::StockItem;
@@ -66,6 +67,8 @@ pub fn read_model_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(on_markets_event())
         .handler(on_country_price_event())
         .handler(on_country_cost_event())
+        .handler(on_country_delivery_event())
+        .handler(on_country_delivery_defaults_event())
         .any_routing_key()
 }
 
@@ -264,6 +267,108 @@ async fn on_product_cost_event<E: Executor>(
         return Ok(());
     }
     settle_product_costs(&db, &event.tenant, &state.product_id, &state.costs).await
+}
+
+/// How long delivery of a product takes to a country, one row a product
+/// and a country something is said of.
+#[evento::subscription_all]
+async fn on_country_delivery_event<E: Executor>(
+    context: &Context<'_, E>,
+    event: RawEvent<CountryDelivery>,
+) -> anyhow::Result<()> {
+    let db: Db = context.extract();
+    let Some(state) = crate::command::country_delivery_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+    else {
+        return Ok(());
+    };
+    if superseded(&event, state.aggregate_version) {
+        return Ok(());
+    }
+    match state.days {
+        Some(days) => {
+            db.execute(
+                "INSERT INTO catalog_country_delivery
+                    (tenant_id, product_id, country, min_days, max_days)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (tenant_id, product_id, country) DO UPDATE SET
+                    min_days = excluded.min_days, max_days = excluded.max_days",
+                (
+                    event.tenant.as_str(),
+                    state.product_id.as_str(),
+                    state.country.as_str(),
+                    i64::from(days.min),
+                    i64::from(days.max),
+                ),
+            )
+            .await?;
+        }
+        None => {
+            db.execute(
+                "DELETE FROM catalog_country_delivery
+                 WHERE tenant_id = ?1 AND product_id = ?2 AND country = ?3",
+                (
+                    event.tenant.as_str(),
+                    state.product_id.as_str(),
+                    state.country.as_str(),
+                ),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// The shop's delivery time to each country that has one of its own, its
+/// rows written whole.
+#[evento::subscription_all]
+async fn on_country_delivery_defaults_event<E: Executor>(
+    context: &Context<'_, E>,
+    event: RawEvent<CountryDeliveryDefaults>,
+) -> anyhow::Result<()> {
+    let db: Db = context.extract();
+    let Some(state) = crate::command::country_delivery_defaults_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+    else {
+        return Ok(());
+    };
+    if superseded(&event, state.aggregate_version) {
+        return Ok(());
+    }
+    let env = (event.tenant.to_owned(), state.countries);
+    db.write(&env, |tx, (tenant_id, countries)| {
+        Box::pin(async move {
+            execute(
+                tx,
+                "DELETE FROM catalog_country_delivery_defaults WHERE tenant_id = ?1",
+                (tenant_id.as_str(),),
+            )
+            .await?;
+            for (country, days) in countries {
+                execute(
+                    tx,
+                    "INSERT INTO catalog_country_delivery_defaults
+                        (tenant_id, country, min_days, max_days)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    (
+                        tenant_id.as_str(),
+                        country.as_str(),
+                        i64::from(days.min),
+                        i64::from(days.max),
+                    ),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+    })
+    .await
 }
 
 #[evento::subscription_all]
@@ -518,6 +623,7 @@ pub(crate) async fn delete_product_rows(
                 "DELETE FROM catalog_feed_products WHERE tenant_id = ?1 AND id = ?2",
                 "DELETE FROM catalog_product_costs WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_country_costs WHERE tenant_id = ?1 AND product_id = ?2",
+                "DELETE FROM catalog_country_delivery WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_products WHERE tenant_id = ?1 AND id = ?2",
             ] {
                 execute(tx, statement, (*tenant_id, *product_id)).await?;

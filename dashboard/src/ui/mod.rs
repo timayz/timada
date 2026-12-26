@@ -169,6 +169,9 @@ pub fn describe_error(code: &str) -> &'static str {
             "Say what a sale costs the shop first: a country's costs are read against them."
         }
         "too_many_cost_countries" => "A shop says the costs of at most sixty countries apart.",
+        "too_many_delivery_countries" => {
+            "A shop gives at most sixty countries a delivery time of their own."
+        }
         "invalid_margin_tiers" => {
             "A high margin starts above a medium one, both between 0 and 100 % of the price."
         }

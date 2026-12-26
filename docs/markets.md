@@ -348,3 +348,79 @@ each product page at the address the feed gives, so the currency it finds
 there is the market's. The country path's currency step holds once the
 country's market pays in the country's currency, whatever the shop's own
 prices are in.
+
+## What a sale costs, and leaves, in a country (#970)
+
+The same product does not leave the same in two countries: a card from
+abroad costs more to take, the supplier does not ask the same to deliver
+there, the border does not charge the same way, the VAT differs, and money
+paid in another currency costs something to turn into the shop's. A
+country is **read apart** when the shop prices it apart (a market) or said
+what a sale there costs. Every other country is read as the shop's usual.
+
+- **What a sale there costs** is said on the Costs page, under the shop's
+  own costs (`SaleCosts::CountryCostsSet`, one event a country, whole;
+  `CountryCostsForgotten` goes back to the shop's usual): sending a parcel,
+  the border (a share of the goods' value and an amount, which go
+  together), the payment fee (a share and an amount), and what turning the
+  payment into the shop's currency costs. A field left empty is the shop's
+  usual (`ShopCosts::in_country`, `SaleCostsState::costs_in`). The amounts
+  are in the currency of the shop's costs, which are said first.
+- **What the supplier asks for a product delivered there** is read from
+  AliExpress for that destination, at import and at each sync, for a
+  linked product and each country read apart but the one the shop buys
+  for (`Aliexpress::read_countries`: the item, then its delivery, two
+  calls a product and a country, at the products' lane's pace). It is
+  kept in a stream per product and country (`timada-catalog/CountryCost`,
+  `SupplierRead`), which no storefront key reads, and stands in for the
+  product's own costs in that country (`ProductCosts::in_country`,
+  `load_product_costs_in`). A read within the shop's price tolerance of
+  what is kept writes nothing. A country the supplier does not deliver
+  the item to has its costs forgotten.
+- **The VAT** in a price is the one of a sale there (`PriceVat::rate_in`):
+  the United Kingdom's for a company registered there, none in any other
+  country outside the EU, the country's own rate for a company in the
+  One-Stop Shop, the rate at home for every other.
+- **A price paid in another currency** than the shop's costs is read at the
+  European Central Bank's reference rate of the day (`margins::sale_in`,
+  `Turned`). A margin is told in the product's own currency; without a
+  rate nothing is told.
+
+Read with all of it:
+
+- the product's **Cost & margin** tab, a table a country under the shop's
+  own, with the break-even return of an ad there;
+- the **margin tiers** of a country's feed (`FeedMargin.costs`, `rate`,
+  `country`), so a campaign for that country bids by what a sale there
+  leaves;
+- `get_product` (`margins_by_country`);
+- **the costs an order keeps**: those of the country it is delivered to,
+  and, for an order paid in another currency than the shop's costs, reckoned
+  at the day's rate and told in the currency it was paid in
+  (`PendingPayment::costs_currency`, `Command::costs_at_rate`,
+  `OrderCosts::reckon_at`). The sales report, which is told from the
+  orders, follows: what a country leaves is what its orders left. Turning
+  the payment is kept with the payment fee: an order's costs have no line
+  of their own for it.
+
+### Delivery time to a country
+
+A shopper is shown how long delivery takes to their country, and the
+country's feed says it:
+
+1. what was said of the product for that country
+   (`timada-catalog/CountryDelivery`, a stream per product and country: what
+   the supplier's read for that destination found);
+2. else the product's own delivery time;
+3. else the shop's time for that country
+   (`timada-catalog/CountryDeliveryDefaults`, set on the Shipping page);
+4. else the shop's usual.
+
+The storefront copies both streams (`storefront_country_delivery`,
+`storefront_country_delivery_defaults`) and overlays a page's products for
+the country its visitor chose, priced apart or not. A cart is quoted the
+same way for the country it is priced for, from the read model when shown
+and from the streams when paid, so the order and its mails say the time
+the shopper was shown. Both are streams of their own, not more events of
+the product or of the shop's default: a storefront built before them
+reads those whole and would stop at an event it does not know.

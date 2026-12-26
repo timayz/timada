@@ -552,6 +552,9 @@ pub struct FeedShop {
     /// the page a shopper lands on shows the price the feed gave, whatever
     /// country their browser kept from an earlier visit.
     pub links: FeedLinks,
+    /// The country the feed is for, when it is one's (two letters, upper
+    /// case): its items say how long delivery takes there.
+    pub country: Option<String>,
 }
 
 /// What a feed's links ask the storefront to price their page by. A page
@@ -1190,6 +1193,7 @@ mod tests {
             ads: None,
             market: None,
             links: FeedLinks::Bare,
+            country: None,
         }
     }
 
