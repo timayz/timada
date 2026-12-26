@@ -2114,7 +2114,7 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
   page,
   request,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const stripe = new FakeStripe();
   await stripe.start();
   try {
@@ -2207,6 +2207,67 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
       page.getByLabel("Pays", { exact: true }).locator("option"),
     ).toHaveText(["France"]);
     await expect(page.locator("[data-checkout-total]")).toHaveText("54,80€");
+
+    // A feed's link leads to the price the feed gave, whatever country the
+    // browser kept from an earlier visit (#1028): each feed says in its
+    // links what its page is priced by.
+    await page.goto(`/t/${slug}/languages`);
+    const languages = page.locator("form[data-shop-languages]");
+    await languages.getByLabel("Main language").selectOption("fr");
+    await languages.getByRole("button", { name: "Save the languages" }).click();
+    await expect(page.getByRole("status")).toContainText("Languages saved");
+    await page.goto(`/t/${slug}/api-keys`);
+    await page.getByLabel("Where shoppers find the shop").fill("https://shop.example");
+    await page.getByRole("button", { name: "Save address" }).click();
+    await page.goto(`/t/${slug}/feed`);
+    await page.getByRole("button", { name: "Open the feed" }).click();
+    await expect(page.getByRole("status")).toContainText("The feed is open at a new address.");
+    const own = await page.getByLabel("Feed address").inputValue();
+    // What a feed says of the mug: its price, and its link on this shop.
+    const listed = async (feed: string) => {
+      let xml = "";
+      await expect(async () => {
+        const answer = await request.get(feed);
+        expect(answer.status()).toBe(200);
+        xml = await answer.text();
+        expect(xml).toContain("<g:link>");
+      }).toPass({ timeout: 20_000 });
+      const link = /<g:link>([^<]+)<\/g:link>/.exec(xml)![1].replaceAll("&amp;", "&");
+      return {
+        price: /<g:price>([^<]+)<\/g:price>/.exec(xml)![1],
+        link,
+        here: link.replace("https://shop.example", SHOP),
+      };
+    };
+    // What the page shows, and what it tells search engines.
+    const shown = async (address: string, text: string, amount: string) => {
+      await page.goto(address);
+      await expect(page.locator("[data-price]").first()).toHaveText(text);
+      const [told] = (
+        await page.locator('script[type="application/ld+json"]').allTextContents()
+      ).map((json) => JSON.parse(json));
+      expect(told.offers.price).toBe(amount);
+    };
+    // France is not priced apart: its feed gives the shop's price, and its
+    // link shows it to a visitor who chose Germany.
+    const french = await listed(own.replace(/google$/, "fr-fr/google"));
+    expect(french.price).toBe("49.90 EUR");
+    expect(french.link).toBe("https://shop.example/p/blue-mug?country=FR");
+    await shown(`${SHOP}/p/blue-mug?country=DE`, "55,00€", "55.00");
+    await shown(french.here, "49,90€", "49.90");
+    // Germany's feed gives Germany's price, and its link shows it.
+    const german = await listed(own.replace(/google$/, "de-fr/google"));
+    expect(german.price).toBe("55.00 EUR");
+    expect(german.link).toBe("https://shop.example/p/blue-mug?country=DE");
+    await shown(german.here, "55,00€", "55.00");
+    // The shop's own feed is for no country: its link asks for the shop's
+    // own price, and the browser keeps no country from then on.
+    const plain = await listed(own);
+    expect(plain.price).toBe("49.90 EUR");
+    expect(plain.link).toBe("https://shop.example/p/blue-mug?country=none");
+    await shown(plain.here, "49,90€", "49.90");
+    await expect(chooser).toHaveAttribute("data-country-chooser", "");
+    await shown(`${SHOP}/p/blue-mug`, "49,90€", "49.90");
   } finally {
     await stripe.stop();
   }

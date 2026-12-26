@@ -18,8 +18,8 @@ use http_body::Frame;
 use std::collections::HashMap;
 
 use timada_catalog::{
-    FeedReader, FeedShipping, FeedShop, GOOGLE_FEED_TAIL, default_delivery_days, feed_product,
-    feed_products, google_feed_head, product_wording, write_feed_items,
+    FeedLinks, FeedReader, FeedShipping, FeedShop, GOOGLE_FEED_TAIL, default_delivery_days,
+    feed_product, feed_products, google_feed_head, product_wording, write_feed_items,
 };
 use timada_core::Rendition;
 use timada_reviews::{
@@ -78,6 +78,17 @@ pub async fn shop_of(
         }),
         None => None,
     };
+    // The shop's own feed is for no country. Once the shop prices some
+    // apart, its links ask for the shop's own prices: the visitor's browser
+    // may have kept a country that pays another.
+    let links = if timada_catalog::markets_of_tenant(db, &tenant.id)
+        .await?
+        .is_empty()
+    {
+        FeedLinks::Bare
+    } else {
+        FeedLinks::OwnPrices
+    };
     Ok(Some(FeedShop {
         name: tenant.name.clone(),
         storefront_url,
@@ -88,6 +99,7 @@ pub async fn shop_of(
         margin: crate::margins::feed_margin(store, tenant, &costs).await?,
         ads,
         market: None,
+        links,
     }))
 }
 
@@ -163,7 +175,9 @@ pub struct FeedWording {
 /// named as the language names it, and, in a language other than the main
 /// one, each product at its address there, worded as it is read there. A
 /// country the shop prices apart is listed at its own prices, in its
-/// currency, with the delivery prices given in that currency alone.
+/// currency, with the delivery prices given in that currency alone. The
+/// links name the country, priced apart or not: the page they lead to is
+/// then priced for it, whatever country the visitor's browser kept.
 pub async fn in_market(
     store: &Executor,
     db: &Db,
@@ -176,6 +190,7 @@ pub async fn in_market(
     }
     shop.shippings
         .retain(|shipping| shipping.country == market.country);
+    shop.links = FeedLinks::Country(market.country.clone());
     // The read model's markets: the prices a feed lists come from it too.
     shop.market = timada_catalog::markets_of_tenant(db, &tenant.id)
         .await?
@@ -648,6 +663,7 @@ mod tests {
                 country: "GB".into(),
                 currency: "GBP".into(),
             }),
+            links: FeedLinks::Country("GB".into()),
             ..shop()
         };
         let (xml, whole) = read(pages_of(

@@ -24,6 +24,7 @@ use timada_core::xml::xml_text as xml;
 use super::paths::{CategoryPaths, ProductWording};
 use crate::command::ProductState;
 use crate::margin::{Margin, MarginTiers, ProductCosts, ShopCosts};
+use crate::market::{COUNTRY_PARAM, OWN_PRICES};
 use crate::value_object::{DeliveryDays, OUT_OF_ADS_LABEL};
 
 /// A product as a feed carries it: one row of `catalog_feed_products`.
@@ -483,9 +484,42 @@ pub struct FeedShop {
     /// categories, in a shop that gave it one.
     pub ads: Option<FeedAds>,
     /// The country the feed is priced for, when the shop prices it apart:
-    /// its items carry that country's prices, and their links name it, so
-    /// the page a shopper lands on shows the price the feed gave.
+    /// its items carry that country's prices.
     pub market: Option<FeedMarket>,
+    /// What the feed's links ask the storefront to price their page by, so
+    /// the page a shopper lands on shows the price the feed gave, whatever
+    /// country their browser kept from an earlier visit.
+    pub links: FeedLinks,
+}
+
+/// What a feed's links ask the storefront to price their page by. A page
+/// asked for nothing is priced for the country the visitor's browser kept:
+/// the price of another country than the feed's, for one who chose it
+/// earlier.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FeedLinks {
+    /// Nothing: the feed of a shop that prices no country apart, whose
+    /// pages show one price to everyone.
+    #[default]
+    Bare,
+    /// The shop's own prices ([`OWN_PRICES`]): the shop's own feed, which is
+    /// for no country, once the shop prices some apart.
+    OwnPrices,
+    /// A country's prices, two letters, upper case: the feed of a country,
+    /// priced apart or not. One the shop does not price apart is shown the
+    /// shop's own prices.
+    Country(String),
+}
+
+impl FeedLinks {
+    /// What a link's address ends with, after `?` or `&`.
+    pub fn query(&self) -> Option<String> {
+        match self {
+            Self::Bare => None,
+            Self::OwnPrices => Some(format!("{COUNTRY_PARAM}={OWN_PRICES}")),
+            Self::Country(country) => Some(format!("{COUNTRY_PARAM}={country}")),
+        }
+    }
 }
 
 /// The country a feed is priced for, and the currency it pays in.
@@ -656,10 +690,7 @@ pub fn write_feed_items(
         shop.paths.product(&product.categories, &product.slug)
     );
     // What the storefront prices the page by: the country the feed is for.
-    let country = shop
-        .market
-        .as_ref()
-        .map(|market| format!("country={}", market.country));
+    let country = shop.links.query();
     if product.variants.is_empty() {
         let Some(amount_cents) = product.amount_cents else {
             return;
@@ -1026,6 +1057,7 @@ mod tests {
             margin: None,
             ads: None,
             market: None,
+            links: FeedLinks::Bare,
         }
     }
 
@@ -1098,6 +1130,7 @@ mod tests {
                 country: "GB".into(),
                 currency: "GBP".into(),
             }),
+            links: FeedLinks::Country("GB".into()),
             shippings: Vec::new(),
             ..shop()
         };
@@ -1139,6 +1172,51 @@ mod tests {
         );
         assert!(out.contains("<g:price>12.90 GBP</g:price>"));
         assert_eq!(varied.priced_in(&nothing), None);
+    }
+
+    /// A link names what its page is priced by whether or not the feed's
+    /// country is priced apart: a browser that kept another country from an
+    /// earlier visit would show that one's price otherwise (#1028).
+    #[test]
+    fn a_feeds_links_say_what_their_page_is_priced_by() {
+        let varied = FeedProduct {
+            amount_cents: None,
+            variants: vec![variant("v1", 1250)],
+            ..mug()
+        };
+        // France, which the shop does not price apart: the shop's prices,
+        // and the country all the same.
+        let french = FeedShop {
+            links: FeedLinks::Country("FR".into()),
+            ..shop()
+        };
+        let out = items(&mug(), &french);
+        assert!(
+            out.contains("<g:link>https://shop.example/p/blue-mug?country=FR</g:link>"),
+            "{out}"
+        );
+        assert!(out.contains("<g:price>12.50 EUR</g:price>"), "{out}");
+        assert!(
+            items(&varied, &french)
+                .contains("<g:link>https://shop.example/p/blue-mug?v=v1&amp;country=FR</g:link>")
+        );
+        // The shop's own feed, in a shop that prices a country apart.
+        let own = FeedShop {
+            links: FeedLinks::OwnPrices,
+            ..shop()
+        };
+        assert!(
+            items(&mug(), &own)
+                .contains("<g:link>https://shop.example/p/blue-mug?country=none</g:link>")
+        );
+        assert!(
+            items(&varied, &own)
+                .contains("<g:link>https://shop.example/p/blue-mug?v=v1&amp;country=none</g:link>")
+        );
+        // A shop that prices no country apart: one price, nothing to ask.
+        assert!(
+            items(&mug(), &shop()).contains("<g:link>https://shop.example/p/blue-mug</g:link>")
+        );
     }
 
     #[test]

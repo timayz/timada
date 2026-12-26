@@ -78,51 +78,79 @@ pub fn forget_consent(cx: &Cx) {
 pub const COUNTRY_COOKIE: &str = "country";
 /// What an address carries to choose a country: `?country=GB`, on the
 /// links of a country's feed and ads, and from the country chooser.
-pub const COUNTRY_PARAM: &str = "country";
+/// `?country=none` ([`OWN_PRICES`]) chooses none: the links of the shop's
+/// own feed, whose prices are the shop's own.
+pub use timada_catalog::{COUNTRY_PARAM, OWN_PRICES};
 /// How long a browser keeps the country chosen.
 const COUNTRY_MAX_AGE_DAYS: i64 = 365;
 
-/// The country an address chooses (`?country=gb`), two letters, upper case.
-fn country_asked(cx: &Cx) -> Option<String> {
-    let query = topcoat_router::request::original_uri(cx).query()?;
+/// What an address says of the country its page is priced for.
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    /// A country, two letters, upper case.
+    Country(String),
+    /// No country: the shop's own prices.
+    OwnPrices,
+}
+
+/// What a query string says of the country (`country=gb`, `country=none`),
+/// if it says anything that reads as one.
+fn country_in(query: &str) -> Option<Asked> {
     let pairs: Vec<(String, String)> = serde_urlencoded::from_str(query).ok()?;
-    pairs
-        .into_iter()
-        .find(|(name, _)| name == COUNTRY_PARAM)
-        .map(|(_, country)| country.trim().to_ascii_uppercase())
-        .filter(|country| crate::cart::is_country_code(country))
+    let (_, asked) = pairs.into_iter().find(|(name, _)| name == COUNTRY_PARAM)?;
+    let asked = asked.trim();
+    if asked.eq_ignore_ascii_case(OWN_PRICES) {
+        return Some(Asked::OwnPrices);
+    }
+    let country = asked.to_ascii_uppercase();
+    crate::cart::is_country_code(&country).then_some(Asked::Country(country))
+}
+
+/// What the address of this request says of the country.
+fn country_asked(cx: &Cx) -> Option<Asked> {
+    country_in(topcoat_router::request::original_uri(cx).query()?)
 }
 
 /// The country this visitor chose to be priced for, two letters, upper
 /// case: the one the address names (a link from a country's feed, the
 /// country chooser), else the one their browser kept. `None` for a visitor
-/// who chose none, who reads the shop's own prices. Nothing is guessed from
-/// where the request comes from.
+/// who chose none, who reads the shop's own prices, and for an address that
+/// asks for those, whatever the browser kept. Nothing is guessed from where
+/// the request comes from.
 ///
 /// A layer that runs outside the cookies (the one that finds what an
 /// address names) reads the address alone: it prices nothing.
 pub fn shopper_country(cx: &Cx) -> Option<String> {
-    country_asked(cx).or_else(|| {
-        topcoat_cookie::try_cookies(cx)?
+    match country_asked(cx) {
+        Some(Asked::Country(country)) => Some(country),
+        Some(Asked::OwnPrices) => None,
+        None => topcoat_cookie::try_cookies(cx)?
             .get(COUNTRY_COOKIE)
             .map(|cookie| cookie.value().to_ascii_uppercase())
-            .filter(|country| crate::cart::is_country_code(country))
-    })
+            .filter(|country| crate::cart::is_country_code(country)),
+    }
 }
 
-/// Keeps the country the address of this request chooses, if it chooses
-/// one. Called for every page asked for.
+/// Keeps what the address of this request says of the country, if it says
+/// anything: the country it names, or none any more when it asks for the
+/// shop's own prices, so the pages that follow are priced as this one.
+/// Called for every page asked for.
 pub fn remember_country(cx: &Cx) {
-    if let Some(country) = country_asked(cx)
-        && let Some(cookies) = topcoat_cookie::try_cookies(cx)
-    {
-        cookies.add(
+    let Some(asked) = country_asked(cx) else {
+        return;
+    };
+    let Some(cookies) = topcoat_cookie::try_cookies(cx) else {
+        return;
+    };
+    match asked {
+        Asked::Country(country) => cookies.add(
             Cookie::build((COUNTRY_COOKIE, country))
                 .path("/")
                 .secure(secure(cx))
                 .same_site(SameSite::Lax)
                 .max_age(time::Duration::days(COUNTRY_MAX_AGE_DAYS)),
-        );
+        ),
+        Asked::OwnPrices => cookies.remove(Cookie::build(COUNTRY_COOKIE).path("/")),
     }
 }
 
@@ -652,6 +680,20 @@ mod tests {
         assert!(!is_https(Some("https")));
         assert!(!is_https(Some("shop.example")));
         assert!(!is_https(None));
+    }
+
+    #[test]
+    fn an_address_names_a_country_or_asks_for_the_shops_own_prices() {
+        assert_eq!(
+            country_in("v=v1&country=gb"),
+            Some(Asked::Country("GB".into()))
+        );
+        assert_eq!(country_in("country=none"), Some(Asked::OwnPrices));
+        assert_eq!(country_in("country=None"), Some(Asked::OwnPrices));
+        // Nothing that reads as a country: the browser's own stands.
+        assert_eq!(country_in("country=france"), None);
+        assert_eq!(country_in("country="), None);
+        assert_eq!(country_in("v=v1"), None);
     }
 
     #[test]

@@ -18,6 +18,15 @@ pub const MAX_MARKET_MULTIPLIER_BPS: u32 = 50_000;
 /// A multiplier that changes nothing.
 pub const SAME_PRICE_BPS: u32 = 10_000;
 
+/// What an address carries to say which country its page is priced for:
+/// `?country=GB`, on the links of a feed and from the storefront's country
+/// chooser.
+pub const COUNTRY_PARAM: &str = "country";
+/// What [`COUNTRY_PARAM`] says to ask for the shop's own prices, whatever
+/// country the browser kept: `?country=none`, on the links of the shop's
+/// own feed.
+pub const OWN_PRICES: &str = "none";
+
 /// The stream of the shop's markets: one per tenant store.
 pub fn markets_id() -> String {
     evento::hash_ids(vec!["markets"])

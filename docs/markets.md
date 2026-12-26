@@ -134,7 +134,8 @@ that names it (`?country=GB`, as the links of a country's feed and ads do).
 The browser keeps it in the `country` cookie for a year
 (`browser::shopper_country`, `remember_country`). Nothing is guessed from
 where a request comes from; a visitor who chose nothing reads the shop's
-own prices.
+own prices, and so does one whose address asks for them (`?country=none`,
+[the shop's own feed](#a-countrys-feed)), which also drops the cookie.
 
 **On the pages**, the storefront keeps its own copy of the markets and of
 what each product costs in them (`storefront_markets`,
@@ -262,14 +263,28 @@ person's.
 The feed of a market (`/feeds/{token}/gb-en/google`, and the Meta and
 TikTok ones) lists each product at that country's prices, in its currency
 (`FeedProduct::priced_in`, read off `catalog_country_prices`), and a
-product with no price there is left out. Its links name the country
-(`/p/blue-mug?country=GB`, `?v={id}&country=GB` for a variant), so the page
-a shopper lands on, and its structured data, show the price the feed gave:
-Google compares the two. The delivery prices listed are the ones given in
-the market's currency.
+product with no price there is left out. The delivery prices listed are the
+ones given in the market's currency.
 
-The shop's own feed, and the feed of a country it does not price apart, are
-as before.
+**Every feed says in its links what its page is priced by**
+(`FeedShop.links`, a `FeedLinks`), so the page a shopper lands on, and its
+structured data, show the price the feed gave: Google compares the two, and
+asks for the same price whatever cookies the browser holds. Without it, a
+link that says nothing is priced for the country the browser kept from an
+earlier visit, which may be another one's.
+
+- **A country's feed names the country** (`/p/blue-mug?country=GB`,
+  `?v={id}&country=GB` for a variant), whether the shop prices it apart or
+  not. A country it does not price apart is shown the shop's own prices.
+- **The shop's own feed** (`/feeds/{token}/google`) is for no country. Once
+  the shop prices a country apart, its links ask for the shop's own prices
+  (`?country=none`, `timada_catalog::OWN_PRICES`). In a shop that prices no
+  country apart, every page shows one price, and these links say nothing.
+
+A link's country is the visitor's from then on, as one chosen at the foot
+of a page is: someone who chose Germany and then follows a link of the
+French feed reads French prices on the pages that follow, until they choose
+again. `?country=none` makes the browser forget the country it kept.
 
 The market check of a country (`launch.md`) reads the same feed, and asks
 each product page at the address the feed gives, so the currency it finds

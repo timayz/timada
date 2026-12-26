@@ -519,13 +519,15 @@ test("a shop opens its shopping feed at a secret address, moves it and closes it
   // main language is declared as the product declares it.
   expect(xml).toMatch(/<g:structured_title>\s*<g:digital_source_type>trained_algorithmic_media<\/g:digital_source_type>\s*<g:content>Tea Mug<\/g:content>/);
   expect(xml).toContain("<g:structured_description>");
-  expect(xml).toContain("<g:link>https://shop.example/en/mugs/tea-mug</g:link>");
+  // A country's feed names the country in its links, priced apart or not:
+  // the page is priced for it, whatever country the browser kept.
+  expect(xml).toContain("<g:link>https://shop.example/en/mugs/tea-mug?country=BE</g:link>");
   expect(xml).toContain("<g:country>BE</g:country>");
   expect(xml).not.toContain("<g:country>FR</g:country>");
   // In French for France: as the plain feed words it, France's price.
   const french = await (await request.get(await market("fr-fr", "google"))).text();
   expect(french).toContain("<g:title>Blue Mug</g:title>");
-  expect(french).toContain("<g:link>https://shop.example/mugs/blue-mug</g:link>");
+  expect(french).toContain("<g:link>https://shop.example/mugs/blue-mug?country=FR</g:link>");
   expect(french).toContain("<g:country>FR</g:country>");
   expect(french).not.toContain("<g:country>BE</g:country>");
   // The other readers have theirs, and a market the shop does not sell in
