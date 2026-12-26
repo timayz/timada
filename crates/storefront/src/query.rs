@@ -469,6 +469,12 @@ pub struct ProductQuery {
     /// its main ones. The library's readers set it from the request
     /// ([`read_in`](crate::read_in)); it changes nothing without `q`.
     pub language: Option<String>,
+    /// The country, one the shop prices apart, whose prices the band and a
+    /// sort by price go by, rather than the shop's own. The library's
+    /// readers set it from the request
+    /// ([`priced_for`](crate::priced_for)); it changes nothing without a
+    /// band or a sort by price.
+    pub country: Option<String>,
 }
 
 impl Default for ProductQuery {
@@ -484,6 +490,7 @@ impl Default for ProductQuery {
             options: Vec::new(),
             sort: ProductSort::default(),
             language: None,
+            country: None,
         }
     }
 }
@@ -492,6 +499,14 @@ impl ProductQuery {
     /// Reads a search in `language`, one of the shop's other languages.
     pub fn read_in(mut self, language: impl Into<String>) -> Self {
         self.language = Some(language.into());
+        self
+    }
+
+    /// Narrows and sorts by what the products cost in `country`, one the
+    /// shop prices apart: the band is in that country's currency, and a
+    /// product with no price there matches none and sorts last.
+    pub fn priced_in(mut self, country: impl Into<String>) -> Self {
+        self.country = Some(country.into());
         self
     }
 
@@ -681,6 +696,21 @@ impl ProductQuery {
 }
 
 impl ProductSort {
+    /// Whether it orders by what the products cost.
+    fn by_price(self) -> bool {
+        matches!(self, Self::PriceAsc | Self::PriceDesc)
+    }
+
+    /// The index holding a country's rows in this order, which is
+    /// [`order`](Self::order)'s: only the sorts by price have one.
+    fn country_index(self) -> Option<&'static str> {
+        match self {
+            Self::PriceAsc => Some("storefront_country_listings_price_asc"),
+            Self::PriceDesc => Some("storefront_country_listings_price_desc"),
+            _ => None,
+        }
+    }
+
     /// The order a page's rows (`cp`) are read in, and the index holding
     /// them in that order.
     fn order(self) -> (&'static str, &'static str) {
@@ -733,19 +763,86 @@ impl ProductSort {
     }
 }
 
-/// The rows of the query's page (`cp`) it keeps: its band, the option pairs
-/// they must take but those on `aside`, and none of the products it leaves
-/// out.
-fn page_conditions(statement: &mut Statement, query: &ProductQuery, aside: Option<&str>) -> String {
-    let mut conditions = vec![format!(
+/// The rows a statement reads as `cp`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rows {
+    /// The page's own (`storefront_category_products`), with the shop's
+    /// prices and every key a page sorts by.
+    Page,
+    /// The page's in the query's country (`storefront_country_listings`):
+    /// the same products, with what each costs there and nothing else.
+    Country,
+}
+
+impl Rows {
+    /// The rows a statement that orders by nothing reads for `query`: the
+    /// country's when a band narrows them by its prices.
+    fn counted(query: &ProductQuery) -> Self {
+        if query.country.is_some() && query.banded() {
+            Self::Country
+        } else {
+            Self::Page
+        }
+    }
+
+    fn table(self) -> &'static str {
+        match self {
+            Self::Page => "storefront_category_products",
+            Self::Country => "storefront_country_listings",
+        }
+    }
+}
+
+/// The rows of the query's page (`cp`, read from `rows`) it keeps: its
+/// band, the option pairs they must take but those on `aside`, and none of
+/// the products it leaves out.
+///
+/// A band in a country's prices is read off the country's rows: directly
+/// when they are the ones read, else through their key, a lookup a row.
+fn page_conditions(
+    statement: &mut Statement,
+    query: &ProductQuery,
+    aside: Option<&str>,
+    rows: Rows,
+) -> String {
+    let mut conditions = Vec::new();
+    if rows == Rows::Country {
+        conditions.push(format!(
+            "cp.country = {}",
+            statement.bind(query.country.as_deref().unwrap_or_default())
+        ));
+    }
+    conditions.push(format!(
         "cp.category_id = {}",
         statement.bind(query.page_rows())
-    )];
-    if let Some(min) = query.min_cents {
-        conditions.push(format!("cp.max_amount_cents >= {}", statement.bind(min)));
-    }
-    if let Some(max) = query.max_cents {
-        conditions.push(format!("cp.min_amount_cents <= {}", statement.bind(max)));
+    ));
+    match query.country.as_deref() {
+        Some(country) if rows == Rows::Page && query.banded() => {
+            let mut band = vec![
+                "cl.product_id = cp.product_id".to_owned(),
+                format!("cl.country = {}", statement.bind(country)),
+                "cl.category_id = cp.category_id".to_owned(),
+            ];
+            if let Some(min) = query.min_cents {
+                band.push(format!("cl.max_amount_cents >= {}", statement.bind(min)));
+            }
+            if let Some(max) = query.max_cents {
+                band.push(format!("cl.min_amount_cents <= {}", statement.bind(max)));
+            }
+            conditions.push(format!(
+                "EXISTS (SELECT 1 FROM storefront_country_listings cl
+                    INDEXED BY storefront_country_listings_product WHERE {})",
+                band.join(" AND ")
+            ));
+        }
+        _ => {
+            if let Some(min) = query.min_cents {
+                conditions.push(format!("cp.max_amount_cents >= {}", statement.bind(min)));
+            }
+            if let Some(max) = query.max_cents {
+                conditions.push(format!("cp.min_amount_cents <= {}", statement.bind(max)));
+            }
+        }
     }
     for (name, value) in query.options_but(aside) {
         let (name, value) = (
@@ -768,16 +865,25 @@ fn page_conditions(statement: &mut Statement, query: &ProductQuery, aside: Optio
 /// One page of the query's rows, read off the index that holds them in its
 /// order: it costs its own length and its offset, however large the shop.
 /// The index is named, so the plan never rests on the planner's pick.
+///
+/// Sorted by price for a country the shop prices apart, the rows are that
+/// country's, kept in the same two orders; any other sort reads the page's
+/// own.
 fn page_statement(query: &ProductQuery, limit: i64, offset: i64) -> Statement {
     let (index, order) = query.sort.order();
+    let (rows, index) = match query.sort.country_index() {
+        Some(index) if query.country.is_some() => (Rows::Country, index),
+        _ => (Rows::Page, index),
+    };
     let mut statement = Statement::default();
-    let conditions = page_conditions(&mut statement, query, None);
+    let conditions = page_conditions(&mut statement, query, None, rows);
     let (limit, offset) = (statement.bind(limit), statement.bind(offset));
     statement.sql = format!(
-        "SELECT {} FROM storefront_category_products cp INDEXED BY {index}
+        "SELECT {} FROM {} cp INDEXED BY {index}
          JOIN storefront_products p ON p.id = cp.product_id
          WHERE {conditions} ORDER BY {order} LIMIT {limit} OFFSET {offset}",
-        product_columns!()
+        product_columns!(),
+        rows.table()
     );
     statement
 }
@@ -785,9 +891,12 @@ fn page_statement(query: &ProductQuery, limit: i64, offset: i64) -> Statement {
 /// How many of the query's rows there are, counted over them.
 fn count_statement(query: &ProductQuery) -> Statement {
     let mut statement = Statement::default();
-    let conditions = page_conditions(&mut statement, query, None);
-    statement.sql =
-        format!("SELECT count(*) FROM storefront_category_products cp WHERE {conditions}");
+    let rows = Rows::counted(query);
+    let conditions = page_conditions(&mut statement, query, None, rows);
+    statement.sql = format!(
+        "SELECT count(*) FROM {} cp WHERE {conditions}",
+        rows.table()
+    );
     statement
 }
 
@@ -963,6 +1072,17 @@ async fn found(
     found.retain(|product| {
         !query.exclude.contains(&product.id) && product.takes(query.options_but(aside))
     });
+    if query.country.is_some() {
+        // The band in the country's prices, which the statement only read.
+        found.retain(|product| {
+            query
+                .min_cents
+                .is_none_or(|min| product.max_amount_cents.is_some_and(|max| max >= min))
+                && query
+                    .max_cents
+                    .is_none_or(|max| product.min_amount_cents.is_some_and(|min| min <= max))
+        });
+    }
     Ok(found)
 }
 
@@ -1055,15 +1175,38 @@ fn found_rows(
     options: bool,
 ) -> Statement {
     conditions.push("p.status = 'published'".to_owned());
-    if let Some(min) = query.min_cents {
-        conditions.push(format!("p.max_amount_cents >= {}", statement.bind(min)));
-    }
-    if let Some(max) = query.max_cents {
-        conditions.push(format!("p.min_amount_cents <= {}", statement.bind(max)));
-    }
+    // What it costs: the shop's range, off its row, with the band; or, for
+    // a country priced apart, the range of its row on the whole shop's page
+    // there, looked up by key once the search has answered, when the band
+    // or the order reads it. That band is kept in [`found`].
+    let prices = match query.country.as_deref() {
+        Some(country) if query.banded() || query.sort.by_price() => {
+            let country = statement.bind(country);
+            let page = statement.bind(WHOLE_SHOP);
+            let of = |column: &str| {
+                format!(
+                    "(SELECT cl.{column} FROM storefront_country_listings cl
+                        INDEXED BY storefront_country_listings_product
+                      WHERE cl.product_id = p.id AND cl.country = {country}
+                        AND cl.category_id = {page}) AS {column}"
+                )
+            };
+            format!("{}, {}", of("min_amount_cents"), of("max_amount_cents"))
+        }
+        Some(_) => "p.min_amount_cents, p.max_amount_cents".to_owned(),
+        None => {
+            if let Some(min) = query.min_cents {
+                conditions.push(format!("p.max_amount_cents >= {}", statement.bind(min)));
+            }
+            if let Some(max) = query.max_cents {
+                conditions.push(format!("p.min_amount_cents <= {}", statement.bind(max)));
+            }
+            "p.min_amount_cents, p.max_amount_cents".to_owned()
+        }
+    };
     let options = options || query.options_but(aside).next().is_some();
     statement.sql = format!(
-        "SELECT p.id, p.updated_at, p.min_amount_cents, p.max_amount_cents, p.review_count,
+        "SELECT p.id, p.updated_at, {prices}, p.review_count,
             p.rating_x100, {} AS sold_rank, {} AS options_json, {} AS attributes_json
          FROM storefront_products p WHERE {}",
         // Looked up only for the order that reads it: the others are
@@ -1222,11 +1365,13 @@ fn kept_facet_statement(category_id: &str, name_key: &str) -> Statement {
 /// many take it, the query's own pairs on it set aside.
 fn facet_statement(query: &ProductQuery, name_key: &str) -> Statement {
     let mut statement = Statement::default();
-    let conditions = page_conditions(&mut statement, query, Some(name_key));
+    let rows = Rows::counted(query);
+    let conditions = page_conditions(&mut statement, query, Some(name_key), rows);
     let name = statement.bind(name_key);
+    let table = rows.table();
     statement.sql = format!(
         "SELECT po.value_key, min(po.value), count(*)
-         FROM storefront_category_products cp
+         FROM {table} cp
          JOIN storefront_product_options po ON po.product_id = cp.product_id AND po.name_key = {name}
          WHERE {conditions}
          GROUP BY po.value_key ORDER BY po.value_key"
@@ -2721,6 +2866,211 @@ mod sql {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Germany priced apart on the catalog's pages: the collar from 11.00
+    /// to 66.00, the basket at 80.00 (dearer there than the collar, cheaper
+    /// in the shop), the service with no price.
+    async fn priced_in_germany(db: &Db) {
+        for (page, product, range) in [
+            ("", "collar", Some((1100, 6600))),
+            ("", "basket", Some((8000, 8000))),
+            ("", "service", None::<(i64, i64)>),
+            ("cat", "collar", Some((1100, 6600))),
+            ("cat", "basket", Some((8000, 8000))),
+        ] {
+            db.execute(
+                "INSERT INTO storefront_country_listings
+                    (country, category_id, product_id, min_amount_cents, max_amount_cents)
+                 VALUES ('DE', ?1, ?2, ?3, ?4)",
+                (
+                    page,
+                    product,
+                    range.map(|(min, _)| min),
+                    range.map(|(_, max)| max),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_country_priced_apart_sorts_and_narrows_by_its_own_prices() {
+        let db = catalog().await;
+        priced_in_germany(&db).await;
+        let shop = ProductQuery::default();
+        let germany = ProductQuery::default().priced_in("DE");
+        // The dearest first: the collar in the shop, the basket in Germany;
+        // what has no price there comes last either way.
+        assert_eq!(
+            ids(&db, shop.clone().sort(ProductSort::PriceDesc)).await,
+            (owned(&["collar", "basket", "service"]), 3)
+        );
+        assert_eq!(
+            ids(&db, germany.clone().sort(ProductSort::PriceDesc)).await,
+            (owned(&["basket", "collar", "service"]), 3)
+        );
+        assert_eq!(
+            ids(&db, germany.clone().sort(ProductSort::PriceAsc)).await,
+            (owned(&["collar", "basket", "service"]), 3)
+        );
+        // A band nothing of the shop's prices reaches holds the basket at
+        // its German price, whatever the order and on a category's page.
+        let band = |query: ProductQuery| query.priced_between(Some(7000), Some(10000));
+        assert_eq!(ids(&db, band(shop.clone())).await.1, 0);
+        for sort in [
+            ProductSort::Newest,
+            ProductSort::PriceAsc,
+            ProductSort::PriceDesc,
+            ProductSort::TopRated,
+            ProductSort::BestSelling,
+        ] {
+            for query in [germany.clone(), germany.clone().in_category("cat")] {
+                assert_eq!(
+                    ids(&db, band(query).sort(sort)).await,
+                    (owned(&["basket"]), 1),
+                    "{sort:?}"
+                );
+            }
+        }
+        // A band the shop's prices reach and the German ones do not.
+        assert_eq!(
+            ids(&db, shop.clone().priced_between(Some(3000), Some(4000)))
+                .await
+                .1,
+            2
+        );
+        assert_eq!(
+            ids(
+                &db,
+                germany
+                    .clone()
+                    .priced_between(Some(3000), Some(4000))
+                    .sort(ProductSort::PriceAsc)
+            )
+            .await,
+            (owned(&["collar"]), 1)
+        );
+        // The values a filter offers are those of what the band keeps there.
+        let colours = published_option_values(&db, &band(germany.clone()), "Couleur")
+            .await
+            .unwrap();
+        assert_eq!(
+            colours
+                .iter()
+                .map(|value| (value.key.as_str(), value.count))
+                .collect::<Vec<_>>(),
+            [("gris", 1)]
+        );
+        // Without a band or a sort by price, nothing changes.
+        assert_eq!(
+            ids(&db, germany.clone()).await,
+            ids(&db, shop.clone()).await
+        );
+        // A country with no rows (not priced apart) keeps nothing in a band.
+        assert_eq!(ids(&db, band(shop.priced_in("GB"))).await.1, 0);
+    }
+
+    #[tokio::test]
+    async fn a_search_in_a_country_priced_apart_goes_by_its_prices() {
+        let db = catalog().await;
+        priced_in_germany(&db).await;
+        for q in ["collar", "co"] {
+            let found = |query: ProductQuery| ids(&db, query.search(q));
+            // 60 to 70: over the collar's dearest price in the shop, within
+            // its German range.
+            let band = ProductQuery::default().priced_between(Some(6000), Some(7000));
+            assert_eq!(found(band.clone()).await.1, 0, "{q}");
+            assert_eq!(
+                found(band.priced_in("DE")).await,
+                (owned(&["collar"]), 1),
+                "{q}"
+            );
+        }
+        // The dearest in Germany first, where the shop has the collar
+        // first; what has no price there last.
+        let dearest = |q: &str| {
+            ids(
+                &db,
+                ProductQuery::default()
+                    .search(q)
+                    .priced_in("DE")
+                    .sort(ProductSort::PriceDesc),
+            )
+        };
+        assert_eq!(dearest("a").await, (owned(&["basket", "collar"]), 2));
+        assert_eq!(dearest("e").await, (owned(&["basket", "service"]), 2));
+        let colours = published_option_values(
+            &db,
+            &ProductQuery::default()
+                .search("e")
+                .priced_in("DE")
+                .priced_between(Some(7000), None),
+            "Couleur",
+        )
+        .await
+        .unwrap();
+        assert_eq!(colours.len(), 1);
+        assert_eq!(colours[0].key, "gris");
+    }
+
+    #[tokio::test]
+    async fn a_countrys_statements_read_the_indexes_they_are_written_for() {
+        let db = catalog().await;
+        priced_in_germany(&db).await;
+        let narrowed = ProductQuery::default()
+            .priced_in("DE")
+            .in_category("cat")
+            .priced_between(Some(100), Some(9000))
+            .with_option("Couleur", "Rose")
+            .exclude("basket");
+        // Sorted by price: the country's rows, in the order they are kept.
+        for sort in [ProductSort::PriceAsc, ProductSort::PriceDesc] {
+            let index = sort.country_index().unwrap();
+            for query in [ProductQuery::default().priced_in("DE"), narrowed.clone()] {
+                let plan = plan_of(&db, &page_statement(&query.sort(sort), 24, 48)).await;
+                reads_in_order(&plan, index);
+            }
+        }
+        // Any other order: the page's own rows in that order, the band a
+        // lookup by the country row's key.
+        for sort in [
+            ProductSort::Newest,
+            ProductSort::TopRated,
+            ProductSort::BestSelling,
+        ] {
+            let (index, _) = sort.order();
+            let plan = plan_of(&db, &page_statement(&narrowed.clone().sort(sort), 24, 48)).await;
+            reads_in_order(&plan, index);
+            assert!(
+                plan.iter().any(|step| step.starts_with("SEARCH")
+                    && step.contains(
+                        "storefront_country_listings_product \
+                         (product_id=? AND country=? AND category_id=?)"
+                    )),
+                "{plan:?}"
+            );
+        }
+        // The count and a filter's values: the country's rows of the page,
+        // never every row of the table nor the product rows.
+        for statement in [
+            count_statement(&narrowed),
+            facet_statement(&narrowed, "couleur"),
+        ] {
+            let plan = plan_of(&db, &statement).await;
+            assert!(
+                plan.iter().any(|step| step.starts_with("SEARCH")
+                    && step.contains("storefront_country_listings")
+                    && step.contains("country=? AND category_id=?")),
+                "{plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|step| step.contains(" p ")),
+                "reads the product rows:\n{}",
+                plan.join("\n")
+            );
+        }
     }
 
     #[tokio::test]

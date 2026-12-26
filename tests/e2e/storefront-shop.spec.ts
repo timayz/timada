@@ -2148,6 +2148,10 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
     await expect(page.locator("[data-price]").first()).toHaveText("49,90€");
     const chooser = page.locator("[data-country-chooser]");
     await expect(chooser).toHaveAttribute("data-country-chooser", "");
+    // At that price the mug is under the band from 50 to 70 €.
+    await page.goto(`${SHOP}/boutique?min_price=50&max_price=70`);
+    await expect(page.locator("ul.catalog [data-product]")).toHaveCount(0);
+    await page.goto(`${SHOP}/p/blue-mug`);
 
     // Germany chosen at the foot of the page: its price, kept from then on.
     await chooser.getByLabel("Pays de livraison").selectOption("DE");
@@ -2159,6 +2163,16 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
     }).toPass({ timeout: 20_000 });
     await expect(chooser).toHaveAttribute("data-country-chooser", "DE");
     await expect(chooser.getByLabel("Pays de livraison")).toHaveValue("DE");
+    // A listing is narrowed and sorted by Germany's prices: at 55 € the mug
+    // is in the band it was under.
+    await page.goto(`${SHOP}/boutique?min_price=50&max_price=70&sort=price_asc`);
+    await expect(page.locator("ul.catalog [data-product]")).toHaveCount(1);
+    await expect(page.locator("ul.catalog [data-price]").first()).toHaveText(
+      "55,00€",
+    );
+    await page.goto(`${SHOP}/boutique?min_price=0&max_price=50`);
+    await expect(page.locator("ul.catalog [data-product]")).toHaveCount(0);
+    await page.goto(`${SHOP}/p/blue-mug`);
     // And what the page tells search engines.
     const [product] = (
       await page.locator('script[type="application/ld+json"]').allTextContents()

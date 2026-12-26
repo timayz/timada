@@ -427,6 +427,34 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             PRIMARY KEY (product_id, country)
         );",
         ),
+        // What each page's rows (`storefront_category_products`) cost in a
+        // country the shop prices apart: a row a market, a page and a
+        // product it lists, with the least and the most it costs there, none
+        // while it has no price there. A listing narrowed by a price band or
+        // sorted by price for that country reads these, in the order they
+        // are kept in, as it reads the page's own rows for the shop's
+        // prices.
+        Migration::up(
+            "0003_country_listings",
+            "CREATE TABLE storefront_country_listings (
+            country TEXT NOT NULL,
+            category_id TEXT NOT NULL,
+            product_id TEXT NOT NULL,
+            min_amount_cents INTEGER,
+            max_amount_cents INTEGER,
+            PRIMARY KEY (country, category_id, product_id)
+        );
+        CREATE INDEX storefront_country_listings_price_asc ON storefront_country_listings
+            (country, category_id, min_amount_cents IS NULL, min_amount_cents, product_id DESC);
+        CREATE INDEX storefront_country_listings_price_desc ON storefront_country_listings
+            (country, category_id, max_amount_cents IS NULL, max_amount_cents DESC,
+             product_id DESC);
+        -- A product's rows, and one of them by its key: a statement that
+        -- looks one up names this index, since Turso, left to choose, takes
+        -- an index of the orders and reads the page's rows for each.
+        CREATE INDEX storefront_country_listings_product ON storefront_country_listings
+            (product_id, country, category_id);",
+        ),
     ],
 );
 
@@ -462,6 +490,7 @@ pub const TABLES: &[&str] = &[
     "storefront_return_policy",
     "storefront_markets",
     "storefront_country_prices",
+    "storefront_country_listings",
 ];
 
 /// Applies the library's pending migrations to the local database (evento's

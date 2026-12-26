@@ -46,7 +46,7 @@ pub fn money(cx: &Cx) -> &MoneyFormat {
 /// A page of the published catalog.
 pub async fn products(cx: &Cx, query: &ProductQuery) -> Result<ProductPage> {
     let store = store(cx);
-    let query = &searched_in(cx, query);
+    let query = &priced_in(cx, searched_in(cx, query)).await?;
     let mut page = published_products(store.db(), query)
         .await
         .map_err(Error::from_anyhow)?;
@@ -67,6 +67,19 @@ fn searched_in<'a>(cx: &Cx, query: &'a ProductQuery) -> Cow<'a, ProductQuery> {
         }
         _ => Cow::Borrowed(query),
     }
+}
+
+/// `query`, its band and its sort by price going by the prices of the
+/// country the visitor chose, when the shop prices that country apart: a
+/// listing narrows and orders by the prices it shows.
+async fn priced_in<'a>(cx: &Cx, query: Cow<'a, ProductQuery>) -> Result<Cow<'a, ProductQuery>> {
+    if query.country.is_some() {
+        return Ok(query);
+    }
+    Ok(match crate::priced_for(cx).await? {
+        Some(market) => Cow::Owned(query.into_owned().priced_in(market.country)),
+        None => query,
+    })
 }
 
 /// Words `products` in the language the request is read in, when it is not
@@ -98,7 +111,8 @@ async fn in_language(cx: &Cx, products: &mut [Product]) -> Result<()> {
 /// carries, is the main language's either way.
 pub async fn option_values(cx: &Cx, query: &ProductQuery, option: &str) -> Result<Vec<FacetValue>> {
     let db = store(cx).db();
-    let mut values = published_option_values(db, &searched_in(cx, query), option)
+    let query = priced_in(cx, searched_in(cx, query)).await?;
+    let mut values = published_option_values(db, &query, option)
         .await
         .map_err(Error::from_anyhow)?;
     if let Some(language) = crate::read_in(cx) {

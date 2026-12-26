@@ -18,7 +18,9 @@ use topcoat::{
 
 use super::{money, words::t};
 
-/// The bands, in cents, as the shop offers them.
+/// The bands, in cents, as the shop offers them in euros, and in the
+/// currencies a unit of which is worth about as much (dollars, pounds,
+/// francs).
 pub const PRICE_BANDS: &[(i64, i64)] = &[
     (0, 5_000),
     (5_000, 7_000),
@@ -28,6 +30,22 @@ pub const PRICE_BANDS: &[(i64, i64)] = &[
     (25_000, 50_000),
     (50_000, 200_000),
 ];
+
+/// The bands a listing priced in `currency` offers, in its cents:
+/// [`PRICE_BANDS`], ten times as wide in kronor and kroner and four times in
+/// zlotys, whose unit is worth about that much less, so a band holds what
+/// it holds in euros and its bounds stay round.
+pub fn price_bands(currency: &str) -> Vec<(i64, i64)> {
+    let times = match currency {
+        "SEK" | "NOK" | "DKK" => 10,
+        "PLN" => 4,
+        _ => 1,
+    };
+    PRICE_BANDS
+        .iter()
+        .map(|(lo, hi)| (lo * times, hi * times))
+        .collect()
+}
 
 /// The options a listing is narrowed by until the merchant chooses theirs.
 pub const DEFAULT_FILTERS: &[&str] = &["Couleur"];
@@ -39,24 +57,29 @@ pub async fn shop_filters(cx: &Cx) -> Result<Vec<ShopFilter>> {
 }
 
 /// The panel of a listing: `link` is the page's own address for a filter
-/// state, at its first page.
-pub fn panel(
+/// state, at its first page. The bands are those of the currency the
+/// listing is priced in: the visitor's country's, when the shop prices it
+/// apart.
+pub async fn panel(
     cx: &Cx,
     filters: &Filters,
     offered: &[(ShopFilter, Vec<FacetValue>)],
     link: impl Fn(&Filters) -> String,
-) -> FilterPanel {
-    FilterPanel::build(
+) -> Result<FilterPanel> {
+    let currency = timada_storefront::priced_for(cx)
+        .await?
+        .map_or_else(|| "EUR".to_owned(), |market| market.currency);
+    Ok(FilterPanel::build(
         filters,
         offered,
-        PRICE_BANDS,
+        &price_bands(&currency),
         |lo, hi| {
-            t!(listing_price_band, from: money(lo, "EUR").resolve(cx), to: money(hi, "EUR").resolve(cx))
+            t!(listing_price_band, from: money(lo, &currency).resolve(cx), to: money(hi, &currency).resolve(cx))
                 .resolve(cx)
                 .into_owned()
         },
         link,
-    )
+    ))
 }
 
 /// The panel under a listing's heading.
@@ -115,4 +138,17 @@ pub async fn filter_fields(cx: &Cx, filters: &Filters) -> Result<impl View> {
             <input type="hidden" name=(option) value=(value)>
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bands_follow_what_a_unit_of_the_currency_is_worth() {
+        assert_eq!(price_bands("EUR"), PRICE_BANDS);
+        assert_eq!(price_bands("GBP"), PRICE_BANDS);
+        assert_eq!(price_bands("SEK")[0], (0, 50_000));
+        assert_eq!(price_bands("PLN")[1], (20_000, 28_000));
+    }
 }

@@ -148,6 +148,21 @@ price in the market is not on sale there: a variant is left out, and a
 product sold as is shows no price, rather than the shop's own in a country
 that pays in another currency.
 
+**A listing** is narrowed and sorted by the prices it shows (#1036). The
+copy keeps, for each market and each row of a page
+(`storefront_category_products`), what the product costs there:
+`storefront_country_listings`, with the two orders a sort by price reads
+it in. A product listed has a row in every market, without a price while it
+has none there, so it matches no band and sorts last. The rows follow the
+pages that list the product, its combinations and its prices in a country
+(`markets::list_in_countries`); a market opened or closed walks the
+products, two hundred a transaction, before the list of markets is written.
+`ProductQuery::priced_in(country)`, which the library's readers set from
+the request, makes the band and a sort by price read those rows; a search
+reads the row of the whole shop's page for each product it finds. The
+bands the storefront offers are in the market's currency, ten times as
+wide in kronor and kroner and four times in zlotys (`price_bands`).
+
 **The cart** is quoted for the same country: the storefront asks
 `GET /store/carts/{id}?country=GB`, and the dashboard prices each line from
 `catalog_country_prices` (`QuoteSource::country_prices`,
@@ -167,9 +182,8 @@ and its mails carry that country's amounts and currency. A shopper who was
 shown another country's total is refused with `price_changed`, never
 charged a total they did not see.
 
-Not yet per country, and said on the pull requests of #967: the price
-filter and the sort by price of a listing go by the shop's own prices; a
-sale in another currency than the shop's costs records no profit (#970).
+Not yet per country, and said on the pull requests of #967: a sale in
+another currency than the shop's costs records no profit (#970).
 
 ## A discount code in another currency
 
