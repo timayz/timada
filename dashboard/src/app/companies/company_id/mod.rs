@@ -288,7 +288,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         }
                     </p>
                     <div class="flex flex-wrap items-center gap-3">
-                        button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Save the United Kingdom VAT number")
+                        button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Record the United Kingdom VAT number")
                         <a class=(LINK) href=(href!(uk_vat_return::uk_vat_return, company_id: id.clone())) data-uk-vat-return="">"United Kingdom VAT return"</a>
                     </div>
                 </form>
