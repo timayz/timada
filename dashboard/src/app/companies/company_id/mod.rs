@@ -279,7 +279,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         })
                     )
                     <div>
-                        button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Save the United Kingdom VAT number")
+                        button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Record the United Kingdom VAT number")
                     </div>
                 </form>
             )
