@@ -1261,6 +1261,83 @@ async fn an_order_keeps_what_its_sale_cost_with_the_vat_expected() {
     h.finish().await;
 }
 
+/// A sale to Great Britain by a company registered for the United
+/// Kingdom's VAT keeps that VAT with its costs: what its profit, the sales
+/// report and the break-even return of the country's ads are told with.
+/// Not registered, it keeps none.
+#[tokio::test]
+async fn a_sale_to_great_britain_keeps_the_uk_vat_expected() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let catalog = timada_catalog::Command::new(h.store(&acme), &acme.id);
+    catalog
+        .set_sale_costs(
+            "alice",
+            timada_catalog::ShopCosts {
+                currency: "EUR".into(),
+                shipping_cents: 300,
+                import_cents: 0,
+                import_bps: 0,
+                supplier_tax_bps: 0,
+                fixed_cents: 0,
+                payment_fee_bps: 0,
+                payment_fee_cents: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let to_london = || Checkout {
+        shipping: ShippingAddress {
+            country: "GB".into(),
+            postal_code: "SW1A 1AA".into(),
+            city: "London".into(),
+            ..checkout(None).shipping
+        },
+        ..checkout(Some(2500))
+    };
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let mut vat_kept = Vec::new();
+    for registered in [false, true] {
+        if registered {
+            let company_id = h
+                .platform
+                .load_company_siren("120027016")
+                .await
+                .unwrap()
+                .unwrap()
+                .company_id;
+            h.platform
+                .set_company_uk_vat("alice", &company_id, Some("GB123456782"))
+                .await
+                .unwrap();
+        }
+        let (cart_id, mug) = h.cart(&acme).await;
+        catalog.set_cost("alice", &mug, Some(400)).await.unwrap();
+        let PaymentAnswer::Requested(payment) = h.ask_with(&acme, &cart_id, to_london()).await
+        else {
+            panic!("a payment is opened");
+        };
+        h.stripe.authorize(&payment.payment_id);
+        let body = authorized(&payment.payment_id);
+        let Outcome::Placed { order_id } = h.webhook(&acme, &body, signed(&body)).await else {
+            panic!("the order is placed");
+        };
+        let order = orders.load_order(&order_id).await.unwrap().unwrap();
+        let costs = order.costs.clone().expect("the sale's costs");
+        vat_kept.push((costs.vat_cents, order.profit_cents()));
+    }
+    // An export, then 20 % of the 25.00 € in the price.
+    assert_eq!(
+        vat_kept,
+        vec![
+            (0, Some(2500 - 2 * 400 - 300)),
+            (417, Some(2500 - 2 * 400 - 300 - 417)),
+        ]
+    );
+    h.finish().await;
+}
+
 /// Waits for what a subscription writes; generously, for a loaded machine.
 async fn eventually<T>(mut probe: impl AsyncFnMut() -> Option<T>) -> T {
     tokio::time::timeout(Duration::from_secs(30), async {

@@ -234,6 +234,13 @@ pub async fn in_market(
         shop.shippings
             .retain(|shipping| shipping.currency == priced.currency);
     }
+    // The margins a label grades are those of a sale in this country: the
+    // VAT in its price is the one a sale there carries.
+    if let Some(margin) = &mut shop.margin {
+        margin.vat_bps = crate::margins::PriceVat::of(store, tenant)
+            .await?
+            .by_category_in(&market.country);
+    }
     let main = languages.is_none_or(|languages| languages.main == market.language);
     let mut read: Vec<String> = Vec::new();
     if !main {

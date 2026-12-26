@@ -368,7 +368,9 @@ pub async fn get(
         "kept_out_of_ads": product.out_of_ads,
         // In the order of what it sells: itself, or its variants on sale.
         "margins": margins,
-        "margins_read_for": if vat.exports_only() {
+        "margins_read_for": if vat.uk_only() {
+            "A sale to Great Britain, the only place the shop's shipping methods deliver to, in a parcel worth 135 £ or less: the United Kingdom's VAT taken out of the price."
+        } else if vat.exports_only() {
             "A sale outside the EU, the only kind the shop's shipping methods take: no VAT in the price."
         } else if vat.home_among_exports() {
             "A sale at home, VAT taken out of the price. The shop also ships outside the EU, where a sale carries no VAT and leaves more."
