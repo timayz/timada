@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::rates::ExchangeRate;
-use crate::tax::Regime;
+use crate::tax::{Regime, TaxRegime};
 
 /// How many events one book stream (or one distance-ledger stream) holds
 /// before the series carries on in the next; a document is one to four
@@ -303,9 +303,170 @@ pub struct InvoiceShipping {
 
 /// An issued document as it reads: an invoice or a credit note (the fields
 /// of the other kind are empty). Written whole into the document's index
-/// stream once it has its number ([`Recorded`](crate::aggregator::document::Recorded)),
+/// stream once it has its number ([`Filed`](crate::aggregator::document::Filed)),
 /// so a page reads it from that one small stream. Frozen in `events.lock`:
 /// the fields never change.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    bitcode::Encode,
+    bitcode::Decode,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct TaxDocument {
+    pub document_id: String,
+    /// The company that issued it.
+    pub company_id: String,
+    pub kind: DocumentKind,
+    pub series: String,
+    pub number: u64,
+    /// `F2026-000042`.
+    pub label: String,
+    pub issued_at: u64,
+    pub order_id: String,
+    pub order_reference: String,
+    /// Invoice: when and how it was paid.
+    pub paid_at: Option<u64>,
+    pub payment_method: Option<String>,
+    /// Credit note: the invoice it corrects and the refund it records
+    /// (`refund_id` is `None` for one that takes back goods replaced by
+    /// others, no money given back). An invoice for goods sent in place of
+    /// others names the order's first invoice here too.
+    pub invoice_document_id: Option<String>,
+    pub invoice_label: Option<String>,
+    pub refund_id: Option<String>,
+    pub seller: Seller,
+    pub buyer: Address,
+    pub buyer_email: String,
+    /// Invoice: where the goods go.
+    pub delivery: Option<Address>,
+    pub currency: String,
+    /// Invoice: what was sold, at full price. Credit note: the goods it
+    /// takes back, when it names any (empty for a refund).
+    pub lines: Vec<InvoiceLine>,
+    /// Invoice: the discount code taken off the lines, if any; `vat` and
+    /// the totals are of what was paid.
+    pub discount: Option<InvoiceDiscount>,
+    /// Invoice: the shipping charged on top of the goods, if any; taxed at
+    /// the rates of the goods it carries, in proportion.
+    pub shipping: Option<InvoiceShipping>,
+    pub vat: Vec<VatSubtotal>,
+    pub total_excl_vat_cents: u64,
+    pub total_vat_cents: u64,
+    pub total_cents: u64,
+    pub template: u16,
+    /// How it is taxed.
+    pub regime: TaxRegime,
+    /// The country whose VAT applies, or where the goods went.
+    pub tax_country: String,
+    /// The buyer's EU VAT number, when it bought as a business.
+    pub buyer_vat_number: Option<String>,
+    /// Invoice: VIES's reference for the check of that number.
+    pub vies_reference: Option<String>,
+    /// Invoice: the EU VAT number the buyer gave when VIES could not be
+    /// asked about it; VAT was charged as to a consumer.
+    pub unchecked_vat_number: Option<String>,
+    /// Invoice: the year's EU distance sales, this one included.
+    pub eu_distance_sales_cents: u64,
+    pub eu_threshold_passed: bool,
+    /// For a document in another currency than the euro: the euro rate of
+    /// the day it was issued (a credit note's is its invoice's), and its VAT
+    /// at that rate, in euro cents.
+    pub euro_rate: Option<ExchangeRate>,
+    pub total_vat_eur_cents: Option<u64>,
+    /// For a document under the United Kingdom's VAT
+    /// ([`TaxRegime::UkVat`]): the seller's number there and the VAT in
+    /// pounds.
+    #[serde(default)]
+    pub uk_vat: Option<UkVat>,
+}
+
+/// What a document under the United Kingdom's VAT says beside its French
+/// mentions. Frozen in `events.lock`.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    bitcode::Encode,
+    bitcode::Decode,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct UkVat {
+    /// The number HMRC registered the seller under (`GB` and nine digits).
+    pub vat_number: String,
+    /// The document's VAT by rate in pence, highest rate first: its own
+    /// `vat` for a document in pounds, and that at the day's rates for one
+    /// in another currency. What the seller's return to HMRC sums.
+    pub vat: Vec<VatSubtotal>,
+    /// For a document in another currency than the pound: the pound's euro
+    /// rate of the day it was issued (a credit note's is its invoice's),
+    /// which `vat` was converted at, through the document's own
+    /// `euro_rate` when it is not in euros either.
+    pub pound_rate: Option<ExchangeRate>,
+}
+
+impl UkVat {
+    /// The VAT of the document in pence.
+    pub fn total_vat_pence(&self) -> u64 {
+        self.vat.iter().map(|subtotal| subtotal.vat_cents).sum()
+    }
+}
+
+impl From<IssuedDocument> for TaxDocument {
+    fn from(old: IssuedDocument) -> Self {
+        Self {
+            document_id: old.document_id,
+            company_id: old.company_id,
+            kind: old.kind,
+            series: old.series,
+            number: old.number,
+            label: old.label,
+            issued_at: old.issued_at,
+            order_id: old.order_id,
+            order_reference: old.order_reference,
+            paid_at: old.paid_at,
+            payment_method: old.payment_method,
+            invoice_document_id: old.invoice_document_id,
+            invoice_label: old.invoice_label,
+            refund_id: old.refund_id,
+            seller: old.seller,
+            buyer: old.buyer,
+            buyer_email: old.buyer_email,
+            delivery: old.delivery,
+            currency: old.currency,
+            lines: old.lines,
+            discount: old.discount,
+            shipping: old.shipping,
+            vat: old.vat,
+            total_excl_vat_cents: old.total_excl_vat_cents,
+            total_vat_cents: old.total_vat_cents,
+            total_cents: old.total_cents,
+            template: old.template,
+            regime: old.regime.into(),
+            tax_country: old.tax_country,
+            buyer_vat_number: old.buyer_vat_number,
+            vies_reference: old.vies_reference,
+            unchecked_vat_number: old.unchecked_vat_number,
+            eu_distance_sales_cents: old.eu_distance_sales_cents,
+            eu_threshold_passed: old.eu_threshold_passed,
+            euro_rate: old.euro_rate,
+            total_vat_eur_cents: old.total_vat_eur_cents,
+            uk_vat: None,
+        }
+    }
+}
+
+/// A document as its index stream recorded it before the United Kingdom's
+/// VAT was held (#969, [`Recorded`](crate::aggregator::document::Recorded)):
+/// read as a [`TaxDocument`]. Frozen in `events.lock`: the fields never
+/// change, and nothing new is written with it.
 #[derive(
     Debug,
     Clone,

@@ -54,6 +54,7 @@ pub fn regime_label(regime: &str, country: &str) -> String {
         "oss" => format!("{country}, One-Stop Shop"),
         "reverse_charge" => format!("Reverse charge ({country})"),
         "export" => format!("Export ({country})"),
+        "uk_vat" => "United Kingdom VAT".to_owned(),
         "franchise" => "Exempt".to_owned(),
         other => other.to_owned(),
     }

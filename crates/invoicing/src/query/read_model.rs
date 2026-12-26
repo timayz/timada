@@ -11,7 +11,7 @@ use evento::{
 };
 use timada_core::db::{Db, Value, execute, params_from_iter};
 
-use crate::aggregator::book::{CreditNoteIssued, InvoiceIssued};
+use crate::aggregator::book::{CreditNoteIssued, InvoiceIssued, UkVatCharged};
 use crate::query::DOCUMENTS;
 use crate::value_object::{DocumentKind, VatSubtotal, document_label};
 
@@ -25,7 +25,45 @@ pub fn read_model_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .data(db)
         .handler(on_invoice_issued())
         .handler(on_credit_note_issued())
+        .handler(on_uk_vat_charged())
         .any_routing_key()
+}
+
+/// The United Kingdom's VAT of a document, one row per rate, in pence: the
+/// event says all of it.
+#[evento::subscription]
+async fn on_uk_vat_charged<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<UkVatCharged>,
+) -> anyhow::Result<()> {
+    let db: Db = context.extract();
+    let env = (event.tenant.as_str(), &event.data);
+    db.write(&env, |tx, (tenant_id, data)| {
+        Box::pin(async move {
+            for subtotal in &data.vat {
+                execute(
+                    tx,
+                    "INSERT INTO invoicing_uk_vat_lines (tenant_id, document_id, credit_note,
+                        rate_bps, base_pence, vat_pence, issued_at, company_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT (tenant_id, document_id, rate_bps) DO NOTHING",
+                    (
+                        *tenant_id,
+                        data.document_id.as_str(),
+                        data.credit_note,
+                        i64::from(subtotal.rate_bps),
+                        subtotal.base_cents as i64,
+                        subtotal.vat_cents as i64,
+                        data.issued_at as i64,
+                        data.company_id.as_str(),
+                    ),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+    })
+    .await
 }
 
 #[evento::subscription]

@@ -27,7 +27,8 @@ its VAT obligations.
   say whether it is registered for the United Kingdom's VAT, with the number
   HMRC gave it (`GB` and nine digits, whose check digits are verified). It is
   kept apart from the identity above: a company under the French exemption may
-  be registered there.
+  be registered there. What it changes is under
+  [The United Kingdom](#the-united-kingdom).
 - **A SIREN is unique on the platform.** A second registration of the same SIREN is
   refused (`siren_taken`). A platform administrator releases a SIREN someone
   registered without owning it, on `/admin/companies`.
@@ -118,7 +119,8 @@ invoice decides it when it is issued, seconds after the money is taken.
 | Another EU country | a business whose VAT number VIES confirms | `reverse_charge` | none: "Autoliquidation", art. 262 ter I du CGI, both VAT numbers |
 | Another EU country | a consumer, under the yearly threshold | `distance_origin` | French rate |
 | Another EU country | a consumer, past the threshold or with OSS ticked | `oss` | that country's rate for the product's kind |
-| Outside the EU VAT area (US, CA, AE, GB, French overseas departments, Canary Islands…) | anyone | `export` | none: art. 262 I du CGI (the merchant keeps the VAT share) |
+| Great Britain, in a parcel whose goods are worth 135 £ or less | anyone, from a company registered for the United Kingdom's VAT | `uk_vat` | the United Kingdom's rate of the product's kind, under the company's number there |
+| Outside the EU VAT area (US, CA, AE, every other parcel to Great Britain, French overseas departments, Canary Islands…) | anyone | `export` | none: art. 262 I du CGI (the merchant keeps the VAT share) |
 | anywhere | the merchant has no VAT number | `franchise` | none: art. 293 B du CGI (an export says so instead) |
 
 - **The threshold** is €10,000 a year of sales to consumers in other EU countries,
@@ -174,7 +176,8 @@ invoice decides it when it is issued, seconds after the money is taken.
     side) and a warning is logged.
   - The `[invoicing] vies_url` setting points elsewhere (tests use a stand-in).
 - **Rates.** A product's kind (standard, books, food, medicines, press) maps to a
-  rate level in each EU country through `crates/invoicing/data/tax_categories.json`.
+  rate level in each EU country, and in the United Kingdom, through
+  `crates/invoicing/data/tax_categories.json`.
   The rate of each level comes from the `world-tax` crate, pinned exactly. A rate
   that crate lacks (Latvia's 5 % on books and press) is an entry of the file's
   `_overrides`, in basis points and for one country; a category points a country
@@ -191,10 +194,72 @@ invoice decides it when it is issued, seconds after the money is taken.
     newspapers or prescription medicines differently from the rest of the kind
     gets the rate of the wider group; the `_review.to_confirm` list names those.
 
+### The United Kingdom
+
+The United Kingdom asks a seller from abroad to charge its VAT, at the sale, on
+every parcel sent to a buyer in Great Britain whose goods are worth 135 £ or
+less, and to register with HMRC for it from the first one. A dearer parcel is
+taxed at the border instead: import VAT and duty, asked of whoever receives it.
+That is our reading of HMRC's rules for goods sent from overseas, not a
+professional opinion: **have an accountant confirm it** before selling there.
+
+- **Registered or not.** A company's owners enter its United Kingdom VAT number
+  on the company's page. Without one, every sale to Great Britain is an
+  `export`, as before; the page says the VAT of those parcels is owed all the
+  same.
+- **What a parcel is worth.** The goods, at the price paid for them (a discount
+  code taken off), without the United Kingdom's VAT at the rate of each kind
+  and without delivery. 135.00 £ is under the limit, 135.01 £ above it. The
+  order is the parcel: an order the supplier sends in several is still held
+  against the limit as one.
+- **Under the limit: `uk_vat`.** The price does not change; the invoice splits
+  it at the United Kingdom's rates (20 % standard, books, food and press at
+  0 %), delivery taxed with the goods it carries. It names the company's number
+  there and says why: *TVA du Royaume-Uni, n° de TVA du vendeur GB… : envoi
+  d'une valeur de 135 £ au plus*, with the French export mention, since for
+  France the goods are exported all the same.
+- **Above it: `export`.** No VAT on the invoice. The shopper is asked for import
+  VAT and duty when the parcel arrives, unless the supplier sends it duty paid.
+- **Another currency than the pound.** The parcel is held against the limit at
+  the European Central Bank's rates of the day the invoice is issued (the
+  pound's, and the currency's own when it is not the euro), and the invoice
+  states its VAT in pounds at those rates: *TVA du Royaume-Uni en livres
+  sterling : 4,48 £ (1 € = 0,86 GBP, …)*. It does not state it in euros: that
+  is for French VAT. While the rates cannot be read the invoice is not issued
+  (`Order::InvoicingFailed`, asked again from the order's page). A credit note
+  converts at its invoice's rates.
+- **Later documents.** A credit note, and the two documents of goods sent in
+  place of others, are taxed as the invoice was and carry the same number.
+- **What HMRC is owed.** Each such document says its VAT by rate in pence
+  (`Book::UkVatCharged`), kept in `invoicing_uk_vat_lines` for the company's
+  return.
+- **Northern Ireland** (an address in `GB` with a postcode in `BT`) follows the
+  EU's rules for goods: a sale there is an EU distance sale like one to any
+  member, counted against the 10,000 € threshold, then taxed at the United
+  Kingdom's rates through the One-Stop Shop, under the code the EU gives it
+  (`XI`), which is how the OSS return lists it. A business there with an `XI`
+  number that VIES confirms is reverse-charged. The Isle of Man is in the
+  United Kingdom's VAT area and is treated as Great Britain; Jersey and
+  Guernsey are not.
+
+Not held:
+
+- A business buyer in Great Britain. Its United Kingdom VAT number would move
+  the VAT to it (a reverse charge); VIES does not know those numbers, so it is
+  charged as a consumer is.
+- Goods already in the United Kingdom when they are sold (a supplier's
+  warehouse there): the United Kingdom's VAT is then due whatever the parcel is
+  worth. They are taxed like goods sent from abroad.
+- The checkout's line "of which VAT": a storefront does not know whether the
+  company is registered, and shows none for Great Britain.
+- Children's clothing (0 %) and the 5 % rate have no kind of goods here.
+- IOSS, the EU's own scheme for parcels sent from outside it.
+
 ### Rates by country
 
-The VAT a product of each kind carries when its sale is taxed in that country,
-from the table and the pinned `world-tax` rates. A test rebuilds this table and
+The VAT a product of each kind carries when its sale is taxed in that country
+(the EU's members and the United Kingdom, `GB`), from the table and the pinned
+`world-tax` rates. A test rebuilds this table and
 fails when it differs from the data; its message holds the replacement.
 
 <!-- tax-categories:start -->
@@ -211,6 +276,7 @@ fails when it differs from the data; its message holds the replacement.
 | ES | 21 % | 4 % | 10 % | 4 % | 4 % |
 | FI | 25.5 % | 14 % | 14 % | 10 % | 10 % |
 | FR | 20 % | 5.5 % | 5.5 % | 10 % | 2.1 % |
+| GB | 20 % | 0 % | 0 % | 20 % | 0 % |
 | GR | 24 % | 6 % | 13 % | 6 % | 6 % |
 | HR | 25 % | 5 % | 5 % | 5 % | 5 % |
 | HU | 27 % | 5 % | 5 % | 5 % | 5 % |
@@ -297,8 +363,7 @@ ten years the law asks.
 - Factur-X (the PDF/A-3 with embedded XML that French B2B e-invoicing will need).
 - A business buyer's SIREN (French B2B e-invoicing).
 - Currency conversion: VAT on a non-euro invoice must also be stated in euros.
-- Northern Ireland (goods follow EU VAT rules there) and other special territories
-  beyond the ones listed above.
+- Special territories beyond the ones listed above.
 - Shipping costs, which orders do not have yet.
 - The `_overrides` of `tax_categories.json` stand in for rates the `world-tax`
   table lacks; once the crate carries them, the entries can go.

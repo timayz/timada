@@ -47,7 +47,7 @@ pub mod book {
             issued_by: String,
             /// The company that issued it (the seller), whichever tenant sold.
             company_id: String,
-            /// How it is taxed ([`Regime`](crate::tax::Regime) as text).
+            /// How it is taxed ([`TaxRegime`](crate::tax::TaxRegime) as text).
             regime: String,
             /// The country whose VAT applies, or where the goods went.
             tax_country: String,
@@ -136,6 +136,26 @@ pub mod book {
             document_id: String,
             lines: Vec<InvoiceLine>,
         },
+        /// The United Kingdom's VAT a document carries, written with its
+        /// `InvoiceIssued` or `CreditNoteIssued` when its `regime` is
+        /// `uk_vat` (#969): the number HMRC registered the seller under,
+        /// which the document names, and its VAT by rate in pence, which
+        /// the seller's return to HMRC sums. `company_id`, `issued_at` and
+        /// `credit_note` are the document's, so that sum is read from this
+        /// event alone. For a document in another currency than the
+        /// pound, `pound_rate` is the pound's euro rate of the day of issue
+        /// (a credit note's is its invoice's), which `vat` was converted
+        /// at, through the document's own euro rate (`EuroRateRecorded`)
+        /// when it is not in euros either.
+        UkVatCharged {
+            document_id: String,
+            company_id: String,
+            issued_at: u64,
+            credit_note: bool,
+            vat_number: String,
+            vat: Vec<VatSubtotal>,
+            pound_rate: Option<ExchangeRate>,
+        },
         /// The invoice an invoice completes, written with its
         /// `InvoiceIssued`: it names the goods sent in place of others the
         /// order's invoice named, at the price paid for those, which the
@@ -162,7 +182,7 @@ pub mod book {
 }
 
 pub mod document {
-    use crate::value_object::IssuedDocument;
+    use crate::value_object::{IssuedDocument, TaxDocument};
 
     /// The index `document → book`, and the document itself once issued: one
     /// stream per document, with the deterministic id [`invoice_id`](crate::invoice_id) or
@@ -184,13 +204,29 @@ pub mod document {
             /// its count; a credit note is never counted.
             ledger_chunk: Option<u32>,
         },
-        /// The document has its number: the book that holds it, and the
-        /// document itself as the book says it, copied so that a page reads it
-        /// from this one small stream. The book stays the numbering authority.
+        /// The document has its number, as it was recorded before the
+        /// United Kingdom's VAT was held (#969): read as a [`Filed`].
+        #[evento(upcast_to = Filed)]
         Recorded {
             book_id: String,
             document: IssuedDocument,
         },
+        /// The document has its number: the book that holds it, and the
+        /// document itself as the book says it, copied so that a page reads it
+        /// from this one small stream. The book stays the numbering authority.
+        Filed {
+            book_id: String,
+            document: TaxDocument,
+        },
+    }
+
+    impl From<Recorded> for Filed {
+        fn from(old: Recorded) -> Self {
+            Self {
+                book_id: old.book_id,
+                document: old.document.into(),
+            }
+        }
     }
 }
 
@@ -212,7 +248,7 @@ pub mod ledger {
             /// The invoice's index stream (in its tenant's store).
             document_id: String,
             tenant_id: String,
-            /// [`Regime`](crate::tax::Regime) as text.
+            /// [`TaxRegime`](crate::tax::TaxRegime) as text.
             regime: String,
             tax_country: String,
             /// The rate of each line, in basis points.

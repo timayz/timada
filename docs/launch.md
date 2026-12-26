@@ -93,7 +93,7 @@ where to start.
 | Delivery | A shipping method names the country | a method lists it (one that ships everywhere names none: a feed gives a price a country) | yes |
 | | Prices and delivery are in the country's currency | the currency of those methods and of the published products | |
 | Payments | Shoppers there are offered the payment methods they expect | the shop takes payments, and a member's word | yes |
-| VAT | The VAT of a sale there is settled | the company is registered with the One-Stop Shop; a member's word otherwise | yes |
+| VAT | The VAT of a sale there is settled | the company is registered with the One-Stop Shop, or, for the United Kingdom, for its VAT; a member's word otherwise | yes |
 | Legal | The legal pages and the return terms read in the language | a page is published, the return terms are set, no page is left to write, and a member's word | yes |
 | Feed | Merchant Center holds the country's feed and accepts it | the last read of Merchant Center, in that country: every product the account holds is accepted for Shopping ads there (#1017) | yes |
 | Market | The market answers as a shopper there finds it | the last [market check](#the-market-check-966) passed | yes |
@@ -127,9 +127,12 @@ Why some steps are a member's word:
   carries that country's VAT from the first one: the step holds by itself.
   Otherwise the company's own VAT applies under 10,000 € a year of sales
   to other EU countries, which the member watches. Outside the EU VAT area
-  (the United Kingdom, Switzerland, the United States) timada charges no
-  VAT, and what the country asks of a seller from abroad is the member's
-  to settle.
+  (Switzerland, the United States) timada charges no VAT, and what the
+  country asks of a seller from abroad is the member's to settle. The
+  United Kingdom is the exception (#969): once the company's page holds
+  its United Kingdom VAT number, a parcel to Great Britain worth 135 £ or
+  less carries that VAT and the step holds by itself; without the number
+  it is the member's to settle like the others.
 - **Legal pages.** timada can tell that a page is written in the language,
   not that it says what is true of a sale there.
 

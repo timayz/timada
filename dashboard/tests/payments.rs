@@ -1791,7 +1791,7 @@ async fn a_distance_sale_in_another_currency_counts_at_the_euro_rate() {
     assert_eq!(invoice.currency, "USD");
     assert_eq!(
         invoice.regime,
-        timada_invoicing::tax::Regime::DistanceOrigin
+        timada_invoicing::tax::TaxRegime::DistanceOrigin
     );
     assert_eq!(invoice.vat[0].rate_bps, 2000);
     assert_eq!(invoice.eu_distance_sales_cents, 2000);
@@ -3304,7 +3304,10 @@ async fn invoices_follow_where_the_goods_go() {
         .await;
     let invoice =
         eventually(async || invoicing.load_invoice_of_order(&business).await.unwrap()).await;
-    assert_eq!(invoice.regime, timada_invoicing::tax::Regime::ReverseCharge);
+    assert_eq!(
+        invoice.regime,
+        timada_invoicing::tax::TaxRegime::ReverseCharge
+    );
     assert!(invoice.vat.is_empty());
     assert_eq!(invoice.buyer_vat_number.as_deref(), Some("DE123456789"));
     assert_eq!(invoice.vies_reference.as_deref(), Some("WAPI-DE123456789"));
@@ -3317,7 +3320,7 @@ async fn invoices_follow_where_the_goods_go() {
         eventually(async || invoicing.load_invoice_of_order(&unknown).await.unwrap()).await;
     assert_eq!(
         invoice.regime,
-        timada_invoicing::tax::Regime::DistanceOrigin
+        timada_invoicing::tax::TaxRegime::DistanceOrigin
     );
     assert_eq!(invoice.vat[0].rate_bps, 2000);
     assert_eq!(invoice.buyer_vat_number, None);
@@ -3327,9 +3330,59 @@ async fn invoices_follow_where_the_goods_go() {
     let export = h.buy(&acme, shipped_to("US", "10001", None)).await;
     let invoice =
         eventually(async || invoicing.load_invoice_of_order(&export).await.unwrap()).await;
-    assert_eq!(invoice.regime, timada_invoicing::tax::Regime::Export);
+    assert_eq!(invoice.regime, timada_invoicing::tax::TaxRegime::Export);
     assert_eq!(invoice.total_cents, 2500);
     assert_eq!(invoice.total_excl_vat_cents, 2500);
+
+    // Great Britain is one too, while the company is not registered for
+    // the United Kingdom's VAT.
+    let british = h.buy(&acme, shipped_to("GB", "SW1A 1AA", None)).await;
+    let invoice =
+        eventually(async || invoicing.load_invoice_of_order(&british).await.unwrap()).await;
+    assert_eq!(invoice.regime, timada_invoicing::tax::TaxRegime::Export);
+    assert_eq!(invoice.uk_vat, None);
+    // Registered there, a parcel worth 135 £ or less carries that VAT,
+    // under the company's number: the same price, 20 % of it VAT, stated in
+    // pounds at the pound's rate of the day (0.80).
+    let company_id = h
+        .platform
+        .load_company_siren("120027016")
+        .await
+        .unwrap()
+        .unwrap()
+        .company_id;
+    h.platform
+        .set_company_uk_vat("alice", &company_id, Some("GB123456782"))
+        .await
+        .unwrap();
+    let british = h.buy(&acme, shipped_to("GB", "SW1A 1AA", None)).await;
+    let invoice =
+        eventually(async || invoicing.load_invoice_of_order(&british).await.unwrap()).await;
+    assert_eq!(invoice.regime, timada_invoicing::tax::TaxRegime::UkVat);
+    assert_eq!(invoice.tax_country, "GB");
+    assert_eq!(invoice.total_cents, 2500);
+    assert_eq!(invoice.vat[0].rate_bps, 2000);
+    assert_eq!(invoice.total_vat_cents, 417);
+    let uk_vat = invoice.uk_vat.expect("the United Kingdom's VAT");
+    assert_eq!(uk_vat.vat_number, "GB123456782");
+    assert_eq!(
+        uk_vat
+            .pound_rate
+            .as_ref()
+            .map(|rate| rate.per_euro.as_str()),
+        Some("0.80")
+    );
+    assert_eq!(uk_vat.total_vat_pence(), 334);
+    // Northern Ireland follows the EU's rules: a distance sale, French VAT
+    // under the threshold.
+    let belfast = h.buy(&acme, shipped_to("GB", "BT1 1AA", None)).await;
+    let invoice =
+        eventually(async || invoicing.load_invoice_of_order(&belfast).await.unwrap()).await;
+    assert_eq!(
+        invoice.regime,
+        timada_invoicing::tax::TaxRegime::DistanceOrigin
+    );
+    assert_eq!(invoice.uk_vat, None);
     h.finish().await;
 }
 
@@ -3364,7 +3417,7 @@ async fn a_vat_number_vies_cannot_check_is_invoiced_with_vat_and_said_unchecked(
         eventually(async || invoicing.load_invoice_of_order(&order_id).await.unwrap()).await;
     assert_eq!(
         invoice.regime,
-        timada_invoicing::tax::Regime::DistanceOrigin,
+        timada_invoicing::tax::TaxRegime::DistanceOrigin,
         "taxed as a consumer"
     );
     assert_eq!(invoice.vat[0].rate_bps, 2000);
@@ -3553,7 +3606,7 @@ async fn an_invoice_is_addressed_where_the_order_is_billed() {
         .expect("an invoice says where the goods went");
     assert_eq!(delivery.city, "New York");
     assert_eq!(delivery.name, "Ada");
-    assert_eq!(invoice.regime, timada_invoicing::tax::Regime::Export);
+    assert_eq!(invoice.regime, timada_invoicing::tax::TaxRegime::Export);
 
     // Without a billing address, both are the shipping address.
     let order_id = h.buy(&acme, checkout(None)).await;

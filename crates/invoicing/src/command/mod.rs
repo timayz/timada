@@ -44,20 +44,21 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 
 use crate::aggregator::book::{
     Book, BookPointer, CreditNoteIssued, CreditNoteItemized, EuroRateRecorded, InvoiceCompletes,
-    InvoiceDiscounted, InvoiceIssued, InvoiceShippingCharged, Opened, Rolled,
+    InvoiceDiscounted, InvoiceIssued, InvoiceShippingCharged, Opened, Rolled, UkVatCharged,
 };
-use crate::aggregator::document::{Document, Recorded, Reserved};
+use crate::aggregator::document::{Document, Filed, Reserved};
 use crate::error::InvoicingError;
-use crate::rates::{EURO, ExchangeRate};
+use crate::rates::{EURO, ExchangeRate, pence};
 use crate::tax::{
-    Destination, DistanceSales, Regime, TaxProfile, decide, is_distance_sale, needs_euro_rate,
-    rate_under,
+    Destination, DistanceSales, Sale, TaxProfile, TaxRegime, decide_sale, is_distance_sale,
+    needs_euro_rate, needs_pound_rate, rate_under,
 };
 use crate::value_object::{
     Address, BOOK_CHUNK, CREDIT_NOTE_PREFIX, DocumentKind, INVOICE_PREFIX, InvoiceDiscount,
-    InvoiceLine, InvoiceShipping, IssuedDocument, Seller, TEMPLATE_VERSION, VatSubtotal, book_id,
-    book_pointer_id, credit_note_id, document_label, exchange_credit_note_id, exchange_invoice_id,
-    invoice_id, prorate, series_code, series_of, spread, vat_breakdown, year_of,
+    InvoiceLine, InvoiceShipping, Seller, TEMPLATE_VERSION, TaxDocument, UkVat, VatSubtotal,
+    book_id, book_pointer_id, credit_note_id, document_label, exchange_credit_note_id,
+    exchange_invoice_id, invoice_id, prorate, series_code, series_of, spread, vat_breakdown,
+    year_of,
 };
 
 /// How often a write lost to another writer is tried again.
@@ -144,6 +145,7 @@ pub fn book_projection<E: Executor>() -> Projection<E, BookState> {
         .skip::<EuroRateRecorded>()
         .skip::<CreditNoteItemized>()
         .skip::<InvoiceCompletes>()
+        .skip::<UkVatCharged>()
         .strict()
 }
 
@@ -184,7 +186,7 @@ async fn on_credit_note_issued(
 pub struct BookDocuments {
     pub id: String,
     /// By index stream.
-    pub documents: BTreeMap<String, IssuedDocument>,
+    pub documents: BTreeMap<String, TaxDocument>,
 }
 
 pub fn book_documents_projection<E: Executor>() -> Projection<E, BookDocuments> {
@@ -197,10 +199,11 @@ pub fn book_documents_projection<E: Executor>() -> Projection<E, BookDocuments> 
         .handler(copy_euro_rate())
         .handler(copy_credit_lines())
         .handler(copy_completed())
+        .handler(copy_uk_vat())
         .strict()
 }
 
-impl IssuedDocument {
+impl TaxDocument {
     /// The invoice as its `InvoiceIssued` says it, before the events written
     /// beside it (discount, shipping, euro rate) are applied.
     fn of_invoice(data: &InvoiceIssued) -> Self {
@@ -227,7 +230,7 @@ impl IssuedDocument {
             total_vat_cents: data.total_vat_cents,
             total_cents: data.total_cents,
             template: data.template,
-            regime: Regime::parse(&data.regime).unwrap_or_default(),
+            regime: TaxRegime::parse(&data.regime).unwrap_or_default(),
             tax_country: data.tax_country.to_owned(),
             buyer_vat_number: data.buyer_vat_number.to_owned(),
             vies_reference: data.vies_reference.to_owned(),
@@ -264,7 +267,7 @@ impl IssuedDocument {
             total_vat_cents: data.total_vat_cents,
             total_cents: data.total_cents,
             template: data.template,
-            regime: Regime::parse(&data.regime).unwrap_or_default(),
+            regime: TaxRegime::parse(&data.regime).unwrap_or_default(),
             tax_country: data.tax_country.to_owned(),
             buyer_vat_number: data.buyer_vat_number.to_owned(),
             ..Self::default()
@@ -290,6 +293,28 @@ impl IssuedDocument {
         self.total_vat_eur_cents = Some(data.total_vat_eur_cents);
     }
 
+    fn apply_uk_vat(&mut self, data: &UkVatCharged) {
+        self.uk_vat = Some(UkVat {
+            vat_number: data.vat_number.to_owned(),
+            vat: data.vat.to_owned(),
+            pound_rate: data.pound_rate.to_owned(),
+        });
+    }
+
+    /// The event that says the United Kingdom's VAT of this document,
+    /// `uk_vat`, beside the one that issues it.
+    fn uk_vat_charged(&self, uk_vat: &UkVat) -> UkVatCharged {
+        UkVatCharged {
+            document_id: self.document_id.clone(),
+            company_id: self.company_id.clone(),
+            issued_at: self.issued_at,
+            credit_note: self.kind == DocumentKind::CreditNote,
+            vat_number: uk_vat.vat_number.clone(),
+            vat: uk_vat.vat.clone(),
+            pound_rate: uk_vat.pound_rate.clone(),
+        }
+    }
+
     fn apply_credit_lines(&mut self, data: &CreditNoteItemized) {
         self.lines = data.lines.to_owned();
     }
@@ -311,13 +336,49 @@ impl IssuedDocument {
 }
 
 #[evento::handler]
+async fn copy_uk_vat(event: Event<UkVatCharged>, book: &mut BookDocuments) -> anyhow::Result<()> {
+    if let Some(document) = book.documents.get_mut(&event.data.document_id) {
+        document.apply_uk_vat(&event.data);
+    }
+    Ok(())
+}
+
+/// The VAT `vat` of a document in `currency` as the United Kingdom is told
+/// it: in pence, by rate, under the seller's number there. A document in
+/// pounds says it already; another is converted at `pound_rate`, through
+/// its own `euro_rate` when it is not in euros either. `None` when a rate
+/// that needs is missing.
+fn uk_vat_in_pounds(
+    vat_number: &str,
+    vat: &[VatSubtotal],
+    currency: &str,
+    euro_rate: Option<&ExchangeRate>,
+    pound_rate: Option<&ExchangeRate>,
+) -> Option<UkVat> {
+    let in_pounds = currency.eq_ignore_ascii_case(crate::rates::POUND);
+    let vat = vat
+        .iter()
+        .map(|subtotal| {
+            Some(VatSubtotal {
+                rate_bps: subtotal.rate_bps,
+                base_cents: pence(subtotal.base_cents, currency, euro_rate, pound_rate)?,
+                vat_cents: pence(subtotal.vat_cents, currency, euro_rate, pound_rate)?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(UkVat {
+        vat_number: vat_number.to_owned(),
+        vat,
+        pound_rate: pound_rate.filter(|_| !in_pounds).cloned(),
+    })
+}
+
+#[evento::handler]
 async fn copy_invoice(event: Event<InvoiceIssued>, book: &mut BookDocuments) -> anyhow::Result<()> {
     let data = &event.data;
     book.id = event.aggregate_id.to_owned();
-    book.documents.insert(
-        data.document_id.to_owned(),
-        IssuedDocument::of_invoice(data),
-    );
+    book.documents
+        .insert(data.document_id.to_owned(), TaxDocument::of_invoice(data));
     Ok(())
 }
 
@@ -330,7 +391,7 @@ async fn copy_credit_note(
     book.id = event.aggregate_id.to_owned();
     book.documents.insert(
         data.document_id.to_owned(),
-        IssuedDocument::of_credit_note(data),
+        TaxDocument::of_credit_note(data),
     );
     Ok(())
 }
@@ -440,13 +501,13 @@ pub struct DocumentState {
     /// The book holding it, once recorded.
     pub book_id: Option<String>,
     /// The document itself, once recorded: what a page reads.
-    pub document: Option<IssuedDocument>,
+    pub document: Option<TaxDocument>,
 }
 
 pub fn document_projection<E: Executor>() -> Projection<E, DocumentState> {
     Projection::new::<Document>()
         .handler(on_reserved())
-        .handler(on_recorded())
+        .handler(on_filed())
         .strict()
 }
 
@@ -461,7 +522,7 @@ async fn on_reserved(event: Event<Reserved>, document: &mut DocumentState) -> an
 }
 
 #[evento::handler]
-async fn on_recorded(event: Event<Recorded>, document: &mut DocumentState) -> anyhow::Result<()> {
+async fn on_filed(event: Event<Filed>, document: &mut DocumentState) -> anyhow::Result<()> {
     document.book_id = Some(event.data.book_id.to_owned());
     document.document = Some(event.data.document.to_owned());
     Ok(())
@@ -535,6 +596,17 @@ pub struct NewInvoice {
     /// issued without it ([`needs_euro_rate`]); any other sale is issued
     /// without, and then states no VAT in euros.
     pub euro_rate: Option<ExchangeRate>,
+    /// The number HMRC registered the seller under, when it is registered
+    /// for the United Kingdom's VAT: what makes a parcel to Great Britain
+    /// worth 135 £ or less carry that VAT (`tax.uk_vat_registered` is read
+    /// from it), and what its invoice names.
+    pub uk_vat_number: Option<String>,
+    /// The pound's euro rate on the day of issue, for such a sale in
+    /// another currency: what the parcel is held against the 135 £ at, and
+    /// the VAT in pounds the document states. It cannot be issued without
+    /// ([`needs_pound_rate`]), nor, in a currency that is neither the pound
+    /// nor the euro, without `euro_rate`.
+    pub pound_rate: Option<ExchangeRate>,
 }
 
 /// Money given back against an order's invoice.
@@ -570,9 +642,9 @@ pub struct NewExchange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exchange {
     /// Takes back the goods that did not go.
-    pub credit_note: IssuedDocument,
+    pub credit_note: TaxDocument,
     /// Names the goods sent in their place.
-    pub invoice: IssuedDocument,
+    pub invoice: TaxDocument,
 }
 
 /// The share of shipping each line carries: in proportion to what the line
@@ -637,7 +709,7 @@ impl<E: Executor> Command<E> {
         invoice: NewInvoice,
         ledger: &Ledger<P>,
         now: u64,
-    ) -> Result<IssuedDocument, InvoicingError> {
+    ) -> Result<TaxDocument, InvoicingError> {
         if invoice.lines.is_empty() {
             return Err(InvoicingError::EmptyInvoice);
         }
@@ -666,8 +738,28 @@ impl<E: Executor> Command<E> {
         let euro_rate = invoice.euro_rate.clone().filter(|rate| {
             !invoice.currency.eq_ignore_ascii_case(EURO) && rate.converts(&invoice.currency)
         });
-        if euro_rate.is_none() && needs_euro_rate(invoice.tax, &destination, &invoice.currency) {
+        // Registered in the United Kingdom is having a number there.
+        let tax = TaxProfile {
+            uk_vat_registered: invoice.uk_vat_number.is_some(),
+            ..invoice.tax
+        };
+        if euro_rate.is_none() && needs_euro_rate(tax, &destination, &invoice.currency) {
             return Err(InvoicingError::EuroRateMissing {
+                currency: invoice.currency.clone(),
+            });
+        }
+        // A parcel to Great Britain in another currency is held against the
+        // 135 £ in pounds: one cent of it must convert.
+        if needs_pound_rate(tax, &destination, &invoice.currency)
+            && pence(
+                1,
+                &invoice.currency,
+                euro_rate.as_ref(),
+                invoice.pound_rate.as_ref(),
+            )
+            .is_none()
+        {
+            return Err(InvoicingError::PoundRateMissing {
                 currency: invoice.currency.clone(),
             });
         }
@@ -713,16 +805,20 @@ impl<E: Executor> Command<E> {
             .map(|(line, net)| (line.tax_category.as_str(), *net))
             .collect();
         let decide_with = |before: DistanceSales| {
-            decide(
-                invoice.tax,
+            decide_sale(
+                tax,
                 &destination,
-                &sold,
-                &invoice.currency,
-                euro_rate.as_ref(),
+                &Sale {
+                    lines: &sold,
+                    goods: &goods,
+                    currency: &invoice.currency,
+                    euro_rate: euro_rate.as_ref(),
+                    pound_rate: invoice.pound_rate.as_ref(),
+                },
                 before,
             )
         };
-        let decision = if is_distance_sale(invoice.tax, &destination) {
+        let decision = if is_distance_sale(tax, &destination) {
             ledger
                 .count(
                     &invoice.company_id,
@@ -757,13 +853,30 @@ impl<E: Executor> Command<E> {
                 .filter_map(|(line, net)| line.vat_rate_bps.map(|rate| (rate, *net))),
         );
         let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
-        let reverse_charge = decision.regime == Regime::ReverseCharge;
+        let reverse_charge = decision.regime == TaxRegime::ReverseCharge;
         // The rate the sale was counted at (a retry's is the ledger's), or
         // the day's for a sale that is not counted.
         let euro_rate = decision.euro_rate.clone().or(euro_rate);
         let in_euros = euro_rate
             .as_ref()
             .and_then(|rate| Some((rate.clone(), rate.to_euro_cents(total_vat_cents)?)));
+        // Under the United Kingdom's VAT: the seller's number there, and
+        // the VAT in pounds at the rates the parcel was measured at.
+        let uk_vat = match (&decision.regime, &invoice.uk_vat_number) {
+            (TaxRegime::UkVat, Some(vat_number)) => Some(
+                uk_vat_in_pounds(
+                    vat_number,
+                    &vat,
+                    &invoice.currency,
+                    euro_rate.as_ref(),
+                    invoice.pound_rate.as_ref(),
+                )
+                .ok_or_else(|| InvoicingError::PoundRateMissing {
+                    currency: invoice.currency.clone(),
+                })?,
+            ),
+            _ => None,
+        };
         self.issue_reserved(&document_id, |book, series, number| {
             let mut write = evento::append(book);
             let issued = InvoiceIssued {
@@ -796,7 +909,7 @@ impl<E: Executor> Command<E> {
                 eu_distance_sales_cents: decision.distance.sales_cents,
                 eu_threshold_passed: decision.distance.passed,
             };
-            let mut document = IssuedDocument::of_invoice(&issued);
+            let mut document = TaxDocument::of_invoice(&issued);
             write.event(&issued);
             if let Some(discount) = &invoice.discount {
                 let discounted = InvoiceDiscounted {
@@ -825,6 +938,11 @@ impl<E: Executor> Command<E> {
                 document.apply_euro_rate(&recorded);
                 write.event(&recorded);
             }
+            if let Some(uk_vat) = &uk_vat {
+                let charged = document.uk_vat_charged(uk_vat);
+                document.apply_uk_vat(&charged);
+                write.event(&charged);
+            }
             (write, document)
         })
         .await
@@ -837,7 +955,7 @@ impl<E: Executor> Command<E> {
         &self,
         credit: NewCreditNote,
         now: u64,
-    ) -> Result<IssuedDocument, InvoicingError> {
+    ) -> Result<TaxDocument, InvoicingError> {
         let invoice = self
             .load_invoice_of_order(&credit.order_id)
             .await?
@@ -853,6 +971,9 @@ impl<E: Executor> Command<E> {
             .euro_rate
             .as_ref()
             .and_then(|rate| Some((rate.clone(), rate.to_euro_cents(total_vat_cents)?)));
+        // The United Kingdom's VAT given back, in pounds at the invoice's
+        // rates.
+        let uk_vat = self.uk_vat_as(&invoice, &vat)?;
         let document_id = credit_note_id(&credit.refund_id);
         let index = self
             .reserve(
@@ -892,7 +1013,7 @@ impl<E: Executor> Command<E> {
                 tax_country: invoice.tax_country.clone(),
                 buyer_vat_number: invoice.buyer_vat_number.clone(),
             };
-            let mut document = IssuedDocument::of_credit_note(&issued);
+            let mut document = TaxDocument::of_credit_note(&issued);
             write.event(&issued);
             if let Some((rate, total_vat_eur_cents)) = &in_euros {
                 let recorded = EuroRateRecorded {
@@ -902,6 +1023,11 @@ impl<E: Executor> Command<E> {
                 };
                 document.apply_euro_rate(&recorded);
                 write.event(&recorded);
+            }
+            if let Some(uk_vat) = &uk_vat {
+                let charged = document.uk_vat_charged(uk_vat);
+                document.apply_uk_vat(&charged);
+                write.event(&charged);
             }
             (write, document)
         })
@@ -992,6 +1118,7 @@ impl<E: Executor> Command<E> {
         // retry finds it and goes on to the invoice.
         let (returned, vat) = side(&exchange.returned);
         let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
+        let uk_vat = self.uk_vat_as(&invoice, &vat)?;
         let document_id = exchange_credit_note_id(&exchange.order_id, &exchange.key);
         let index = self
             .reserve(
@@ -1032,7 +1159,7 @@ impl<E: Executor> Command<E> {
                         tax_country: invoice.tax_country.clone(),
                         buyer_vat_number: invoice.buyer_vat_number.clone(),
                     };
-                    let mut document = IssuedDocument::of_credit_note(&issued);
+                    let mut document = TaxDocument::of_credit_note(&issued);
                     write.event(&issued);
                     let itemized = CreditNoteItemized {
                         document_id: document_id.clone(),
@@ -1058,6 +1185,11 @@ impl<E: Executor> Command<E> {
                         document.apply_euro_rate(&recorded);
                         write.event(&recorded);
                     }
+                    if let Some(uk_vat) = &uk_vat {
+                        let charged = document.uk_vat_charged(uk_vat);
+                        document.apply_uk_vat(&charged);
+                        write.event(&charged);
+                    }
                     (write, document)
                 })
                 .await?
@@ -1066,6 +1198,7 @@ impl<E: Executor> Command<E> {
 
         let (sent, vat) = side(&exchange.sent);
         let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
+        let uk_vat = self.uk_vat_as(&invoice, &vat)?;
         let document_id = exchange_invoice_id(&exchange.order_id, &exchange.key);
         let index = self
             .reserve(
@@ -1112,7 +1245,7 @@ impl<E: Executor> Command<E> {
                         eu_distance_sales_cents: invoice.eu_distance_sales_cents,
                         eu_threshold_passed: invoice.eu_threshold_passed,
                     };
-                    let mut document = IssuedDocument::of_invoice(&issued);
+                    let mut document = TaxDocument::of_invoice(&issued);
                     write.event(&issued);
                     let completes = InvoiceCompletes {
                         document_id: document_id.clone(),
@@ -1138,6 +1271,11 @@ impl<E: Executor> Command<E> {
                         };
                         document.apply_euro_rate(&recorded);
                         write.event(&recorded);
+                    }
+                    if let Some(uk_vat) = &uk_vat {
+                        let charged = document.uk_vat_charged(uk_vat);
+                        document.apply_uk_vat(&charged);
+                        write.event(&charged);
                     }
                     (write, document)
                 })
@@ -1169,6 +1307,31 @@ impl<E: Executor> Command<E> {
                 credit_note,
                 invoice,
             }))
+    }
+
+    /// The United Kingdom's VAT of a later document of `invoice`'s sale (a
+    /// credit note, goods sent in place of others) whose VAT is `vat`:
+    /// under the invoice's number there and at its rates, when the invoice
+    /// carries that VAT; `None` when it does not.
+    fn uk_vat_as(
+        &self,
+        invoice: &TaxDocument,
+        vat: &[VatSubtotal],
+    ) -> Result<Option<UkVat>, InvoicingError> {
+        let Some(charged) = &invoice.uk_vat else {
+            return Ok(None);
+        };
+        uk_vat_in_pounds(
+            &charged.vat_number,
+            vat,
+            &invoice.currency,
+            invoice.euro_rate.as_ref(),
+            charged.pound_rate.as_ref(),
+        )
+        .map(Some)
+        .ok_or_else(|| InvoicingError::PoundRateMissing {
+            currency: invoice.currency.clone(),
+        })
     }
 
     /// Step 1 of the module doc: the document's index, reserved in `series`
@@ -1220,9 +1383,9 @@ impl<E: Executor> Command<E> {
         &self,
         document_id: &str,
         event: F,
-    ) -> Result<IssuedDocument, InvoicingError>
+    ) -> Result<TaxDocument, InvoicingError>
     where
-        F: Fn(&str, &str, u64) -> (evento::WriteBuilder, IssuedDocument),
+        F: Fn(&str, &str, u64) -> (evento::WriteBuilder, TaxDocument),
     {
         for _ in 0..ATTEMPTS {
             let Some(index) = document_projection()
@@ -1270,11 +1433,11 @@ impl<E: Executor> Command<E> {
         &self,
         index: &DocumentState,
         book_id: &str,
-        document: &IssuedDocument,
+        document: &TaxDocument,
     ) -> Result<(), InvoicingError> {
         let recorded = index
             .write()?
-            .event(&Recorded {
+            .event(&Filed {
                 book_id: book_id.to_owned(),
                 document: document.to_owned(),
             })
@@ -1296,7 +1459,7 @@ impl<E: Executor> Command<E> {
         index: &DocumentState,
         open: &OpenBook,
         document_id: &str,
-    ) -> Result<Option<(String, IssuedDocument)>, InvoicingError> {
+    ) -> Result<Option<(String, TaxDocument)>, InvoicingError> {
         for chunk in index.chunk..=open.chunk {
             let id = book_id(&index.series, chunk);
             let holds = if chunk == open.chunk {
@@ -1428,7 +1591,7 @@ impl<E: Executor> Command<E> {
     pub async fn load_document(
         &self,
         document_id: &str,
-    ) -> Result<Option<IssuedDocument>, InvoicingError> {
+    ) -> Result<Option<TaxDocument>, InvoicingError> {
         Ok(document_projection()
             .load(document_id)
             .tenant(&self.tenant)
@@ -1441,7 +1604,7 @@ impl<E: Executor> Command<E> {
     pub async fn load_invoice_of_order(
         &self,
         order_id: &str,
-    ) -> Result<Option<IssuedDocument>, InvoicingError> {
+    ) -> Result<Option<TaxDocument>, InvoicingError> {
         self.load_document(&invoice_id(order_id)).await
     }
 
@@ -1449,7 +1612,7 @@ impl<E: Executor> Command<E> {
     pub async fn load_credit_note_of_refund(
         &self,
         refund_id: &str,
-    ) -> Result<Option<IssuedDocument>, InvoicingError> {
+    ) -> Result<Option<TaxDocument>, InvoicingError> {
         self.load_document(&credit_note_id(refund_id)).await
     }
 }

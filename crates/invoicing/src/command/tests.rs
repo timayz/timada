@@ -1,6 +1,6 @@
 use super::*;
 use crate::rates::ExchangeRate;
-use crate::tax::{Regime, TaxProfile};
+use crate::tax::{TaxProfile, TaxRegime};
 use crate::value_object::{PAYMENT_METHOD_CARD, VatSubtotal, book_id, ledger_pointer_id};
 
 /// The tenant the tests act in, unless they say otherwise.
@@ -25,7 +25,7 @@ trait IssueHere {
         &self,
         invoice: NewInvoice,
         now: u64,
-    ) -> Result<IssuedDocument, InvoicingError>;
+    ) -> Result<TaxDocument, InvoicingError>;
 }
 
 impl IssueHere for Command<evento::Turso> {
@@ -33,7 +33,7 @@ impl IssueHere for Command<evento::Turso> {
         &self,
         invoice: NewInvoice,
         now: u64,
-    ) -> Result<IssuedDocument, InvoicingError> {
+    ) -> Result<TaxDocument, InvoicingError> {
         self.issue_invoice(invoice, &Ledger(self.executor.clone()), now)
             .await
     }
@@ -93,11 +93,14 @@ fn invoice(order_id: &str) -> NewInvoice {
         tax: TaxProfile {
             vat_registered: true,
             oss_registered: false,
+            uk_vat_registered: false,
         },
         buyer_vat_number: None,
         vies_reference: None,
         unchecked_vat_number: None,
         euro_rate: None,
+        uk_vat_number: None,
+        pound_rate: None,
     }
 }
 
@@ -191,7 +194,7 @@ async fn a_document_is_read_from_its_index_alone() {
     // index's own copy, so the book is never replayed to show one document.
     let cmd = command().await;
     let document_id = invoice_id("o1");
-    let document = IssuedDocument {
+    let document = TaxDocument {
         document_id: document_id.clone(),
         kind: DocumentKind::Invoice,
         series: "F2026".into(),
@@ -199,6 +202,58 @@ async fn a_document_is_read_from_its_index_alone() {
         label: "F2026-000001".into(),
         order_id: "o1".into(),
         total_cents: 4499,
+        ..TaxDocument::default()
+    };
+    evento::append(&document_id)
+        .original_version(0)
+        .event(&Reserved {
+            series: "F2026".into(),
+            year: 2026,
+            chunk: 0,
+            ledger_chunk: Some(0),
+        })
+        .event(&Filed {
+            book_id: book_id("F2026", 0),
+            document: document.clone(),
+        })
+        .tenant(&cmd.tenant)
+        .commit(&cmd.executor)
+        .await
+        .unwrap();
+    assert_eq!(
+        cmd.load_invoice_of_order("o1").await.unwrap(),
+        Some(document)
+    );
+}
+
+/// A document recorded before the United Kingdom's VAT was held (#969)
+/// reads as the same document, in the shape of today.
+#[tokio::test]
+async fn a_document_recorded_in_the_shape_of_before_reads_the_same() {
+    use crate::aggregator::document::Recorded;
+    use crate::tax::Regime;
+    use crate::value_object::IssuedDocument;
+
+    let cmd = command().await;
+    let document_id = invoice_id("o1");
+    let recorded = IssuedDocument {
+        document_id: document_id.clone(),
+        kind: DocumentKind::Invoice,
+        series: "F2026".into(),
+        number: 1,
+        label: "F2026-000001".into(),
+        order_id: "o1".into(),
+        currency: "GBP".into(),
+        vat: vec![VatSubtotal {
+            rate_bps: 1900,
+            base_cents: 3781,
+            vat_cents: 718,
+        }],
+        total_cents: 4499,
+        regime: Regime::Oss,
+        tax_country: "DE".into(),
+        euro_rate: Some(ExchangeRate::ecb("GBP", "0.86", "2026-10-14")),
+        total_vat_eur_cents: Some(835),
         ..IssuedDocument::default()
     };
     evento::append(&document_id)
@@ -211,16 +266,29 @@ async fn a_document_is_read_from_its_index_alone() {
         })
         .event(&Recorded {
             book_id: book_id("F2026", 0),
-            document: document.clone(),
+            document: recorded.clone(),
         })
         .tenant(&cmd.tenant)
         .commit(&cmd.executor)
         .await
         .unwrap();
-    assert_eq!(
-        cmd.load_invoice_of_order("o1").await.unwrap(),
-        Some(document)
-    );
+    let read = cmd.load_invoice_of_order("o1").await.unwrap().unwrap();
+    assert_eq!(read, TaxDocument::from(recorded));
+    assert_eq!(read.regime, TaxRegime::Oss);
+    assert_eq!(read.tax_country, "DE");
+    assert_eq!(read.total_vat_eur_cents, Some(835));
+    assert_eq!(read.uk_vat, None);
+    // Every regime of before is the same one today.
+    for (old, new) in [
+        (Regime::Domestic, TaxRegime::Domestic),
+        (Regime::Franchise, TaxRegime::Franchise),
+        (Regime::DistanceOrigin, TaxRegime::DistanceOrigin),
+        (Regime::Oss, TaxRegime::Oss),
+        (Regime::ReverseCharge, TaxRegime::ReverseCharge),
+        (Regime::Export, TaxRegime::Export),
+    ] {
+        assert_eq!(TaxRegime::from(old), new);
+    }
 }
 
 #[tokio::test]
@@ -740,7 +808,7 @@ async fn an_exchange_is_taxed_as_its_sale_was_and_counts_no_distance_sale() {
         .issue_invoice_here(to_germany("o1", 12_000), NOW)
         .await
         .unwrap();
-    assert_eq!(first.regime, Regime::DistanceOrigin);
+    assert_eq!(first.regime, TaxRegime::DistanceOrigin);
     let lamp = |name: &str| NewInvoiceLine {
         name: name.into(),
         quantity: 1,
@@ -762,7 +830,7 @@ async fn an_exchange_is_taxed_as_its_sale_was_and_counts_no_distance_sale() {
         )
         .await
         .unwrap();
-    assert_eq!(issued.invoice.regime, Regime::DistanceOrigin);
+    assert_eq!(issued.invoice.regime, TaxRegime::DistanceOrigin);
     assert_eq!(issued.invoice.tax_country, first.tax_country);
     assert_eq!(issued.invoice.lines[0].vat_rate_bps, Some(2000));
     assert_eq!(
@@ -789,7 +857,7 @@ async fn an_exchange_is_taxed_as_its_sale_was_and_counts_no_distance_sale() {
         ..invoice("o3")
     };
     let abroad = cmd.issue_invoice_here(abroad, NOW).await.unwrap();
-    assert_eq!(abroad.regime, Regime::Export);
+    assert_eq!(abroad.regime, TaxRegime::Export);
     let line = |name: &str| NewInvoiceLine {
         name: name.into(),
         quantity: 1,
@@ -898,11 +966,11 @@ async fn eu_distance_sales_pass_the_threshold_in_the_series_order() {
         .issue_invoice_here(to_germany("o1", 720_000), NOW)
         .await
         .unwrap();
-    assert_eq!(first.regime, Regime::DistanceOrigin);
+    assert_eq!(first.regime, TaxRegime::DistanceOrigin);
     assert_eq!(first.vat[0].rate_bps, 2000);
     assert_eq!(first.eu_distance_sales_cents, 600_000);
     let domestic = cmd.issue_invoice_here(invoice("o2"), NOW).await.unwrap();
-    assert_eq!(domestic.regime, Regime::Domestic);
+    assert_eq!(domestic.regime, TaxRegime::Domestic);
     assert_eq!(
         domestic.eu_distance_sales_cents, 0,
         "a French sale does not count"
@@ -911,7 +979,7 @@ async fn eu_distance_sales_pass_the_threshold_in_the_series_order() {
         .issue_invoice_here(to_germany("o3", 600_000), NOW)
         .await
         .unwrap();
-    assert_eq!(second.regime, Regime::Oss);
+    assert_eq!(second.regime, TaxRegime::Oss);
     assert_eq!(second.tax_country, "DE");
     assert_eq!(second.vat[0].rate_bps, 1900);
     assert!(second.eu_threshold_passed);
@@ -919,7 +987,7 @@ async fn eu_distance_sales_pass_the_threshold_in_the_series_order() {
         .issue_invoice_here(to_germany("o4", 1_000), NOW)
         .await
         .unwrap();
-    assert_eq!(small.regime, Regime::Oss);
+    assert_eq!(small.regime, TaxRegime::Oss);
 
     // Passed this year: German VAT all next year too, counting from zero.
     let next_year = NOW + 90 * 86_400;
@@ -928,7 +996,7 @@ async fn eu_distance_sales_pass_the_threshold_in_the_series_order() {
         .await
         .unwrap();
     assert!(january.label.starts_with("F2027-"));
-    assert_eq!(january.regime, Regime::Oss);
+    assert_eq!(january.regime, TaxRegime::Oss);
     assert_eq!(january.eu_distance_sales_cents, 840);
 }
 
@@ -952,9 +1020,9 @@ async fn racing_writers_count_every_distance_sale_once() {
         .collect();
     assert_eq!(totals[..4], [200_000, 400_000, 600_000, 800_000]);
     assert_eq!(totals[4], 1_000_000);
-    let regimes: Vec<Regime> = documents.iter().map(|d| d.regime).collect();
-    assert_eq!(&regimes[..5], &[Regime::DistanceOrigin; 5]);
-    assert_eq!(regimes[5], Regime::Oss);
+    let regimes: Vec<TaxRegime> = documents.iter().map(|d| d.regime).collect();
+    assert_eq!(&regimes[..5], &[TaxRegime::DistanceOrigin; 5]);
+    assert_eq!(regimes[5], TaxRegime::Oss);
 }
 
 #[tokio::test]
@@ -966,7 +1034,7 @@ async fn a_valid_business_number_reverse_charges_and_its_credit_note_too() {
         ..to_germany("o1", 12_000)
     };
     let invoice = cmd.issue_invoice_here(business, NOW).await.unwrap();
-    assert_eq!(invoice.regime, Regime::ReverseCharge);
+    assert_eq!(invoice.regime, TaxRegime::ReverseCharge);
     assert!(invoice.vat.is_empty());
     assert_eq!(invoice.total_excl_vat_cents, 12_000);
     assert_eq!(invoice.buyer_vat_number.as_deref(), Some("DE123456789"));
@@ -985,7 +1053,7 @@ async fn a_valid_business_number_reverse_charges_and_its_credit_note_too() {
         )
         .await
         .unwrap();
-    assert_eq!(credit.regime, Regime::ReverseCharge);
+    assert_eq!(credit.regime, TaxRegime::ReverseCharge);
     assert_eq!(credit.total_excl_vat_cents, 2_000);
     assert_eq!(credit.buyer_vat_number.as_deref(), Some("DE123456789"));
 
@@ -999,7 +1067,7 @@ async fn a_valid_business_number_reverse_charges_and_its_credit_note_too() {
         ..invoice_for_export()
     };
     let export = cmd.issue_invoice_here(export, NOW).await.unwrap();
-    assert_eq!(export.regime, Regime::Export);
+    assert_eq!(export.regime, TaxRegime::Export);
     assert!(export.vat.is_empty());
 }
 
@@ -1020,6 +1088,7 @@ async fn a_latvian_book_is_taxed_at_five_percent() {
         tax: TaxProfile {
             vat_registered: true,
             oss_registered: true,
+            uk_vat_registered: false,
         },
         lines: vec![
             NewInvoiceLine {
@@ -1041,7 +1110,7 @@ async fn a_latvian_book_is_taxed_at_five_percent() {
         ..base
     };
     let issued = cmd.issue_invoice_here(latvia, NOW).await.unwrap();
-    assert_eq!(issued.regime, Regime::Oss);
+    assert_eq!(issued.regime, TaxRegime::Oss);
     assert_eq!(issued.tax_country, "LV");
     assert_eq!(issued.lines[0].vat_rate_bps, Some(500));
     assert_eq!(issued.lines[1].vat_rate_bps, Some(2100));
@@ -1087,13 +1156,13 @@ async fn tenants_of_one_company_share_its_threshold_in_series_of_their_own() {
         .await
         .unwrap();
     assert_eq!(first.label, "F2026-000001");
-    assert_eq!(first.regime, Regime::DistanceOrigin);
+    assert_eq!(first.regime, TaxRegime::DistanceOrigin);
     let second = pro
         .issue_invoice(of("pro", "PRO", "o1", 600_000), &platform, NOW)
         .await
         .unwrap();
     assert_eq!(second.label, "PRO-F2026-000001");
-    assert_eq!(second.regime, Regime::Oss);
+    assert_eq!(second.regime, TaxRegime::Oss);
     assert_eq!(second.eu_distance_sales_cents, 600_000 + 504_202);
 
     // Their credit notes follow their invoices' series.
@@ -1148,7 +1217,10 @@ async fn tenants_racing_for_one_ledger_count_every_sale_once() {
         [200_000, 400_000, 600_000, 800_000, 1_000_000, 1_201_681]
     );
     assert_eq!(
-        documents.iter().filter(|d| d.regime == Regime::Oss).count(),
+        documents
+            .iter()
+            .filter(|d| d.regime == TaxRegime::Oss)
+            .count(),
         1,
         "only the sale that passes 10,000 € is taxed at destination"
     );
@@ -1162,7 +1234,7 @@ async fn a_crash_after_counting_reuses_the_decision() {
     platform
         .count("company-1", 2026, &invoice_id("o1"), "tenant-1", 0, |_| {
             crate::tax::Decision {
-                regime: Regime::Oss,
+                regime: TaxRegime::Oss,
                 tax_country: "DE".into(),
                 rates: vec![Some(1900)],
                 distance: DistanceSales {
@@ -1170,6 +1242,7 @@ async fn a_crash_after_counting_reuses_the_decision() {
                     passed: true,
                 },
                 euro_rate: None,
+                ..Default::default()
             }
         })
         .await
@@ -1178,7 +1251,7 @@ async fn a_crash_after_counting_reuses_the_decision() {
         .issue_invoice(to_germany("o1", 12_000), &platform, NOW)
         .await
         .unwrap();
-    assert_eq!(invoice.regime, Regime::Oss);
+    assert_eq!(invoice.regime, TaxRegime::Oss);
     assert_eq!(invoice.eu_distance_sales_cents, 1_100_000);
     assert_eq!(
         platform.total("company-1", 2026).await.unwrap().sales_cents,
@@ -1213,7 +1286,7 @@ async fn a_sale_counted_before_a_roll_is_found_from_its_reserved_chunk() {
     let counted = platform
         .count("company-1", 2026, &document_id, TENANT, 0, |before| {
             crate::tax::Decision {
-                regime: Regime::DistanceOrigin,
+                regime: TaxRegime::DistanceOrigin,
                 tax_country: "FR".into(),
                 rates: vec![Some(2000)],
                 distance: DistanceSales {
@@ -1221,6 +1294,7 @@ async fn a_sale_counted_before_a_roll_is_found_from_its_reserved_chunk() {
                     passed: false,
                 },
                 euro_rate: None,
+                ..Default::default()
             }
         })
         .await
@@ -1327,7 +1401,7 @@ async fn a_distance_sale_in_dollars_counts_at_the_euro_rate() {
         .issue_invoice_here(to_germany_in_dollars("o1", 720_000), NOW)
         .await
         .unwrap();
-    assert_eq!(first.regime, Regime::DistanceOrigin);
+    assert_eq!(first.regime, TaxRegime::DistanceOrigin);
     assert_eq!(first.currency, "USD");
     assert_eq!(first.vat[0].rate_bps, 2000);
     assert_eq!(first.total_vat_cents, 120_000);
@@ -1339,7 +1413,7 @@ async fn a_distance_sale_in_dollars_counts_at_the_euro_rate() {
         .issue_invoice_here(to_germany_in_dollars("o2", 720_000), NOW)
         .await
         .unwrap();
-    assert_eq!(second.regime, Regime::DistanceOrigin);
+    assert_eq!(second.regime, TaxRegime::DistanceOrigin);
     assert_eq!(second.eu_distance_sales_cents, 960_000);
     // 1,200 $: 1,000 $ excluding VAT, 800 €, passes 10,000 €: German VAT,
     // and counted at the German rate (1,008.40 $, 806.72 €).
@@ -1347,7 +1421,7 @@ async fn a_distance_sale_in_dollars_counts_at_the_euro_rate() {
         .issue_invoice_here(to_germany_in_dollars("o3", 120_000), NOW)
         .await
         .unwrap();
-    assert_eq!(crossing.regime, Regime::Oss);
+    assert_eq!(crossing.regime, TaxRegime::Oss);
     assert_eq!(crossing.tax_country, "DE");
     assert_eq!(crossing.vat[0].rate_bps, 1900);
     assert!(crossing.eu_threshold_passed);
@@ -1418,6 +1492,7 @@ async fn a_distance_sale_in_a_currency_without_a_euro_rate_is_not_issued() {
     let oss = TaxProfile {
         vat_registered: true,
         oss_registered: true,
+        uk_vat_registered: false,
     };
     let joined = cmd
         .issue_invoice_here(
@@ -1430,7 +1505,7 @@ async fn a_distance_sale_in_a_currency_without_a_euro_rate_is_not_issued() {
         )
         .await
         .unwrap();
-    assert_eq!(joined.regime, Regime::Oss);
+    assert_eq!(joined.regime, TaxRegime::Oss);
     assert_eq!(joined.vat[0].rate_bps, 1900);
     assert_eq!(joined.eu_distance_sales_cents, 8_000, "o2 alone counted");
     assert_eq!(joined.euro_rate, None);
@@ -1445,7 +1520,7 @@ async fn a_distance_sale_in_a_currency_without_a_euro_rate_is_not_issued() {
         )
         .await
         .unwrap();
-    assert_eq!(counted.regime, Regime::Oss);
+    assert_eq!(counted.regime, TaxRegime::Oss);
     assert_eq!(counted.eu_distance_sales_cents, 8_000 + 8_067);
     assert_eq!(counted.euro_rate, Some(dollar_rate()));
 
@@ -1461,7 +1536,7 @@ async fn a_distance_sale_in_a_currency_without_a_euro_rate_is_not_issued() {
         )
         .await
         .unwrap();
-    assert_eq!(domestic.regime, Regime::Domestic);
+    assert_eq!(domestic.regime, TaxRegime::Domestic);
     assert_eq!(domestic.euro_rate, None);
     let converted = cmd
         .issue_invoice_here(
@@ -1474,7 +1549,7 @@ async fn a_distance_sale_in_a_currency_without_a_euro_rate_is_not_issued() {
         )
         .await
         .unwrap();
-    assert_eq!(converted.regime, Regime::Domestic);
+    assert_eq!(converted.regime, TaxRegime::Domestic);
     assert_eq!(converted.eu_distance_sales_cents, 0);
     assert_eq!(converted.euro_rate, Some(dollar_rate()));
     assert_eq!(
@@ -1505,7 +1580,7 @@ async fn a_retry_records_the_rate_the_sale_was_counted_at() {
     platform
         .count("company-1", 2026, &invoice_id("o1"), "tenant-1", 0, |_| {
             crate::tax::Decision {
-                regime: Regime::DistanceOrigin,
+                regime: TaxRegime::DistanceOrigin,
                 tax_country: "FR".into(),
                 rates: vec![Some(2000)],
                 distance: DistanceSales {
@@ -1513,6 +1588,7 @@ async fn a_retry_records_the_rate_the_sale_was_counted_at() {
                     passed: false,
                 },
                 euro_rate: Some(yesterday.clone()),
+                ..Default::default()
             }
         })
         .await
@@ -1522,9 +1598,278 @@ async fn a_retry_records_the_rate_the_sale_was_counted_at() {
         .issue_invoice(to_germany_in_dollars("o1", 720_000), &platform, NOW)
         .await
         .unwrap();
-    assert_eq!(invoice.regime, Regime::DistanceOrigin);
+    assert_eq!(invoice.regime, TaxRegime::DistanceOrigin);
     assert_eq!(invoice.eu_distance_sales_cents, 500_000);
     assert_eq!(invoice.euro_rate, Some(yesterday.clone()));
     // 1,200 $ of VAT at 1.20: 1,000 €.
     assert_eq!(invoice.total_vat_eur_cents, Some(100_000));
+}
+
+/// The order of the fixture, delivered in London by a company registered
+/// for the United Kingdom's VAT: 25.00 of mugs and a book at 19.99.
+fn to_britain(order_id: &str, currency: &str) -> NewInvoice {
+    let mut invoice = invoice(order_id);
+    invoice.delivery.postal_code = "SW1A 1AA".into();
+    invoice.delivery.city = "London".into();
+    invoice.delivery.country = "GB".into();
+    invoice.currency = currency.into();
+    invoice.uk_vat_number = Some("GB123456782".into());
+    invoice
+}
+
+#[tokio::test]
+async fn a_parcel_to_great_britain_is_invoiced_with_uk_vat() {
+    let cmd = command().await;
+    let issued = cmd
+        .issue_invoice_here(to_britain("o1", "GBP"), NOW)
+        .await
+        .unwrap();
+    assert_eq!(issued.regime, TaxRegime::UkVat);
+    assert_eq!(issued.tax_country, "GB");
+    // The mugs at 20 %, the book at none: the same prices, split the
+    // United Kingdom's way.
+    assert_eq!(issued.lines[0].vat_rate_bps, Some(2000));
+    assert_eq!(issued.lines[1].vat_rate_bps, Some(0));
+    let vat = vec![
+        VatSubtotal {
+            rate_bps: 2000,
+            base_cents: 2083,
+            vat_cents: 417,
+        },
+        VatSubtotal {
+            rate_bps: 0,
+            base_cents: 1999,
+            vat_cents: 0,
+        },
+    ];
+    assert_eq!(issued.vat, vat);
+    assert_eq!(issued.total_cents, 4499);
+    assert_eq!(issued.total_vat_cents, 417);
+    // In pounds already: the VAT HMRC is told is the document's own.
+    assert_eq!(
+        issued.uk_vat,
+        Some(UkVat {
+            vat_number: "GB123456782".into(),
+            vat: vat.clone(),
+            pound_rate: None,
+        })
+    );
+    // No EU distance sale, nothing counted.
+    assert_eq!(issued.eu_distance_sales_cents, 0);
+    // Its index and its book say the same.
+    assert_eq!(
+        cmd.load_invoice_of_order("o1").await.unwrap().as_ref(),
+        Some(&issued)
+    );
+    let book = book_documents_projection()
+        .load(book_id("F2026", 0))
+        .tenant(TENANT)
+        .execute(&cmd.executor)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(book.documents.get(&issued.document_id), Some(&issued));
+
+    // A refund gives back the United Kingdom's VAT in proportion, under
+    // the same number.
+    let credit = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_1".into(),
+                amount_cents: 4499,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(credit.regime, TaxRegime::UkVat);
+    assert_eq!(credit.vat, vat);
+    assert_eq!(credit.uk_vat, issued.uk_vat);
+    // Goods sent in place of others are taxed as the sale was: a book in
+    // place of the mugs carries no VAT there.
+    let exchange = cmd
+        .issue_exchange(
+            NewExchange {
+                order_id: "o1".into(),
+                key: "1".into(),
+                returned: vec![exchange_line("Mug", 1250, "standard")],
+                sent: vec![exchange_line("Atlas", 1250, "books")],
+                discount_cents: 0,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(exchange.credit_note.regime, TaxRegime::UkVat);
+    assert_eq!(
+        exchange
+            .credit_note
+            .uk_vat
+            .as_ref()
+            .map(UkVat::total_vat_pence),
+        Some(417)
+    );
+    assert_eq!(exchange.invoice.lines[0].vat_rate_bps, Some(0));
+    assert_eq!(
+        exchange.invoice.uk_vat.as_ref().map(UkVat::total_vat_pence),
+        Some(0)
+    );
+    assert_eq!(
+        exchange
+            .invoice
+            .uk_vat
+            .as_ref()
+            .map(|uk| uk.vat_number.as_str()),
+        Some("GB123456782")
+    );
+}
+
+#[tokio::test]
+async fn a_parcel_above_135_pounds_or_from_an_unregistered_seller_is_an_export() {
+    let cmd = command().await;
+    // 180.00 £ of mugs: 150.00 £ without VAT.
+    let mut dear = to_britain("o1", "GBP");
+    dear.lines.truncate(1);
+    dear.lines[0].unit_amount_cents = 9_000;
+    dear.total_cents = 18_000;
+    let issued = cmd.issue_invoice_here(dear, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::Export);
+    assert_eq!(issued.tax_country, "GB");
+    assert!(issued.vat.is_empty());
+    assert_eq!(issued.total_vat_cents, 0);
+    assert_eq!(issued.uk_vat, None);
+
+    // 160.00 £ of mugs and 10.00 £ of delivery: the goods are worth
+    // 133.33 £, the delivery is not held against the limit, and is taxed
+    // with them.
+    let mut carried = to_britain("o2", "GBP");
+    carried.lines.truncate(1);
+    carried.lines[0].unit_amount_cents = 8_000;
+    carried.shipping = Some(InvoiceShipping {
+        name: "Tracked".into(),
+        amount_cents: 1_000,
+    });
+    carried.total_cents = 17_000;
+    let issued = cmd.issue_invoice_here(carried, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::UkVat);
+    assert_eq!(
+        issued.vat,
+        vec![VatSubtotal {
+            rate_bps: 2000,
+            base_cents: 14_167,
+            vat_cents: 2_833,
+        }]
+    );
+
+    // Not registered there: an export whatever the parcel is worth.
+    let mut unregistered = to_britain("o3", "GBP");
+    unregistered.uk_vat_number = None;
+    let issued = cmd.issue_invoice_here(unregistered, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::Export);
+    assert_eq!(issued.uk_vat, None);
+    // Northern Ireland is no parcel to Great Britain: an EU distance sale,
+    // French VAT under the threshold.
+    let mut belfast = to_britain("o4", "EUR");
+    belfast.delivery.postal_code = "BT1 1AA".into();
+    let issued = cmd.issue_invoice_here(belfast, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::DistanceOrigin);
+    assert_eq!(issued.tax_country, "FR");
+    assert_eq!(issued.uk_vat, None);
+    assert!(issued.eu_distance_sales_cents > 0);
+}
+
+/// Priced in euros, the parcel is held against the 135 £ at the pound's
+/// rate of the day, and the invoice states its VAT in pounds at that rate;
+/// without the rate it is not issued.
+#[tokio::test]
+async fn a_parcel_to_great_britain_in_euros_states_its_vat_in_pounds() {
+    let cmd = command().await;
+    let err = cmd
+        .issue_invoice_here(to_britain("o1", "EUR"), NOW)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, InvoicingError::PoundRateMissing { currency } if currency == "EUR"),
+        "{err}"
+    );
+    assert!(!err.is_store_fault());
+    // The rate of another currency is no pound rate.
+    let mut wrong = to_britain("o1", "EUR");
+    wrong.pound_rate = Some(dollar_rate());
+    assert!(matches!(
+        cmd.issue_invoice_here(wrong, NOW).await.unwrap_err(),
+        InvoicingError::PoundRateMissing { .. }
+    ));
+
+    let pound = ExchangeRate::ecb("GBP", "0.86", "2026-10-14");
+    let mut in_euros = to_britain("o1", "EUR");
+    in_euros.pound_rate = Some(pound.clone());
+    let issued = cmd.issue_invoice_here(in_euros, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::UkVat);
+    assert_eq!(issued.total_vat_cents, 417);
+    assert_eq!(issued.euro_rate, None);
+    // 20.83 € and 4.17 € at 0.86, and the book's 19.99 €.
+    let in_pounds = UkVat {
+        vat_number: "GB123456782".into(),
+        vat: vec![
+            VatSubtotal {
+                rate_bps: 2000,
+                base_cents: 1_791,
+                vat_cents: 359,
+            },
+            VatSubtotal {
+                rate_bps: 0,
+                base_cents: 1_719,
+                vat_cents: 0,
+            },
+        ],
+        pound_rate: Some(pound.clone()),
+    };
+    assert_eq!(issued.uk_vat.as_ref(), Some(&in_pounds));
+    // A credit note converts at the invoice's rate, whatever the day.
+    let credit = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_1".into(),
+                amount_cents: 4499,
+                issued_by: "test".into(),
+            },
+            NOW + 30 * 86_400,
+        )
+        .await
+        .unwrap();
+    assert_eq!(credit.uk_vat.as_ref(), Some(&in_pounds));
+
+    // In dollars, through the euro: both rates are needed.
+    let mut in_dollars = to_britain("o2", "USD");
+    in_dollars.pound_rate = Some(pound.clone());
+    assert!(matches!(
+        cmd.issue_invoice_here(in_dollars.clone(), NOW)
+            .await
+            .unwrap_err(),
+        InvoicingError::PoundRateMissing { .. }
+    ));
+    in_dollars.euro_rate = Some(dollar_rate());
+    let issued = cmd.issue_invoice_here(in_dollars, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::UkVat);
+    assert_eq!(issued.euro_rate, Some(dollar_rate()));
+    let uk_vat = issued.uk_vat.unwrap();
+    assert_eq!(uk_vat.pound_rate, Some(pound));
+    // 4.17 $ at 0.86 / 1.25.
+    assert_eq!(uk_vat.total_vat_pence(), 287);
+
+    // A parcel dearer than 135 £ at the day's rate is an export: 400.00 €
+    // of mugs.
+    let mut dear = to_britain("o3", "EUR");
+    dear.lines.truncate(1);
+    dear.lines[0].unit_amount_cents = 20_000;
+    dear.total_cents = 40_000;
+    dear.pound_rate = Some(ExchangeRate::ecb("GBP", "0.86", "2026-10-14"));
+    let issued = cmd.issue_invoice_here(dear, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::Export);
+    assert_eq!(issued.uk_vat, None);
 }

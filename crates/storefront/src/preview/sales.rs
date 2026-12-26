@@ -381,6 +381,7 @@ impl Sales<'_> {
                     tax: TaxProfile {
                         vat_registered: true,
                         oss_registered: false,
+                        uk_vat_registered: false,
                     },
                     ..Default::default()
                 },

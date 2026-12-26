@@ -1,5 +1,5 @@
 {
-  "_about": "Which VAT rate level each EU country applies to a kind of goods (a catalog tax category). A level is one of standard, reduced, reduced_alt, super_reduced, zero; its rate per country comes from the world-tax crate's table. A country may instead point at an entry of _overrides: a rate that table lacks, given in basis points (500 = 5 %) and valid for that one country. A country missing from a category is taxed at its standard rate. Drawn from the European Commission's 'VAT rates applied in the Member States' (2025): food is basic foodstuffs, medicines are sold without prescription, press is newspapers and periodicals. Have an accountant review it before relying on it: rates and their scope change. The effective rates are tabled in docs/invoicing.md (a test keeps the table current).",
+  "_about": "Which VAT rate level each EU country, and the United Kingdom (GB, whose rates Northern Ireland shares), applies to a kind of goods (a catalog tax category). A level is one of standard, reduced, reduced_alt, super_reduced, zero; its rate per country comes from the world-tax crate's table. A country may instead point at an entry of _overrides: a rate that table lacks, given in basis points (500 = 5 %) and valid for that one country. A country missing from a category is taxed at its standard rate. Drawn from the European Commission's 'VAT rates applied in the Member States' (2025): food is basic foodstuffs, medicines are sold without prescription, press is newspapers and periodicals. Have an accountant review it before relying on it: rates and their scope change. The effective rates are tabled in docs/invoicing.md (a test keeps the table current).",
   "_review": {
     "reviewed_on": "2026-10-17",
     "reviewed_by": "Claude Code, against the Commission's 'VAT rates applied in the Member States' (January 2025) and the national changes of 2025 and 2026 (EE, CZ, LV, LT, SK, RO, FI); not a professional opinion",
@@ -14,6 +14,17 @@
       "BE press: daily and weekly newspapers are 0 %, other periodicals 6 %",
       "ES, IT food: basic foodstuffs are 4 %, other food 10 %"
     ],
+    "united_kingdom": {
+      "reviewed_on": "2026-12-26",
+      "reviewed_by": "Claude Code, against HMRC's 'VAT rates on different goods and services' and VAT Notices 701/10 (books and printed matter), 701/14 (food) and 701/57 (health professionals and pharmaceutical products); not a professional opinion",
+      "rates": "standard 20 % (world-tax); books, food and press zero-rated; medicines sold without prescription standard-rated",
+      "to_confirm": [
+        "GB food: zero-rated in general, but confectionery, crisps and savoury snacks, sports and soft drinks, alcohol, ice cream and food supplements are standard-rated",
+        "GB medicines: zero-rated only when dispensed on prescription; sold without one they are standard-rated, which is what is applied",
+        "GB: children's clothing and footwear are zero-rated and have no category here, so they are taxed at 20 %",
+        "GB: the 5 % reduced rate (children's car seats, mobility aids for the elderly) has no category here"
+      ]
+    },
     "notes": [
       "LV books, press: the law's language condition (5 % only for publications in Latvian and the other listed languages) is not applied; every book or periodical sold to Latvia is taxed at 5 % here, so a merchant selling other-language publications to Latvia should check"
     ]
@@ -31,7 +42,8 @@
     "FR": "reduced_alt", "GR": "reduced_alt", "HR": "reduced_alt", "HU": "reduced_alt", "IE": "zero",
     "IT": "reduced_alt", "LT": "reduced_alt", "LU": "super_reduced", "LV": "lv_publications", "MT": "reduced_alt",
     "NL": "reduced", "PL": "reduced_alt", "PT": "reduced_alt", "RO": "reduced", "SE": "reduced_alt",
-    "SI": "reduced_alt", "SK": "reduced_alt"
+    "SI": "reduced_alt", "SK": "reduced_alt",
+    "GB": "zero"
   },
   "food": {
     "AT": "reduced", "BE": "reduced_alt", "BG": "standard", "CY": "reduced_alt", "CZ": "reduced",
@@ -39,7 +51,8 @@
     "FR": "reduced_alt", "GR": "reduced", "HR": "reduced_alt", "HU": "reduced_alt", "IE": "zero",
     "IT": "reduced", "LT": "standard", "LU": "super_reduced", "LV": "standard", "MT": "zero",
     "NL": "reduced", "PL": "reduced_alt", "PT": "reduced_alt", "RO": "reduced", "SE": "reduced",
-    "SI": "reduced", "SK": "reduced_alt"
+    "SI": "reduced", "SK": "reduced_alt",
+    "GB": "zero"
   },
   "medicines": {
     "AT": "reduced", "BE": "reduced_alt", "BG": "standard", "CY": "reduced_alt", "CZ": "reduced",
@@ -47,7 +60,8 @@
     "FR": "reduced", "GR": "reduced_alt", "HR": "reduced_alt", "HU": "reduced_alt", "IE": "zero",
     "IT": "reduced", "LT": "reduced_alt", "LU": "super_reduced", "LV": "reduced", "MT": "zero",
     "NL": "reduced", "PL": "reduced", "PT": "reduced_alt", "RO": "reduced", "SE": "standard",
-    "SI": "reduced", "SK": "reduced_alt"
+    "SI": "reduced", "SK": "reduced_alt",
+    "GB": "standard"
   },
   "press": {
     "AT": "reduced", "BE": "reduced_alt", "BG": "reduced", "CY": "reduced_alt", "CZ": "reduced",
@@ -55,6 +69,7 @@
     "FR": "super_reduced", "GR": "reduced_alt", "HR": "reduced_alt", "HU": "reduced_alt", "IE": "reduced_alt",
     "IT": "reduced_alt", "LT": "reduced_alt", "LU": "super_reduced", "LV": "lv_publications", "MT": "reduced_alt",
     "NL": "reduced", "PL": "reduced", "PT": "reduced_alt", "RO": "reduced", "SE": "reduced_alt",
-    "SI": "reduced_alt", "SK": "reduced_alt"
+    "SI": "reduced_alt", "SK": "reduced_alt",
+    "GB": "zero"
   }
 }

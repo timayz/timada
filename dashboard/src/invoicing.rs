@@ -10,7 +10,9 @@
 //! catalog, same store), the merchant's legal identity (the platform store),
 //! for a business buyer, VIES's word on its VAT number, and for a sale in
 //! another currency than the euro, the European Central Bank's euro rate of
-//! the day. The invoicing crate decides the VAT from them.
+//! the day (and the pound's, for a parcel to Great Britain from a company
+//! registered for the United Kingdom's VAT). The invoicing crate decides
+//! the VAT from them.
 //!
 //! The pass serves every tenant of the work group, so only the store's own
 //! faults fail it (`saga_fault`). A document that cannot be issued for a
@@ -29,11 +31,11 @@ use evento::{
 };
 use std::sync::Arc;
 
-use timada_invoicing::rates::EURO;
+use timada_invoicing::rates::{EURO, POUND};
 use timada_invoicing::tax::TaxProfile;
 use timada_invoicing::{
-    Address, InvoiceDiscount, InvoiceShipping, InvoicingError, IssuedDocument, NewCreditNote,
-    NewExchange, NewInvoice, NewInvoiceLine, PAYMENT_METHOD_CARD, PAYMENT_METHOD_OUTSIDE, Seller,
+    Address, InvoiceDiscount, InvoiceShipping, InvoicingError, NewCreditNote, NewExchange,
+    NewInvoice, NewInvoiceLine, PAYMENT_METHOD_CARD, PAYMENT_METHOD_OUTSIDE, Seller, TaxDocument,
 };
 use timada_orders::OrderState;
 use timada_orders::aggregator::{
@@ -91,6 +93,17 @@ fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// A company as far as VAT goes: what its identity says of France and the
+/// EU, and whether it has a number in the United Kingdom.
+pub fn tax_profile_of(company: &timada_tenancy::CompanyState) -> TaxProfile {
+    let legal = company.identity.as_ref();
+    TaxProfile {
+        vat_registered: legal.is_some_and(|legal| legal.is_vat_registered()),
+        oss_registered: legal.is_some_and(|legal| legal.oss_registered),
+        uk_vat_registered: company.uk_vat_number.is_some(),
+    }
 }
 
 /// The merchant as its invoices name it.
@@ -203,7 +216,7 @@ async fn issue_invoice<E: Executor>(
     context: &Context<'_, E>,
     tenant_id: &str,
     order: &OrderState,
-) -> anyhow::Result<Option<IssuedDocument>> {
+) -> anyhow::Result<Option<TaxDocument>> {
     let order_id = order.id.as_str();
     let platform: Platform = context.extract();
     let store: TenantStore = context.extract();
@@ -323,6 +336,31 @@ async fn issue_invoice<E: Executor>(
             }
         }
     };
+    // A parcel to Great Britain from a company registered for the United
+    // Kingdom's VAT, priced in another currency than the pound: the pound's
+    // rate of the day, which the parcel is held against the 135 £ at and
+    // its VAT stated in pounds at. Without it the crate does not issue the
+    // invoice: the merchant asks again once the rates are back.
+    let tax = tax_profile_of(&company);
+    let destination = timada_invoicing::tax::Destination {
+        country: delivery.country.clone(),
+        postal_code: delivery.postal_code.clone(),
+        vat_number: None,
+    };
+    let pound_rate = if timada_invoicing::tax::needs_pound_rate(tax, &destination, &currency) {
+        let rates: Arc<dyn EuroRates> = context.extract();
+        let day = timada_core::civil::format_date(issued_at);
+        match rates.rate_on(POUND, &day).await {
+            RateAnswer::Rate(rate) => Some(rate),
+            RateAnswer::NoSuchCurrency => None,
+            RateAnswer::Unavailable(reason) => {
+                tracing::warn!(tenant = %tenant_id, order = %order_id, %reason, "the pound's reference rate could not be read: a parcel to Great Britain is not invoiced without it");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let invoice = invoicing
         .issue_invoice(
             NewInvoice {
@@ -343,14 +381,13 @@ async fn issue_invoice<E: Executor>(
                 shipping,
                 total_cents: order.total_cents,
                 issued_by: ISSUER.to_owned(),
-                tax: TaxProfile {
-                    vat_registered: legal.is_vat_registered(),
-                    oss_registered: legal.oss_registered,
-                },
+                tax,
                 buyer_vat_number,
                 vies_reference,
                 unchecked_vat_number,
                 euro_rate,
+                uk_vat_number: company.uk_vat_number.clone(),
+                pound_rate,
             },
             &timada_invoicing::Ledger(platform.0.clone()),
             issued_at,
