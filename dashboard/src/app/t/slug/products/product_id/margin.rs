@@ -17,6 +17,7 @@ use topcoat::{
 use super::{Tab, cost, own_costs, product_id};
 use crate::app::t::slug::slug;
 use crate::components::button::{ButtonSize, ButtonVariant, button};
+use crate::components::checkbox::checkbox;
 use crate::components::field::{field, field_description, field_label};
 use crate::components::input::input;
 use crate::components::table::{
@@ -66,6 +67,11 @@ pub struct MarginView {
     /// the EU: the supplier's tax in place of the border, whatever is
     /// typed.
     pub shipped_inside: bool,
+    /// A supplier's item fills the product: its reads say where it leaves
+    /// from, and the merchant is not asked.
+    pub supplied: bool,
+    /// The merchant said the shop sends it from outside the EU.
+    pub sent_from_outside: bool,
     /// What a sale carries whatever the thing: (what it is, how much).
     pub shared: Vec<(&'static str, String)>,
     /// The price asked about with "what if", as typed; empty for each
@@ -225,7 +231,8 @@ impl MarginView {
     /// The tab for `product`: each thing at its own price, or all of them
     /// at `what_if` when the merchant asks about another one. `costs` is
     /// what the shop pays for them, `vat` the VAT in its price where the
-    /// shop sells.
+    /// shop sells, `supplied` whether a supplier's item fills it.
+    #[allow(clippy::too_many_arguments)]
     pub fn of(
         product: &ProductState,
         costs: &ProductCosts,
@@ -234,6 +241,7 @@ impl MarginView {
         vat: PriceVat,
         what_if: Option<(u64, String)>,
         countries: Vec<CountryMargins>,
+        supplied: bool,
     ) -> Self {
         let vat_bps = vat.rate_bps(product.tax_category());
         let currency = product
@@ -364,6 +372,8 @@ impl MarginView {
             shop_import,
             border_free: costs.border_free,
             shipped_inside: costs.shipped_inside,
+            supplied,
+            sent_from_outside: costs.sent_from_outside,
             shared,
             read_for,
             what_if: what_if.map(|(_, typed)| typed).unwrap_or_default(),
@@ -498,6 +508,21 @@ pub async fn margin_tab(cx: &Cx, editable: bool, margin: &MarginView) -> Result<
                             aria-describedby="own-import-hint" value=(&margin.own_import)
                         })
                     )
+                    if margin.supplied {
+                        <p class="text-sm text-muted-foreground" data-origin-supplied="">"Where it leaves from is what its supplier's reads say: from outside the EU, unless one found it shipped from inside or charged duty paid. A company registered with the Import One-Stop Shop invoices goods sent from outside the EU to a buyer inside it with the VAT of the buyer's country."</p>
+                    } else {
+                        <input type="hidden" name="origin_asked" value="1" />
+                        <div class="flex flex-col gap-1">
+                            <label class="flex items-center gap-2 text-sm">
+                                checkbox(attrs: attributes! {
+                                    name="outside" value="1" checked=(margin.sent_from_outside)
+                                    aria-describedby="own-outside-hint" data-sent-from-outside=""
+                                })
+                                "The shop sends it from outside the EU"
+                            </label>
+                            <p class="text-sm text-muted-foreground" id="own-outside-hint">"Tick it for goods that reach a buyer in the EU from a country outside it. A company registered with the Import One-Stop Shop invoices them with the VAT of the buyer's country, or with none in a parcel of them worth more than 150 €, taxed when it is imported. It changes nothing for any other company."</p>
+                        </div>
+                    }
                     if editable {
                         <div>button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Record these")</div>
                     }

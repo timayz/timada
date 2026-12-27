@@ -110,9 +110,29 @@ pub struct ProductCosts {
     /// to, outside the EU: the supplier's tax in place of the border.
     #[serde(default)]
     pub shipped_inside: bool,
+    /// The merchant said the shop sends it itself from outside the EU.
+    /// Counts for a product no supplier's item stands behind
+    /// ([`Self::leaves_from_outside`]).
+    #[serde(default)]
+    pub sent_from_outside: bool,
 }
 
 impl ProductCosts {
+    /// Whether the goods reach a buyer in the EU from outside it. A
+    /// supplier's item (`supplied`) is told by the last read of its
+    /// supplier: it does unless that read found it shipped from inside the
+    /// EU, or charged duty paid (`border_free`; give the costs of the
+    /// country it goes to, [`Self::in_country`], where a read said). Goods
+    /// the shop holds itself are told by the merchant's word, and leave
+    /// from inside the EU until it says otherwise.
+    pub fn leaves_from_outside(&self, supplied: bool) -> bool {
+        if supplied {
+            !self.border_free
+        } else {
+            self.sent_from_outside
+        }
+    }
+
     /// What the shop pays for one of the product (`variant_id` `None`) or
     /// of one of its variants, when it said.
     pub fn cost_of(&self, variant_id: Option<&str>) -> Option<u64> {

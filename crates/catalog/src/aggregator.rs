@@ -372,6 +372,15 @@ pub enum ProductCost {
         inside: bool,
         set_by: String,
     },
+    /// Whether the shop sends the product itself from outside the EU: the
+    /// merchant's word, for goods no supplier's item stands behind (a
+    /// supplier's item is told by its reads). What a company registered
+    /// with the Import One-Stop Shop taxes apart (#1073).
+    SentFromOutsideSet {
+        product_id: String,
+        outside: bool,
+        set_by: String,
+    },
 }
 
 /// What a sale costs the shop beyond the goods, and how its margins are

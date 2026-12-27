@@ -4803,7 +4803,9 @@ async fn an_order_placed_on_aliexpress_is_paid_then() {
 /// Which goods an invoice takes for sent from outside the EU (#1063): a
 /// supplier's item the last read did not find shipped from inside it, for
 /// the buyer's country when it was read for it. A product with no supplier
-/// leaves from inside the EU.
+/// leaves from inside the EU unless the merchant said the shop sends it
+/// from outside (#1073), a word that counts again once the supplier's item
+/// is gone.
 #[tokio::test]
 async fn a_suppliers_item_is_sent_from_outside_the_eu_unless_a_read_found_it_inside() {
     const TENANT: &str = "acme";
@@ -4828,6 +4830,14 @@ async fn a_suppliers_item_is_sent_from_outside_the_eu_unless_a_read_found_it_ins
         .unwrap()
         .id;
     let tree = tree.as_str();
+    // The shop's own goods leave from where the merchant says.
+    assert!(!outside(tree, "DE").await);
+    catalog
+        .set_sent_from_outside("alice", tree, true)
+        .await
+        .unwrap();
+    assert!(outside(tree, "DE").await);
+    assert!(outside(tree, "FR").await);
 
     let links = timada_aliexpress::Command::new(store.clone(), TENANT);
     let link_id = links
@@ -4835,7 +4845,7 @@ async fn a_suppliers_item_is_sent_from_outside_the_eu_unless_a_read_found_it_ins
         .await
         .unwrap();
     // Being imported, it fills nothing yet.
-    assert!(!outside(tree, "DE").await);
+    assert!(outside(tree, "DE").await);
     links
         .record_import("alice", &link_id, tree, Vec::new())
         .await
@@ -4844,7 +4854,8 @@ async fn a_suppliers_item_is_sent_from_outside_the_eu_unless_a_read_found_it_ins
     assert!(outside(tree, "DE").await);
     assert!(outside(tree, "FR").await);
 
-    // A read found it shipped from a warehouse in the EU.
+    // A read found it shipped from a warehouse in the EU: the supplier's
+    // reads say where its item leaves from, whatever the merchant said.
     catalog
         .set_border_free("aliexpress", tree, true)
         .await
@@ -4869,8 +4880,15 @@ async fn a_suppliers_item_is_sent_from_outside_the_eu_unless_a_read_found_it_ins
         .unwrap();
     assert!(outside(tree, "DE").await);
     assert!(!outside(tree, "FR").await);
-    // No longer the supplier's item: the shop's own again.
+    // No longer the supplier's item: the shop's own again, sent from
+    // where the merchant said.
     links.unlink("alice", &link_id).await.unwrap();
+    assert!(outside(tree, "DE").await);
+    assert!(outside(tree, "FR").await);
+    catalog
+        .set_sent_from_outside("alice", tree, false)
+        .await
+        .unwrap();
     assert!(!outside(tree, "DE").await);
 }
 

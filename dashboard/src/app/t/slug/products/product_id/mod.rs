@@ -811,6 +811,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             vat,
             what_if,
             countries,
+            link.is_some(),
         ))
     } else {
         None
@@ -2087,6 +2088,14 @@ pub struct OwnCostsForm {
     pub import: String,
     #[serde(default)]
     pub import_share: String,
+    /// Whether the form asked where the shop sends it from: it does not
+    /// for a supplier's item, whose reads say.
+    #[serde(default)]
+    pub origin_asked: Option<String>,
+    /// Ticked when the shop sends it from outside the EU; an unticked
+    /// checkbox is not sent at all.
+    #[serde(default)]
+    pub outside: Option<String>,
 }
 
 #[derive(serde::Deserialize)]

@@ -721,6 +721,19 @@ test("a shop says what its goods and its sales cost, reads each margin, and its 
   await expect(page.getByRole("status")).toContainText("Costs saved.");
   await expect(page.getByLabel("Sending one (EUR)")).toHaveValue("0.00");
   await expect(row.locator("[data-margin]")).toHaveAttribute("data-margin", "806");
+  // The shop sends it itself from outside the EU: its word, kept with the
+  // other costs, and taken back the same way.
+  const outside = page.getByLabel("The shop sends it from outside the EU");
+  await expect(outside).not.toBeChecked();
+  await outside.check();
+  await page.getByRole("button", { name: "Record these" }).click();
+  await expect(page.getByRole("status")).toContainText("Costs saved.");
+  await expect(outside).toBeChecked();
+  await expect(page.getByLabel("Sending one (EUR)")).toHaveValue("0.00");
+  await outside.uncheck();
+  await page.getByRole("button", { name: "Record these" }).click();
+  await expect(page.getByRole("status")).toContainText("Costs saved.");
+  await expect(outside).not.toBeChecked();
 
   // The feed says the tier in the label given to it.
   await page.goto(`/t/${slug}/api-keys`);

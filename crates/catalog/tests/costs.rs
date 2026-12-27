@@ -254,6 +254,29 @@ async fn a_product_has_sending_and_import_costs_of_its_own() {
     assert!(inside.shipped_inside && inside.unit_costs(None).inside);
     cmd.set_shipped_inside(ALICE, &id, false).await.unwrap();
     assert!(cmd.load_product_costs(&id).await.unwrap().is_empty());
+    // Where the shop sends it from is the merchant's word, written once.
+    // It counts while no supplier's item stands behind the product, whose
+    // reads say otherwise.
+    let before = cost_events(&cmd, &id).await;
+    cmd.set_sent_from_outside(ALICE, &id, false).await.unwrap();
+    cmd.set_sent_from_outside(ALICE, &id, true).await.unwrap();
+    cmd.set_sent_from_outside(ALICE, &id, true).await.unwrap();
+    assert_eq!(cost_events(&cmd, &id).await, before + 1);
+    let outside = cmd.load_product_costs(&id).await.unwrap();
+    assert!(outside.sent_from_outside);
+    assert!(outside.leaves_from_outside(false));
+    assert!(outside.leaves_from_outside(true));
+    let read_inside = timada_catalog::ProductCosts {
+        border_free: true,
+        ..outside.clone()
+    };
+    assert!(!read_inside.leaves_from_outside(true));
+    assert!(read_inside.leaves_from_outside(false));
+    cmd.set_sent_from_outside(ALICE, &id, false).await.unwrap();
+    let own_goods = cmd.load_product_costs(&id).await.unwrap();
+    assert!(own_goods.is_empty());
+    assert!(!own_goods.leaves_from_outside(false));
+    assert!(own_goods.leaves_from_outside(true));
 
     cmd.archive_product(ALICE, &id).await.unwrap();
     assert!(matches!(
