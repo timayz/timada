@@ -357,9 +357,9 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
       await expect(page.getByRole("status")).toContainText("The market is being checked.");
       // The page follows the check: what was found shows without a load.
       await expect(found("market_check")).toContainText("2 of 2 addresses do not answer", { timeout: 30_000 });
-      await expect(found("market_check")).toContainText("/de/kratzbaume/kratzbaum (404)");
+      await expect(found("market_check")).toContainText("/de/kratzbaume/kratzbaum?country=DE (404)");
       await expect(step("market_check")).toHaveAttribute("data-launch-state", "todo");
-      expect(asked.sort()).toEqual(["/de/kratzbaume", "/de/kratzbaume/kratzbaum"]);
+      expect(asked.sort()).toEqual(["/de/kratzbaume", "/de/kratzbaume/kratzbaum?country=DE"]);
       // Released in German, the storefront answers: checked again, it holds.
       speaksGerman = true;
       await step("market_check").getByRole("button", { name: "Check the market" }).click();
