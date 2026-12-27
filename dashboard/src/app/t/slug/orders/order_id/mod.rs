@@ -411,11 +411,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             format_time(pending.requested_at)
         ),
         (None, None, None) => match order.payment.capture_before {
-            Some(before) => format!("{amount} held on the card until {}", format_time(before)),
-            None => format!("{amount} held on the card"),
+            Some(before) => format!("{amount} held until {}", format_time(before)),
+            None => format!("{amount} held"),
         },
     };
     let payment = format!("{payment} · {}", order.payment.payment_id);
+    // What the shopper paid with, as buyers know it; a method without a
+    // known name is shown as the provider names it.
+    let paid_with_method = order.paid_with.clone();
+    let paid_with = paid_with_method.as_deref().map(|method| match method {
+        timada_invoicing::PAYMENT_METHOD_CARD => "Card".to_owned(),
+        other => timada_invoicing::payment_method_name(other)
+            .unwrap_or(other)
+            .to_owned(),
+    });
     let awaits_supplier = order.awaits_supplier() && order.pending_capture.is_none();
     // Still only held while AliExpress may have the order: the merchant is
     // to take it before the hold lapses, or rule AliExpress out.
@@ -492,6 +501,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     )
                     fact(term: "Placed", <time datetime=(order.placed_at)>(format_time(order.placed_at))</time>)
                     fact(term: "Payment", attrs: attributes! { data-order-payment=(order.payment_state()) }, (&payment))
+                    if let Some(paid_with) = &paid_with {
+                        fact(term: "Paid with", attrs: attributes! { data-order-paid-with=(paid_with_method.as_deref().unwrap_or_default()) }, (paid_with))
+                    }
                     if awaits_supplier {
                         fact(term: "Taken", attrs: attributes! { data-order-awaits-supplier="" }, "once its goods are bought from the supplier (" (order.supplier.as_deref().unwrap_or_default()) ")")
                     }

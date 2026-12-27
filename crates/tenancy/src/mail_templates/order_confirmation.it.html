@@ -7,7 +7,7 @@
 <p>Grazie per il tuo ordine su <strong>{{ shop.name }}</strong>.</p>
 <p>Ordine <strong>{{ order.reference }}</strong></p>
 {% if payment_held %}
-<p>Per ora non ti viene addebitato nulla: l'importo è bloccato sulla tua carta e verrà prelevato quando il tuo ordine sarà confermato.</p>
+<p>Per ora non ti viene addebitato nulla: l'importo è solo bloccato e verrà prelevato quando il tuo ordine sarà confermato.</p>
 {% endif %}
 <table cellpadding="4" style="border-collapse: collapse;">
 {% for line in order.lines %}

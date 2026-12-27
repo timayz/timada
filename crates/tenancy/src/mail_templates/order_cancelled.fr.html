@@ -8,7 +8,7 @@
 {% if refunded %}
 <p>La somme que vous avez payée est en cours de remboursement, sur le moyen de paiement utilisé.</p>
 {% else %}
-<p>Rien n'a été débité : le montant réservé sur votre carte est libéré.</p>
+<p>Rien n'a été débité : le montant réservé est libéré.</p>
 {% endif %}
 <table cellpadding="4" style="border-collapse: collapse;">
 {% for line in order.lines %}

@@ -8,7 +8,7 @@
 {% if refunded %}
 <p>L'importo che hai pagato è in corso di rimborso sul metodo di pagamento che hai usato.</p>
 {% else %}
-<p>Non ti è stato addebitato nulla: l'importo bloccato sulla tua carta è stato sbloccato.</p>
+<p>Non ti è stato addebitato nulla: l'importo bloccato è stato sbloccato.</p>
 {% endif %}
 <table cellpadding="4" style="border-collapse: collapse;">
 {% for line in order.lines %}

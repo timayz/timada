@@ -8,7 +8,7 @@
 {% if refunded %}
 <p>Der gezahlte Betrag wird über die verwendete Zahlungsart erstattet.</p>
 {% else %}
-<p>Es wurde nichts abgebucht: Der auf Ihrer Karte reservierte Betrag wird freigegeben.</p>
+<p>Es wurde nichts abgebucht: Der reservierte Betrag wird freigegeben.</p>
 {% endif %}
 <table cellpadding="4" style="border-collapse: collapse;">
 {% for line in order.lines %}

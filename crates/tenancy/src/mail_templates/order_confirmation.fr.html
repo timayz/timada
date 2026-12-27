@@ -7,7 +7,7 @@
 <p>Merci pour votre commande chez <strong>{{ shop.name }}</strong>.</p>
 <p>Commande <strong>{{ order.reference }}</strong></p>
 {% if payment_held %}
-<p>Rien n'est encore débité : le montant est réservé sur votre carte et prélevé une fois votre commande confirmée.</p>
+<p>Rien n'est encore débité : le montant est seulement réservé, et prélevé une fois votre commande confirmée.</p>
 {% endif %}
 <table cellpadding="4" style="border-collapse: collapse;">
 {% for line in order.lines %}

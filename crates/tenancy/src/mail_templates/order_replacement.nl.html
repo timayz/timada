@@ -14,7 +14,7 @@
 </ul>
 {% endfor %}
 <p>{% if paid %}Of we halen het uit je bestelling en betalen het terug.{% else %}Of we halen het uit je bestelling, en het wordt je niet aangerekend.{% endif %}</p>
-<p>{% if paid %}Je betaling is bij de bestelling afgeschreven. Kies vóór <strong>{{ answer_before }}</strong>. Zonder antwoord tegen dan wordt het uit je bestelling gehaald en terugbetaald, en de rest wordt gewoon verzonden.{% else %}Er is niets afgeschreven: het bedrag is alleen gereserveerd op je kaart. Kies vóór <strong>{{ answer_before }}</strong>. Zonder antwoord tegen dan wordt je bestelling geannuleerd en het op je kaart gereserveerde bedrag vrijgegeven.{% endif %}</p>
+<p>{% if paid %}Je betaling is bij de bestelling afgeschreven. Kies vóór <strong>{{ answer_before }}</strong>. Zonder antwoord tegen dan wordt het uit je bestelling gehaald en terugbetaald, en de rest wordt gewoon verzonden.{% else %}Er is niets afgeschreven: het bedrag is alleen gereserveerd. Kies vóór <strong>{{ answer_before }}</strong>. Zonder antwoord tegen dan wordt je bestelling geannuleerd en het op je kaart gereserveerde bedrag vrijgegeven.{% endif %}</p>
 {% if link %}
 <p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Kiezen op de pagina van je bestelling</a></p>
 {% endif %}

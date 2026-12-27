@@ -67,6 +67,15 @@ const PAYMENT_METHOD_NAMES: &[(&str, &str)] = &[
     ("zip", "Zip"),
 ];
 
+/// The name a buyer knows a provider's payment method by (`ideal`:
+/// *iDEAL*), for those written under a name of their own.
+pub fn payment_method_name(method: &str) -> Option<&'static str> {
+    PAYMENT_METHOD_NAMES
+        .iter()
+        .find(|(name, _)| *name == method)
+        .map(|(_, known)| *known)
+}
+
 /// How an invoice says it was paid, after *payée* : *par carte bancaire*,
 /// *par iDEAL*, *en ligne*. `method` is the document's `payment_method`:
 /// one of the `PAYMENT_METHOD_*` values, or the provider's name of what
@@ -77,13 +86,8 @@ pub fn payment_wording(method: Option<&str>) -> String {
     match method {
         Some(PAYMENT_METHOD_CARD) | None => "par carte bancaire".to_owned(),
         Some(PAYMENT_METHOD_OUTSIDE) => "par règlement direct auprès du vendeur".to_owned(),
-        Some(other) => PAYMENT_METHOD_NAMES
-            .iter()
-            .find(|(name, _)| *name == other)
-            .map_or_else(
-                || "en ligne".to_owned(),
-                |(_, known)| format!("par {known}"),
-            ),
+        Some(other) => payment_method_name(other)
+            .map_or_else(|| "en ligne".to_owned(), |known| format!("par {known}")),
     }
 }
 
