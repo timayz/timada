@@ -110,7 +110,7 @@ async fn an_order_keeps_what_its_sale_cost_when_it_was_made() {
         .await
         .unwrap();
     let placed = orders
-        .place_order(DASHBOARD, &cart_id, payment)
+        .place_order(DASHBOARD, &cart_id, payment, None)
         .await
         .unwrap();
     let order = orders.load_order(&placed.order_id).await.unwrap().unwrap();

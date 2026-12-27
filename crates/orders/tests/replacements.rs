@@ -890,7 +890,7 @@ async fn paid(
         .await
         .unwrap();
     let order_id = orders
-        .place_order(DASHBOARD, &cart_id, payment)
+        .place_order(DASHBOARD, &cart_id, payment, None)
         .await
         .unwrap()
         .order_id;

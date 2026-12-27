@@ -286,7 +286,7 @@ async fn an_order_kept_open_without_its_hold_waits_for_the_merchant() {
         let (_, mut payment) = open_payment(&orders, &cart_id, checkout()).await;
         payment.capture_before = Some(100_000);
         orders
-            .place_order(DASHBOARD, &cart_id, payment)
+            .place_order(DASHBOARD, &cart_id, payment, None)
             .await
             .unwrap()
             .order_id
@@ -377,7 +377,7 @@ async fn orders_due_a_hold_reminder_are_listed_until_reminded() {
         let (_, mut payment) = open_payment(&orders, &cart_id, checkout()).await;
         payment.capture_before = Some(1_000_000);
         orders
-            .place_order(DASHBOARD, &cart_id, payment)
+            .place_order(DASHBOARD, &cart_id, payment, None)
             .await
             .unwrap()
             .order_id
@@ -435,7 +435,7 @@ async fn an_orders_row_carries_the_order_whole_with_its_mails_and_refused_return
     let (_, first) = open_payment(&orders, &cart_id, checkout()).await;
     let (_, second) = open_payment(&orders, &cart_id, checkout()).await;
     let placed = orders
-        .place_order(DASHBOARD, &cart_id, first)
+        .place_order(DASHBOARD, &cart_id, first, None)
         .await
         .unwrap();
     capture(&orders, &placed.order_id).await;

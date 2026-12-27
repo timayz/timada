@@ -43,8 +43,8 @@ use crate::aggregator::{
     Fulfilled, HoldLapseReminded, InvoicingFailed, InvoicingRequested, ItemAdded, ItemRemoved,
     LanguageGiven, LanguageSet, LineUnfilled, MailClaimed, MailDeferred, MailFailed, MailSent,
     MailUndeliverable, MethodAdded, MethodChanged, MethodRemoved, NewsletterOptInSet,
-    NewsletterOptedIn, OffersGranted, OffersTaken, Owed as MailOwed, Paid, PaymentCancelled,
-    PaymentRefused, PaymentReleased, PaymentRequested, PaymentReturnRefused,
+    NewsletterOptedIn, OffersGranted, OffersTaken, Owed as MailOwed, Paid, PaidWith,
+    PaymentCancelled, PaymentRefused, PaymentReleased, PaymentRequested, PaymentReturnRefused,
     PaymentReturnRequested, PaymentReturned, PaymentsDisabled, PaymentsEnabled, Placed,
     QuantitySet, RefundRequested, Refunded, Released as ReferenceReleased, ReplacementAccepted,
     ReplacementDeclined, ReplacementOffered, ReplacementWithdrawn, SettledOutside, ShippingCharged,
@@ -1106,6 +1106,9 @@ pub struct OrderState {
     /// `None` when the browser did not say. The shop's mails about the
     /// order go out in it.
     pub language: Option<String>,
+    /// What the shopper paid with, as the provider names it (`card`,
+    /// `ideal`); `None` when the provider did not say.
+    pub paid_with: Option<String>,
     /// The shopper asked for the shop's news at checkout.
     pub newsletter: bool,
     /// The shopper's IANA time zone, when their browser gave it.
@@ -1710,6 +1713,7 @@ pub fn order_projection<E: Executor>() -> Projection<E, OrderState> {
         .handler(on_billing_address_set())
         .handler(on_shipping_charged())
         .handler(on_language_set())
+        .handler(on_paid_with())
         .handler(on_newsletter_opt_in_set())
         .handler(on_time_zone_set())
         .handler(on_source_set())
@@ -1989,6 +1993,12 @@ async fn on_source_set(event: Event<SourceSet>, order: &mut OrderState) -> anyho
 #[evento::handler]
 async fn on_time_zone_set(event: Event<TimeZoneSet>, order: &mut OrderState) -> anyhow::Result<()> {
     order.time_zone = Some(event.data.time_zone.to_owned());
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_paid_with(event: Event<PaidWith>, order: &mut OrderState) -> anyhow::Result<()> {
+    order.paid_with = Some(event.data.method.to_owned());
     Ok(())
 }
 

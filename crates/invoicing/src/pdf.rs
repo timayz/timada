@@ -14,9 +14,8 @@ use crate::countries::country_name_fr;
 use crate::rates::{ECB_SOURCE, EURO, POUND};
 use crate::tax::TaxRegime;
 use crate::value_object::{
-    Address, DocumentKind, InvoiceLine, PAYMENT_METHOD_CARD, PAYMENT_METHOD_OUTSIDE, TaxDocument,
-    civil_date, excl_vat, format_amount_fr, format_date_fr, format_rate_fr, lines_breakdown,
-    spread,
+    Address, DocumentKind, InvoiceLine, TaxDocument, civil_date, excl_vat, format_amount_fr,
+    format_date_fr, format_rate_fr, lines_breakdown, payment_wording, spread,
 };
 
 /// Layout version 1 (see [`TEMPLATE_VERSION`](crate::TEMPLATE_VERSION)).
@@ -546,13 +545,9 @@ fn inputs(document: &TaxDocument) -> Dict {
         "Articles non expédiés, remplacés par ceux de la facture émise le même jour : avoir sans remboursement."
             .to_owned()
     } else {
-        let method = match document.payment_method.as_deref() {
-            Some(PAYMENT_METHOD_CARD) | None => "carte bancaire",
-            Some(PAYMENT_METHOD_OUTSIDE) => "règlement direct auprès du vendeur",
-            Some(other) => other,
-        };
+        let method = payment_wording(document.payment_method.as_deref());
         let paid = format!(
-            "Facture acquittée : payée par {method} le {}.",
+            "Facture acquittée : payée {method} le {}.",
             format_date_fr(document.paid_at.unwrap_or(document.issued_at))
         );
         if document.is_exchange() {
@@ -572,7 +567,10 @@ fn inputs(document: &TaxDocument) -> Dict {
 mod tests {
     use super::*;
     use crate::rates::ExchangeRate;
-    use crate::value_object::{InvoiceLine, Seller, VatSubtotal, lines_breakdown};
+    use crate::value_object::{
+        InvoiceLine, PAYMENT_METHOD_CARD, PAYMENT_METHOD_ONLINE, PAYMENT_METHOD_OUTSIDE, Seller,
+        VatSubtotal, lines_breakdown,
+    };
 
     #[test]
     fn the_cache_keeps_the_last_asked_within_its_size() {
@@ -735,6 +733,38 @@ mod tests {
             settlement.contains("payée par règlement direct auprès du vendeur le 14/10/2026"),
             "{settlement}"
         );
+    }
+
+    #[test]
+    fn an_invoice_names_what_the_order_was_paid_with() {
+        let paid = |method: Option<&str>| {
+            let document = TaxDocument {
+                payment_method: method.map(str::to_owned),
+                ..invoice(Some("FR85120027016"))
+            };
+            get(&inputs(&document), "settlement")
+        };
+        for (method, wording) in [
+            ("ideal", "payée par iDEAL le 14/10/2026"),
+            ("bancontact", "payée par Bancontact le 14/10/2026"),
+            ("paypal", "payée par PayPal le 14/10/2026"),
+            ("klarna", "payée par Klarna le 14/10/2026"),
+            ("twint", "payée par TWINT le 14/10/2026"),
+            ("card", "payée par carte bancaire le 14/10/2026"),
+            // The provider did not say, or names one this does not know:
+            // no card is claimed, and no provider's word is printed raw.
+            (PAYMENT_METHOD_ONLINE, "payée en ligne le 14/10/2026"),
+            ("some_new_method", "payée en ligne le 14/10/2026"),
+        ] {
+            let settlement = paid(Some(method));
+            assert_eq!(
+                settlement,
+                format!("Facture acquittée : {wording}."),
+                "{method}"
+            );
+        }
+        // Issued when every order was read as paid by card: as it was drawn.
+        assert!(paid(None).contains("payée par carte bancaire le"));
     }
 
     #[test]

@@ -72,7 +72,7 @@ async fn a_paid_order_holds_what_the_payment_was_asked_for() {
         .unwrap();
     assert!(orders.load_order_of_cart(&cart_id).await.unwrap().is_none());
     let placed = orders
-        .place_order(DASHBOARD, &cart_id, payment.clone())
+        .place_order(DASHBOARD, &cart_id, payment.clone(), Some("paypal"))
         .await
         .unwrap();
     assert_eq!(placed.order_id, order_id(&cart_id));
@@ -80,6 +80,8 @@ async fn a_paid_order_holds_what_the_payment_was_asked_for() {
     let order = orders.load_order(&placed.order_id).await.unwrap().unwrap();
     // Held on the shopper's card, nothing taken yet.
     assert_eq!(order.status, OrderStatus::Authorized);
+    // What the provider said it was paid with.
+    assert_eq!(order.paid_with.as_deref(), Some("paypal"));
     assert_eq!(order.payment, payment);
     assert_eq!(order.payment_state(), "held");
     assert_eq!(order.outstanding_cents(), 0);
@@ -109,11 +111,11 @@ async fn the_same_payment_told_twice_is_one_order() {
     let (_, payment) = open_payment(&orders, &cart_id, checkout()).await;
 
     let first = orders
-        .place_order(DASHBOARD, &cart_id, payment.clone())
+        .place_order(DASHBOARD, &cart_id, payment.clone(), None)
         .await
         .unwrap();
     let again = orders
-        .place_order(DASHBOARD, &cart_id, payment)
+        .place_order(DASHBOARD, &cart_id, payment, None)
         .await
         .unwrap();
     assert_eq!(first, again);
@@ -129,10 +131,10 @@ async fn a_second_payment_of_an_ordered_cart_is_a_duplicate() {
     let (_, second) = open_payment(&orders, &cart_id, checkout()).await;
 
     let placed = orders
-        .place_order(DASHBOARD, &cart_id, first)
+        .place_order(DASHBOARD, &cart_id, first, None)
         .await
         .unwrap();
-    let duplicate = orders.place_order(DASHBOARD, &cart_id, second).await;
+    let duplicate = orders.place_order(DASHBOARD, &cart_id, second, None).await;
     assert!(
         matches!(&duplicate, Err(OrderError::DuplicatePayment { order_id }) if *order_id == placed.order_id),
         "{duplicate:?}"
@@ -154,6 +156,7 @@ async fn a_payment_must_match_what_was_asked_for() {
                 amount_cents: 1,
                 ..payment.clone()
             },
+            None,
         )
         .await;
     assert!(
@@ -168,6 +171,7 @@ async fn a_payment_must_match_what_was_asked_for() {
                 payment_id: "pi_other".into(),
                 ..payment
             },
+            None,
         )
         .await;
     assert!(
@@ -765,7 +769,7 @@ async fn a_payment_left_unconfirmed_is_cancelled_once_and_closes_the_request() {
     // Nor can the cancelled payment still place the order.
     assert!(matches!(
         orders
-            .place_order(DASHBOARD, &cart_id, payment.clone())
+            .place_order(DASHBOARD, &cart_id, payment.clone(), None)
             .await,
         Err(OrderError::PaymentNotFound)
     ));
@@ -773,7 +777,7 @@ async fn a_payment_left_unconfirmed_is_cancelled_once_and_closes_the_request() {
     // The shopper asks again and pays: that payment is no longer cancellable.
     let (_, again) = open_payment(&orders, &cart_id, checkout()).await;
     orders
-        .place_order(DASHBOARD, &cart_id, again.clone())
+        .place_order(DASHBOARD, &cart_id, again.clone(), None)
         .await
         .unwrap();
     assert!(matches!(

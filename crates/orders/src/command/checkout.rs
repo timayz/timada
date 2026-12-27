@@ -11,9 +11,10 @@ use crate::aggregator::{
     BillingAddressGiven, BillingAddressSet, BrowserGiven, BrowserSet, BuyerIdentified, CheckedOut,
     CheckoutClaimed, CheckoutRequested, Claimed, CostsKept, CostsReckoned, DiscountGranted,
     Discounted, LanguageGiven, LanguageSet, NewsletterOptInSet, NewsletterOptedIn, OffersGranted,
-    OffersTaken, Paid, PaymentCancelled, PaymentRefused, PaymentRequested, PaymentReturnRefused,
-    PaymentReturnRequested, PaymentReturned, Placed, Released, ShippingCharged, ShippingGranted,
-    ShippingMethodChosen, SourceGiven, SourceSet, TimeZoneGiven, TimeZoneSet,
+    OffersTaken, Paid, PaidWith, PaymentCancelled, PaymentRefused, PaymentRequested,
+    PaymentReturnRefused, PaymentReturnRequested, PaymentReturned, Placed, Released,
+    ShippingCharged, ShippingGranted, ShippingMethodChosen, SourceGiven, SourceSet, TimeZoneGiven,
+    TimeZoneSet,
 };
 use crate::error::OrderError;
 use crate::value_object::{
@@ -1573,15 +1574,17 @@ impl<E: Executor> super::Command<E> {
     /// back. A second payment of a cart already ordered is
     /// `DuplicatePayment` (the caller releases it); one that does not hold
     /// what the cart was priced at is `AmountMismatch`; one on its way back
-    /// is `PaymentNotFound`.
+    /// is `PaymentNotFound`. `method` is what the shopper paid with, as the
+    /// provider names it (`card`, `paypal`), when it said so.
     pub async fn place_order(
         &self,
         actor: &str,
         cart_id: &str,
         payment: Payment,
+        method: Option<&str>,
         routing_key: Option<String>,
     ) -> Result<PlacedOrder, OrderError> {
-        self.place(actor, cart_id, payment, false, routing_key)
+        self.place(actor, cart_id, payment, method, false, routing_key)
             .await
     }
 
@@ -1596,9 +1599,11 @@ impl<E: Executor> super::Command<E> {
         actor: &str,
         cart_id: &str,
         payment: Payment,
+        method: Option<&str>,
         routing_key: Option<String>,
     ) -> Result<PlacedOrder, OrderError> {
-        self.place(actor, cart_id, payment, true, routing_key).await
+        self.place(actor, cart_id, payment, method, true, routing_key)
+            .await
     }
 }
 
@@ -1610,6 +1615,7 @@ impl<E: Executor> super::Command<E> {
         actor: &str,
         cart_id: &str,
         payment: Payment,
+        method: Option<&str>,
         taken: bool,
         routing_key: Option<String>,
     ) -> Result<PlacedOrder, OrderError> {
@@ -1676,6 +1682,12 @@ impl<E: Executor> super::Command<E> {
                 name: shipping.name.clone(),
                 amount_cents: shipping.amount_cents,
                 charged_by: actor.to_owned(),
+            });
+        }
+        if let Some(method) = method.map(str::trim).filter(|method| !method.is_empty()) {
+            write.event(&PaidWith {
+                method: method.to_owned(),
+                told_by: actor.to_owned(),
             });
         }
         if let Some(language) = &request.language {

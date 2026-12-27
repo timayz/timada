@@ -28,7 +28,9 @@ pub mod book {
             order_reference: String,
             /// Unix seconds the order was paid at.
             paid_at: u64,
-            /// [`PAYMENT_METHOD_CARD`](crate::PAYMENT_METHOD_CARD).
+            /// What paid it: a `PAYMENT_METHOD_*` value, or the provider's
+            /// name of the method (`ideal`, `paypal`), worded by
+            /// [`payment_wording`](crate::payment_wording).
             payment_method: String,
             seller: Seller,
             buyer: Address,

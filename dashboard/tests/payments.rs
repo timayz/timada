@@ -79,6 +79,9 @@ struct FakeStripe {
     cancelled: Mutex<Vec<String>>,
     /// Payments Stripe cancelled on its own, their hold lapsed.
     lapsed: Mutex<Vec<String>>,
+    /// What Stripe says a confirmed payment was paid with (`ideal`), when
+    /// it says so.
+    method: Mutex<Option<String>>,
     refunds: Mutex<Vec<(String, u64)>>,
     /// Stripe is down: opening a payment fails.
     down: std::sync::atomic::AtomicBool,
@@ -116,6 +119,11 @@ impl FakeStripe {
     /// Bancontact): it is taken at once.
     fn take(&self, payment_id: &str) {
         self.captured.lock().unwrap().push(payment_id.to_owned());
+    }
+
+    /// Stripe names what payments are paid with from now on.
+    fn pays_with(&self, method: &str) {
+        *self.method.lock().unwrap() = Some(method.to_owned());
     }
 
     /// The hold lapses: Stripe cancels the payment on its own.
@@ -270,6 +278,7 @@ impl PaymentGateway for FakeStripe {
             },
             currency: new.currency.to_ascii_lowercase(),
             capture_before: None,
+            method: self.method.lock().unwrap().clone(),
             lapsed: self.is(&self.lapsed, &open.payment_id),
             metadata: new.metadata.clone(),
         })
@@ -2725,6 +2734,7 @@ async fn a_payment_taken_when_the_shopper_pays_places_the_order_paid() {
     let PaymentAnswer::Requested(payment) = h.ask(&acme, &cart_id, Some(2500)).await else {
         panic!("a payment is opened");
     };
+    h.stripe.pays_with("ideal");
     h.stripe.take(&payment.payment_id);
     let body = succeeded(&payment.payment_id);
     let Outcome::Paid { order_id } = h.webhook(&acme, &body, signed(&body)).await else {
@@ -2732,6 +2742,8 @@ async fn a_payment_taken_when_the_shopper_pays_places_the_order_paid() {
     };
     let order = orders.load_order(&order_id).await.unwrap().unwrap();
     assert_eq!(order.status, OrderStatus::Paid);
+    // What Stripe said it was paid with is the order's to keep.
+    assert_eq!(order.paid_with.as_deref(), Some("ideal"));
     assert_eq!(order.paid_cents, 2500);
     assert_eq!(order.supplier.as_deref(), Some("aliexpress"));
     assert_eq!(order.pending_capture, None);
@@ -2755,6 +2767,8 @@ async fn a_payment_taken_when_the_shopper_pays_places_the_order_paid() {
     let invoice =
         eventually(async || invoicing.load_invoice_of_order(&order_id).await.unwrap()).await;
     assert_eq!(invoice.total_cents, 2500);
+    // The invoice names it, not a card (#1058).
+    assert_eq!(invoice.payment_method.as_deref(), Some("ideal"));
 
     // The merchant cancels it: no hold to give back, the money is refunded.
     orders
@@ -3497,6 +3511,8 @@ async fn a_checkout_goes_through_stripe_test_mode() {
         order.payment.capture_before.is_some(),
         "a card says until when"
     );
+    // Stripe's charge names what paid it (#1058).
+    assert_eq!(order.paid_with.as_deref(), Some("card"));
     assert_eq!(order.cart_id, cart_id);
     assert_eq!(order.total_cents, 2500);
     assert_eq!(order.payment.payment_id, payment.payment_id);

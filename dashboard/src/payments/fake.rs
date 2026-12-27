@@ -34,6 +34,7 @@ impl FakeGateway {
                 amount_received: 0,
                 currency: "eur".to_owned(),
                 capture_before: None,
+                method: Some("card".to_owned()),
                 lapsed: false,
                 metadata: HashMap::from([
                     (METADATA_TENANT.to_owned(), tenant_id.to_owned()),

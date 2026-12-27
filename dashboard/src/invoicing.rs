@@ -35,7 +35,7 @@ use timada_invoicing::rates::{EURO, POUND};
 use timada_invoicing::tax::TaxProfile;
 use timada_invoicing::{
     Address, InvoiceDiscount, InvoiceShipping, InvoicingError, NewCreditNote, NewExchange,
-    NewInvoice, NewInvoiceLine, PAYMENT_METHOD_CARD, PAYMENT_METHOD_OUTSIDE, Seller, TaxDocument,
+    NewInvoice, NewInvoiceLine, PAYMENT_METHOD_ONLINE, PAYMENT_METHOD_OUTSIDE, Seller, TaxDocument,
 };
 use timada_orders::OrderState;
 use timada_orders::aggregator::{
@@ -231,7 +231,9 @@ async fn issue_invoice<E: Executor>(
     let payment_method = if order.settled_outside.is_some() {
         PAYMENT_METHOD_OUTSIDE
     } else {
-        PAYMENT_METHOD_CARD
+        // What the provider said the shopper paid with; an order that was
+        // never told is only known to be paid through it.
+        order.paid_with.as_deref().unwrap_or(PAYMENT_METHOD_ONLINE)
     };
     let tenancy = timada_tenancy::Command(platform.0.clone());
     let link = tenancy

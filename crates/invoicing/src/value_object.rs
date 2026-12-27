@@ -18,11 +18,74 @@ pub const CREDIT_NOTE_PREFIX: &str = "A";
 /// The layout a document is drawn with. Recorded in the document: a new
 /// layout is a new version, and a document keeps the one it was issued with.
 pub const TEMPLATE_VERSION: u16 = 1;
-/// How a storefront order was paid: through the provider, by card.
+/// How a storefront order was paid: through the provider, by card. An
+/// order paid through the provider with anything else carries the
+/// provider's own name of it (`ideal`, `paypal`): see [`payment_wording`].
 pub const PAYMENT_METHOD_CARD: &str = "card";
+/// How a storefront order was paid: through the provider, which did not
+/// say with what (an order placed before orders kept it).
+pub const PAYMENT_METHOD_ONLINE: &str = "online";
 /// How a storefront order was paid: settled between the merchant and the
 /// shopper outside the platform, once the card hold had lapsed.
 pub const PAYMENT_METHOD_OUTSIDE: &str = "outside";
+
+/// The methods a provider names that are written under a name of their own
+/// on an invoice: the provider's name, then the name a buyer knows it by,
+/// the same in every language.
+const PAYMENT_METHOD_NAMES: &[(&str, &str)] = &[
+    ("affirm", "Affirm"),
+    ("afterpay_clearpay", "Afterpay / Clearpay"),
+    ("alipay", "Alipay"),
+    ("alma", "Alma"),
+    ("amazon_pay", "Amazon Pay"),
+    ("bancontact", "Bancontact"),
+    ("billie", "Billie"),
+    ("bizum", "Bizum"),
+    ("blik", "BLIK"),
+    ("cashapp", "Cash App Pay"),
+    ("eps", "EPS"),
+    ("giropay", "giropay"),
+    ("ideal", "iDEAL"),
+    ("kakao_pay", "Kakao Pay"),
+    ("klarna", "Klarna"),
+    ("link", "Link"),
+    ("mb_way", "MB WAY"),
+    ("mobilepay", "MobilePay"),
+    ("naver_pay", "Naver Pay"),
+    ("p24", "Przelewy24"),
+    ("payco", "PAYCO"),
+    ("paypal", "PayPal"),
+    ("revolut_pay", "Revolut Pay"),
+    ("samsung_pay", "Samsung Pay"),
+    ("satispay", "Satispay"),
+    ("scalapay", "Scalapay"),
+    ("sunbit", "Sunbit"),
+    ("swish", "Swish"),
+    ("twint", "TWINT"),
+    ("vipps", "Vipps"),
+    ("wechat_pay", "WeChat Pay"),
+    ("zip", "Zip"),
+];
+
+/// How an invoice says it was paid, after *payée* : *par carte bancaire*,
+/// *par iDEAL*, *en ligne*. `method` is the document's `payment_method`:
+/// one of the `PAYMENT_METHOD_*` values, or the provider's name of what
+/// paid it. A document with none was issued when every order was read as
+/// paid by card, and keeps that wording; a name this does not know is not
+/// printed, the invoice then only says it was paid online.
+pub fn payment_wording(method: Option<&str>) -> String {
+    match method {
+        Some(PAYMENT_METHOD_CARD) | None => "par carte bancaire".to_owned(),
+        Some(PAYMENT_METHOD_OUTSIDE) => "par règlement direct auprès du vendeur".to_owned(),
+        Some(other) => PAYMENT_METHOD_NAMES
+            .iter()
+            .find(|(name, _)| *name == other)
+            .map_or_else(
+                || "en ligne".to_owned(),
+                |(_, known)| format!("par {known}"),
+            ),
+    }
+}
 
 /// The index stream of an order's invoice.
 pub fn invoice_id(order_id: &str) -> String {

@@ -304,7 +304,7 @@ async fn an_order_placed_at_once_elsewhere_gives_its_reference_back() {
     // given back.
     elsewhere.arm(&cart_id, payment.clone());
     let placed = orders
-        .place_order(DASHBOARD, &cart_id, payment)
+        .place_order(DASHBOARD, &cart_id, payment, None)
         .await
         .unwrap();
     let order = orders.load_order(&placed.order_id).await.unwrap().unwrap();
@@ -411,7 +411,7 @@ impl Executor for PlacedElsewhere {
             let armed = self.armed.lock().unwrap().take();
             if let Some((cart_id, payment)) = armed {
                 Command::new(self.store.clone(), TENANT)
-                    .place_order(DASHBOARD, &cart_id, payment)
+                    .place_order(DASHBOARD, &cart_id, payment, None)
                     .await
                     .unwrap();
             }
