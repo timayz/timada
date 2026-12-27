@@ -2553,11 +2553,7 @@ async fn a_checkout_estimates_the_vat_of_goods_sent_from_outside_the_eu() {
                 .unwrap();
             cart_id.get_or_insert(id);
         }
-        store
-            .cart(&cart_id.unwrap(), None)
-            .await
-            .unwrap()
-            .unwrap()
+        store.cart(&cart_id.unwrap(), None).await.unwrap().unwrap()
     };
     let said = |cart: &timada_storefront::CartView, country: &str| {
         cart.vat_estimate(country)
@@ -2583,7 +2579,10 @@ async fn a_checkout_estimates_the_vat_of_goods_sent_from_outside_the_eu() {
     // The mug beside them is taxed as before, at home: two countries' VAT
     // in one total to Germany, one rate in France.
     let both = cart_of(&[&mug, &tree]).await;
-    assert_eq!(said(&both, "DE"), Some(("VAT FR + DE".to_owned(), 208 + 958)));
+    assert_eq!(
+        said(&both, "DE"),
+        Some(("VAT FR + DE".to_owned(), 208 + 958))
+    );
     assert_eq!(said(&both, "FR"), Some(("VAT FR 20%".to_owned(), 1208)));
     // A sofa worth more than 150 € without VAT is taxed when it is
     // imported: the total holds no VAT for it, in France either, and the
