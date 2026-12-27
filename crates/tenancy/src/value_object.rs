@@ -675,6 +675,37 @@ pub fn normalize_uk_vat_number(vat_number: &str) -> Result<String, crate::Tenanc
     }
 }
 
+/// The numbers ISO 3166 gives the EU's members: an IOSS number names the
+/// one that registered the seller by its three digits.
+const EU_NUMERIC_CODES: [&str; 27] = [
+    "040", "056", "100", "191", "196", "203", "208", "233", "246", "250", "276", "300", "348",
+    "372", "380", "428", "440", "442", "470", "528", "616", "620", "642", "703", "705", "724",
+    "752",
+];
+
+/// Strips spaces, dots and dashes, uppercases and checks a number of the
+/// EU's Import One-Stop Shop: `IM`, the three digits of the member that
+/// registered the seller (250 for France), and seven more. Its last digit
+/// is a check whose rule the EU does not publish: it is not verified.
+/// Returned as `IM` and the ten digits.
+pub fn normalize_ioss_number(number: &str) -> Result<String, crate::TenancyError> {
+    let typed: String = number
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '.' | '-'))
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let digits = typed
+        .strip_prefix("IM")
+        .ok_or(crate::TenancyError::InvalidIossNumber)?;
+    if digits.len() != 10
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || !EU_NUMERIC_CODES.contains(&&digits[..3])
+    {
+        return Err(crate::TenancyError::InvalidIossNumber);
+    }
+    Ok(format!("IM{digits}"))
+}
+
 /// Trims a required piece of the legal identity and checks its length.
 pub(crate) fn normalize_legal_text(text: &str, max: usize) -> Result<String, crate::TenancyError> {
     let text = text.trim();
@@ -722,6 +753,30 @@ mod legal_tests {
         );
         assert!(normalize_vat_number("FR86120027016", "12002701600092").is_err());
         assert!(normalize_vat_number("FR85120027017", "12002701600092").is_err());
+    }
+
+    #[test]
+    fn an_ioss_number_names_the_member_that_registered_the_seller() {
+        assert_eq!(
+            normalize_ioss_number("im 250 123 4567").unwrap(),
+            "IM2501234567"
+        );
+        assert_eq!(
+            normalize_ioss_number("IM372-1234567").unwrap(),
+            "IM3721234567"
+        );
+        for refused in [
+            // No `IM`, an intermediary's number, too short, too long, a
+            // country outside the EU (826 is the United Kingdom's).
+            "2501234567",
+            "IN2501234567",
+            "IM250123456",
+            "IM25012345678",
+            "IM8261234567",
+            "",
+        ] {
+            assert!(normalize_ioss_number(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

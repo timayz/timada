@@ -58,6 +58,8 @@ pub enum TenancyError {
     OssWithoutVatNumber,
     #[error("a United Kingdom VAT number is GB and nine digits that pass the check")]
     InvalidUkVatNumber,
+    #[error("an IOSS number is IM, the three digits of an EU country and seven more")]
+    InvalidIossNumber,
     #[error("company not found")]
     CompanyNotFound,
     #[error("a company with this SIREN is already registered: ask its owner to add you")]
@@ -200,6 +202,7 @@ impl TenancyError {
             Self::InvalidVatNumber => "invalid_vat_number",
             Self::OssWithoutVatNumber => "oss_without_vat_number",
             Self::InvalidUkVatNumber => "invalid_uk_vat_number",
+            Self::InvalidIossNumber => "invalid_ioss_number",
             Self::CompanyNotFound => "company_not_found",
             Self::SirenTaken => "siren_taken",
             Self::SirenMismatch => "siren_mismatch",

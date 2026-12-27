@@ -5,6 +5,7 @@
 //! United Kingdom's VAT.
 
 pub mod aliexpress;
+pub mod ioss;
 pub mod live;
 pub mod oss;
 pub mod owners;
@@ -290,6 +291,24 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     <div class="flex flex-wrap items-center gap-3">
                         button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Record the United Kingdom VAT number")
                         <a class=(LINK) href=(href!(uk_vat_return::uk_vat_return, company_id: id.clone())) data-uk-vat-return="">"United Kingdom VAT return"</a>
+                    </div>
+                </form>
+            )
+
+            section_card(
+                title: Some("Import One-Stop Shop (IOSS)"),
+                description: Some("The EU's scheme for goods sent to a consumer in the EU from outside it, in a parcel worth 150 € or less: the seller charges the VAT of the buyer's country at the sale and declares it each month in one member state, so the parcel is not stopped for import VAT."),
+                attrs: attributes! { data-ioss=(company.ioss_number.as_deref().unwrap_or("")) },
+                <form method="post" action=(href!(ioss::ioss, company_id: id.clone())) class="grid gap-4">
+                    field(
+                        field_label(attrs: attributes! { for="ioss-number" }, "IOSS number (blank when not registered)")
+                        input(attrs: attributes! {
+                            id="ioss-number" name="number" maxlength="20" placeholder="IM2501234567"
+                            value=(company.ioss_number.as_deref().unwrap_or("")) class="font-mono sm:max-w-sm"
+                        })
+                    )
+                    <div>
+                        button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Record the IOSS number")
                     </div>
                 </form>
             )

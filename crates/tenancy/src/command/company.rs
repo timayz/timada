@@ -9,7 +9,7 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 use ulid::Ulid;
 
 use crate::aggregator::company::{
-    AliexpressAuthorized, AliexpressDisconnected, AliexpressLapsed, Created, IdentitySet,
+    AliexpressAuthorized, AliexpressDisconnected, AliexpressLapsed, Created, IdentitySet, IossSet,
     OwnerAdded, OwnerRemoved, UkVatSet,
 };
 use crate::aggregator::company_series::Claimed as SeriesClaimed;
@@ -17,8 +17,8 @@ use crate::aggregator::company_siren::{Claimed as SirenClaimed, Released as Sire
 use crate::aggregator::{CompanyLinked, CompanyUnlinked};
 use crate::error::TenancyError;
 use crate::value_object::{
-    PERMISSION_TENANT_MANAGE, company_series_id, company_siren_id, normalize_series_code,
-    normalize_uk_vat_number,
+    PERMISSION_TENANT_MANAGE, company_series_id, company_siren_id, normalize_ioss_number,
+    normalize_series_code, normalize_uk_vat_number,
 };
 
 use super::{AliexpressAuthorization, Command, LegalIdentity, TenantState, normalize_identity};
@@ -44,6 +44,9 @@ pub struct CompanyState {
     /// Its United Kingdom VAT registration number (`GB` and nine digits),
     /// when it is registered there.
     pub uk_vat_number: Option<String>,
+    /// Its number with the EU's Import One-Stop Shop (`IM` and ten
+    /// digits), when it is registered with it.
+    pub ioss_number: Option<String>,
 }
 
 impl CompanyState {
@@ -77,7 +80,14 @@ pub fn company_projection<E: Executor>() -> Projection<E, CompanyState> {
         .handler(on_aliexpress_disconnected())
         .handler(on_aliexpress_lapsed())
         .handler(on_uk_vat_set())
+        .handler(on_ioss_set())
         .strict()
+}
+
+#[evento::handler]
+async fn on_ioss_set(event: Event<IossSet>, company: &mut CompanyState) -> anyhow::Result<()> {
+    company.ioss_number = event.data.number.to_owned();
+    Ok(())
 }
 
 #[evento::handler]
@@ -356,6 +366,39 @@ impl<E: Executor> super::Command<E> {
             .routing_key_opt(routing_key)
             .event(&UkVatSet {
                 vat_number,
+                set_by: actor_user_id.to_owned(),
+            })
+            .commit(&self.0)
+            .await?;
+        Ok(())
+    }
+
+    /// Says whether the company is registered with the EU's Import
+    /// One-Stop Shop: its number there, or `None` (or blank) when it has
+    /// none. Owners only; the same answer is a no-op.
+    pub async fn set_company_ioss(
+        &self,
+        actor_user_id: &str,
+        company_id: &str,
+        number: Option<&str>,
+        routing_key: Option<String>,
+    ) -> Result<(), TenancyError> {
+        let number = number
+            .map(str::trim)
+            .filter(|number| !number.is_empty())
+            .map(normalize_ioss_number)
+            .transpose()?;
+        let company = self
+            .require_company_owner(company_id, actor_user_id)
+            .await?;
+        if company.ioss_number == number {
+            return Ok(());
+        }
+        company
+            .write()?
+            .routing_key_opt(routing_key)
+            .event(&IossSet {
+                number,
                 set_by: actor_user_id.to_owned(),
             })
             .commit(&self.0)
