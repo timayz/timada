@@ -112,6 +112,12 @@ impl FakeStripe {
         self.authorized.lock().unwrap().push(payment_id.to_owned());
     }
 
+    /// The shopper pays with a method that cannot hold money (iDEAL,
+    /// Bancontact): it is taken at once.
+    fn take(&self, payment_id: &str) {
+        self.captured.lock().unwrap().push(payment_id.to_owned());
+    }
+
     /// The hold lapses: Stripe cancels the payment on its own.
     fn lapse(&self, payment_id: &str) {
         self.lapsed.lock().unwrap().push(payment_id.to_owned());
@@ -2702,6 +2708,76 @@ async fn a_payment_stripe_did_not_give_back_is_given_back_by_the_sweep() {
     h.finish().await;
 }
 
+/// A method that cannot hold money takes it when the shopper pays (#971):
+/// the order is paid from its first write, goods a supplier buys first
+/// included, it is invoiced at once, and cancelling it before the supplier
+/// has it gives the money back by a refund.
+#[tokio::test]
+async fn a_payment_taken_when_the_shopper_pays_places_the_order_paid() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let account = h.account(&acme).await;
+    // Goods a supplier buys: a card's money would stay held.
+    *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
+    let (cart_id, _) = h.cart(&acme).await;
+    let PaymentAnswer::Requested(payment) = h.ask(&acme, &cart_id, Some(2500)).await else {
+        panic!("a payment is opened");
+    };
+    h.stripe.take(&payment.payment_id);
+    let body = succeeded(&payment.payment_id);
+    let Outcome::Paid { order_id } = h.webhook(&acme, &body, signed(&body)).await else {
+        panic!("the order is placed, paid");
+    };
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert_eq!(order.paid_cents, 2500);
+    assert_eq!(order.supplier.as_deref(), Some("aliexpress"));
+    assert_eq!(order.pending_capture, None);
+    assert!(!order.hold_at_risk());
+    // Paid in the write that placed it: no reader ever saw its money held.
+    assert_eq!(order.paid_at, Some(order.placed_at));
+    // Nothing was asked of Stripe to take it.
+    assert!(h.stripe.taken.lock().unwrap().is_empty());
+    // Told again, by any of the payment's events: the same order.
+    for body in [body.clone(), authorized(&payment.payment_id)] {
+        assert_eq!(
+            h.webhook(&acme, &body, signed(&body)).await,
+            Outcome::Paid {
+                order_id: order_id.clone()
+            }
+        );
+    }
+
+    // Invoiced at once, before the supplier has the order.
+    let invoicing = timada_invoicing::Command::new(h.store(&acme), &acme.id);
+    let invoice =
+        eventually(async || invoicing.load_invoice_of_order(&order_id).await.unwrap()).await;
+    assert_eq!(invoice.total_cents, 2500);
+
+    // The merchant cancels it: no hold to give back, the money is refunded.
+    orders
+        .request_cancellation("alice", &order_id, "Out of stock".into(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        payments::settle::settle_cancellation(&h.payments, &account, &orders, &order_id)
+            .await
+            .unwrap(),
+        CancelOutcome::Cancelled
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Cancelled);
+    assert_eq!(order.refunded_cents, 2500);
+    assert_eq!(
+        *h.stripe.refunds.lock().unwrap(),
+        vec![(payment.payment_id.clone(), 2500)]
+    );
+    assert!(h.stripe.cancelled.lock().unwrap().is_empty());
+    h.finish().await;
+}
+
 #[tokio::test]
 async fn money_taken_for_a_cancelled_order_is_refunded_through_it() {
     let h = harness().await;
@@ -3348,7 +3424,9 @@ async fn the_stripe_client_speaks_stripe() {
 
 /// One checkout through Stripe itself, in test mode, with the operator's own
 /// key (`STRIPE_TEST_SECRET_KEY`, `sk_test_…`): the payments subscription
-/// opens a real PaymentIntent, held only, the test confirms it with Stripe's
+/// opens a real PaymentIntent, held method by method (so Stripe takes the
+/// shape `open_payment` sends, and a card is still only held), the test
+/// confirms it with Stripe's
 /// test Visa card (`pm_card_visa`) as the Payment Element would, then hands
 /// the webhook a signed `payment_intent.amount_capturable_updated`, and the
 /// dashboard reads the payment back from Stripe before placing the order.

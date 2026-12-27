@@ -28,8 +28,13 @@ type Intent = {
   taken?: number;
   /// The hold was given back, or the form closed.
   cancelled: boolean;
-  /// `manual`: held when the shopper pays, taken by the shop.
-  captureMethod: string;
+  /// The payment's own capture method: none, as it is not held as a whole.
+  captureMethod: string | null;
+  /// The methods asked to hold the money when the shopper pays (`manual`),
+  /// to be taken by the shop; any other takes it at once.
+  held: string[];
+  /// The methods left out of the payment.
+  leftOut: string[];
 };
 
 export class FakeStripe {
@@ -97,9 +102,14 @@ export class FakeStripe {
       const known = key ? this.byKey.get(key) : undefined;
       if (!known) {
         const metadata: Record<string, string> = {};
+        const held: string[] = [];
+        const leftOut: string[] = [];
         for (const [name, value] of form) {
           const match = /^metadata\[(.+)\]$/.exec(name);
           if (match) metadata[match[1]] = value;
+          const method = /^payment_method_options\[(.+)\]\[capture_method\]$/.exec(name);
+          if (method && value === "manual") held.push(method[1]);
+          if (/^excluded_payment_method_types\[\d+\]$/.test(name)) leftOut.push(value);
         }
         const id = String(answer.json.id);
         this.intents.set(id, {
@@ -110,7 +120,9 @@ export class FakeStripe {
           authorized: false,
           captured: false,
           cancelled: false,
-          captureMethod: String(form.get("capture_method")),
+          captureMethod: form.get("capture_method"),
+          held,
+          leftOut,
         });
         if (key) this.byKey.set(key, id);
       }
@@ -164,7 +176,7 @@ export class FakeStripe {
       amount_received: intent.captured ? (intent.taken ?? intent.amount) : 0,
       currency: intent.currency,
       metadata: intent.metadata,
-      capture_method: "manual",
+      capture_method: "automatic_async",
       // stripe-mock's charge says nothing true about this payment.
       latest_charge: null,
       cancellation_reason: intent.cancelled ? "requested_by_customer" : null,

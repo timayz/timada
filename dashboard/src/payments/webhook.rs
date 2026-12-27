@@ -24,6 +24,12 @@
 //! [`PendingPayments`](super::PendingPayments)) finishes it under the reason
 //! recorded first.
 //!
+//! A shopper who pays with a method that cannot hold money (iDEAL,
+//! Bancontact) has it taken at once (#971): Stripe says the payment
+//! succeeded with no hold before, and the cart becomes an order paid from
+//! its first write. Everything above holds for it, a refund standing where
+//! a hold would be given back.
+//!
 //! The dashboard takes the money itself (`settle`); Stripe saying so
 //! (`payment_intent.succeeded`) is recorded unless known already, so a
 //! capture whose recording failed, or one made in Stripe's own dashboard,
@@ -321,7 +327,17 @@ pub async fn reconcile(
                 currency: status.currency.to_ascii_uppercase(),
                 capture_before: status.capture_before,
             };
-            match orders.place_order(DASHBOARD_ACTOR, cart_id, payment).await {
+            // Taken already (a method that cannot hold money): the order is
+            // paid from its first write. One placed by another node meanwhile
+            // comes back as it stands, so the payment is recorded either way.
+            let placing = if captured {
+                orders
+                    .place_paid_order(DASHBOARD_ACTOR, cart_id, payment)
+                    .await
+            } else {
+                orders.place_order(DASHBOARD_ACTOR, cart_id, payment).await
+            };
+            match placing {
                 Ok(placed) if captured => {
                     record_capture(payments, account, &orders, &placed.order_id, status).await
                 }

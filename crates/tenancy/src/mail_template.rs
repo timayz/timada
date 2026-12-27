@@ -186,7 +186,8 @@ const ORDER_VARIABLES: [MailVariable; 12] = [
 const PAYMENT_HELD: MailVariable = MailVariable {
     name: "payment_held",
     description: "Whether the shopper's card only holds the money for now: it is taken once the \
-                  shop confirms the order. Check it with {% if payment_held %}.",
+                  shop confirms the order. False when it was taken at checkout (a payment method \
+                  that cannot hold money). Check it with {% if payment_held %}.",
 };
 
 const REFUNDED: MailVariable = MailVariable {
@@ -2173,7 +2174,7 @@ mod tests {
         assert!(
             refunded
                 .html
-                .contains("The money you paid is on its way back to your card."),
+                .contains("The money you paid is on its way back, to the payment method you used."),
             "{}",
             refunded.html
         );

@@ -6,7 +6,7 @@
 {% endif %}
 <p>Your order <strong>{{ order.reference }}</strong> at <strong>{{ shop.name }}</strong> is cancelled.</p>
 {% if refunded %}
-<p>The money you paid is on its way back to your card.</p>
+<p>The money you paid is on its way back, to the payment method you used.</p>
 {% else %}
 <p>Nothing was charged: the amount held on your card is released.</p>
 {% endif %}

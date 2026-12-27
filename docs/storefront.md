@@ -1002,8 +1002,10 @@ The payment form can show before any payment is open, with the cart and the
 address on one page: `payment_setup(cx)` gives the provider and the merchant's
 publishable key (`None` while the shop takes no payments), enough for Stripe's
 Payment Element in its deferred mode (`elements({ mode: "payment", amount,
-currency, captureMethod: "manual" })`: the payment holds the money, and Stripe.js
-refuses a form whose capture method differs from the payment's). On submit, call
+currency, excludedPaymentMethodTypes: payments_left_out().split(",") })`: the
+payment asks method by method that the money be held, which the form has no
+word for, so no `captureMethod` is given; the methods the dashboard leaves out
+of the payment are left out of the form too). On submit, call
 `elements.submit()`, then `start_payment`, then `confirmPayment` with the client
 secret it returned. The dashboard copies the key
 into the tenant's store whenever the merchant changes the Stripe settings.

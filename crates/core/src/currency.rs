@@ -40,6 +40,23 @@ pub fn currency_of_country(country: &str) -> Option<&'static str> {
     })
 }
 
+/// The payment methods a checkout never offers, as the payment service
+/// names them: the ones that say days later whether the money came (a bank
+/// debit, a voucher paid at a counter). An order is placed once its payment
+/// is held or taken, and nothing holds the goods that long. The payment the
+/// dashboard opens and the form the storefront shows both leave them out.
+pub const PAYMENTS_LEFT_OUT: [&str; 9] = [
+    "sepa_debit",
+    "bacs_debit",
+    "us_bank_account",
+    "au_becs_debit",
+    "acss_debit",
+    "multibanco",
+    "boleto",
+    "oxxo",
+    "konbini",
+];
+
 /// The smallest amount a card payment takes in `currency`, in minor units,
 /// as the payment service has it (read 2026-12-25): 0.50 in most, 0.30 GBP,
 /// 2.00 PLN, 2.50 DKK, 3.00 SEK and NOK.

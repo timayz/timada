@@ -6,7 +6,7 @@
 {% endif %}
 <p>Ihre Bestellung <strong>{{ order.reference }}</strong> bei <strong>{{ shop.name }}</strong> wurde storniert.</p>
 {% if refunded %}
-<p>Der gezahlte Betrag wird Ihrer Karte wieder gutgeschrieben.</p>
+<p>Der gezahlte Betrag wird über die verwendete Zahlungsart erstattet.</p>
 {% else %}
 <p>Es wurde nichts abgebucht: Der auf Ihrer Karte reservierte Betrag wird freigegeben.</p>
 {% endif %}

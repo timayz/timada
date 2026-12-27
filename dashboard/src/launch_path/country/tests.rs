@@ -37,13 +37,24 @@ fn a_country_is_shown_in_the_first_of_its_languages_the_shop_has() {
 fn what_a_country_expects_to_pay_with_is_told_apart_from_what_is_offered() {
     assert_eq!(expected_payments("NL"), ["iDEAL"]);
     assert!(expected_payments("FR").is_empty());
-    // Germany's are offered, the Netherlands' is not.
+    // Germany's hold the payment; the Netherlands' takes it at once, and
+    // says so; cash on delivery is the one Italy is not offered.
     assert!(
         expected_payments("DE")
             .iter()
             .all(|method| OFFERED.contains(method))
     );
     assert!(!OFFERED.contains(&"iDEAL"));
+    assert!(taken_at_once(expected_payments("DE")).is_empty());
+    assert_eq!(
+        taken_at_once(expected_payments("NL")),
+        " iDEAL cannot hold a payment: the money is taken when the shopper pays, and refunded if the order cannot be filled."
+    );
+    assert!(
+        taken_at_once(expected_payments("CH")).starts_with(
+            " TWINT (which needs prices in Swiss francs and Stripe's approval) cannot"
+        )
+    );
 }
 
 #[tokio::test]

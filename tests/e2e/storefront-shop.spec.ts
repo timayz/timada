@@ -431,8 +431,15 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     await expect(form).toHaveAttribute("data-publishable-key", "pk_test_e2e");
     expect(await page.evaluate(() => (window as any).__stripe)).toMatchObject({
       key: "pk_test_e2e",
-      // Held when the shopper pays, taken by the shop.
-      elements: { mode: "payment", amount: 2500, currency: "eur", captureMethod: "manual" },
+      // The methods that say days later whether they were paid are left
+      // out; the form is told of no hold, which the payment asks for method
+      // by method.
+      elements: {
+        mode: "payment",
+        amount: 2500,
+        currency: "eur",
+        excludedPaymentMethodTypes: expect.arrayContaining(["sepa_debit"]),
+      },
       // Asked once, in the form: Stripe's card form asks no country again.
       payment: {
         fields: { billingDetails: "never" },
@@ -479,7 +486,12 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     const intent = stripe.lastIntent()!;
     expect(intent.amount).toBe(2500);
     expect(intent.currency).toBe("eur");
-    expect(intent.captureMethod).toBe("manual");
+    // Held when the shopper pays with a method that can hold, taken by the
+    // shop; a method that cannot (iDEAL) is offered and takes it at once.
+    expect(intent.captureMethod).toBeNull();
+    expect(intent.held).toEqual(expect.arrayContaining(["card", "klarna", "paypal"]));
+    expect(intent.held).not.toContain("ideal");
+    expect(intent.leftOut).toContain("sepa_debit");
     expect(
       new URL(page.url()).searchParams.get("payment_intent_client_secret"),
     ).toBe(`${intent.id}_secret_e2e`);

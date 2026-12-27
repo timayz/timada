@@ -317,13 +317,15 @@ let stripe = null;
 let elements = null;
 if (key && window.Stripe) {
   stripe = Stripe(key);
-  // The money is only held when the shopper pays, and taken once the shop
-  // has the goods: the payment the dashboard opens is captured by hand too.
+  // The money is only held when the shopper pays with a method that can
+  // hold it, and taken once the shop has the goods: the payment the
+  // dashboard opens says so method by method, which this form has no word
+  // for. The methods the dashboard leaves out are left out here too.
   elements = stripe.elements({
     mode: "payment",
     amount: Number(form.dataset.amount),
     currency: form.dataset.currency,
-    captureMethod: "manual",
+    excludedPaymentMethodTypes: form.dataset.leftOut.split(","),
   });
   // The details and the address are asked above: Stripe's form asks
   // nothing again (no second country), and they are handed to it below.
@@ -975,6 +977,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         <form class="checkout" method="post" action=(href!(place)) data-checkout-form=""
                             data-start-path=(href!(start::start)) data-return-path=(href!(complete::index))
                             data-publishable-key=(&publishable_key) data-amount=(total_cents)
+                            data-left-out=(timada_storefront::payments_left_out())
                             data-goods=(cart.total_cents) data-goods-total=(&goods_total) data-shipping=(&rates)
                             data-currency=(currency.to_lowercase())
                             data-priced-for=(cart.priced_for.as_deref().unwrap_or_default())

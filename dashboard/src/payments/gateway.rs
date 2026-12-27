@@ -2,9 +2,15 @@
 //! run without one. [`StripeGateway`] speaks to Stripe through async-stripe,
 //! with the tenant's own secret key on every call.
 //!
-//! A payment is opened to be held on the shopper's card only (manual
-//! capture): the money is taken later ([`PaymentGateway::capture_payment`])
-//! or the hold given back ([`PaymentGateway::release_payment`]). Neither is
+//! A payment is opened to be held only, with every method that can hold
+//! money (a card, PayPal, Klarna: manual capture, asked method by method):
+//! the money is taken later ([`PaymentGateway::capture_payment`]) or the
+//! hold given back ([`PaymentGateway::release_payment`]). A method that
+//! cannot hold (iDEAL, Bancontact) takes the money when the shopper pays
+//! (#971): the payment is read back taken, and what would have been a hold
+//! given back is a refund. A method that says days later whether it was
+//! paid (a bank debit, a voucher) is left out
+//! ([`timada_core::PAYMENTS_LEFT_OUT`]). Neither taking nor giving back is
 //! sent with an idempotency key: Stripe replays the first answer to a key,
 //! errors included, for a day, while a payment's own state already makes
 //! each of them happen once.
@@ -25,12 +31,14 @@ use std::time::Duration;
 use stripe::{ClientBuilder, IdempotencyKey, RequestStrategy, StripeError, StripeRequest};
 use stripe_core::balance::RetrieveForMyAccountBalance;
 use stripe_core::payment_intent::{
-    CancelPaymentIntent, CancelPaymentIntentCancellationReason, CapturePaymentIntent,
-    CreatePaymentIntent, CreatePaymentIntentAutomaticPaymentMethods, RetrievePaymentIntent,
+    self as intent, CancelPaymentIntent, CancelPaymentIntentCancellationReason,
+    CapturePaymentIntent, CreatePaymentIntent, CreatePaymentIntentAutomaticPaymentMethods,
+    CreatePaymentIntentPaymentMethodOptions, RetrievePaymentIntent,
 };
 use stripe_core::refund::{CreateRefund, ListRefund};
 use stripe_core::{
-    PaymentIntent, PaymentIntentCancellationReason, PaymentIntentCaptureMethod, PaymentIntentStatus,
+    PaymentIntent, PaymentIntentCancellationReason, PaymentIntentExcludedPaymentMethodTypes,
+    PaymentIntentStatus,
 };
 
 /// A payment to open for a cart.
@@ -265,6 +273,53 @@ fn state_of(status: &PaymentIntentStatus) -> PaymentState {
     }
 }
 
+/// Manual capture for every method that knows it: the top-level setting
+/// would leave the methods that cannot hold out of the form, so it is asked
+/// method by method and the others take the money when the shopper pays.
+/// Every online method Stripe lets hold is named, so that none of them
+/// starts taking money at once.
+fn held_where_it_can_be() -> CreatePaymentIntentPaymentMethodOptions {
+    macro_rules! held {
+        ($options:ident: $($field:ident $method:ident $capture:ident),* $(,)?) => {$(
+            let mut method = intent::$method::new();
+            method.capture_method = Some(intent::$capture::Manual);
+            $options.$field = Some(method);
+        )*};
+    }
+    let mut options = CreatePaymentIntentPaymentMethodOptions::new();
+    held!(options:
+        affirm CreatePaymentIntentPaymentMethodOptionsAffirm CreatePaymentIntentPaymentMethodOptionsAffirmCaptureMethod,
+        afterpay_clearpay CreatePaymentIntentPaymentMethodOptionsAfterpayClearpay CreatePaymentIntentPaymentMethodOptionsAfterpayClearpayCaptureMethod,
+        alma CreatePaymentIntentPaymentMethodOptionsAlma CreatePaymentIntentPaymentMethodOptionsAlmaCaptureMethod,
+        amazon_pay CreatePaymentIntentPaymentMethodOptionsAmazonPay CreatePaymentIntentPaymentMethodOptionsAmazonPayCaptureMethod,
+        billie CreatePaymentIntentPaymentMethodOptionsBillie CreatePaymentIntentPaymentMethodOptionsBillieCaptureMethod,
+        card CreatePaymentIntentPaymentMethodOptionsCard CreatePaymentIntentPaymentMethodOptionsCardCaptureMethod,
+        cashapp CreatePaymentIntentPaymentMethodOptionsCashapp CreatePaymentIntentPaymentMethodOptionsCashappCaptureMethod,
+        kakao_pay CreatePaymentIntentPaymentMethodOptionsKakaoPay CreatePaymentIntentPaymentMethodOptionsKakaoPayCaptureMethod,
+        klarna CreatePaymentIntentPaymentMethodOptionsKlarna CreatePaymentIntentPaymentMethodOptionsKlarnaCaptureMethod,
+        kr_card CreatePaymentIntentPaymentMethodOptionsKrCard CreatePaymentIntentPaymentMethodOptionsKrCardCaptureMethod,
+        link CreatePaymentIntentPaymentMethodOptionsLink CreatePaymentIntentPaymentMethodOptionsLinkCaptureMethod,
+        mobilepay CreatePaymentIntentPaymentMethodOptionsMobilepay CreatePaymentIntentPaymentMethodOptionsMobilepayCaptureMethod,
+        naver_pay CreatePaymentIntentPaymentMethodOptionsNaverPay CreatePaymentIntentPaymentMethodOptionsNaverPayCaptureMethod,
+        payco CreatePaymentIntentPaymentMethodOptionsPayco CreatePaymentIntentPaymentMethodOptionsPaycoCaptureMethod,
+        paypal CreatePaymentIntentPaymentMethodOptionsPaypal CreatePaymentIntentPaymentMethodOptionsPaypalCaptureMethod,
+        revolut_pay CreatePaymentIntentPaymentMethodOptionsRevolutPay CreatePaymentIntentPaymentMethodOptionsRevolutPayCaptureMethod,
+        samsung_pay CreatePaymentIntentPaymentMethodOptionsSamsungPay CreatePaymentIntentPaymentMethodOptionsSamsungPayCaptureMethod,
+        satispay CreatePaymentIntentPaymentMethodOptionsSatispay CreatePaymentIntentPaymentMethodOptionsSatispayCaptureMethod,
+        scalapay CreatePaymentIntentPaymentMethodOptionsScalapay CreatePaymentIntentPaymentMethodOptionsScalapayCaptureMethod,
+        sunbit CreatePaymentIntentPaymentMethodOptionsSunbit CreatePaymentIntentPaymentMethodOptionsSunbitCaptureMethod,
+    );
+    options
+}
+
+/// The methods the checkout leaves out, as Stripe names them.
+fn left_out() -> Vec<PaymentIntentExcludedPaymentMethodTypes> {
+    timada_core::PAYMENTS_LEFT_OUT
+        .iter()
+        .filter_map(|method| method.parse().ok())
+        .collect()
+}
+
 /// The payment as [`PaymentStatus`] says it.
 fn status_of(intent: PaymentIntent) -> PaymentStatus {
     let capture_before = intent
@@ -451,10 +506,12 @@ impl PaymentGateway for StripeGateway {
             payment.currency.to_ascii_lowercase().parse().map_err(|_| {
                 anyhow::anyhow!("Stripe does not know the currency {}", payment.currency)
             })?;
-        // Held only: taken once the order may be filled, or given back.
+        // Held only with every method that can hold: taken once the order
+        // may be filled, or given back. The others take it at once.
         let mut request = CreatePaymentIntent::new(payment.amount_cents as i64, currency)
             .automatic_payment_methods(CreatePaymentIntentAutomaticPaymentMethods::new(true))
-            .capture_method(PaymentIntentCaptureMethod::Manual)
+            .payment_method_options(held_where_it_can_be())
+            .excluded_payment_method_types(left_out())
             .metadata(payment.metadata);
         if let Some(email) = payment.receipt_email {
             request = request.receipt_email(email);
@@ -635,8 +692,8 @@ mod tests {
         url
     }
 
-    /// Reads a request through to the end of its body.
-    async fn read_request(socket: &mut tokio::net::TcpStream) {
+    /// Reads a request through to the end of its body; what was read.
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
         let mut request = Vec::new();
         let mut chunk = [0; 4096];
         loop {
@@ -648,11 +705,11 @@ mod tests {
                     .and_then(|value| value.trim().parse::<usize>().ok())
                     .unwrap_or(0);
                 if request.len() >= end + 4 + length {
-                    return;
+                    return request;
                 }
             }
             match socket.read(&mut chunk).await {
-                Ok(0) | Err(_) => return,
+                Ok(0) | Err(_) => return request,
                 Ok(read) => request.extend_from_slice(&chunk[..read]),
             }
         }
@@ -719,6 +776,74 @@ mod tests {
             .unwrap_err();
         assert!(refusal(&err).is_none(), "{err:#}");
         assert!(err.downcast_ref::<Busy>().is_none(), "{err:#}");
+    }
+
+    /// A payment is held with every method that can hold, and with those
+    /// only: the methods that cannot are offered and take the money at once
+    /// (#971), which a payment held as a whole would leave out of the form.
+    /// The methods that say days later whether they were paid are left out.
+    #[tokio::test]
+    async fn a_payment_is_held_method_by_method() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (sent, received) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut socket).await;
+            let body = r#"{"error":{"type":"invalid_request_error","message":"Kept."}}"#;
+            let answer = format!(
+                "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(answer.as_bytes()).await;
+            let _ = sent.send(String::from_utf8_lossy(&request).into_owned());
+        });
+        StripeGateway::new(Some(url))
+            .open_payment("sk_test_123", payment())
+            .await
+            .unwrap_err();
+        let request = received.await.unwrap();
+        let body = request.split("\r\n\r\n").nth(1).unwrap();
+        let form: Vec<(String, String)> = body
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(name, value)| {
+                (
+                    name.replace("%5B", "[").replace("%5D", "]"),
+                    value.to_owned(),
+                )
+            })
+            .collect();
+        let value = |name: &str| {
+            form.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(value("automatic_payment_methods[enabled]"), Some("true"));
+        // Not held as a whole.
+        assert_eq!(value("capture_method"), None, "{body}");
+        for method in ["card", "link", "klarna", "paypal", "scalapay", "mobilepay"] {
+            assert_eq!(
+                value(&format!("payment_method_options[{method}][capture_method]")),
+                Some("manual"),
+                "{method}: {body}"
+            );
+        }
+        // Nothing is said of the methods that cannot hold.
+        for method in ["ideal", "bancontact", "twint", "swish"] {
+            assert!(
+                !form
+                    .iter()
+                    .any(|(name, _)| name.starts_with(&format!("payment_method_options[{method}]"))),
+                "{method}: {body}"
+            );
+        }
+        let excluded: Vec<&str> = form
+            .iter()
+            .filter(|(name, _)| name.starts_with("excluded_payment_method_types["))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(excluded, timada_core::PAYMENTS_LEFT_OUT, "{body}");
     }
 
     /// Stripe taking the connection and never answering; its address.

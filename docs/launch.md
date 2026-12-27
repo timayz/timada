@@ -120,9 +120,10 @@ Why some steps are a member's word:
 - **Payments.** What a shopper is offered is decided by the shop's Stripe
   account and the shopper's address, which timada does not read. The step
   says what the country expects (iDEAL in the Netherlands, Bancontact in
-  Belgium, Klarna and PayPal in Germany…) and which of those the checkout
-  cannot offer because they cannot hold a payment (#971): the member says
-  whether the country is worth advertising in without.
+  Belgium, Klarna and PayPal in Germany…), which of those take the money
+  when the shopper pays because they cannot hold it (#971), and which the
+  checkout cannot offer at all (cash on delivery): the member says whether
+  the country is worth advertising in without.
 - **VAT.** Registered with the One-Stop Shop, a sale to another EU country
   carries that country's VAT from the first one: the step holds by itself.
   Otherwise the company's own VAT applies under 10,000 € a year of sales

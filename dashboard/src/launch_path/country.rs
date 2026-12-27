@@ -39,16 +39,57 @@ use crate::sales_report::countries::country_name;
 /// (`crate::market_check`): the page offers to run it there.
 pub const STEP_MARKET_CHECK: &str = "market_check";
 
-/// The methods the checkout can offer, each once it is turned on in the
-/// shop's Stripe account: the ones that can hold a payment.
-const OFFERED: [&str; 6] = [
+/// The methods the checkout offers that hold a payment, each once it is
+/// turned on in the shop's Stripe account: the money is taken once the order
+/// is confirmed.
+const OFFERED: [&str; 8] = [
     "cards",
     "Apple Pay",
     "Google Pay",
     "Link",
     "PayPal",
     "Klarna",
+    "Scalapay",
+    "MobilePay",
 ];
+
+/// The methods the checkout offers that cannot hold a payment, each once it
+/// is turned on in the shop's Stripe account: the money is taken when the
+/// shopper pays, and refunded should the order not be filled (#971). With
+/// each, what Stripe asks beside turning it on.
+const TAKEN_AT_ONCE: [(&str, Option<&str>); 5] = [
+    ("iDEAL", None),
+    ("Bancontact", None),
+    (
+        "TWINT",
+        Some("prices in Swiss francs and Stripe's approval"),
+    ),
+    ("Bizum", Some("Stripe's approval")),
+    (
+        "Swish",
+        Some("prices in Swedish kronor and Stripe's preview access"),
+    ),
+];
+
+/// What the step says of the methods among `expected` that take the money
+/// at once; nothing when none does.
+fn taken_at_once(expected: &[&str]) -> String {
+    let said: Vec<String> = TAKEN_AT_ONCE
+        .iter()
+        .filter(|(method, _)| expected.contains(method))
+        .map(|(method, asks)| match asks {
+            Some(asks) => format!("{method} (which needs {asks})"),
+            None => (*method).to_owned(),
+        })
+        .collect();
+    if said.is_empty() {
+        return String::new();
+    }
+    format!(
+        " {} cannot hold a payment: the money is taken when the shopper pays, and refunded if the order cannot be filled.",
+        said.join(", ")
+    )
+}
 
 /// What shoppers of `country` expect to pay with, beside a card: what a
 /// shop is told when it opens there. Empty for a country nothing is known
@@ -424,9 +465,12 @@ pub async fn country_path(
     let cannot: Vec<&str> = expected
         .iter()
         .copied()
-        .filter(|method| !OFFERED.contains(method))
+        .filter(|method| {
+            !OFFERED.contains(method) && !TAKEN_AT_ONCE.iter().any(|(taken, _)| taken == method)
+        })
         .collect();
     let offered = OFFERED.join(", ");
+    let at_once = taken_at_once(expected);
     steps.push(
         confirmed(
             launch,
@@ -436,14 +480,14 @@ pub async fn country_path(
             (!takes).then(|| "The shop takes no payments yet.".to_owned()),
             &match (expected.is_empty(), cannot.is_empty()) {
                 (true, _) => format!(
-                    "The checkout offers the methods that can hold a payment ({offered}), each once it is turned on in the shop's Stripe account. Open the checkout with an address in {name} and see what a shopper there is offered."
+                    "The checkout offers the methods turned on in the shop's Stripe account: {offered} hold the payment until the order is confirmed, the others take it when the shopper pays. Open the checkout with an address in {name} and see what a shopper there is offered."
                 ),
                 (false, true) => format!(
-                    "Shoppers in {name} expect {}. The checkout offers the methods that can hold a payment ({offered}), each once it is turned on in the shop's Stripe account. Open the checkout with an address in {name} and see that they are offered.",
+                    "Shoppers in {name} expect {}. The checkout offers them, each once it is turned on in the shop's Stripe account.{at_once} Open the checkout with an address in {name} and see that they are offered.",
                     expected.join(", ")
                 ),
                 (false, false) => format!(
-                    "Shoppers in {name} expect {}. The checkout offers only the methods that can hold a payment ({offered}): {} cannot be offered. Say it holds only if {name} is worth advertising in without.",
+                    "Shoppers in {name} expect {}. The checkout offers the methods turned on in the shop's Stripe account, but not {}.{at_once} Say it holds only if {name} is worth advertising in without.",
                     expected.join(", "),
                     cannot.join(", ")
                 ),

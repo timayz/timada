@@ -11,7 +11,7 @@ use crate::aggregator::{
     BillingAddressGiven, BillingAddressSet, BrowserGiven, BrowserSet, BuyerIdentified, CheckedOut,
     CheckoutClaimed, CheckoutRequested, Claimed, CostsKept, CostsReckoned, DiscountGranted,
     Discounted, LanguageGiven, LanguageSet, NewsletterOptInSet, NewsletterOptedIn, OffersGranted,
-    OffersTaken, PaymentCancelled, PaymentRefused, PaymentRequested, PaymentReturnRefused,
+    OffersTaken, Paid, PaymentCancelled, PaymentRefused, PaymentRequested, PaymentReturnRefused,
     PaymentReturnRequested, PaymentReturned, Placed, Released, ShippingCharged, ShippingGranted,
     ShippingMethodChosen, SourceGiven, SourceSet, TimeZoneGiven, TimeZoneSet,
 };
@@ -1581,6 +1581,38 @@ impl<E: Executor> super::Command<E> {
         payment: Payment,
         routing_key: Option<String>,
     ) -> Result<PlacedOrder, OrderError> {
+        self.place(actor, cart_id, payment, false, routing_key)
+            .await
+    }
+
+    /// The provider took `payment` when the shopper paid, with a method
+    /// that cannot hold money (#971): the cart becomes the order as
+    /// [`place_order`](Self::place_order) makes it, paid from its first
+    /// write, so nothing ever reads it as an order whose money is held.
+    /// Told of an order that exists already, the order comes back as it
+    /// stands: [`record_payment`](Self::record_payment) says it is paid.
+    pub async fn place_paid_order(
+        &self,
+        actor: &str,
+        cart_id: &str,
+        payment: Payment,
+        routing_key: Option<String>,
+    ) -> Result<PlacedOrder, OrderError> {
+        self.place(actor, cart_id, payment, true, routing_key).await
+    }
+}
+
+impl<E: Executor> super::Command<E> {
+    /// Makes the cart the order `payment` pays for, paid already when the
+    /// provider took the money (`taken`), its money held otherwise.
+    async fn place(
+        &self,
+        actor: &str,
+        cart_id: &str,
+        payment: Payment,
+        taken: bool,
+        routing_key: Option<String>,
+    ) -> Result<PlacedOrder, OrderError> {
         let cart = self.require_cart(cart_id).await?;
         let order_id = order_id(cart_id);
         if let Some(order) = self.load_order(&order_id).await? {
@@ -1687,6 +1719,13 @@ impl<E: Executor> super::Command<E> {
                 taken_by: actor.to_owned(),
             });
         }
+        if taken {
+            write.event(&Paid {
+                payment_id: payment.payment_id.clone(),
+                amount_cents: payment.amount_cents,
+                paid_by: actor.to_owned(),
+            });
+        }
         let placed = write.tenant(&self.tenant).commit(&self.executor).await;
         match placed {
             Ok(_) => {}
@@ -1707,9 +1746,7 @@ impl<E: Executor> super::Command<E> {
         self.check_out(cart, &order, actor, routing_key).await?;
         Ok((&order).into())
     }
-}
 
-impl<E: Executor> super::Command<E> {
     /// The cart has its order already: the same payment told again finishes
     /// marking the cart; another one is a duplicate.
     async fn settle_existing(
