@@ -293,3 +293,103 @@ pub fn name_draft(arguments: &Value) -> Result<Draft, Refused> {
         ..Draft::default()
     })
 }
+
+/// What `name` and `domain` (the shop's own when `None`) are read as in
+/// each of `countries` (the ones the shop has a path for when `None`): a
+/// line a country, with what [`crate::naming`] found there.
+pub async fn read_abroad(
+    caller: &Caller<'_>,
+    shop: &timada_tenancy::TenantState,
+    name: Option<&str>,
+    domain: Option<&str>,
+    countries: Option<Vec<String>>,
+) -> Result<Vec<Value>, Refused> {
+    let tenant_id = shop.id.as_str();
+    let countries = match countries {
+        Some(countries) => countries,
+        None => crate::launch_path::country::countries(caller.store, caller.db, tenant_id).await?,
+    };
+    let address = match domain {
+        Some(domain) => Some(domain.to_owned()),
+        None => {
+            timada_orders::Command::new(caller.store.clone(), tenant_id)
+                .storefront_address()
+                .await?
+        }
+    };
+    let main = timada_pages::Command::new(caller.store.clone(), tenant_id)
+        .languages()
+        .await?
+        .map(|languages| languages.main)
+        .unwrap_or_default();
+    let name = name.unwrap_or(&shop.name);
+    Ok(countries
+        .iter()
+        .map(|country| {
+            json!({
+                "country": country,
+                "found": crate::naming::abroad(name, address.as_deref(), country, &main),
+            })
+        })
+        .collect())
+}
+
+/// `check_shop_name`: the shop's name and its storefront's domain, or the
+/// ones given to try, as other countries read them.
+pub async fn name_abroad(
+    caller: &Caller<'_>,
+    shop: &timada_tenancy::TenantState,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let name = text(arguments, "name")
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let domain = text(arguments, "domain")
+        .map(str::trim)
+        .filter(|domain| !domain.is_empty());
+    let countries = match &arguments["countries"] {
+        Value::Null => None,
+        Value::Array(list) => Some(
+            list.iter()
+                .map(|entry| {
+                    entry
+                        .as_str()
+                        .and_then(timada_launch::normalize_country)
+                        .ok_or_else(|| {
+                            Refused::Arguments(
+                                "« countries » is a list of countries, each by its two letters, as DE."
+                                    .to_owned(),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        _ => {
+            return Err(Refused::Arguments(
+                "« countries » is a list of countries, each by its two letters, as DE.".to_owned(),
+            ));
+        }
+    };
+    let listed = countries.is_some();
+    let abroad = read_abroad(caller, shop, name, domain, countries).await?;
+    let own_address = timada_orders::Command::new(caller.store.clone(), shop.id.as_str())
+        .storefront_address()
+        .await?;
+    let read = name.unwrap_or(&shop.name);
+    let host = domain
+        .map(crate::naming::host_of)
+        .or(own_address.as_deref().map(crate::naming::host_of))
+        .filter(|host| !host.is_empty());
+    Ok(json!({
+        "name": read,
+        "domain": host,
+        // Whatever country reads it.
+        "tied": crate::naming::tied(read),
+        "countries": abroad,
+        "note": if abroad.is_empty() && !listed {
+            "The shop has no path for another country yet: give « countries » to read the name in."
+        } else {
+            "Read from fixed lists of words, countries and endings: an empty « found » says nothing here ties the name there, not that it reads well. What is found is advice."
+        },
+    }))
+}

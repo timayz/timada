@@ -73,9 +73,20 @@ pub const STEP_COUNTRY_LEGAL: &str = "country_legal";
 /// still hold one, which nothing reads.
 pub const STEP_COUNTRY_FEED: &str = "country_feed";
 
-/// The steps of a country's path a member confirms: timada cannot know.
-pub const CONFIRMED_COUNTRY_STEPS: [&str; 3] =
-    [STEP_COUNTRY_PAYMENTS, STEP_COUNTRY_VAT, STEP_COUNTRY_LEGAL];
+/// The shop's name and the address of its storefront read well there
+/// (#1062). timada says what ties them to another country or language; a
+/// member's word is that they stay as they are.
+pub const STEP_COUNTRY_NAME: &str = "country_name";
+
+/// The steps of a country's path a member's word is kept for: what timada
+/// cannot know, and the name, which a member may keep whatever timada
+/// found.
+pub const CONFIRMED_COUNTRY_STEPS: [&str; 4] = [
+    STEP_COUNTRY_NAME,
+    STEP_COUNTRY_PAYMENTS,
+    STEP_COUNTRY_VAT,
+    STEP_COUNTRY_LEGAL,
+];
 
 /// A market check: the country's feed lists products.
 pub const MARKET_FEED: &str = "feed";

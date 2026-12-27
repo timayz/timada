@@ -23,12 +23,13 @@ use timada_core::{CURRENCIES, currency_of_country, format_money};
 use timada_google::{ACCESS_MERCHANT_CENTER, CAMPAIGN_SHOPPING, merchant_standing};
 use timada_invoicing::tax::is_export;
 use timada_launch::{
-    STEP_COUNTRY_FEED, STEP_COUNTRY_LEGAL, STEP_COUNTRY_PAYMENTS, STEP_COUNTRY_VAT,
+    LaunchState, STEP_COUNTRY_FEED, STEP_COUNTRY_LEGAL, STEP_COUNTRY_NAME, STEP_COUNTRY_PAYMENTS,
+    STEP_COUNTRY_VAT,
 };
 use timada_proposals::{KIND_ADS_CAMPAIGN, waiting_about};
 use timada_tenancy::TenantState;
 
-use super::{Fix, Step, checked, confirmed, listed};
+use super::{Fix, State, Step, checked, confirmed, listed};
 use crate::campaigns::{held, home_country, spoken_in};
 use crate::cluster::Executor;
 use crate::db::Db;
@@ -128,6 +129,58 @@ pub fn shown_in(country: &str, main: &str, others: &[String]) -> Option<String> 
         .iter()
         .find(|language| **language == main || others.iter().any(|other| other == *language))
         .map(|language| (*language).to_owned())
+}
+
+/// The step that reads the shop's name and the address of its storefront as
+/// a shopper in `country` does (`crate::naming`). Advice: it never holds a
+/// campaign back, and a member who read what was found may say they stay
+/// as they are. That word is the country's; it says nothing while nothing
+/// is found.
+fn name_step(
+    launch: Option<&LaunchState>,
+    shop: &str,
+    address: Option<&str>,
+    country: &str,
+    main_language: &str,
+) -> Step {
+    let name = country_name(country);
+    let found = crate::naming::abroad(shop, address, country, main_language);
+    let host = address.map(crate::naming::host_of).unwrap_or_default();
+    let word = launch
+        .and_then(|launch| launch.confirmed(STEP_COUNTRY_NAME))
+        .map(|(by, at)| (by.to_owned(), at))
+        .filter(|_| !found.is_empty());
+    Step {
+        key: STEP_COUNTRY_NAME,
+        group: "Name",
+        label: "The shop's name and its address read well there",
+        state: if found.is_empty() || word.is_some() {
+            State::Done
+        } else {
+            State::ToDo
+        },
+        detail: if found.is_empty() {
+            format!(
+                "Nothing in « {shop} »{} ties the shop to another country or language: no small word of a language {name} does not read, no country named, no ending of another country. timada reads lists of words, not what a name means there.",
+                if host.is_empty() {
+                    String::new()
+                } else {
+                    format!(" or in {host}")
+                }
+            )
+        } else if word.is_some() {
+            format!("{} A member said they stay as they are.", found.join(" "))
+        } else {
+            format!(
+                "{} Rename the shop or move its storefront before {name} knows it under this name, or say they stay as they are.",
+                found.join(" ")
+            )
+        },
+        fix: Some(("The shop's settings", Fix::Section("home"))),
+        before_ads: false,
+        confirms: !found.is_empty(),
+        confirmed: word,
+    }
 }
 
 /// What a country's path is read for.
@@ -234,6 +287,18 @@ pub async fn country_path(
             Fix::Study(study.map(|study| study.id.clone())),
         ),
     );
+
+    // Name.
+    let address = timada_orders::Command::new(store.clone(), tenant_id)
+        .storefront_address()
+        .await?;
+    steps.push(name_step(
+        launch,
+        &tenant.name,
+        address.as_deref(),
+        country,
+        languages.as_ref().map_or("", |languages| &languages.main),
+    ));
 
     // Language.
     steps.push(

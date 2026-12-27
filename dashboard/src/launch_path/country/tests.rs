@@ -88,6 +88,7 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
         keys,
         vec![
             "study",
+            "country_name",
             "language",
             "products_translated",
             "categories_translated",
@@ -103,7 +104,10 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
             "campaign_live",
         ]
     );
-    for key in keys.iter().filter(|key| **key != "currency") {
+    for key in keys
+        .iter()
+        .filter(|key| !["currency", "country_name"].contains(key))
+    {
         assert_eq!(state(&germany, key).state, State::ToDo, "{key}");
     }
     assert_eq!(
@@ -117,6 +121,14 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
     assert_eq!(
         state(&germany, "shipping").detail,
         "No shipping method names Germany."
+    );
+    // Nothing ties « Acme » anywhere, and it has no storefront yet.
+    let named = state(&germany, "country_name");
+    assert_eq!(named.state, State::Done);
+    assert!(!named.confirms && !named.before_ads);
+    assert_eq!(
+        named.detail,
+        "Nothing in « Acme » ties the shop to another country or language: no small word of a language Germany does not read, no country named, no ending of another country. timada reads lists of words, not what a name means there."
     );
     // Nothing is priced yet: nothing is priced in another currency.
     assert_eq!(state(&germany, "currency").state, State::Done);
@@ -407,5 +419,97 @@ async fn the_feed_step_holds_once_the_country_accepts_every_product() {
     assert_eq!(
         step.detail,
         "Every product is accepted for Shopping ads in Germany."
+    );
+}
+
+/// The name step reads the shop's name and its storefront's address as the
+/// country does, holds nothing back, and is done once a member says they
+/// stay: a word that is the country's, and says nothing once nothing is
+/// found.
+#[tokio::test]
+async fn a_name_tied_elsewhere_is_told_and_a_member_may_keep_it() {
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso);
+    let tenancy = timada_tenancy::Command(store.clone());
+    let tenant = tenancy
+        .create_tenant(CreateTenant {
+            name: "Chez Lulu".to_owned(),
+            owner_user_id: ALICE.to_owned(),
+        })
+        .await
+        .unwrap();
+    timada_pages::Command::new(store.clone(), &tenant.id)
+        .set_languages(ALICE, "fr", &["de".to_owned()])
+        .await
+        .unwrap();
+    timada_orders::Command::new(store.clone(), &tenant.id)
+        .set_storefront_address(ALICE, Some("https://chez-lulu.fr"))
+        .await
+        .unwrap();
+    let named = |path: CountryPath| {
+        path.steps
+            .into_iter()
+            .find(|step| step.key == STEP_COUNTRY_NAME)
+            .unwrap()
+    };
+
+    let germany = country_path(&store, &db, &tenant, "DE").await.unwrap();
+    assert!(!blocking(&germany.steps).contains(&"The shop's name and its address read well there"));
+    let step = named(germany);
+    assert_eq!(step.state, State::ToDo);
+    assert!(step.confirms && !step.before_ads);
+    assert_eq!(
+        step.detail,
+        "The name holds French words (« Chez »): Germany reads German. The storefront's address ends in .fr, the ending of France: search engines show such a site there before Germany, and a shopper in Germany reads a shop from abroad. Rename the shop or move its storefront before Germany knows it under this name, or say they stay as they are."
+    );
+    // Belgium reads French: the ending alone is told there.
+    let belgium = named(country_path(&store, &db, &tenant, "BE").await.unwrap());
+    assert_eq!(belgium.state, State::ToDo);
+    assert!(
+        belgium
+            .detail
+            .starts_with("The storefront's address ends in .fr")
+    );
+
+    // A member's word settles it, for Germany alone.
+    let launches = timada_launch::Command::new(store.clone(), &tenant.id);
+    launches
+        .confirm_country_step(ALICE, "DE", STEP_COUNTRY_NAME, true)
+        .await
+        .unwrap();
+    let step = named(country_path(&store, &db, &tenant, "DE").await.unwrap());
+    assert_eq!(step.state, State::Done);
+    assert_eq!(
+        step.confirmed.as_ref().map(|(by, _)| by.as_str()),
+        Some(ALICE)
+    );
+    assert!(
+        step.detail
+            .ends_with("A member said they stay as they are.")
+    );
+    assert!(step.detail.starts_with("The name holds French words"));
+    let belgium = named(country_path(&store, &db, &tenant, "BE").await.unwrap());
+    assert_eq!(belgium.state, State::ToDo);
+
+    // Renamed and moved: nothing is found, and the word is not shown.
+    let tenant_id = tenant.id.clone();
+    tenancy
+        .rename_tenant(ALICE, &tenant_id, "Lulu")
+        .await
+        .unwrap();
+    timada_orders::Command::new(store.clone(), &tenant_id)
+        .set_storefront_address(ALICE, Some("https://lulu.com"))
+        .await
+        .unwrap();
+    let tenant = tenancy.load_tenant_any(&tenant_id).await.unwrap().unwrap();
+    let step = named(country_path(&store, &db, &tenant, "DE").await.unwrap());
+    assert_eq!(step.state, State::Done);
+    assert!(!step.confirms);
+    assert_eq!(step.confirmed, None);
+    assert!(
+        step.detail
+            .starts_with("Nothing in « Lulu » or in lulu.com ties the shop")
     );
 }

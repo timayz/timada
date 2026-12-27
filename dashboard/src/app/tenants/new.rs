@@ -65,6 +65,9 @@ pub async fn new(cx: &Cx) -> Result<impl View> {
                             value=(query.name.as_deref().unwrap_or_default())
                         })
                         field_description(
+                            "A name in one language, or one that names a country or a city, is read as a shop from there once the shop opens other countries: its settings say what ties it."
+                        )
+                        field_description(
                             "The tenant's pages live at /t/" <em>"name-as-a-slug"</em> ", derived from the name (a short suffix is added when that address is taken). The address cannot be changed later."
                         )
                     )

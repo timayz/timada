@@ -86,6 +86,7 @@ where to start.
 | Part | Step | How it is known | Before ads |
 |---|---|---|---|
 | Niche | A niche study of the country says go | the study linked to the shop for that country (#961) and its verdict | |
+| Name | The shop's name and its address read well there | [what ties them to another country or language](#the-name-and-the-address-abroad-1062); a member's word that they stay as they are | |
 | Language | The storefront speaks the country's language | one of the languages the country reads is among the shop's (#554) | yes |
 | | Every product is translated | each published product has a translation in that language | yes |
 | | Every category is translated | each category shoppers see has one | yes |
@@ -99,6 +100,44 @@ where to start.
 | Market | The market answers as a shopper there finds it | the last [market check](#the-market-check-966) passed | yes |
 | Ads | The country's campaign is prepared | a proposal waits, or the country's own campaign exists (#964) | |
 | | The country's campaign runs | its live date | |
+
+### The name and the address abroad (#1062)
+
+A name and a domain are chosen once, for the first country. The step reads
+both as a shopper in the country does, from fixed lists (no outside call,
+the same answer each time; `dashboard/src/naming.rs`):
+
+- words of a language the country does not read: the small words a name
+  is built with (« des », « chez », « und », « het ») and a few words for
+  a shop (« maison », « haus », « tienda »). A word of several languages
+  (« de », « la ») is held against the name only where none of them is
+  read, and is called by the shop's main language;
+- a country or a city named in it (« France », « Paris », « Swiss »),
+  everywhere but in that country;
+- letters the country's languages do not write (« î » in Germany, « ß »
+  in France);
+- the same in the words of the storefront's domain, and its ending when it
+  is another country's (`.fr` in Germany). An ending that is no country's
+  (`.com`, `.shop`) or that anyone uses (`.co`, `.io`, `.me`) passes;
+  `.eu` is told outside the European Union.
+
+It is a list of words, not a dictionary: an ordinary noun passes, and
+nothing is said of what a name means elsewhere. English words are not held
+against a name.
+
+The step is advice. It never holds a campaign back. When something is
+found it is « To do », and a member who may manage the shop says « They
+stay as they are »: the step is then done for that country, with who said
+so. The word is shown only while something is found.
+
+Where the name is chosen (the shop's creation, its settings) and where the
+storefront's address is given, a line says what ties it to one language or
+country, whatever country reads it. Nothing is refused.
+
+An agent reads the step with `launch_path`, and tries a name or a domain
+against countries with `check_shop_name` before it proposes one
+(`propose_shop_name`, whose answer carries what the check found for the
+countries the shop has a path for).
 
 The language a country is shown in is the first of its own languages the
 shop has (Belgium: Dutch, then French, then German). A country that reads

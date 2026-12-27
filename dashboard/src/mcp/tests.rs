@@ -4779,8 +4779,9 @@ async fn the_launch_path_is_read_for_a_country_the_shop_opens() {
     assert!(!refused, "{germany}");
     assert_eq!(germany["country"], "DE");
     assert_eq!(germany["shown_in"], Value::Null);
-    assert_eq!(keys(&germany).len(), 14);
-    assert_eq!(keys(&germany)[1], "language");
+    assert_eq!(keys(&germany).len(), 15);
+    assert_eq!(keys(&germany)[1], "country_name");
+    assert_eq!(keys(&germany)[2], "language");
     let vat = germany["steps"]
         .as_array()
         .unwrap()
@@ -4826,6 +4827,128 @@ async fn the_launch_path_is_read_for_a_country_the_shop_opens() {
     assert_eq!(
         answer.body.unwrap()["error"]["message"],
         "« country » is two letters, as DE."
+    );
+}
+
+/// An agent reads what ties the shop's name and its storefront's domain to
+/// another country, tries a name before proposing it, and is told what a
+/// proposed one is read as where the shop opens (#1062).
+#[tokio::test]
+async fn an_agent_tries_a_name_abroad_before_proposing_it() {
+    let rig = Rig::new().await;
+    let token = rig
+        .key(&[PERMISSION_ORDERS_READ, PERMISSION_PROPOSALS_PREPARE])
+        .await;
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    orders
+        .set_storefront_address(ALICE, Some("https://acme-moto.fr"))
+        .await
+        .unwrap();
+    let call = async |name: &str, mut arguments: Value| {
+        arguments["shop"] = json!("acme-moto");
+        rig.call_with(&token, name, arguments).await
+    };
+
+    // No path for another country yet: nothing to read the name in.
+    let (refused, own) = call("check_shop_name", json!({})).await;
+    assert!(!refused, "{own}");
+    assert_eq!(own["name"], "Acme Moto");
+    assert_eq!(own["domain"], "acme-moto.fr");
+    assert_eq!(own["tied"], Value::Null);
+    assert_eq!(own["countries"], json!([]));
+    assert_eq!(
+        own["note"],
+        "The shop has no path for another country yet: give « countries » to read the name in."
+    );
+
+    // Countries named: the shop's own name passes, its ending does not.
+    let (_, named) = call("check_shop_name", json!({ "countries": ["de", "FR"] })).await;
+    let found = |said: &Value, at: usize| -> Vec<String> {
+        said["countries"][at]["found"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(named["countries"][0]["country"], "DE");
+    assert_eq!(found(&named, 0).len(), 1);
+    assert!(found(&named, 0)[0].starts_with("The storefront's address ends in .fr"));
+    assert!(found(&named, 1).is_empty());
+
+    // A name and a domain to try.
+    let (_, tried) = call(
+        "check_shop_name",
+        json!({ "name": "Chez Acme Paris", "domain": "acme.com", "countries": ["DE"] }),
+    )
+    .await;
+    assert_eq!(tried["name"], "Chez Acme Paris");
+    assert_eq!(tried["domain"], "acme.com");
+    assert!(
+        tried["tied"]
+            .as_str()
+            .unwrap()
+            .starts_with("« Chez » is a French word")
+    );
+    assert_eq!(
+        found(&tried, 0),
+        [
+            "The name holds French words (« Chez »): Germany reads German.",
+            "The name names France (« Paris »): a shopper in Germany reads a shop from there.",
+        ]
+    );
+
+    // A country that is none is an argument to put right.
+    let answer = rig
+        .ask(
+            Some(&token),
+            json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {
+                    "name": "check_shop_name",
+                    "arguments": { "shop": "acme-moto", "countries": ["Germany"] },
+                },
+            }),
+        )
+        .await;
+    assert_eq!(
+        answer.body.unwrap()["error"]["message"],
+        "« countries » is a list of countries, each by its two letters, as DE."
+    );
+
+    // A name proposed before the shop opens anywhere says nothing more.
+    let (refused, prepared) = call(
+        "propose_shop_name",
+        json!({ "name": "Chez Acme", "reason": "Shorter." }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    assert_eq!(prepared["abroad"], Value::Null);
+    // Once a method names Germany, the answer carries what Germany reads.
+    orders
+        .add_shipping_method(
+            ALICE,
+            timada_orders::NewShippingMethod {
+                name: "Paket".to_owned(),
+                price_cents: 690,
+                currency: "EUR".to_owned(),
+                countries: vec!["DE".to_owned()],
+                free_above_cents: None,
+            },
+        )
+        .await
+        .unwrap();
+    let (refused, prepared) = call(
+        "propose_shop_name",
+        json!({ "name": "Chez Acme", "reason": "Shorter still." }),
+    )
+    .await;
+    assert!(!refused, "{prepared}");
+    assert_eq!(prepared["status"], "waiting");
+    assert_eq!(prepared["abroad"][0]["country"], "DE");
+    assert_eq!(
+        prepared["abroad"][0]["found"][0],
+        "The name holds French words (« Chez »): Germany reads German."
     );
 }
 
