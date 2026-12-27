@@ -14,7 +14,7 @@
 </ul>
 {% endfor %}
 <p>{% if paid %}Oder wir nehmen den Artikel aus Ihrer Bestellung und erstatten ihn.{% else %}Oder wir nehmen den Artikel aus Ihrer Bestellung, und er wird Ihnen nicht berechnet.{% endif %}</p>
-<p>{% if paid %}Ihre Zahlung wurde bei der Bestellung abgebucht. Bitte wählen Sie vor dem <strong>{{ answer_before }}</strong>. Ohne Antwort bis dahin wird der Artikel aus Ihrer Bestellung genommen und erstattet, der Rest wird wie geplant geliefert.{% else %}Es wurde nichts abgebucht: Der Betrag ist auf Ihrer Karte nur reserviert. Bitte wählen Sie vor dem <strong>{{ answer_before }}</strong>. Ohne Antwort bis dahin wird Ihre Bestellung storniert und der auf Ihrer Karte reservierte Betrag freigegeben.{% endif %}</p>
+<p>{% if paid %}Ihre Zahlung wurde bei der Bestellung abgebucht. Bitte wählen Sie vor dem <strong>{{ answer_before }}</strong>. Ohne Antwort bis dahin wird der Artikel aus Ihrer Bestellung genommen und erstattet, der Rest wird wie geplant geliefert.{% else %}Es wurde nichts abgebucht: Der Betrag ist nur reserviert. Bitte wählen Sie vor dem <strong>{{ answer_before }}</strong>. Ohne Antwort bis dahin wird Ihre Bestellung storniert und der auf Ihrer Karte reservierte Betrag freigegeben.{% endif %}</p>
 {% if link %}
 <p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Auf der Seite Ihrer Bestellung wählen</a></p>
 {% endif %}

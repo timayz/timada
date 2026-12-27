@@ -7,7 +7,7 @@
 <p>Bedankt voor je bestelling bij <strong>{{ shop.name }}</strong>.</p>
 <p>Bestelling <strong>{{ order.reference }}</strong></p>
 {% if payment_held %}
-<p>Er is nog niets afgeschreven: het bedrag is gereserveerd op je kaart en wordt afgeschreven zodra je bestelling is bevestigd.</p>
+<p>Er is nog niets afgeschreven: het bedrag is alleen gereserveerd en wordt afgeschreven zodra je bestelling is bevestigd.</p>
 {% endif %}
 <table cellpadding="4" style="border-collapse: collapse;">
 {% for line in order.lines %}

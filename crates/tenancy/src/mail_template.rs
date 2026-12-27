@@ -185,7 +185,7 @@ const ORDER_VARIABLES: [MailVariable; 12] = [
 
 const PAYMENT_HELD: MailVariable = MailVariable {
     name: "payment_held",
-    description: "Whether the shopper's card only holds the money for now: it is taken once the \
+    description: "Whether the shopper's money is only held for now: it is taken once the \
                   shop confirms the order. False when it was taken at checkout (a payment method \
                   that cannot hold money). Check it with {% if payment_held %}.",
 };

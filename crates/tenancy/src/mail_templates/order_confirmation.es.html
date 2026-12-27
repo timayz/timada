@@ -7,7 +7,7 @@
 <p>Gracias por tu pedido en <strong>{{ shop.name }}</strong>.</p>
 <p>Pedido <strong>{{ order.reference }}</strong></p>
 {% if payment_held %}
-<p>Todavía no se ha cobrado nada: el importe queda retenido en tu tarjeta y se cobra cuando se confirme tu pedido.</p>
+<p>Todavía no se ha cobrado nada: el importe solo queda retenido y se cobra cuando se confirme tu pedido.</p>
 {% endif %}
 <table cellpadding="4" style="border-collapse: collapse;">
 {% for line in order.lines %}

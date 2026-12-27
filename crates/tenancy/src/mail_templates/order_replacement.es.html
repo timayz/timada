@@ -14,7 +14,7 @@
 </ul>
 {% endfor %}
 <p>{% if paid %}O lo quitamos de tu pedido y te lo reembolsamos.{% else %}O lo quitamos de tu pedido, y no se te cobra.{% endif %}</p>
-<p>{% if paid %}Tu pago se cobró al hacer el pedido. Elige antes del <strong>{{ answer_before }}</strong>. Sin respuesta para entonces, se quita de tu pedido y se te reembolsa, y el resto sigue su curso.{% else %}No se ha cobrado nada: el importe solo está retenido en tu tarjeta. Elige antes del <strong>{{ answer_before }}</strong>. Sin respuesta para entonces, tu pedido se cancela y el importe retenido en tu tarjeta se libera.{% endif %}</p>
+<p>{% if paid %}Tu pago se cobró al hacer el pedido. Elige antes del <strong>{{ answer_before }}</strong>. Sin respuesta para entonces, se quita de tu pedido y se te reembolsa, y el resto sigue su curso.{% else %}No se ha cobrado nada: el importe solo está retenido. Elige antes del <strong>{{ answer_before }}</strong>. Sin respuesta para entonces, tu pedido se cancela y el importe retenido en tu tarjeta se libera.{% endif %}</p>
 {% if link %}
 <p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Elegir en la página de tu pedido</a></p>
 {% endif %}
