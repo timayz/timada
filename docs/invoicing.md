@@ -265,10 +265,84 @@ Not held:
 - The checkout's line "of which VAT": a storefront does not know whether the
   company is registered, and shows none for Great Britain.
 - Children's clothing (0 %) and the 5 % rate have no kind of goods here.
-- IOSS, the EU's own scheme for parcels sent from outside it: a company's
-  owners enter its IOSS number on the company's page (`Company::IossSet`:
-  `IM`, the three digits of the member that registered it, seven more), but
-  no invoice reads it yet (#1063).
+
+### Goods sent from outside the EU (IOSS)
+
+Goods sent to a consumer in the EU from outside it are imports. The EU's
+Import One-Stop Shop (IOSS) lets the seller charge the VAT of the buyer's
+country at the sale, on a parcel whose goods are worth 150 € or less, and
+declare it each month in one member state: the parcel is then not stopped
+for import VAT. A dearer parcel is taxed when it is imported: VAT and duty,
+asked of whoever receives it. That is our reading of the EU's rules for
+distance sales of imported goods (directive 2006/112/CE, art. 369l and
+following), not a professional opinion: **have an accountant confirm it**
+before registering. AliExpress, for its part, adds the EU's VAT to what a
+shop pays it for a parcel into the EU (#557): that is the supplier's sale
+to the shop, counted in the shop's costs, and says nothing of the shop's own
+sale to the shopper, which is what is invoiced here.
+
+- **Registered or not.** A company's owners enter its IOSS number on the
+  company's page (`Company::IossSet`: `IM`, the three digits of the member
+  that registered it, seven more). Without one, nothing changes: every sale
+  is taxed as if its goods left France.
+- **Which goods.** A line at a time. A product is sent from outside the EU
+  when it is a supplier's item (an AliExpress link fills it) and the last
+  read of the supplier did not find it shipped from inside the EU (for the
+  buyer's country when it was read for it, else as the product's own costs
+  say). A product with no supplier, and one shipped from a warehouse in the
+  EU, is taxed as before. The answer is read when the invoice is issued.
+- **Who buys.** A consumer in the EU's VAT area: France, the other members,
+  Northern Ireland. A business that gave a VAT number VIES confirms buys as
+  before (reverse charge), and so does everyone outside the EU.
+- **What the parcel is worth.** The goods sent from outside the EU, all of
+  them as one parcel, at the price paid (a discount code taken off), without
+  the buyer's country's VAT and without delivery, in euros. 150.00 € is
+  under the limit, 150.01 € above it. An order the supplier sends in several
+  parcels is still held against the limit as one.
+- **Under the limit: `ioss`.** The price does not change; those lines carry
+  the VAT of the buyer's country at its rates, France's for a buyer in
+  France, delivery taxed with the goods it carries. They count for nothing
+  against the 10,000 € threshold of EU distance sales, and are not on the
+  OSS return. The invoice says: *TVA due en Allemagne au taux de ce pays,
+  déclarée au guichet unique à l'importation (IOSS) : biens expédiés depuis
+  un pays tiers dans un envoi d'une valeur intrinsèque de 150 € au plus.*
+  The IOSS number is not printed: it is for customs alone.
+- **Above it: `import`.** Those lines carry no VAT, and the invoice says so:
+  *Vente hors TVA : biens expédiés depuis un pays tiers dans un envoi d'une
+  valeur intrinsèque supérieure à 150 €. La TVA à l'importation et les droits
+  de douane sont demandés au destinataire à la livraison.*
+- **An order of both kinds** is one invoice. Its regime and country are those
+  of its other goods (France's VAT, the One-Stop Shop…), and it holds apart
+  the goods sent from outside the EU (`imported`: their regime, the country,
+  which lines, their VAT by rate, what was paid for them). The mention names
+  them: *Pour « Arbre à chat » : TVA due en…*. An invoice of such goods alone
+  has their regime as its own.
+- **Another currency than the euro.** The parcel is held against the limit at
+  the European Central Bank's rate of the day the invoice is issued. While
+  the rates cannot be read the invoice is not issued
+  (`Order::InvoicingFailed`, asked again from the order's page).
+- **Later documents.** A credit note gives back each part its own VAT, in
+  proportion to what the invoice charged for each. The two documents of
+  goods sent in place of others are taxed as the goods they replace were.
+- **In the store.** `Book::ImportedGoodsTaxed` is written beside the
+  document's `InvoiceIssued` or `CreditNoteIssued`. For a document of both
+  kinds, the `vat` of that first event is of the other goods alone (so the
+  OSS return and `invoicing_vat_lines` read it unchanged) and its totals are
+  of the whole; `TaxDocument.vat` is the whole.
+
+Not held:
+
+- A product the shop sends itself from outside the EU, with no supplier's
+  item behind it: nothing says where it leaves from.
+- A shop that buys for a country outside the EU and sells into the EU a
+  product never read for that EU country: the product's own costs speak of
+  the border of the country it buys for.
+- A currency the European Central Bank publishes no rate for: the invoice of
+  such goods is not issued.
+- The checkout's line "of which VAT", and the margins: both still expect the
+  VAT of a sale whose goods leave France.
+- Duty. Under 150 € there is none; above it, it is asked with the import
+  VAT.
 
 ### Rates by country
 

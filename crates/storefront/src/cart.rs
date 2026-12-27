@@ -425,6 +425,7 @@ impl CartView {
                 vat_registered: true,
                 oss_registered: false,
                 uk_vat_registered: false,
+                ioss_registered: false,
             },
             &tax::Destination {
                 country: country.to_ascii_uppercase(),

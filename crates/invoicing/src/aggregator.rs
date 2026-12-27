@@ -158,6 +158,41 @@ pub mod book {
             vat: Vec<VatSubtotal>,
             pound_rate: Option<ExchangeRate>,
         },
+        /// The goods of a document that were sent from outside the EU to a
+        /// consumer in it, written with its `InvoiceIssued` or
+        /// `CreditNoteIssued` when the seller is registered with the Import
+        /// One-Stop Shop (#1063): they are taxed as one parcel, apart from
+        /// the document's other goods. `regime` is `ioss` (the VAT of
+        /// `tax_country`, where they go) or `import` (none: the parcel is
+        /// worth more than 150 € and is taxed when imported). The
+        /// document's own `regime` is this one when all its goods are
+        /// such; when it holds both kinds, its `regime` and its `vat` are
+        /// those of the other goods, and `vat` here is added to them to
+        /// make the document's, its totals being of the whole already.
+        /// `company_id`, `issued_at`, `credit_note` and `euro_rate` (the
+        /// document's own, for one in another currency) are the
+        /// document's, so the monthly return is read from this event
+        /// alone.
+        ImportedGoodsTaxed {
+            document_id: String,
+            company_id: String,
+            issued_at: u64,
+            credit_note: bool,
+            regime: String,
+            tax_country: String,
+            /// The document holds no other goods: its own `regime` is this
+            /// one, and its `vat` these goods' already.
+            alone: bool,
+            /// Their place among the document's lines.
+            lines: Vec<u32>,
+            vat: Vec<VatSubtotal>,
+            /// What was paid for them, VAT and delivery included.
+            total_cents: u64,
+            /// Invoice: what they are worth in euro cents, excluding VAT
+            /// and delivery.
+            consignment_eur_cents: Option<u64>,
+            euro_rate: Option<ExchangeRate>,
+        },
         /// The invoice an invoice completes, written with its
         /// `InvoiceIssued`: it names the goods sent in place of others the
         /// order's invoice named, at the price paid for those, which the

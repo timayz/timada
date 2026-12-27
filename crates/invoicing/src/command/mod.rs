@@ -43,22 +43,24 @@ use std::ops::Deref;
 use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Event};
 
 use crate::aggregator::book::{
-    Book, BookPointer, CreditNoteIssued, CreditNoteItemized, EuroRateRecorded, InvoiceCompletes,
-    InvoiceDiscounted, InvoiceIssued, InvoiceShippingCharged, Opened, Rolled, UkVatCharged,
+    Book, BookPointer, CreditNoteIssued, CreditNoteItemized, EuroRateRecorded, ImportedGoodsTaxed,
+    InvoiceCompletes, InvoiceDiscounted, InvoiceIssued, InvoiceShippingCharged, Opened, Rolled,
+    UkVatCharged,
 };
 use crate::aggregator::document::{Document, Filed, Reserved};
 use crate::error::InvoicingError;
 use crate::rates::{EURO, ExchangeRate, pence};
 use crate::tax::{
-    Destination, DistanceSales, Sale, TaxProfile, TaxRegime, decide_sale, is_distance_sale,
-    needs_euro_rate, needs_pound_rate, rate_under,
+    Decision, Destination, DistanceSales, Sale, TaxProfile, TaxRegime, decide_imported,
+    decide_sale, is_distance_sale, needs_euro_rate, needs_euro_rate_for_imports, needs_pound_rate,
+    rate_under,
 };
 use crate::value_object::{
-    Address, BOOK_CHUNK, CREDIT_NOTE_PREFIX, DocumentKind, INVOICE_PREFIX, InvoiceDiscount,
-    InvoiceLine, InvoiceShipping, Seller, TEMPLATE_VERSION, TaxDocument, UkVat, VatSubtotal,
-    book_id, book_pointer_id, credit_note_id, document_label, exchange_credit_note_id,
-    exchange_invoice_id, invoice_id, prorate, series_code, series_of, spread, vat_breakdown,
-    year_of,
+    Address, BOOK_CHUNK, CREDIT_NOTE_PREFIX, DocumentKind, INVOICE_PREFIX, ImportedGoods,
+    InvoiceDiscount, InvoiceLine, InvoiceShipping, Seller, TEMPLATE_VERSION, TaxDocument, UkVat,
+    VatSubtotal, book_id, book_pointer_id, credit_note_id, document_label, exchange_credit_note_id,
+    exchange_invoice_id, invoice_id, merge_vat, prorate, series_code, series_of, spread,
+    vat_breakdown, without_vat, year_of,
 };
 
 /// How often a write lost to another writer is tried again.
@@ -146,6 +148,7 @@ pub fn book_projection<E: Executor>() -> Projection<E, BookState> {
         .skip::<CreditNoteItemized>()
         .skip::<InvoiceCompletes>()
         .skip::<UkVatCharged>()
+        .skip::<ImportedGoodsTaxed>()
         .strict()
 }
 
@@ -200,6 +203,7 @@ pub fn book_documents_projection<E: Executor>() -> Projection<E, BookDocuments> 
         .handler(copy_credit_lines())
         .handler(copy_completed())
         .handler(copy_uk_vat())
+        .handler(copy_imported())
         .strict()
 }
 
@@ -315,6 +319,73 @@ impl TaxDocument {
         }
     }
 
+    /// The goods sent from outside the EU, said beside the event that
+    /// issues the document: when it holds other goods too, its `vat` is of
+    /// those until this adds theirs.
+    fn apply_imported(&mut self, data: &ImportedGoodsTaxed) {
+        let regime = TaxRegime::parse(&data.regime).unwrap_or_default();
+        if !data.alone {
+            self.vat = merge_vat(&self.vat, &data.vat);
+        }
+        self.imported = Some(ImportedGoods {
+            regime,
+            tax_country: data.tax_country.to_owned(),
+            lines: data.lines.to_owned(),
+            vat: data.vat.to_owned(),
+            total_cents: data.total_cents,
+            consignment_eur_cents: data.consignment_eur_cents,
+        });
+    }
+
+    /// The event that says the goods of this document sent from outside
+    /// the EU, `imported`, beside the one that issues it. To write once
+    /// the document's euro rate is applied.
+    fn imported_taxed(&self, imported: &ImportedGoods) -> ImportedGoodsTaxed {
+        ImportedGoodsTaxed {
+            document_id: self.document_id.clone(),
+            company_id: self.company_id.clone(),
+            issued_at: self.issued_at,
+            credit_note: self.kind == DocumentKind::CreditNote,
+            regime: imported.regime.as_str().to_owned(),
+            tax_country: imported.tax_country.clone(),
+            alone: self.regime == imported.regime,
+            lines: imported.lines.clone(),
+            vat: imported.vat.clone(),
+            total_cents: imported.total_cents,
+            consignment_eur_cents: imported.consignment_eur_cents,
+            euro_rate: self.euro_rate.clone(),
+        }
+    }
+
+    /// The VAT of the document's goods that were not sent from outside the
+    /// EU: all of it for a document with none such.
+    pub fn vat_beside_imports(&self) -> Vec<VatSubtotal> {
+        match &self.imported {
+            Some(imported) if self.regime == imported.regime => Vec::new(),
+            Some(imported) => without_vat(&self.vat, &imported.vat),
+            None => self.vat.clone(),
+        }
+    }
+
+    /// Whether the line `line` of a later document of this invoice's sale
+    /// is of the goods it says were sent from outside the EU: all of them
+    /// when the invoice holds no others, else the lines it names so, told
+    /// by their name, their code and the price of one.
+    fn names_imported(&self, line: &NewInvoiceLine) -> bool {
+        let Some(imported) = &self.imported else {
+            return false;
+        };
+        self.regime == imported.regime
+            || imported.lines.iter().any(|at| {
+                self.lines.get(*at as usize).is_some_and(|held| {
+                    held.name == line.name
+                        && held.variant_label == line.variant_label
+                        && held.sku == line.sku
+                        && held.unit_amount_cents == line.unit_amount_cents
+                })
+            })
+    }
+
     fn apply_credit_lines(&mut self, data: &CreditNoteItemized) {
         self.lines = data.lines.to_owned();
     }
@@ -341,6 +412,59 @@ async fn copy_uk_vat(event: Event<UkVatCharged>, book: &mut BookDocuments) -> an
         document.apply_uk_vat(&event.data);
     }
     Ok(())
+}
+
+#[evento::handler]
+async fn copy_imported(
+    event: Event<ImportedGoodsTaxed>,
+    book: &mut BookDocuments,
+) -> anyhow::Result<()> {
+    if let Some(document) = book.documents.get_mut(&event.data.document_id) {
+        document.apply_imported(&event.data);
+    }
+    Ok(())
+}
+
+/// The VAT of a later document of `invoice`'s sale worth `amount`, spread
+/// over what the invoice was for: what its event says (`vat` under the
+/// document's own regime), and the part of goods sent from outside the EU,
+/// when the invoice has one. The two are prorated apart, each over its own
+/// rates, in proportion to what the invoice charged for each.
+fn credited(invoice: &TaxDocument, amount: u64) -> (Vec<VatSubtotal>, Option<ImportedGoods>) {
+    let Some(imported) = &invoice.imported else {
+        return (prorate(&invoice.vat, amount), None);
+    };
+    let beside = invoice.total_cents.saturating_sub(imported.total_cents);
+    let shares = spread(&[beside, imported.total_cents], amount);
+    let part = ImportedGoods {
+        regime: imported.regime,
+        tax_country: imported.tax_country.clone(),
+        lines: Vec::new(),
+        vat: prorate(&imported.vat, shares[1]),
+        total_cents: shares[1],
+        consignment_eur_cents: None,
+    };
+    if invoice.regime == imported.regime {
+        (part.vat.clone(), Some(part))
+    } else {
+        (
+            prorate(&invoice.vat_beside_imports(), shares[0]),
+            Some(part),
+        )
+    }
+}
+
+/// The VAT of the whole of a document whose event says `vat` and whose
+/// goods sent from outside the EU are `imported`, under `regime`.
+fn whole_vat(
+    regime: TaxRegime,
+    vat: &[VatSubtotal],
+    imported: Option<&ImportedGoods>,
+) -> Vec<VatSubtotal> {
+    match imported {
+        Some(imported) if imported.regime != regime => merge_vat(vat, &imported.vat),
+        _ => vat.to_vec(),
+    }
 }
 
 /// The VAT `vat` of a document in `currency` as the United Kingdom is told
@@ -543,6 +667,10 @@ pub struct NewInvoiceLine {
     pub unit_amount_cents: u64,
     /// The catalog's tax category of the product (`standard`, `books`…).
     pub tax_category: String,
+    /// The goods are sent to the buyer from outside the EU: for a seller
+    /// registered with the Import One-Stop Shop they are taxed apart
+    /// ([`crate::tax::decide_imported`]).
+    pub outside_eu: bool,
 }
 
 impl NewInvoiceLine {
@@ -748,6 +876,16 @@ impl<E: Executor> Command<E> {
                 currency: invoice.currency.clone(),
             });
         }
+        // Goods sent from outside the EU are held against the 150 € in
+        // euros.
+        if euro_rate.is_none()
+            && invoice.lines.iter().any(|line| line.outside_eu)
+            && needs_euro_rate_for_imports(tax, &destination, &invoice.currency)
+        {
+            return Err(InvoicingError::EuroRateMissing {
+                currency: invoice.currency.clone(),
+            });
+        }
         // A parcel to Great Britain in another currency is held against the
         // 135 £ in pounds: one cent of it must convert.
         if needs_pound_rate(tax, &destination, &invoice.currency)
@@ -804,13 +942,37 @@ impl<E: Executor> Command<E> {
             .zip(&net)
             .map(|(line, net)| (line.tax_category.as_str(), *net))
             .collect();
+        // The goods sent from outside the EU first, which are one parcel
+        // taxed apart; the rest of the sale is decided without them.
+        let outside: Vec<bool> = invoice.lines.iter().map(|line| line.outside_eu).collect();
+        let imported = decide_imported(
+            tax,
+            &destination,
+            &Sale {
+                lines: &sold,
+                goods: &goods,
+                currency: &invoice.currency,
+                euro_rate: euro_rate.as_ref(),
+                pound_rate: None,
+            },
+            &outside,
+        );
+        let beside: Vec<usize> = (0..sold.len())
+            .filter(|line| {
+                imported
+                    .as_ref()
+                    .is_none_or(|imported| !imported.lines.contains(line))
+            })
+            .collect();
+        let sold_beside: Vec<(&str, u64)> = beside.iter().map(|line| sold[*line]).collect();
+        let goods_beside: Vec<u64> = beside.iter().map(|line| goods[*line]).collect();
         let decide_with = |before: DistanceSales| {
             decide_sale(
                 tax,
                 &destination,
                 &Sale {
-                    lines: &sold,
-                    goods: &goods,
+                    lines: &sold_beside,
+                    goods: &goods_beside,
                     currency: &invoice.currency,
                     euro_rate: euro_rate.as_ref(),
                     pound_rate: invoice.pound_rate.as_ref(),
@@ -818,7 +980,15 @@ impl<E: Executor> Command<E> {
                 before,
             )
         };
-        let decision = if is_distance_sale(tax, &destination) {
+        let decision = if let (true, Some(imported)) = (beside.is_empty(), &imported) {
+            // Nothing but goods sent from outside: the document is taxed
+            // as they are, and counts for no EU distance sale.
+            Decision {
+                regime: imported.regime,
+                tax_country: imported.tax_country.clone(),
+                ..Decision::default()
+            }
+        } else if is_distance_sale(tax, &destination) {
             ledger
                 .count(
                     &invoice.company_id,
@@ -833,10 +1003,20 @@ impl<E: Executor> Command<E> {
             decide_with(DistanceSales::default())
         };
 
+        // The rate of each line, where it stands in the invoice.
+        let mut rates: Vec<Option<u32>> = vec![None; invoice.lines.len()];
+        for (line, rate) in beside.iter().zip(&decision.rates) {
+            rates[*line] = *rate;
+        }
+        if let Some(imported) = &imported {
+            for (line, rate) in imported.lines.iter().zip(&imported.rates) {
+                rates[*line] = *rate;
+            }
+        }
         let lines: Vec<InvoiceLine> = invoice
             .lines
             .iter()
-            .zip(&decision.rates)
+            .zip(&rates)
             .map(|(line, rate)| InvoiceLine {
                 name: line.name.clone(),
                 variant_label: line.variant_label.clone(),
@@ -846,13 +1026,31 @@ impl<E: Executor> Command<E> {
                 vat_rate_bps: *rate,
             })
             .collect();
-        let vat = vat_breakdown(
-            lines
-                .iter()
-                .zip(&net)
-                .filter_map(|(line, net)| line.vat_rate_bps.map(|rate| (rate, *net))),
-        );
-        let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
+        let vat_of = |of: &[usize]| {
+            vat_breakdown(
+                of.iter()
+                    .filter_map(|line| rates[*line].map(|rate| (rate, net[*line]))),
+            )
+        };
+        // The goods sent from outside the EU, as the document says them.
+        let imported = imported.map(|imported| ImportedGoods {
+            regime: imported.regime,
+            tax_country: imported.tax_country,
+            vat: vat_of(&imported.lines),
+            total_cents: imported.lines.iter().map(|line| net[*line]).sum(),
+            lines: imported.lines.iter().map(|line| *line as u32).collect(),
+            consignment_eur_cents: imported.consignment_eur_cents,
+        });
+        // What the event says: the VAT under the document's own regime,
+        // which is of the other goods when it holds both.
+        let vat = match &imported {
+            Some(imported) if beside.is_empty() => imported.vat.clone(),
+            _ => vat_of(&beside),
+        };
+        let total_vat_cents: u64 = whole_vat(decision.regime, &vat, imported.as_ref())
+            .iter()
+            .map(|subtotal| subtotal.vat_cents)
+            .sum();
         let reverse_charge = decision.regime == TaxRegime::ReverseCharge;
         // The rate the sale was counted at (a retry's is the ledger's), or
         // the day's for a sale that is not counted.
@@ -943,6 +1141,11 @@ impl<E: Executor> Command<E> {
                 document.apply_uk_vat(&charged);
                 write.event(&charged);
             }
+            if let Some(imported) = &imported {
+                let taxed = document.imported_taxed(imported);
+                document.apply_imported(&taxed);
+                write.event(&taxed);
+            }
             (write, document)
         })
         .await
@@ -963,8 +1166,11 @@ impl<E: Executor> Command<E> {
         if credit.amount_cents > invoice.total_cents {
             return Err(InvoicingError::CreditTooLarge);
         }
-        let vat = prorate(&invoice.vat, credit.amount_cents);
-        let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
+        let (vat, imported) = credited(&invoice, credit.amount_cents);
+        let total_vat_cents: u64 = whole_vat(invoice.regime, &vat, imported.as_ref())
+            .iter()
+            .map(|subtotal| subtotal.vat_cents)
+            .sum();
         // The VAT given back, in euros at the invoice's rate: the tax was
         // chargeable on the invoice's day.
         let in_euros = invoice
@@ -1029,6 +1235,11 @@ impl<E: Executor> Command<E> {
                 document.apply_uk_vat(&charged);
                 write.event(&charged);
             }
+            if let Some(imported) = &imported {
+                let taxed = document.imported_taxed(imported);
+                document.apply_imported(&taxed);
+                write.event(&taxed);
+            }
             (write, document)
         })
         .await
@@ -1074,29 +1285,80 @@ impl<E: Executor> Command<E> {
         }
         // Each side as the order's invoice would have said it: the kind of
         // goods at its rate under the invoice's regime, the discount spread
-        // over the lines to the cent.
-        let side = |lines: &[NewInvoiceLine]| -> (Vec<InvoiceLine>, Vec<VatSubtotal>) {
+        // over the lines to the cent. Goods the invoice says were sent
+        // from outside the EU are taxed as it taxed those, and so is what
+        // goes in their place, line for line.
+        let returned_imported: Vec<bool> = exchange
+            .returned
+            .iter()
+            .map(|line| invoice.names_imported(line))
+            .collect();
+        let sent_imported: Vec<bool> = if exchange.sent.len() == returned_imported.len() {
+            returned_imported.clone()
+        } else {
+            vec![returned_imported.iter().all(|imported| *imported); exchange.sent.len()]
+        };
+        let side = |lines: &[NewInvoiceLine],
+                    of_imports: &[bool]|
+         -> (Vec<InvoiceLine>, Vec<VatSubtotal>, Option<ImportedGoods>) {
+            let part = invoice.imported.as_ref();
             let lines: Vec<InvoiceLine> = lines
                 .iter()
-                .map(|line| InvoiceLine {
+                .zip(of_imports)
+                .map(|(line, of_imports)| InvoiceLine {
                     name: line.name.clone(),
                     variant_label: line.variant_label.clone(),
                     sku: line.sku.clone(),
                     quantity: line.quantity,
                     unit_amount_cents: line.unit_amount_cents,
-                    vat_rate_bps: rate_under(
-                        invoice.regime,
-                        &invoice.tax_country,
-                        &line.tax_category,
-                    ),
+                    vat_rate_bps: match part.filter(|_| *of_imports) {
+                        Some(part) => {
+                            rate_under(part.regime, &part.tax_country, &line.tax_category)
+                        }
+                        None => {
+                            rate_under(invoice.regime, &invoice.tax_country, &line.tax_category)
+                        }
+                    },
                 })
                 .collect();
             let gross: Vec<u64> = lines.iter().map(InvoiceLine::total_cents).collect();
-            let off = spread(&gross, exchange.discount_cents);
-            let vat = vat_breakdown(lines.iter().zip(gross.iter().zip(off)).filter_map(
-                |(line, (gross, off))| line.vat_rate_bps.map(|rate| (rate, gross - off)),
-            ));
-            (lines, vat)
+            let paid: Vec<u64> = gross
+                .iter()
+                .zip(spread(&gross, exchange.discount_cents))
+                .map(|(gross, off)| gross - off)
+                .collect();
+            let vat_of = |imports: bool| {
+                vat_breakdown(lines.iter().zip(&paid).zip(of_imports).filter_map(
+                    |((line, paid), of_imports)| {
+                        line.vat_rate_bps
+                            .filter(|_| *of_imports == imports)
+                            .map(|rate| (rate, *paid))
+                    },
+                ))
+            };
+            let imported = part
+                .filter(|_| of_imports.iter().any(|imported| *imported))
+                .map(|part| ImportedGoods {
+                    regime: part.regime,
+                    tax_country: part.tax_country.clone(),
+                    lines: (0u32..)
+                        .zip(of_imports)
+                        .filter_map(|(at, imported)| imported.then_some(at))
+                        .collect(),
+                    vat: vat_of(true),
+                    total_cents: paid
+                        .iter()
+                        .zip(of_imports)
+                        .filter_map(|(paid, imported)| imported.then_some(*paid))
+                        .sum(),
+                    consignment_eur_cents: None,
+                });
+            // What the event says: the VAT under the invoice's own regime.
+            let vat = match &imported {
+                Some(imported) if imported.regime == invoice.regime => imported.vat.clone(),
+                _ => vat_of(false),
+            };
+            (lines, vat, imported)
         };
         let discount = invoice
             .discount
@@ -1116,8 +1378,11 @@ impl<E: Executor> Command<E> {
 
         // The credit note first: were the pass to stop between the two, the
         // retry finds it and goes on to the invoice.
-        let (returned, vat) = side(&exchange.returned);
-        let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
+        let (returned, vat, imported) = side(&exchange.returned, &returned_imported);
+        let total_vat_cents: u64 = whole_vat(invoice.regime, &vat, imported.as_ref())
+            .iter()
+            .map(|subtotal| subtotal.vat_cents)
+            .sum();
         let uk_vat = self.uk_vat_as(&invoice, &vat)?;
         let document_id = exchange_credit_note_id(&exchange.order_id, &exchange.key);
         let index = self
@@ -1190,14 +1455,22 @@ impl<E: Executor> Command<E> {
                         document.apply_uk_vat(&charged);
                         write.event(&charged);
                     }
+                    if let Some(imported) = &imported {
+                        let taxed = document.imported_taxed(imported);
+                        document.apply_imported(&taxed);
+                        write.event(&taxed);
+                    }
                     (write, document)
                 })
                 .await?
             }
         };
 
-        let (sent, vat) = side(&exchange.sent);
-        let total_vat_cents: u64 = vat.iter().map(|subtotal| subtotal.vat_cents).sum();
+        let (sent, vat, imported) = side(&exchange.sent, &sent_imported);
+        let total_vat_cents: u64 = whole_vat(invoice.regime, &vat, imported.as_ref())
+            .iter()
+            .map(|subtotal| subtotal.vat_cents)
+            .sum();
         let uk_vat = self.uk_vat_as(&invoice, &vat)?;
         let document_id = exchange_invoice_id(&exchange.order_id, &exchange.key);
         let index = self
@@ -1276,6 +1549,11 @@ impl<E: Executor> Command<E> {
                         let charged = document.uk_vat_charged(uk_vat);
                         document.apply_uk_vat(&charged);
                         write.event(&charged);
+                    }
+                    if let Some(imported) = &imported {
+                        let taxed = document.imported_taxed(imported);
+                        document.apply_imported(&taxed);
+                        write.event(&taxed);
                     }
                     (write, document)
                 })

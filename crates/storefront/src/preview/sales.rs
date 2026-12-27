@@ -366,6 +366,7 @@ impl Sales<'_> {
                             quantity: line.quantity,
                             unit_amount_cents: line.unit_amount_cents,
                             tax_category: timada_catalog::TAX_CATEGORY_STANDARD.to_owned(),
+                            outside_eu: false,
                         })
                         .collect(),
                     discount: placing.discounted.then(|| InvoiceDiscount {
@@ -382,6 +383,7 @@ impl Sales<'_> {
                         vat_registered: true,
                         oss_registered: false,
                         uk_vat_registered: false,
+                        ioss_registered: false,
                     },
                     ..Default::default()
                 },

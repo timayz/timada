@@ -140,6 +140,17 @@ pub enum TaxRegime {
     /// the United Kingdom's VAT: that VAT, which the seller declares to
     /// HMRC. For France the sale is an export all the same.
     UkVat,
+    /// Goods sent from outside the EU to a consumer in it, in a parcel
+    /// worth [`IOSS_CONSIGNMENT_LIMIT_EUR_CENTS`] or less, from a seller
+    /// registered with the Import One-Stop Shop: the VAT of the buyer's
+    /// country, France's for a buyer there, which the seller declares each
+    /// month through that scheme (#1063).
+    Ioss,
+    /// Goods sent from outside the EU to a consumer in it, in a dearer
+    /// parcel: no VAT at the sale, the parcel is taxed when it is
+    /// imported, and whoever receives it is asked for that VAT and the
+    /// duty.
+    Import,
 }
 
 impl TaxRegime {
@@ -152,6 +163,8 @@ impl TaxRegime {
             Self::ReverseCharge => "reverse_charge",
             Self::Export => "export",
             Self::UkVat => "uk_vat",
+            Self::Ioss => "ioss",
+            Self::Import => "import",
         }
     }
 
@@ -164,13 +177,16 @@ impl TaxRegime {
             "reverse_charge" => Self::ReverseCharge,
             "export" => Self::Export,
             "uk_vat" => Self::UkVat,
+            "ioss" => Self::Ioss,
+            "import" => Self::Import,
             _ => return None,
         })
     }
 
     /// What a document taxed this way must say, if anything. A document
     /// under the United Kingdom's VAT says it with the seller's number
-    /// there, which the document holds ([`crate::pdf`]).
+    /// there, which the document holds, and one of goods sent from outside
+    /// the EU with the country they go to ([`crate::pdf`]).
     pub fn mention(self) -> Option<&'static str> {
         match self {
             Self::Franchise => Some("TVA non applicable, art. 293 B du CGI"),
@@ -178,8 +194,19 @@ impl TaxRegime {
                 Some("Autoliquidation : exonération de TVA, art. 262 ter I du CGI")
             }
             Self::Export => Some("Exonération de TVA, art. 262 I du CGI (exportation)"),
-            Self::Domestic | Self::DistanceOrigin | Self::Oss | Self::UkVat => None,
+            Self::Domestic
+            | Self::DistanceOrigin
+            | Self::Oss
+            | Self::UkVat
+            | Self::Ioss
+            | Self::Import => None,
         }
+    }
+
+    /// Whether it is how goods sent from outside the EU are taxed
+    /// ([`decide_imported`]).
+    pub fn is_of_imports(self) -> bool {
+        matches!(self, Self::Ioss | Self::Import)
     }
 }
 
@@ -195,6 +222,11 @@ pub struct TaxProfile {
     /// in France: that VAT on the parcels to Great Britain worth
     /// [`UK_CONSIGNMENT_LIMIT_PENCE`] or less.
     pub uk_vat_registered: bool,
+    /// Registered with the EU's Import One-Stop Shop, whatever it is in
+    /// France: the buyer's country's VAT on the goods it sends from outside
+    /// the EU in a parcel worth [`IOSS_CONSIGNMENT_LIMIT_EUR_CENTS`] or
+    /// less.
+    pub ioss_registered: bool,
 }
 
 /// Where the goods go and who buys them.
@@ -400,10 +432,14 @@ pub fn rate_bps(country: &str, category: &str) -> u32 {
 /// taxed at, without deciding the sale again.
 pub fn rate_under(regime: TaxRegime, tax_country: &str, category: &str) -> Option<u32> {
     match regime {
-        TaxRegime::Domestic | TaxRegime::DistanceOrigin | TaxRegime::Oss | TaxRegime::UkVat => {
-            Some(rate_bps(tax_country, category))
+        TaxRegime::Domestic
+        | TaxRegime::DistanceOrigin
+        | TaxRegime::Oss
+        | TaxRegime::UkVat
+        | TaxRegime::Ioss => Some(rate_bps(tax_country, category)),
+        TaxRegime::Franchise | TaxRegime::ReverseCharge | TaxRegime::Export | TaxRegime::Import => {
+            None
         }
-        TaxRegime::Franchise | TaxRegime::ReverseCharge | TaxRegime::Export => None,
     }
 }
 
@@ -719,6 +755,135 @@ pub fn decide_sale(
     }
 }
 
+/// What the goods of a parcel sent into the EU from outside it may be
+/// worth, excluding VAT and delivery, for the Import One-Stop Shop to take
+/// them: 150 €. A dearer parcel is taxed when it is imported.
+pub const IOSS_CONSIGNMENT_LIMIT_EUR_CENTS: u64 = 15_000;
+
+/// How the goods of a sale that are sent from outside the EU are taxed,
+/// apart from the rest of it ([`decide_imported`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Imported {
+    /// [`TaxRegime::Ioss`] or [`TaxRegime::Import`].
+    pub regime: TaxRegime,
+    /// The country the goods go to, whose VAT they carry under the Import
+    /// One-Stop Shop: `FR` for France, `XI` for Northern Ireland.
+    pub tax_country: String,
+    /// Which lines of the sale they are, by their place in it.
+    pub lines: Vec<usize>,
+    /// The rate of each of those lines, in basis points; `None` when the
+    /// parcel is taxed at import.
+    pub rates: Vec<Option<u32>>,
+    /// What those goods are worth in euro cents, excluding VAT and
+    /// delivery: what [`IOSS_CONSIGNMENT_LIMIT_EUR_CENTS`] is held
+    /// against. `None` when it could not be measured (another currency, no
+    /// rate given): the parcel is then taken to be under the limit, as most
+    /// are; an invoice is not issued without the rate
+    /// ([`needs_euro_rate_for_imports`]), an expectation is.
+    pub consignment_eur_cents: Option<u64>,
+}
+
+/// Whether goods a seller sends from outside the EU to `destination` are
+/// taxed apart from the rest of a sale: the seller is registered with the
+/// Import One-Stop Shop, the goods go to the EU's VAT area (France and
+/// Northern Ireland among it), and the buyer is a consumer. A business that
+/// gave a valid VAT number buys as before: the scheme is for consumers.
+pub fn takes_imports(profile: TaxProfile, destination: &Destination) -> bool {
+    profile.ioss_registered
+        && destination.vat_number.is_none()
+        && matches!(
+            territory(&destination.country, &destination.postal_code),
+            Territory::France | Territory::Eu(_)
+        )
+}
+
+/// Whether the tax of goods sent from outside the EU hangs on the euro
+/// rate of the sale's currency: they are held against
+/// [`IOSS_CONSIGNMENT_LIMIT_EUR_CENTS`] in euros.
+pub fn needs_euro_rate_for_imports(
+    profile: TaxProfile,
+    destination: &Destination,
+    currency: &str,
+) -> bool {
+    !currency.eq_ignore_ascii_case(EURO) && takes_imports(profile, destination)
+}
+
+/// How the lines of `sale` that are sent from outside the EU (`outside`,
+/// one answer a line) are taxed, when [`takes_imports`] says they are taxed
+/// apart: together they are one parcel, which carries the VAT of the
+/// buyer's country under the Import One-Stop Shop when its goods are worth
+/// [`IOSS_CONSIGNMENT_LIMIT_EUR_CENTS`] or less, excluding that VAT and
+/// delivery, and none when they are worth more. `None` when no line is
+/// sent from outside, or when such goods are taxed like the rest: the
+/// whole sale is then [`decide_sale`]'s. With some, the other lines alone
+/// are.
+pub fn decide_imported(
+    profile: TaxProfile,
+    destination: &Destination,
+    sale: &Sale<'_>,
+    outside: &[bool],
+) -> Option<Imported> {
+    if !takes_imports(profile, destination) {
+        return None;
+    }
+    let lines: Vec<usize> = (0..sale.lines.len())
+        .filter(|line| outside.get(*line).copied().unwrap_or(false))
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let tax_country = match territory(&destination.country, &destination.postal_code) {
+        Territory::Eu(country) => country,
+        _ => SELLER_COUNTRY.to_owned(),
+    };
+    let rates: Vec<u32> = lines
+        .iter()
+        .map(|line| rate_bps(&tax_country, sale.lines[*line].0))
+        .collect();
+    // What the goods are worth without their VAT, delivery left out.
+    let goods = |line: usize| -> u64 {
+        if sale.goods.len() == sale.lines.len() {
+            sale.goods[line]
+        } else {
+            sale.lines[line].1
+        }
+    };
+    let sold: u64 = lines.iter().map(|line| goods(*line)).sum();
+    let vat: u64 = vat_breakdown(
+        lines
+            .iter()
+            .zip(&rates)
+            .map(|(line, rate)| (*rate, goods(*line))),
+    )
+    .iter()
+    .map(|subtotal| subtotal.vat_cents)
+    .sum();
+    let worth = sold - vat;
+    let consignment_eur_cents = if sale.currency.eq_ignore_ascii_case(EURO) {
+        Some(worth)
+    } else {
+        sale.euro_rate
+            .filter(|rate| rate.converts(sale.currency))
+            .and_then(|rate| rate.to_euro_cents(worth))
+    };
+    if consignment_eur_cents.is_some_and(|worth| worth > IOSS_CONSIGNMENT_LIMIT_EUR_CENTS) {
+        return Some(Imported {
+            regime: TaxRegime::Import,
+            tax_country,
+            rates: vec![None; lines.len()],
+            lines,
+            consignment_eur_cents,
+        });
+    }
+    Some(Imported {
+        regime: TaxRegime::Ioss,
+        tax_country,
+        rates: rates.into_iter().map(Some).collect(),
+        lines,
+        consignment_eur_cents,
+    })
+}
+
 /// The VAT in the price of a kind of goods sold at home, in basis points:
 /// France's rate for it, or none for a seller exempt of VAT. What a margin
 /// is worked out with before any sale says where it goes.
@@ -860,6 +1025,7 @@ mod tests {
         vat_registered: true,
         oss_registered: false,
         uk_vat_registered: false,
+        ioss_registered: false,
     };
 
     /// Registered in France and with HMRC.
@@ -867,7 +1033,196 @@ mod tests {
         vat_registered: true,
         oss_registered: false,
         uk_vat_registered: true,
+        ioss_registered: false,
     };
+
+    /// Registered in France and with the Import One-Stop Shop.
+    const WITH_IOSS: TaxProfile = TaxProfile {
+        vat_registered: true,
+        oss_registered: false,
+        uk_vat_registered: false,
+        ioss_registered: true,
+    };
+
+    fn sale<'a>(lines: &'a [(&'a str, u64)], goods: &'a [u64], currency: &'a str) -> Sale<'a> {
+        Sale {
+            lines,
+            goods,
+            currency,
+            ..Sale::default()
+        }
+    }
+
+    #[test]
+    fn goods_sent_from_outside_the_eu_carry_the_buyers_vat_up_to_150_euros() {
+        let berlin = to("DE", "10115");
+        // 119.00 € at Germany's 19 %: 100.00 € of goods.
+        let lines = [("standard", 11_900)];
+        let under = decide_imported(WITH_IOSS, &berlin, &sale(&lines, &[], "EUR"), &[true])
+            .expect("taxed apart");
+        assert_eq!(under.regime, TaxRegime::Ioss);
+        assert_eq!(under.tax_country, "DE");
+        assert_eq!(under.lines, vec![0]);
+        assert_eq!(under.rates, vec![Some(1900)]);
+        assert_eq!(under.consignment_eur_cents, Some(10_000));
+        // 178.50 € is 150.00 € of goods, the limit itself; a cent more of
+        // goods is above it, and carries no VAT.
+        let at = decide_imported(
+            WITH_IOSS,
+            &berlin,
+            &sale(&[("standard", 17_850)], &[], "EUR"),
+            &[true],
+        )
+        .unwrap();
+        assert_eq!(at.regime, TaxRegime::Ioss);
+        assert_eq!(
+            at.consignment_eur_cents,
+            Some(IOSS_CONSIGNMENT_LIMIT_EUR_CENTS)
+        );
+        let over = decide_imported(
+            WITH_IOSS,
+            &berlin,
+            &sale(&[("standard", 17_852)], &[], "EUR"),
+            &[true],
+        )
+        .unwrap();
+        assert_eq!(over.regime, TaxRegime::Import);
+        assert_eq!(over.tax_country, "DE");
+        assert_eq!(over.rates, vec![None]);
+        assert_eq!(over.consignment_eur_cents, Some(15_002));
+        // A buyer in France is under the scheme too, at France's rates.
+        let paris = decide_imported(
+            WITH_IOSS,
+            &to("FR", "75001"),
+            &sale(&[("books", 2_110)], &[], "EUR"),
+            &[true],
+        )
+        .unwrap();
+        assert_eq!(paris.regime, TaxRegime::Ioss);
+        assert_eq!(paris.tax_country, "FR");
+        assert_eq!(paris.rates, vec![Some(550)]);
+        // Northern Ireland follows the EU's rules for goods.
+        let belfast = decide_imported(
+            WITH_IOSS,
+            &to("GB", "BT1 1AA"),
+            &sale(&lines, &[], "EUR"),
+            &[true],
+        )
+        .unwrap();
+        assert_eq!(belfast.tax_country, NORTHERN_IRELAND);
+        assert_eq!(belfast.rates, vec![Some(2000)]);
+    }
+
+    #[test]
+    fn only_the_goods_sent_from_outside_are_held_against_the_limit() {
+        let berlin = to("DE", "10115");
+        // Three lines, with their share of delivery; the second leaves
+        // from a warehouse in the EU. The goods alone are measured.
+        let lines = [("standard", 12_500), ("standard", 60_000), ("books", 5_500)];
+        let goods = [11_900, 59_500, 5_350];
+        let taxed = decide_imported(
+            WITH_IOSS,
+            &berlin,
+            &sale(&lines, &goods, "EUR"),
+            &[true, false, true],
+        )
+        .unwrap();
+        assert_eq!(taxed.regime, TaxRegime::Ioss);
+        assert_eq!(taxed.lines, vec![0, 2]);
+        // Books carry 7 % in Germany: 100.00 + 50.00.
+        assert_eq!(taxed.rates, vec![Some(1900), Some(700)]);
+        assert_eq!(taxed.consignment_eur_cents, Some(15_000));
+        // No line from outside, a seller that is not registered with the
+        // scheme, a business that gave its number, goods that leave the
+        // EU: nothing is taxed apart.
+        assert_eq!(
+            decide_imported(
+                WITH_IOSS,
+                &berlin,
+                &sale(&lines, &goods, "EUR"),
+                &[false; 3]
+            ),
+            None
+        );
+        assert_eq!(
+            decide_imported(WITH_IOSS, &berlin, &sale(&lines, &goods, "EUR"), &[]),
+            None
+        );
+        assert_eq!(
+            decide_imported(
+                REGISTERED,
+                &berlin,
+                &sale(&lines, &goods, "EUR"),
+                &[true; 3]
+            ),
+            None
+        );
+        let business = Destination {
+            vat_number: Some("DE123456789".into()),
+            ..berlin.clone()
+        };
+        assert!(!takes_imports(WITH_IOSS, &business));
+        assert!(!takes_imports(WITH_IOSS, &to("US", "10001")));
+        assert!(!takes_imports(WITH_IOSS, &to("GB", "SW1A 1AA")));
+        assert!(takes_imports(WITH_IOSS, &to("MC", "98000")));
+    }
+
+    #[test]
+    fn imported_goods_in_another_currency_are_measured_in_euros() {
+        let berlin = to("DE", "10115");
+        // 238.00 $ at 19 % is 200.00 $ of goods: 160.00 € at 1.25, above
+        // the limit; 119.00 $ is 80.00 €, under it.
+        let dollar = ExchangeRate::ecb("USD", "1.25", "2026-12-27");
+        let over = decide_imported(
+            WITH_IOSS,
+            &berlin,
+            &Sale {
+                lines: &[("standard", 23_800)],
+                currency: "USD",
+                euro_rate: Some(&dollar),
+                ..Sale::default()
+            },
+            &[true],
+        )
+        .unwrap();
+        assert_eq!(over.regime, TaxRegime::Import);
+        assert_eq!(over.consignment_eur_cents, Some(16_000));
+        let under = decide_imported(
+            WITH_IOSS,
+            &berlin,
+            &Sale {
+                lines: &[("standard", 11_900)],
+                currency: "USD",
+                euro_rate: Some(&dollar),
+                ..Sale::default()
+            },
+            &[true],
+        )
+        .unwrap();
+        assert_eq!(under.regime, TaxRegime::Ioss);
+        assert_eq!(under.consignment_eur_cents, Some(8_000));
+        // Without the rate the parcel is taken to be under the limit, and
+        // an invoice waits for the rate.
+        let unmeasured = decide_imported(
+            WITH_IOSS,
+            &berlin,
+            &sale(&[("standard", 23_800)], &[], "USD"),
+            &[true],
+        )
+        .unwrap();
+        assert_eq!(unmeasured.regime, TaxRegime::Ioss);
+        assert_eq!(unmeasured.consignment_eur_cents, None);
+        assert!(needs_euro_rate_for_imports(WITH_IOSS, &berlin, "USD"));
+        assert!(!needs_euro_rate_for_imports(WITH_IOSS, &berlin, "eur"));
+        assert!(!needs_euro_rate_for_imports(REGISTERED, &berlin, "USD"));
+        // Later documents of the sale are taxed as its goods were.
+        assert_eq!(rate_under(TaxRegime::Ioss, "DE", "books"), Some(700));
+        assert_eq!(rate_under(TaxRegime::Import, "DE", "books"), None);
+        assert_eq!(TaxRegime::parse("ioss"), Some(TaxRegime::Ioss));
+        assert_eq!(TaxRegime::parse("import"), Some(TaxRegime::Import));
+        assert!(TaxRegime::Ioss.is_of_imports() && TaxRegime::Import.is_of_imports());
+        assert!(!TaxRegime::Oss.is_of_imports());
+    }
 
     fn to(country: &str, postal_code: &str) -> Destination {
         Destination {
@@ -1233,6 +1588,7 @@ mod tests {
             vat_registered: true,
             oss_registered: true,
             uk_vat_registered: false,
+            ioss_registered: false,
         };
         assert_eq!(
             decide(oss, &to("DE", "10115"), &lines, "EUR", None, below()).regime,
@@ -1267,6 +1623,7 @@ mod tests {
             vat_registered: true,
             oss_registered: true,
             uk_vat_registered: false,
+            ioss_registered: false,
         };
         let germany = to("DE", "10115");
         assert!(needs_euro_rate(REGISTERED, &germany, "USD"));
@@ -1395,6 +1752,7 @@ mod tests {
             vat_registered: true,
             oss_registered: true,
             uk_vat_registered: false,
+            ioss_registered: false,
         };
         let joined = decide(oss, &to("DE", "10115"), &lines, "USD", Some(&usd), below());
         assert_eq!(joined.regime, TaxRegime::Oss);
@@ -1704,6 +2062,7 @@ mod tests {
             vat_registered: true,
             oss_registered: true,
             uk_vat_registered: false,
+            ioss_registered: false,
         };
         let there = decide(oss, &belfast, &lines, "EUR", None, below());
         assert_eq!(there.regime, TaxRegime::Oss);
@@ -1767,10 +2126,12 @@ mod tests {
             TaxRegime::ReverseCharge,
             TaxRegime::Export,
             TaxRegime::UkVat,
+            TaxRegime::Ioss,
+            TaxRegime::Import,
         ] {
             assert_eq!(TaxRegime::parse(regime.as_str()), Some(regime));
         }
-        assert_eq!(TaxRegime::parse("ioss"), None);
+        assert_eq!(TaxRegime::parse("moss"), None);
         assert_eq!(rate_under(TaxRegime::UkVat, "GB", "standard"), Some(2000));
         assert_eq!(rate_under(TaxRegime::UkVat, "GB", "press"), Some(0));
     }

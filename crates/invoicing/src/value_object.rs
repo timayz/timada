@@ -450,6 +450,100 @@ pub struct TaxDocument {
     /// pounds.
     #[serde(default)]
     pub uk_vat: Option<UkVat>,
+    /// The part of the document that is of goods sent from outside the EU
+    /// and taxed apart from the rest ([`TaxRegime::Ioss`],
+    /// [`TaxRegime::Import`]); `None` when none of it is.
+    #[serde(default)]
+    pub imported: Option<ImportedGoods>,
+}
+
+/// The goods of a document that were sent from outside the EU to a
+/// consumer in it, taxed as one parcel apart from the document's other
+/// goods (#1063). Frozen in `events.lock`.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    bitcode::Encode,
+    bitcode::Decode,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct ImportedGoods {
+    /// [`TaxRegime::Ioss`]: the VAT of the country they go to, declared
+    /// through the Import One-Stop Shop. [`TaxRegime::Import`]: none, the
+    /// parcel is taxed when it is imported. The document's own `regime` is
+    /// this one when all its goods are such, and the one of its other
+    /// goods when it holds both.
+    pub regime: TaxRegime,
+    /// The country they go to, whose VAT they carry under the scheme.
+    pub tax_country: String,
+    /// Which of the document's `lines` they are, by their place in it;
+    /// empty for a credit note that names no goods.
+    pub lines: Vec<u32>,
+    /// Their VAT by rate, highest rate first, with the share of delivery
+    /// they carry: a part of the document's `vat`. Empty when the parcel
+    /// is taxed at import.
+    pub vat: Vec<VatSubtotal>,
+    /// What was paid for them, VAT and their share of delivery included: a
+    /// part of the document's `total_cents`.
+    pub total_cents: u64,
+    /// Invoice: what the goods are worth in euro cents, excluding VAT and
+    /// delivery, which is what the 150 € of the scheme are held against.
+    pub consignment_eur_cents: Option<u64>,
+}
+
+impl ImportedGoods {
+    /// The VAT of those goods, in the document's currency.
+    pub fn total_vat_cents(&self) -> u64 {
+        self.vat.iter().map(|subtotal| subtotal.vat_cents).sum()
+    }
+}
+
+/// Two breakdowns by rate as one, highest rate first: the bases and the
+/// taxes of a rate both have are added, so the whole is the sum of its
+/// parts to the cent.
+pub fn merge_vat(one: &[VatSubtotal], other: &[VatSubtotal]) -> Vec<VatSubtotal> {
+    let mut merged: Vec<VatSubtotal> = one.to_vec();
+    for subtotal in other {
+        match merged
+            .iter_mut()
+            .find(|held| held.rate_bps == subtotal.rate_bps)
+        {
+            Some(held) => {
+                held.base_cents += subtotal.base_cents;
+                held.vat_cents += subtotal.vat_cents;
+            }
+            None => merged.push(subtotal.clone()),
+        }
+    }
+    merged.sort_by_key(|subtotal| std::cmp::Reverse(subtotal.rate_bps));
+    merged
+}
+
+/// What is left of the breakdown `whole` once `part`, which [`merge_vat`]
+/// put in it, is taken out; a rate left with nothing is dropped.
+pub fn without_vat(whole: &[VatSubtotal], part: &[VatSubtotal]) -> Vec<VatSubtotal> {
+    whole
+        .iter()
+        .filter_map(|subtotal| {
+            let taken = part
+                .iter()
+                .find(|taken| taken.rate_bps == subtotal.rate_bps);
+            let left = VatSubtotal {
+                rate_bps: subtotal.rate_bps,
+                base_cents: subtotal
+                    .base_cents
+                    .saturating_sub(taken.map_or(0, |taken| taken.base_cents)),
+                vat_cents: subtotal
+                    .vat_cents
+                    .saturating_sub(taken.map_or(0, |taken| taken.vat_cents)),
+            };
+            (left.total_cents() > 0 || taken.is_none()).then_some(left)
+        })
+        .collect()
 }
 
 /// What a document under the United Kingdom's VAT says beside its French
@@ -526,6 +620,7 @@ impl From<IssuedDocument> for TaxDocument {
             euro_rate: old.euro_rate,
             total_vat_eur_cents: old.total_vat_eur_cents,
             uk_vat: None,
+            imported: None,
         }
     }
 }
