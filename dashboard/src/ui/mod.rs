@@ -431,6 +431,9 @@ pub fn describe_error(code: &str) -> &'static str {
         "google_invalid_keywords" => {
             "A campaign on the shop's name takes one to ten searches, a line each, of 80 characters at most."
         }
+        "google_invalid_ad_text" => {
+            "The ad takes one headline of 40 characters at most, one description of 90 and a name of 25."
+        }
         "google_invalid_headlines" => {
             "An ad takes three to fifteen headlines, a line each, of 30 characters at most."
         }

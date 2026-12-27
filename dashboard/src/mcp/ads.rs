@@ -6,8 +6,9 @@
 
 use serde_json::{Value, json};
 use timada_google::{
-    CAMPAIGN_BRAND, CAMPAIGN_COUNTRY, CAMPAIGN_SHOPPING, CampaignState, DEVICE_PREFIX, EXCLUDED,
-    GROUP_PREFIX, TUNED_ADJUSTMENT, TUNED_BID, TUNED_DEVICES, TUNED_SEARCH, campaign_fields,
+    CAMPAIGN_BRAND, CAMPAIGN_COUNTRY, CAMPAIGN_DEMAND, CAMPAIGN_SHOPPING, CampaignState,
+    DEVICE_PREFIX, EXCLUDED, GROUP_PREFIX, TUNED_ADJUSTMENT, TUNED_BID, TUNED_DEVICES,
+    TUNED_SEARCH, campaign_fields,
 };
 use timada_proposals::{KIND_ADS_BID, KIND_ADS_NEGATIVE_TERM, waiting_about};
 use timada_tenancy::TenantState;
@@ -233,9 +234,10 @@ pub async fn campaign(
     let kind = match needed(arguments, "kind")? {
         CAMPAIGN_SHOPPING => CAMPAIGN_SHOPPING,
         CAMPAIGN_BRAND => CAMPAIGN_BRAND,
+        CAMPAIGN_DEMAND => CAMPAIGN_DEMAND,
         _ => {
             return Err(Refused::Arguments(format!(
-                "« kind » is {CAMPAIGN_SHOPPING} or {CAMPAIGN_BRAND}."
+                "« kind » is {CAMPAIGN_SHOPPING}, {CAMPAIGN_BRAND} or {CAMPAIGN_DEMAND}."
             )));
         }
     };

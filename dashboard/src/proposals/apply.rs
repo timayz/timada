@@ -55,6 +55,7 @@ use super::{
 use crate::aliexpress::Aliexpress;
 use crate::cluster::Executor;
 use crate::google::Google;
+use crate::media::Media;
 use crate::ui::translations::parse_questions;
 
 /// The cursor identity of the subscription, in the store.
@@ -71,17 +72,25 @@ const NO_APPLIER: &str = "Nothing applies this kind of change yet.";
 /// AliExpress, where what replaces an order's goods is checked before it
 /// is offered.
 #[derive(Clone)]
-struct Store(Executor, Google, Option<Arc<Aliexpress>>);
+struct Store(
+    Executor,
+    Google,
+    Option<Arc<Aliexpress>>,
+    Option<Arc<Media>>,
+);
 
 /// `aliexpress` is the node's AliExpress app; without one, an approved
 /// offer of replacements fails the pass and waits for a node that has it.
+/// `media` is where the node keeps the shops' pictures: a Demand Gen
+/// campaign's ad is signed with the shop's logo, read from there.
 pub fn subscription<E: evento::Executor>(
     store: Executor,
     google: Google,
     aliexpress: Option<Arc<Aliexpress>>,
+    media: Option<Arc<Media>>,
 ) -> SubscriptionBuilder<E> {
     SubscriptionBuilder::new(SUBSCRIPTION)
-        .data(Store(store, google, aliexpress))
+        .data(Store(store, google, aliexpress, media))
         .handler(on_approved())
         // A saga: it follows the node's own work group (the executor's
         // default routing key).
@@ -298,7 +307,7 @@ async fn on_approved<E: evento::Executor>(
     settle_with(
         &store.0,
         &store.1,
-        store.2.as_deref(),
+        (store.2.as_deref(), store.3.as_deref()),
         &event.tenant,
         &event.aggregate_id,
     )
@@ -314,7 +323,14 @@ pub(crate) async fn settle(
     tenant_id: &str,
     proposal_id: &str,
 ) -> anyhow::Result<()> {
-    Box::pin(settle_with(store, google, None, tenant_id, proposal_id)).await
+    Box::pin(settle_with(
+        store,
+        google,
+        (None, None),
+        tenant_id,
+        proposal_id,
+    ))
+    .await
 }
 
 /// Applies the proposal `proposal_id` of the shop `tenant_id` if it is
@@ -322,7 +338,7 @@ pub(crate) async fn settle(
 pub(crate) async fn settle_with(
     store: &Executor,
     google: &Google,
-    aliexpress: Option<&Aliexpress>,
+    (aliexpress, media): (Option<&Aliexpress>, Option<&Media>),
     tenant_id: &str,
     proposal_id: &str,
 ) -> anyhow::Result<()> {
@@ -382,7 +398,7 @@ pub(crate) async fn settle_with(
                 .await?;
             return Ok(());
         }
-        return match crate::campaigns::create(store, google, tenant_id, &proposal).await? {
+        return match crate::campaigns::create(store, (google, media), tenant_id, &proposal).await? {
             crate::campaigns::Made::Done => {
                 proposals
                     .record_applied(PROPOSALS_ACTOR, proposal_id)
@@ -632,11 +648,16 @@ mod tests {
     }
 
     async fn pass(store: &Evento) {
-        subscription::<Evento>(store.clone(), Google::new(None, &Default::default()), None)
-            .retry(0)
-            .run_once(store)
-            .await
-            .unwrap();
+        subscription::<Evento>(
+            store.clone(),
+            Google::new(None, &Default::default()),
+            None,
+            None,
+        )
+        .retry(0)
+        .run_once(store)
+        .await
+        .unwrap();
     }
 
     async fn proposal(store: &Evento, shop: &str, id: &str) -> ProposalState {

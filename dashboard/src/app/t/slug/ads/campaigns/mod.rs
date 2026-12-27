@@ -3,7 +3,9 @@
 //! time (`?country=DE`; the shop's home country to start with): a
 //! Shopping campaign, an ad group a category, that shows the country's
 //! feed, and a small Search campaign on the shop's own name in the
-//! country's language. Each country has its own budget, bids and pause.
+//! country's language, and, once the Shopping campaign runs, a Demand Gen
+//! campaign that shows the same feed where people are not searching.
+//! Each country has its own budget, bids and pause.
 //! Each campaign says what it still waits for, and a member with
 //! `ads:manage` fills its settings and prepares it as a proposal: nothing
 //! is sent to Google Ads before a member read the whole of it and
@@ -21,11 +23,12 @@ pub mod pause;
 pub mod prepare;
 
 use timada_google::{
-    CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_COUNTRY, CAMPAIGN_DAILY_BUDGET,
-    CAMPAIGN_DESCRIPTIONS, CAMPAIGN_FEED_LABEL, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS,
-    CAMPAIGN_KINDS, CAMPAIGN_LANGUAGE, CAMPAIGN_NAME, CAMPAIGN_PHONE, CAMPAIGN_SHOPPING,
-    CAMPAIGN_START, CAMPAIGN_TABLET, CAMPAIGN_WINNERS, MAX_CAMPAIGN_AD_GROUPS, SETTLE_DAYS,
-    START_LIVE, START_PAUSED, campaign_subject,
+    CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_BUSINESS_NAME, CAMPAIGN_COUNTRY,
+    CAMPAIGN_DAILY_BUDGET, CAMPAIGN_DEMAND, CAMPAIGN_DESCRIPTION, CAMPAIGN_DESCRIPTIONS,
+    CAMPAIGN_FEED_LABEL, CAMPAIGN_HEADLINE, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS, CAMPAIGN_KINDS,
+    CAMPAIGN_LANGUAGE, CAMPAIGN_NAME, CAMPAIGN_PHONE, CAMPAIGN_SHOPPING, CAMPAIGN_START,
+    CAMPAIGN_TABLET, CAMPAIGN_WINNERS, MAX_CAMPAIGN_AD_GROUPS, SETTLE_DAYS, START_LIVE,
+    START_PAUSED, campaign_subject,
 };
 use timada_proposals::{KIND_ADS_CAMPAIGN, waiting_about};
 use timada_tenancy::{PERMISSION_ADS_MANAGE, PERMISSION_ORDERS_READ};
@@ -160,9 +163,29 @@ struct Card {
     notes: Vec<String>,
 }
 
-/// What a setting's field says under it.
-fn hint_of(field: &str, currency: &str) -> String {
+/// What a setting's field says under it, in the form of a campaign of
+/// `kind`.
+fn hint_of(kind: &str, field: &str, currency: &str) -> String {
     match field {
+        CAMPAIGN_DAILY_BUDGET if kind == CAMPAIGN_DEMAND => format!(
+            "In {currency}: what the campaign may spend in a day, on average. Google sets what a click is paid, and refuses a budget under its least for a campaign of this kind (about 5 a day)."
+        ),
+        CAMPAIGN_FEED_LABEL if kind == CAMPAIGN_DEMAND => {
+            "The label Merchant Center knows this country's feed under, the one its Shopping campaign shows: the campaign shows that feed's products, but the ones kept out of ads."
+                .to_owned()
+        }
+        CAMPAIGN_LANGUAGE if kind == CAMPAIGN_DEMAND => {
+            "The two letters of the language the ad is written in: it shows to the people of the country who read it, and leads to the shop's pages in that language."
+                .to_owned()
+        }
+        CAMPAIGN_HEADLINE => {
+            "One line of 40 characters at most, shown above the products.".to_owned()
+        }
+        CAMPAIGN_DESCRIPTION => "One line of 90 characters at most.".to_owned(),
+        CAMPAIGN_BUSINESS_NAME => {
+            "25 characters at most, shown beside the shop's logo. The logo is the one of the shop's mails, set on a white square."
+                .to_owned()
+        }
         CAMPAIGN_NAME => {
             "What Google Ads calls it. No other campaign of the account may bear the name."
                 .to_owned()
@@ -320,6 +343,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 CAMPAIGN_WINNERS => {
                     "A Shopping campaign for the products that sell well in this country: it outranks the country's Shopping campaign for them and bids higher. A tuning round proposes it."
                 }
+                CAMPAIGN_DEMAND => {
+                    "The country's feed again, shown where people are not searching (YouTube, Discover, Gmail) to the people Google takes for likely buyers, under one ad signed with the shop's logo. Google sets its bids from the sales the account has counted, so it comes after the Shopping campaign; no tuning round changes it, and its cost is counted with the country's."
+                }
                 _ => {
                     "A small Search campaign on the shop's own name, in this country's language, so that whoever looks for the shop there finds it first."
                 }
@@ -357,7 +383,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     field,
                     label: field_label(field),
                     value: value.clone(),
-                    hint: hint_of(field, &ready.currency),
+                    hint: hint_of(kind, field, &ready.currency),
                     long: is_long(field),
                 })
                 .collect();

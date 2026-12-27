@@ -58,6 +58,10 @@ pub enum GoogleError {
     InvalidKeywords,
     #[error("an ad takes three to fifteen headlines, a line each, of 30 characters at most")]
     InvalidHeadlines,
+    #[error(
+        "the ad takes one headline of 40 characters at most, one description of 90 and a name of 25"
+    )]
+    InvalidAdText,
     #[error("an ad takes two to four descriptions, a line each, of 90 characters at most")]
     InvalidDescriptions,
     #[error("the campaign was created already")]
@@ -135,6 +139,7 @@ impl GoogleError {
             Self::InvalidAdGroups => "google_invalid_ad_groups",
             Self::InvalidKeywords => "google_invalid_keywords",
             Self::InvalidHeadlines => "google_invalid_headlines",
+            Self::InvalidAdText => "google_invalid_ad_text",
             Self::InvalidDescriptions => "google_invalid_descriptions",
             Self::CampaignExists => "google_campaign_exists",
             Self::NoCampaign => "google_no_campaign",

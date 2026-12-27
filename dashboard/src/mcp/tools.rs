@@ -965,12 +965,12 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_ads_campaign",
-        description: "Prepares a campaign of the shop in one country for a person to approve: Standard Shopping with one ad group a category, showing that country's feed (kind shopping), or a small Search campaign on the shop's own name, written in the country's language (kind brand). Each country has its own campaign, with its own budget, bids and pause. A setting left out takes what the dashboard's form starts from. Nothing is sent to Google Ads until it is approved. Refused, with what is missing, while the shop is not ready (launch_path says what holds), while one waits already, and once the country has one.",
+        description: "Prepares a campaign of the shop in one country for a person to approve: Standard Shopping with one ad group a category, showing that country's feed (kind shopping), a small Search campaign on the shop's own name, written in the country's language (kind brand), or, once the country's Shopping campaign runs, a Demand Gen campaign that shows the same feed where people are not searching, under one ad signed with the shop's logo, Google setting the bids (kind demand). Each country has its own campaign, with its own budget, bids and pause. A setting left out takes what the dashboard's form starts from. Nothing is sent to Google Ads until it is approved. Refused, with what is missing, while the shop is not ready (launch_path says what holds), while one waits already, and once the country has one.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
             SHOP,
-            ("kind", "string", true, "shopping or brand."),
+            ("kind", "string", true, "shopping, brand or demand."),
             ("name", "string", false, "What Google Ads calls it."),
             (
                 "daily_budget",
@@ -982,7 +982,7 @@ pub const TOOLS: &[Tool] = &[
                 "bid",
                 "string",
                 false,
-                "The most a click is paid, to start with, as 0.30.",
+                "Shopping and brand: the most a click is paid, to start with, as 0.30.",
             ),
             (
                 "country",
@@ -994,13 +994,13 @@ pub const TOOLS: &[Tool] = &[
                 "feed_label",
                 "string",
                 false,
-                "Shopping only: the label Merchant Center knows that country's feed under. The country's two letters when left out.",
+                "Shopping and demand: the label Merchant Center knows that country's feed under. The country's two letters when left out.",
             ),
             (
                 "language",
                 "string",
                 false,
-                "Brand only: the two letters of the language the ad is written in, among the ones the shop's pages are read in. The country's own when left out.",
+                "Brand and demand: the two letters of the language the ad is written in, among the ones the shop's pages are read in. The country's own when left out.",
             ),
             (
                 "phone_adjustment",
@@ -1043,6 +1043,24 @@ pub const TOOLS: &[Tool] = &[
                 "string",
                 false,
                 "Brand only: two to four descriptions, a line each, 90 characters at most.",
+            ),
+            (
+                "headline",
+                "string",
+                false,
+                "Demand only: the ad's one headline, 40 characters at most.",
+            ),
+            (
+                "description",
+                "string",
+                false,
+                "Demand only: the ad's one description, 90 characters at most.",
+            ),
+            (
+                "business_name",
+                "string",
+                false,
+                "Demand only: the name the ad is signed with, 25 characters at most. The shop's name when left out.",
             ),
             REASON,
         ],
