@@ -10,7 +10,7 @@
 //! orders that kept what every one of their goods cost, less what was
 //! refunded on them.
 
-use timada_core::db::{Connection, Db, FromRow, execute};
+use timada_core::db::{Connection, Db, FromRow, Value, execute, params_from_iter};
 
 use crate::command::{OrderState, OrderStatus};
 use crate::us_state::us_state;
@@ -42,8 +42,9 @@ pub(crate) async fn settle_sale(
         tx,
         "INSERT INTO orders_sales (tenant_id, order_id, placed_at, currency, counted,
             total_cents, refunded_cents, item_count, profit_cents, source, country, region,
-            unfilled, replacements_offered, replacements_accepted, replacements_refunded)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            unfilled, replacements_offered, replacements_accepted, replacements_refunded,
+            landing)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT (tenant_id, order_id) DO UPDATE SET
             counted = excluded.counted, refunded_cents = excluded.refunded_cents,
             total_cents = excluded.total_cents, item_count = excluded.item_count,
@@ -52,27 +53,38 @@ pub(crate) async fn settle_sale(
             unfilled = excluded.unfilled,
             replacements_offered = excluded.replacements_offered,
             replacements_accepted = excluded.replacements_accepted,
-            replacements_refunded = excluded.replacements_refunded",
-        (
-            tenant_id,
-            order.id.as_str(),
-            order.placed_at as i64,
-            order.currency.as_str(),
-            counted,
-            order.total_cents as i64,
-            order.refunded_cents as i64,
-            i64::from(order.item_count()),
-            order.profit_cents(),
-            order.source.as_ref().map(|source| source.channel()),
-            shipping.country.as_str(),
+            replacements_refunded = excluded.replacements_refunded,
+            landing = excluded.landing",
+        params_from_iter([
+            Value::from(tenant_id),
+            Value::from(order.id.as_str()),
+            Value::from(order.placed_at as i64),
+            Value::from(order.currency.as_str()),
+            Value::from(counted),
+            Value::from(order.total_cents as i64),
+            Value::from(order.refunded_cents as i64),
+            Value::from(i64::from(order.item_count())),
+            order.profit_cents().map_or(Value::Null, Value::from),
+            order
+                .source
+                .as_ref()
+                .map_or(Value::Null, |source| Value::from(source.channel())),
+            Value::from(shipping.country.as_str()),
             (shipping.country == UNITED_STATES)
                 .then(|| us_state(&shipping.postal_code, shipping.region.as_deref()))
-                .flatten(),
-            i64::from(tally.unfilled),
-            i64::from(tally.offered),
-            i64::from(tally.accepted),
-            i64::from(tally.refunded),
-        ),
+                .flatten()
+                .map_or(Value::Null, Value::from),
+            Value::from(i64::from(tally.unfilled)),
+            Value::from(i64::from(tally.offered)),
+            Value::from(i64::from(tally.accepted)),
+            Value::from(i64::from(tally.refunded)),
+            // The page the shopper last arrived on.
+            order
+                .source
+                .as_ref()
+                .and_then(|source| source.last.landing.as_deref())
+                .map_or(Value::Null, Value::from),
+        ]),
     )
     .await?;
     let profits = order
@@ -237,6 +249,43 @@ pub const SALES_BY_SOURCE: &str = "SELECT currency, source,
      FROM orders_sales INDEXED BY orders_sales_placed
      WHERE tenant_id = ?1 AND placed_at >= ?2 AND placed_at < ?3 AND counted = 1
      GROUP BY currency, source ORDER BY revenue_cents DESC, source";
+
+/// What the orders one channel brought to one page of the shop were paid
+/// over a period, in one currency.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct LandingSales {
+    pub currency: String,
+    /// `source / medium`; `None` gathers the orders whose storefront did
+    /// not say.
+    pub source: Option<String>,
+    /// The path of the shop the shopper last arrived on; `None` gathers the
+    /// orders that do not say.
+    pub landing: Option<String>,
+    pub orders: i64,
+    pub revenue_cents: i64,
+}
+
+/// The sales of a tenant over `period` by the page of the shop the shopper
+/// landed on, a row a channel that brought them, the page that brought the
+/// most first: where a channel sends the shoppers who buy.
+pub async fn sales_by_landing(
+    db: &Db,
+    tenant_id: &str,
+    period: Period,
+) -> anyhow::Result<Vec<LandingSales>> {
+    db.fetch_all(SALES_BY_LANDING, (tenant_id, period.from, period.to))
+        .await
+}
+
+/// See [`sales_by_landing`]. One range of the index on when a sale was
+/// placed.
+pub const SALES_BY_LANDING: &str = "SELECT currency, source, landing,
+        count(*) AS orders,
+        sum(total_cents) AS revenue_cents
+     FROM orders_sales INDEXED BY orders_sales_placed
+     WHERE tenant_id = ?1 AND placed_at >= ?2 AND placed_at < ?3 AND counted = 1
+     GROUP BY currency, source, landing
+     ORDER BY revenue_cents DESC, source, landing";
 
 /// What was delivered in one state of the United States over a period, in
 /// one currency.

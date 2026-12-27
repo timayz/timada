@@ -24,6 +24,7 @@
 //! price, so the order and its invoice show what that unit cost.
 
 pub mod aggregator;
+mod channel;
 mod command;
 mod discount_usage;
 mod error;
@@ -35,6 +36,7 @@ mod us_state;
 mod value_object;
 pub mod wire;
 
+pub use channel::*;
 pub use command::*;
 pub use discount_usage::*;
 pub use error::*;

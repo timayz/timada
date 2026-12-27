@@ -1253,6 +1253,23 @@ test("a sale keeps what it cost and shows in the sales report, by product and by
     await expect(country.locator("[data-orders]")).toHaveAttribute("data-orders", "1");
     await expect(country.locator("[data-revenue]")).toHaveAttribute("data-revenue", "1250");
     await expect(country.locator("[data-profit]")).toHaveAttribute("data-profit", "642");
+    // And by the kind of channel that brought it: a mail, which landed on
+    // the mug's page (the address it answers at, under its category). No AI
+    // assistant brought anything, and the page says so.
+    const kind = page.locator('[data-sales-kind="mail"]');
+    await expect(kind.locator("[data-orders]")).toHaveAttribute("data-orders", "1");
+    await expect(kind.locator("[data-revenue]")).toHaveAttribute("data-revenue", "1250");
+    await expect(page.locator("[data-sales-assistants]")).toContainText(
+      "No order came from an AI assistant over these days.",
+    );
+    await kind.getByRole("link", { name: "Mail" }).click();
+    const detail = page.locator('[data-sales-kind-detail="mail"]');
+    await expect(detail.getByRole("heading", { name: "What mail sold" })).toBeVisible();
+    await expect(detail.locator("[data-sales-kind-product] [data-quantity]")).toHaveAttribute("data-quantity", "1");
+    await expect(detail.locator('[data-sales-kind-landing="/mugs/blue-mug"] [data-orders]')).toHaveAttribute(
+      "data-orders",
+      "1",
+    );
 
     // What sold comes first in its category, on the storefront: the
     // ranking follows the sale, the newest first again when asked.

@@ -4,7 +4,7 @@ use common::*;
 use timada_catalog::CreateCategory;
 use timada_core::db::Db;
 use timada_orders::{
-    BEST_SELLERS, Command, OrderCosts, OrderLine, Period, SALES_BY_CATEGORY,
+    BEST_SELLERS, Command, OrderCosts, OrderLine, Period, SALES_BY_CATEGORY, SALES_BY_LANDING,
     SALES_BY_PRODUCT_SOURCE, SALES_BY_SOURCE, SALES_TOTALS, best_sellers, read_model_subscription,
     sales_by_category, sales_by_product_source, sales_by_source, sales_totals,
 };
@@ -172,6 +172,7 @@ async fn a_period_s_sales_are_summed_by_currency_product_category_and_source() {
     for (statement, index, limit) in [
         (SALES_TOTALS, "orders_sales_placed", false),
         (SALES_BY_SOURCE, "orders_sales_placed", false),
+        (SALES_BY_LANDING, "orders_sales_placed", false),
         (BEST_SELLERS, "orders_sale_lines_placed", true),
         (SALES_BY_CATEGORY, "orders_sale_lines_placed", false),
         (SALES_BY_PRODUCT_SOURCE, "orders_sale_lines_placed", false),
