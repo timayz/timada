@@ -53,6 +53,17 @@ test("two shops sell as one company, each in its own series", async ({ page, bro
   await page.getByRole("button", { name: "Record the United Kingdom VAT number" }).click();
   await expect(page.getByRole("status")).toContainText("United Kingdom VAT number saved.");
   await expect(page.locator("[data-uk-vat]")).toHaveAttribute("data-uk-vat", "GB123456782");
+
+  // Registered with the EU's Import One-Stop Shop: the owner says so with
+  // the number, which names the member that registered the company.
+  await expect(page.locator("[data-ioss]")).toHaveAttribute("data-ioss", "");
+  await page.getByLabel("IOSS number (blank when not registered)").fill("IM8261234567");
+  await page.getByRole("button", { name: "Record the IOSS number" }).click();
+  await expect(page).toHaveURL(/error=invalid_ioss_number/);
+  await page.getByLabel("IOSS number (blank when not registered)").fill("im 250 123 4567");
+  await page.getByRole("button", { name: "Record the IOSS number" }).click();
+  await expect(page.getByRole("status")).toContainText("IOSS number recorded.");
+  await expect(page.locator("[data-ioss]")).toHaveAttribute("data-ioss", "IM2501234567");
   await expect(page.locator("[data-uk-vat-effect]")).toContainText("135 £ or less carries the United Kingdom's VAT");
 
   // Its return to HMRC: three months at a time, nothing sold there yet.

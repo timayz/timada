@@ -764,6 +764,9 @@ pub fn describe_error(code: &str) -> &'static str {
         "invalid_uk_vat_number" => {
             "A United Kingdom VAT number is GB and nine digits; check it against your registration with HMRC."
         }
+        "invalid_ioss_number" => {
+            "An IOSS number is IM and ten digits, the first three naming the EU country that registered the company (250 for France)."
+        }
         "company_not_found" => "This company does not exist.",
         "siren_taken" => {
             "A company with this SIREN is already registered: ask one of its owners to add you."

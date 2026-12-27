@@ -265,7 +265,10 @@ Not held:
 - The checkout's line "of which VAT": a storefront does not know whether the
   company is registered, and shows none for Great Britain.
 - Children's clothing (0 %) and the 5 % rate have no kind of goods here.
-- IOSS, the EU's own scheme for parcels sent from outside it.
+- IOSS, the EU's own scheme for parcels sent from outside it: a company's
+  owners enter its IOSS number on the company's page (`Company::IossSet`:
+  `IM`, the three digits of the member that registered it, seven more), but
+  no invoice reads it yet (#1063).
 
 ### Rates by country
 

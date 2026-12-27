@@ -102,6 +102,32 @@ async fn a_company_holds_the_identity_and_its_siren_is_unique() {
     let left = cmd.load_company(&company.id).await.unwrap().unwrap();
     assert_eq!(left.uk_vat_number, None);
 
+    // Registered with the EU's Import One-Stop Shop or not: its owners
+    // say, the number kept as the EU writes it.
+    assert_eq!(left.ioss_number, None);
+    let err = cmd
+        .set_company_ioss(&mallory, &company.id, Some("IM2501234567"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TenancyError::NotCompanyOwner), "{err}");
+    let err = cmd
+        .set_company_ioss(&alice, &company.id, Some("IM8261234567"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TenancyError::InvalidIossNumber), "{err}");
+    assert_eq!(err.code(), Some("invalid_ioss_number"));
+    cmd.set_company_ioss(&alice, &company.id, Some("im 250 123 4567"))
+        .await
+        .unwrap();
+    let registered = cmd.load_company(&company.id).await.unwrap().unwrap();
+    assert_eq!(registered.ioss_number.as_deref(), Some("IM2501234567"));
+    assert_eq!(registered.uk_vat_number, None);
+    cmd.set_company_ioss(&alice, &company.id, Some("  "))
+        .await
+        .unwrap();
+    let left = cmd.load_company(&company.id).await.unwrap().unwrap();
+    assert_eq!(left.ioss_number, None);
+
     // A wrong identity is refused before anything is written.
     let err = cmd
         .create_company(

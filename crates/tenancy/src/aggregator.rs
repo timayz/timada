@@ -484,6 +484,16 @@ pub mod company {
             vat_number: Option<String>,
             set_by: String,
         },
+        /// Whether the company is registered with the EU's Import One-Stop
+        /// Shop, and under which number (`IM` and ten digits): `None` when
+        /// it is not, or no longer. With one, goods its tenants send to a
+        /// consumer in the EU from outside it, in a parcel worth 150 € or
+        /// less, carry the VAT of the buyer's country, which the company
+        /// declares each month through that scheme (#1063).
+        IossSet {
+            number: Option<String>,
+            set_by: String,
+        },
     }
 }
 
