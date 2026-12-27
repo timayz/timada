@@ -551,6 +551,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let connections = context::<Arc<StoreConnections>>(cx).count_tenant(&tenant.id);
     let tiles = tiles(cx, &tenant, &nav).await?;
     let zones = timada_core::time_zones();
+    // What ties the name to one language or country, for a shop that
+    // opens others (#1062).
+    let name_tied = crate::naming::tied(&tenant.name);
     // The addresses the tenant left that still lead to it, with until when.
     let former: Vec<(String, u64)> = tenant
         .former_slugs
@@ -691,6 +694,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             <p id="tenant-name-hint" class="text-sm text-muted-foreground">
                                 "Renaming changes the name only: the address below stays as it is."
                             </p>
+                            if let Some(tied) = &name_tied {
+                                <p class="text-sm text-muted-foreground" data-name-tied="">(tied)</p>
+                            }
                         )
                         <div>
                             button(attrs: attributes! { type="submit" }, "Rename")

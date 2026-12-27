@@ -484,6 +484,33 @@ pub const TOOLS: &[Tool] = &[
         arguments: &[SHOP, COUNTRY_OPENED],
     },
     Tool {
+        name: "check_shop_name",
+        description: "What ties a shop's name and the domain of its storefront to another country or language, a country at a time: small words of a language the country does not read (« des », « chez », « und »), a country or a city named, letters the country does not write, and a domain's ending that is another country's (.fr in Germany). Read from fixed lists: an ordinary noun passes, nothing is said of what a name means there, and English words are not held against a name. With name or domain, tries those in place of the shop's own, before propose_shop_name. Advice: nothing here refuses a name, and the step country_name of launch_path says where a member chose to keep it.",
+        permissions: &[PERMISSION_ORDERS_READ],
+        writes: false,
+        arguments: &[
+            SHOP,
+            (
+                "name",
+                "string",
+                false,
+                "A name to try. The shop's own when left out.",
+            ),
+            (
+                "domain",
+                "string",
+                false,
+                "A domain to try, as shop.example. The storefront's own when left out.",
+            ),
+            (
+                "countries",
+                "array",
+                false,
+                "The countries to read them in, each by its two letters, as DE. When left out, the ones the shop has a path for (launch_path's other_countries).",
+            ),
+        ],
+    },
+    Tool {
         name: "check_market",
         description: "Asks for the market of a country the shop opens to be checked as a shopper there finds it: the country's feed lists products, every price and delivery is in one currency (the country's), a delivery price is given for the country, a shopper can pay, every product and category the feed names answers at its address in the country's language, and the product pages say their prices in that currency. To run before ads start there, and again after a release of the storefront. The check fetches the storefront's pages and takes a moment: what it found is read with launch_path (the step market_check of that country), which also holds the country's campaign back until it passed. Refused while a check asked for is still running.",
         permissions: &[PERMISSION_ORDERS_READ],
@@ -2551,8 +2578,31 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             let draft = super::shop::return_terms_draft(arguments)?;
             proposed(caller, tenant_id, draft).await?
         }
+        "check_shop_name" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            super::shop::name_abroad(caller, shop, arguments).await?
+        }
         "propose_shop_name" => {
-            proposed(caller, tenant_id, super::shop::name_draft(arguments)?).await?
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            let draft = super::shop::name_draft(arguments)?;
+            // What the new name is read as where the shop opens: said with
+            // the answer, and refuses nothing.
+            // For a key that may read the shop's path alone.
+            let abroad = if caller.holds(shop, PERMISSION_ORDERS_READ).is_ok() {
+                super::shop::read_abroad(caller, shop, Some(&draft.values[0].1), None, None).await?
+            } else {
+                Vec::new()
+            };
+            let mut prepared = proposed(caller, tenant_id, draft).await?;
+            let found = |country: &Value| {
+                country["found"]
+                    .as_array()
+                    .is_some_and(|found| !found.is_empty())
+            };
+            if abroad.iter().any(found) {
+                prepared["abroad"] = json!(abroad);
+            }
+            prepared
         }
         "propose_pricing_rule" => {
             // What it needs of the key depends on what it prices: a

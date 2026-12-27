@@ -114,6 +114,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .await
         .map_err(topcoat::Error::from_anyhow)?
         .unwrap_or_default();
+    // What ties the address to one country, for a shop that opens others.
+    let address_tied = crate::naming::address_tied(&storefront_url);
     let ids: Vec<String> = keys.iter().map(|k| k.created_by.clone()).collect();
     let labels = user_labels(cx, &ids).await?;
     let TenantAccess { tenant, .. } = access;
@@ -182,6 +184,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             id="storefront-url" name="url" type="url" maxlength="200"
                             value=(&storefront_url) placeholder="https://shop.example"
                         })
+                        if let Some(tied) = &address_tied {
+                            <p class="text-sm text-muted-foreground" data-address-tied="">(tied)</p>
+                        }
                     )
                     <div>
                         button(attrs: attributes! { type="submit" }, "Save address")

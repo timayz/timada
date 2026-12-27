@@ -72,3 +72,54 @@ test("a new shop reads its launch path, puts a step right and says another holds
     "0 products are published, of the 20 planned.",
   );
 });
+
+// A name and a domain are chosen once, for the first country (#1062).
+// Where the name is chosen and where the storefront's address is given, a
+// line says what ties each to one language or country; the path of a
+// country the shop opens reads both as a shopper there does. It is advice:
+// a member says they stay as they are, and the step is done for that
+// country alone.
+test("a shop named in French is told so where it opens Germany, and may keep its name", async ({ page }) => {
+  await registerWithEmail(page, uniqueEmail("naming"));
+  const shop = uniqueTenant("Chez Lulu");
+  await page.goto("/tenants/new");
+  await expect(page.getByText("is read as a shop from there once the shop opens other countries")).toBeVisible();
+  await createTenant(page, shop.name);
+  await expect(page.locator("[data-name-tied]")).toContainText("« Chez » is a French word.");
+
+  await page.goto(`/t/${shop.slug}/api-keys`);
+  await expect(page.locator("[data-address-tied]")).toHaveCount(0);
+  await page.getByLabel("Where shoppers find the shop").fill("https://chez-lulu.fr");
+  await page.getByRole("button", { name: "Save address" }).click();
+  await expect(page.locator("[data-address-tied]")).toContainText(".fr is the ending of France");
+
+  await addShippingMethod(page, shop.slug, "Paket", "6,90", "Germany DE");
+  await page.goto(`/t/${shop.slug}/launch?country=DE`);
+  const named = page.locator("[data-launch-step=country_name]");
+  await expect(named).toHaveAttribute("data-launch-state", "todo");
+  await expect(named.locator("[data-launch-before-ads]")).toHaveCount(0);
+  await expect(named.locator("[data-launch-detail]")).toContainText(
+    "The name holds French words (« Chez »): Germany reads German. The storefront's address ends in .fr, the ending of France",
+  );
+  await named.getByRole("button", { name: "They stay as they are" }).click();
+  await expect(page.getByRole("status")).toContainText("Noted: it holds.");
+  await expect(named).toHaveAttribute("data-launch-state", "done");
+  await expect(named.locator("[data-launch-detail]")).toContainText("A member said they stay as they are.");
+  await expect(named.locator("[data-launch-word]")).toContainText("Said by");
+  await expect(named.getByRole("button", { name: "Take it back" })).toBeVisible();
+
+  // Renamed, the name itself passes; the address still holds the word and
+  // the ending, and the word given still stands for what is left.
+  await named.getByRole("link", { name: "The shop's settings" }).click();
+  await expect(page).toHaveURL(new RegExp(`/t/${shop.slug}$`));
+  await page.locator("#tenant-name").fill("Lulu");
+  await page.getByRole("button", { name: "Rename" }).click();
+  await expect(page.getByRole("status")).toContainText("Tenant renamed.");
+  await expect(page.locator("[data-name-tied]")).toHaveCount(0);
+  await page.goto(`/t/${shop.slug}/launch?country=DE`);
+  await expect(named.locator("[data-launch-detail]")).not.toContainText("The name holds");
+  await expect(named.locator("[data-launch-detail]")).toContainText(
+    "The storefront's address holds French words (« chez »): Germany reads German. The storefront's address ends in .fr",
+  );
+  await expect(named).toHaveAttribute("data-launch-state", "done");
+});
