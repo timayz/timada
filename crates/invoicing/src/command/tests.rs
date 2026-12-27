@@ -94,6 +94,7 @@ fn invoice(order_id: &str) -> NewInvoice {
             vat_registered: true,
             oss_registered: false,
             uk_vat_registered: false,
+            ioss_registered: false,
         },
         buyer_vat_number: None,
         vies_reference: None,
@@ -1089,6 +1090,7 @@ async fn a_latvian_book_is_taxed_at_five_percent() {
             vat_registered: true,
             oss_registered: true,
             uk_vat_registered: false,
+            ioss_registered: false,
         },
         lines: vec![
             NewInvoiceLine {
@@ -1493,6 +1495,7 @@ async fn a_distance_sale_in_a_currency_without_a_euro_rate_is_not_issued() {
         vat_registered: true,
         oss_registered: true,
         uk_vat_registered: false,
+        ioss_registered: false,
     };
     let joined = cmd
         .issue_invoice_here(
@@ -1872,4 +1875,376 @@ async fn a_parcel_to_great_britain_in_euros_states_its_vat_in_pounds() {
     let issued = cmd.issue_invoice_here(dear, NOW).await.unwrap();
     assert_eq!(issued.regime, TaxRegime::Export);
     assert_eq!(issued.uk_vat, None);
+}
+
+/// [`invoice`] delivered to Berlin by a seller registered with the Import
+/// One-Stop Shop, the lines named in `outside` sent from outside the EU.
+fn to_berlin_with_ioss(order_id: &str, outside: [bool; 2]) -> NewInvoice {
+    let mut invoice = invoice(order_id);
+    invoice.delivery.postal_code = "10115".into();
+    invoice.delivery.city = "Berlin".into();
+    invoice.delivery.country = "DE".into();
+    invoice.tax.ioss_registered = true;
+    for (line, outside) in invoice.lines.iter_mut().zip(outside) {
+        line.outside_eu = outside;
+    }
+    invoice
+}
+
+fn subtotal(rate_bps: u32, base_cents: u64, vat_cents: u64) -> VatSubtotal {
+    VatSubtotal {
+        rate_bps,
+        base_cents,
+        vat_cents,
+    }
+}
+
+#[tokio::test]
+async fn goods_sent_from_outside_the_eu_are_invoiced_under_the_import_one_stop_shop() {
+    let cmd = command().await;
+    let issued = cmd
+        .issue_invoice_here(to_berlin_with_ioss("o1", [true, true]), NOW)
+        .await
+        .unwrap();
+    // Germany's VAT from the first euro, whatever the threshold of EU
+    // distance sales says: 19 % on the mugs, 7 % on the book.
+    assert_eq!(issued.regime, TaxRegime::Ioss);
+    assert_eq!(issued.tax_country, "DE");
+    assert_eq!(issued.lines[0].vat_rate_bps, Some(1900));
+    assert_eq!(issued.lines[1].vat_rate_bps, Some(700));
+    let vat = vec![subtotal(1900, 2101, 399), subtotal(700, 1868, 131)];
+    assert_eq!(issued.vat, vat);
+    assert_eq!(issued.total_vat_cents, 530);
+    assert_eq!(issued.total_excl_vat_cents, 3969);
+    assert_eq!(
+        issued.imported,
+        Some(ImportedGoods {
+            regime: TaxRegime::Ioss,
+            tax_country: "DE".into(),
+            lines: vec![0, 1],
+            vat: vat.clone(),
+            total_cents: 4499,
+            consignment_eur_cents: Some(3969),
+        })
+    );
+    // No EU distance sale: nothing is counted against the threshold.
+    assert_eq!(issued.eu_distance_sales_cents, 0);
+    assert!(!issued.eu_threshold_passed);
+    // Its index and its book say the same.
+    assert_eq!(
+        cmd.load_invoice_of_order("o1").await.unwrap().as_ref(),
+        Some(&issued)
+    );
+    let book = book_documents_projection()
+        .load(book_id("F2026", 0))
+        .tenant(TENANT)
+        .execute(&cmd.executor)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(book.documents.get(&issued.document_id), Some(&issued));
+
+    // A refund gives that VAT back in proportion, under the same scheme.
+    let credit = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_1".into(),
+                amount_cents: 4499,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(credit.regime, TaxRegime::Ioss);
+    assert_eq!(credit.vat, vat);
+    assert_eq!(
+        credit.imported,
+        Some(ImportedGoods {
+            regime: TaxRegime::Ioss,
+            tax_country: "DE".into(),
+            lines: Vec::new(),
+            vat,
+            total_cents: 4499,
+            consignment_eur_cents: None,
+        })
+    );
+    assert_eq!(
+        cmd.load_credit_note_of_refund("re_1")
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&credit)
+    );
+
+    // A buyer in France is under the scheme too, at France's rates; a
+    // seller without a French VAT number charges it all the same.
+    let mut home = invoice("o2");
+    home.tax = TaxProfile {
+        ioss_registered: true,
+        ..TaxProfile::default()
+    };
+    home.lines[0].outside_eu = true;
+    home.lines[1].outside_eu = true;
+    let home = cmd.issue_invoice_here(home, NOW).await.unwrap();
+    assert_eq!(home.regime, TaxRegime::Ioss);
+    assert_eq!(home.tax_country, "FR");
+    assert_eq!(home.lines[0].vat_rate_bps, Some(2000));
+    assert_eq!(home.lines[1].vat_rate_bps, Some(550));
+}
+
+#[tokio::test]
+async fn an_invoice_tells_its_goods_from_outside_the_eu_from_the_others() {
+    let cmd = command().await;
+    // The mugs leave from outside the EU, the book from a warehouse in it.
+    let issued = cmd
+        .issue_invoice_here(to_berlin_with_ioss("o1", [true, false]), NOW)
+        .await
+        .unwrap();
+    // The book is an EU distance sale under the threshold, at France's
+    // 5.5 %; the mugs carry Germany's 19 % under the scheme.
+    assert_eq!(issued.regime, TaxRegime::DistanceOrigin);
+    assert_eq!(issued.tax_country, "FR");
+    assert_eq!(issued.lines[0].vat_rate_bps, Some(1900));
+    assert_eq!(issued.lines[1].vat_rate_bps, Some(550));
+    assert_eq!(
+        issued.vat,
+        vec![subtotal(1900, 2101, 399), subtotal(550, 1895, 104)]
+    );
+    assert_eq!(issued.total_vat_cents, 503);
+    assert_eq!(issued.total_excl_vat_cents, 3996);
+    assert_eq!(issued.total_cents, 4499);
+    let imported = issued.imported.clone().expect("goods from outside");
+    assert_eq!(
+        imported,
+        ImportedGoods {
+            regime: TaxRegime::Ioss,
+            tax_country: "DE".into(),
+            lines: vec![0],
+            vat: vec![subtotal(1900, 2101, 399)],
+            total_cents: 2500,
+            consignment_eur_cents: Some(2101),
+        }
+    );
+    assert_eq!(issued.vat_beside_imports(), vec![subtotal(550, 1895, 104)]);
+    // The book alone counts against the threshold of EU distance sales.
+    assert_eq!(issued.eu_distance_sales_cents, 1895);
+    // The book's event says the other goods' VAT, the document the whole.
+    let book = book_documents_projection()
+        .load(book_id("F2026", 0))
+        .tenant(TENANT)
+        .execute(&cmd.executor)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(book.documents.get(&issued.document_id), Some(&issued));
+    assert_eq!(
+        cmd.load_invoice_of_order("o1").await.unwrap().as_ref(),
+        Some(&issued)
+    );
+
+    // The whole given back: each part gets its own VAT back.
+    let whole = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_1".into(),
+                amount_cents: 4499,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(whole.regime, TaxRegime::DistanceOrigin);
+    assert_eq!(whole.vat, issued.vat);
+    assert_eq!(whole.total_vat_cents, 503);
+    let part = whole.imported.clone().unwrap();
+    assert_eq!(part.vat, imported.vat);
+    assert_eq!(part.total_cents, 2500);
+    // A part given back is shared between the two as the invoice was.
+    let some = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_2".into(),
+                amount_cents: 900,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    let part = some.imported.clone().unwrap();
+    assert_eq!(part.total_cents, 500);
+    assert_eq!(part.vat, vec![subtotal(1900, 420, 80)]);
+    assert_eq!(some.vat_beside_imports(), vec![subtotal(550, 379, 21)]);
+    assert_eq!(some.total_vat_cents, 101);
+    assert_eq!(some.total_excl_vat_cents + some.total_vat_cents, 900);
+
+    // Cups in place of the mugs are taxed as the mugs were; a pen in place
+    // of the book as the book was.
+    let exchange = cmd
+        .issue_exchange(
+            NewExchange {
+                order_id: "o1".into(),
+                key: "1".into(),
+                returned: vec![exchange_line("Mug", 1250, "standard")],
+                sent: vec![exchange_line("Cup", 1250, "standard")],
+                discount_cents: 0,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    for document in [&exchange.credit_note, &exchange.invoice] {
+        assert_eq!(document.regime, TaxRegime::DistanceOrigin);
+        assert_eq!(document.lines[0].vat_rate_bps, Some(1900));
+        assert_eq!(document.vat, vec![subtotal(1900, 2101, 399)]);
+        assert_eq!(document.total_vat_cents, 399);
+        let part = document.imported.clone().unwrap();
+        assert_eq!(part.regime, TaxRegime::Ioss);
+        assert_eq!(part.lines, vec![0]);
+        assert_eq!(part.total_cents, 2500);
+        assert!(document.vat_beside_imports().is_empty());
+    }
+    let exchange = cmd
+        .issue_exchange(
+            NewExchange {
+                order_id: "o1".into(),
+                key: "2".into(),
+                returned: vec![NewInvoiceLine {
+                    quantity: 1,
+                    ..exchange_line("Book", 1999, "books")
+                }],
+                sent: vec![NewInvoiceLine {
+                    quantity: 1,
+                    ..exchange_line("Pen", 1999, "standard")
+                }],
+                discount_cents: 0,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(exchange.invoice.imported, None);
+    assert_eq!(exchange.invoice.lines[0].vat_rate_bps, Some(2000));
+    assert_eq!(exchange.credit_note.lines[0].vat_rate_bps, Some(550));
+}
+
+#[tokio::test]
+async fn a_parcel_from_outside_the_eu_above_150_euros_carries_no_vat() {
+    let cmd = command().await;
+    // A lamp of 238.00 € from outside the EU, 200.00 € without Germany's
+    // VAT; a book from inside it; 5.00 € of delivery.
+    let mut dear = to_berlin_with_ioss("o1", [true, false]);
+    dear.lines[0] = NewInvoiceLine {
+        name: "Lamp".into(),
+        quantity: 1,
+        unit_amount_cents: 23_800,
+        tax_category: "standard".into(),
+        outside_eu: true,
+        ..Default::default()
+    };
+    dear.shipping = Some(InvoiceShipping {
+        name: "Colis".into(),
+        amount_cents: 500,
+    });
+    dear.total_cents = 23_800 + 1_999 + 500;
+    let issued = cmd.issue_invoice_here(dear, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::DistanceOrigin);
+    assert_eq!(issued.lines[0].vat_rate_bps, None);
+    assert_eq!(issued.lines[1].vat_rate_bps, Some(550));
+    let imported = issued.imported.clone().unwrap();
+    assert_eq!(imported.regime, TaxRegime::Import);
+    assert_eq!(imported.tax_country, "DE");
+    assert_eq!(imported.lines, vec![0]);
+    assert!(imported.vat.is_empty());
+    assert_eq!(imported.consignment_eur_cents, Some(20_000));
+    // The lamp with its share of the delivery; the book's VAT alone.
+    assert_eq!(imported.total_cents, 23_800 + 461);
+    assert_eq!(issued.vat, vec![subtotal(550, 1932, 106)]);
+    assert_eq!(issued.total_vat_cents, 106);
+    // Half given back takes half the book's VAT with it, no more: the
+    // lamp's share carries none.
+    let half = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_1".into(),
+                amount_cents: 13_150,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(half.total_vat_cents, 53);
+    assert_eq!(half.imported.as_ref().unwrap().regime, TaxRegime::Import);
+    assert!(half.imported.as_ref().unwrap().vat.is_empty());
+
+    // 178.50 € is 150.00 € of goods, the limit itself: delivery is left
+    // out of what the parcel is worth.
+    let mut at = to_berlin_with_ioss("o2", [true, true]);
+    at.lines.truncate(1);
+    at.lines[0].quantity = 1;
+    at.lines[0].unit_amount_cents = 17_850;
+    at.shipping = Some(InvoiceShipping {
+        name: "Colis".into(),
+        amount_cents: 1_000,
+    });
+    at.total_cents = 18_850;
+    let at = cmd.issue_invoice_here(at, NOW).await.unwrap();
+    assert_eq!(at.regime, TaxRegime::Ioss);
+    assert_eq!(
+        at.imported.as_ref().unwrap().consignment_eur_cents,
+        Some(15_000)
+    );
+    assert_eq!(at.vat, vec![subtotal(1900, 15_840, 3_010)]);
+}
+
+#[tokio::test]
+async fn goods_from_outside_the_eu_are_taxed_like_the_rest_without_the_scheme() {
+    let cmd = command().await;
+    // Not registered: the sale is the EU distance sale it was before.
+    let mut unregistered = to_berlin_with_ioss("o1", [true, true]);
+    unregistered.tax.ioss_registered = false;
+    let issued = cmd.issue_invoice_here(unregistered, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::DistanceOrigin);
+    assert_eq!(issued.imported, None);
+    assert_eq!(issued.eu_distance_sales_cents, 3978);
+    // A business that gave a valid number buys as before.
+    let mut business = to_berlin_with_ioss("o2", [true, true]);
+    business.buyer_vat_number = Some("DE123456789".into());
+    let issued = cmd.issue_invoice_here(business, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::ReverseCharge);
+    assert_eq!(issued.imported, None);
+    // Goods that leave the EU are an export, wherever they start from.
+    let mut export = to_berlin_with_ioss("o3", [true, true]);
+    export.delivery.country = "US".into();
+    let issued = cmd.issue_invoice_here(export, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::Export);
+    assert_eq!(issued.imported, None);
+    // In another currency the parcel is measured in euros: without the
+    // rate the invoice waits.
+    let mut dollars = to_berlin_with_ioss("o4", [true, true]);
+    dollars.currency = "USD".into();
+    assert!(matches!(
+        cmd.issue_invoice_here(dollars.clone(), NOW)
+            .await
+            .unwrap_err(),
+        InvoicingError::EuroRateMissing { .. }
+    ));
+    dollars.euro_rate = Some(dollar_rate());
+    let issued = cmd.issue_invoice_here(dollars, NOW).await.unwrap();
+    assert_eq!(issued.regime, TaxRegime::Ioss);
+    // 39.69 $ of goods at 1.25.
+    assert_eq!(
+        issued.imported.as_ref().unwrap().consignment_eur_cents,
+        Some(3175)
+    );
+    assert_eq!(issued.total_vat_eur_cents, Some(424));
 }

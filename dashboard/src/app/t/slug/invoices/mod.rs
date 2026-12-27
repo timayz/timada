@@ -75,6 +75,8 @@ pub fn regime_label(regime: &str, country: &str) -> String {
         "reverse_charge" => format!("Reverse charge ({country})"),
         "export" => format!("Export ({country})"),
         "uk_vat" => "United Kingdom VAT".to_owned(),
+        "ioss" => format!("{country}, Import One-Stop Shop"),
+        "import" => format!("Taxed at import ({country})"),
         "franchise" => "Exempt".to_owned(),
         other => other.to_owned(),
     }
@@ -201,5 +203,7 @@ mod tests {
         assert_eq!(uk_vat_note("distance_origin", "FR", false), None);
         assert_eq!(uk_vat_note("domestic", "FR", true), None);
         assert_eq!(regime_label("uk_vat", "GB"), "United Kingdom VAT");
+        assert_eq!(regime_label("ioss", "DE"), "DE, Import One-Stop Shop");
+        assert_eq!(regime_label("import", "DE"), "Taxed at import (DE)");
     }
 }

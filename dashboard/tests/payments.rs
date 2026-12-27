@@ -4799,3 +4799,77 @@ async fn an_order_placed_on_aliexpress_is_paid_then() {
     assert_eq!(invoice.total_cents, 2500);
     h.finish().await;
 }
+
+/// Which goods an invoice takes for sent from outside the EU (#1063): a
+/// supplier's item the last read did not find shipped from inside it, for
+/// the buyer's country when it was read for it. A product with no supplier
+/// leaves from inside the EU.
+#[tokio::test]
+async fn a_suppliers_item_is_sent_from_outside_the_eu_unless_a_read_found_it_inside() {
+    const TENANT: &str = "acme";
+    let store = evento::Turso::in_memory_concurrent().await.unwrap();
+    let outside = async |product_id: &str, country: &str| {
+        invoicing::sent_from_outside(&store, TENANT, product_id, country)
+            .await
+            .unwrap()
+    };
+    // The shop's own product: no supplier behind it.
+    assert!(!outside("own", "DE").await);
+    let catalog = timada_catalog::Command::new(store.clone(), TENANT);
+    let tree = catalog
+        .create_product(
+            "alice",
+            CreateProduct {
+                name: "Arbre à chat".into(),
+                slug: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let tree = tree.as_str();
+
+    let links = timada_aliexpress::Command::new(store.clone(), TENANT);
+    let link_id = links
+        .request_import("alice", "1005000000000001")
+        .await
+        .unwrap();
+    // Being imported, it fills nothing yet.
+    assert!(!outside(tree, "DE").await);
+    links
+        .record_import("alice", &link_id, tree, Vec::new())
+        .await
+        .unwrap();
+    // A supplier's item nothing was read of: from outside.
+    assert!(outside(tree, "DE").await);
+    assert!(outside(tree, "FR").await);
+
+    // A read found it shipped from a warehouse in the EU.
+    catalog
+        .set_border_free("aliexpress", tree, true)
+        .await
+        .unwrap();
+    assert!(!outside(tree, "DE").await);
+    // What was read for a country counts there, whatever the product's
+    // own costs say: delivered to Germany, it leaves from outside.
+    catalog
+        .record_supplier_costs(
+            "aliexpress",
+            tree,
+            "DE",
+            timada_catalog::SupplierCosts {
+                currency: "EUR".into(),
+                costs: Vec::new(),
+                border_free: false,
+                shipped_inside: false,
+            },
+            0,
+        )
+        .await
+        .unwrap();
+    assert!(outside(tree, "DE").await);
+    assert!(!outside(tree, "FR").await);
+    // No longer the supplier's item: the shop's own again.
+    links.unlink("alice", &link_id).await.unwrap();
+    assert!(!outside(tree, "DE").await);
+}

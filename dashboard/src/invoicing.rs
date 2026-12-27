@@ -96,13 +96,15 @@ fn now() -> u64 {
 }
 
 /// A company as far as VAT goes: what its identity says of France and the
-/// EU, and whether it has a number in the United Kingdom.
+/// EU, and whether it has a number in the United Kingdom and one with the
+/// Import One-Stop Shop.
 pub fn tax_profile_of(company: &timada_tenancy::CompanyState) -> TaxProfile {
     let legal = company.identity.as_ref();
     TaxProfile {
         vat_registered: legal.is_some_and(|legal| legal.is_vat_registered()),
         oss_registered: legal.is_some_and(|legal| legal.oss_registered),
         uk_vat_registered: company.uk_vat_number.is_some(),
+        ioss_registered: company.ioss_number.is_some(),
     }
 }
 
@@ -260,7 +262,33 @@ async fn issue_invoice<E: Executor>(
     // re-filed since (or gone) changes nothing about this invoice. The
     // goods as they were charged: what was replaced or left the order
     // since the money was taken is the exchanges' and the refunds' to say.
-    let lines: Vec<NewInvoiceLine> = charged_lines(order).iter().map(invoice_line).collect();
+    let charged = charged_lines(order);
+    let mut lines: Vec<NewInvoiceLine> = charged.iter().map(invoice_line).collect();
+    // Goods a company registered with the Import One-Stop Shop sends to a
+    // consumer in the EU from outside it are taxed apart: which of the
+    // lines they are, as the supplier's reads say today.
+    let tax = tax_profile_of(&company);
+    let going_to = timada_invoicing::tax::Destination {
+        country: order.shipping.country.clone(),
+        postal_code: order.shipping.postal_code.clone(),
+        vat_number: None,
+    };
+    if timada_invoicing::tax::takes_imports(tax, &going_to) {
+        let mut known: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
+        for (line, charged) in lines.iter_mut().zip(&charged) {
+            let product_id = charged.product_id.as_str();
+            line.outside_eu = match known.get(product_id) {
+                Some(outside) => *outside,
+                None => {
+                    let outside =
+                        sent_from_outside(&store.0, tenant_id, product_id, &going_to.country)
+                            .await?;
+                    known.insert(product_id, outside);
+                    outside
+                }
+            };
+        }
+    }
     // A business buyer's number, from the request this payment answered,
     // counts once VIES says it is valid; otherwise the sale is to a consumer
     // (VAT charged: the safe side). VIES is asked once, for a few seconds
@@ -343,7 +371,6 @@ async fn issue_invoice<E: Executor>(
     // rate of the day, which the parcel is held against the 135 £ at and
     // its VAT stated in pounds at. Without it the crate does not issue the
     // invoice: the merchant asks again once the rates are back.
-    let tax = tax_profile_of(&company);
     let destination = timada_invoicing::tax::Destination {
         country: delivery.country.clone(),
         postal_code: delivery.postal_code.clone(),
@@ -408,7 +435,35 @@ fn invoice_line(line: &timada_orders::OrderLine) -> NewInvoiceLine {
         quantity: line.quantity,
         unit_amount_cents: line.unit_amount_cents,
         tax_category: line.tax_category().to_owned(),
+        // Said by the issuer, for an invoice alone: a later document
+        // follows its invoice.
+        outside_eu: false,
     }
+}
+
+/// Whether the goods of the product `product_id` are sent to a buyer in
+/// `country`, in the EU, from outside it: the product is a supplier's item
+/// (an AliExpress link fills it), and the last read of that supplier did
+/// not find it shipped from inside the EU (`border_free`, for that country
+/// when it was read for it, else as the product's own costs say). A
+/// product the shop holds itself, with no supplier, is taken to leave
+/// from inside the EU.
+pub async fn sent_from_outside<E: Executor + Clone>(
+    store: &E,
+    tenant_id: &str,
+    product_id: &str,
+    country: &str,
+) -> anyhow::Result<bool> {
+    let linked = timada_aliexpress::Command::new(store.clone(), tenant_id)
+        .load_link_of_product(product_id)
+        .await?
+        .is_some();
+    if !linked {
+        return Ok(false);
+    }
+    let costs =
+        timada_catalog::load_product_costs_in(store, tenant_id, product_id, country).await?;
+    Ok(!costs.border_free)
 }
 
 /// The lines of `order` as its money was taken for them: those it holds
@@ -480,6 +535,7 @@ async fn issue_exchanges<E: Executor>(
                     } else {
                         taken.tax_category.clone()
                     },
+                    outside_eu: false,
                 })
                 .collect(),
             discount_cents: answer.replaced_discount_cents,

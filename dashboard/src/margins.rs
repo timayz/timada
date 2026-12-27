@@ -335,6 +335,7 @@ mod tests {
         vat_registered: true,
         oss_registered: false,
         uk_vat_registered: false,
+        ioss_registered: false,
     };
 
     fn to(countries: &[&str]) -> ShippingMethod {

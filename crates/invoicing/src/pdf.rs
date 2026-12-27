@@ -211,6 +211,40 @@ fn vat_in_pounds(document: &TaxDocument) -> String {
     )
 }
 
+/// What a document says of its goods sent from outside the EU to a
+/// consumer in it: under the Import One-Stop Shop, the VAT of the country
+/// they go to; in a parcel the scheme does not take, none, and who is asked
+/// for it. A document that holds other goods too names the ones it speaks
+/// of. Empty for a document with none such. The seller's number with the
+/// scheme is not printed: it is for customs alone.
+fn imports_mention(document: &TaxDocument) -> String {
+    let Some(imported) = &document.imported else {
+        return String::new();
+    };
+    let said = match imported.regime {
+        TaxRegime::Ioss => format!(
+            "TVA due en {} au taux de ce pays, déclarée au guichet unique à l'importation (IOSS) : biens expédiés depuis un pays tiers dans un envoi d'une valeur intrinsèque de 150\u{a0}€ au plus.",
+            country_name_fr(&imported.tax_country)
+        ),
+        TaxRegime::Import => "Vente hors TVA : biens expédiés depuis un pays tiers dans un envoi d'une valeur intrinsèque supérieure à 150\u{a0}€. La TVA à l'importation et les droits de douane sont demandés au destinataire à la livraison.".to_owned(),
+        _ => return String::new(),
+    };
+    if document.regime == imported.regime {
+        return said;
+    }
+    let named: Vec<String> = imported
+        .lines
+        .iter()
+        .filter_map(|at| document.lines.get(*at as usize))
+        .map(|line| format!("«\u{a0}{}\u{a0}»", line.name))
+        .collect();
+    if named.is_empty() {
+        format!("Pour les biens expédiés depuis un pays tiers : {said}")
+    } else {
+        format!("Pour {} : {said}", named.join(", "))
+    }
+}
+
 /// `2026-10-14` as `14/10/2026`.
 fn iso_date_fr(date: &str) -> String {
     match date.split('-').collect::<Vec<_>>()[..] {
@@ -521,8 +555,16 @@ fn inputs(document: &TaxDocument) -> Dict {
                 .unwrap_or_default(),
             TaxRegime::Export.mention().unwrap_or_default()
         ),
+        TaxRegime::Ioss | TaxRegime::Import => String::new(),
         regime => regime.mention().unwrap_or_default().to_owned(),
     };
+    // What it says of its goods sent from outside the EU, after what it
+    // says of the others when it holds both.
+    let mention = [mention, imports_mention(document)]
+        .into_iter()
+        .filter(|said| !said.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     put("vat_mention", text(mention));
     put("vat_in_euros", text(vat_in_euros(document)));
     put("vat_in_pounds", text(vat_in_pounds(document)));
@@ -852,6 +894,68 @@ mod tests {
         };
         assert_eq!(get(&inputs(&exempt), "vat_in_euros"), "");
         assert!(render(&usd).is_ok());
+    }
+
+    /// An invoice of goods sent from outside the EU says how they are
+    /// taxed, and names them when it holds other goods too.
+    #[test]
+    fn a_document_says_how_its_goods_from_outside_the_eu_are_taxed() {
+        use crate::value_object::ImportedGoods;
+        let base = invoice(Some("FR85120027016"));
+        let named = base.lines[0].name.clone();
+        let whole = TaxDocument {
+            regime: TaxRegime::Ioss,
+            tax_country: "DE".into(),
+            imported: Some(ImportedGoods {
+                regime: TaxRegime::Ioss,
+                tax_country: "DE".into(),
+                lines: vec![0],
+                ..ImportedGoods::default()
+            }),
+            ..base.clone()
+        };
+        assert_eq!(
+            get(&inputs(&whole), "vat_mention"),
+            "TVA due en Allemagne au taux de ce pays, déclarée au guichet unique à \
+             l'importation (IOSS) : biens expédiés depuis un pays tiers dans un envoi d'une \
+             valeur intrinsèque de 150\u{a0}€ au plus."
+        );
+        assert!(render(&whole).unwrap().starts_with(b"%PDF-"));
+        // Beside goods under the One-Stop Shop, a parcel taxed at import.
+        let both = TaxDocument {
+            regime: TaxRegime::Oss,
+            tax_country: "DE".into(),
+            imported: Some(ImportedGoods {
+                regime: TaxRegime::Import,
+                tax_country: "DE".into(),
+                lines: vec![0],
+                ..ImportedGoods::default()
+            }),
+            ..base.clone()
+        };
+        assert_eq!(
+            get(&inputs(&both), "vat_mention"),
+            format!(
+                "TVA due en Allemagne au taux de ce pays (guichet unique OSS). Pour \
+                 «\u{a0}{named}\u{a0}» : Vente hors TVA : biens expédiés depuis un pays tiers \
+                 dans un envoi d'une valeur intrinsèque supérieure à 150\u{a0}€. La TVA à \
+                 l'importation et les droits de douane sont demandés au destinataire à la \
+                 livraison."
+            )
+        );
+        // A credit note names no goods.
+        let credit = TaxDocument {
+            imported: Some(ImportedGoods {
+                regime: TaxRegime::Ioss,
+                tax_country: "DE".into(),
+                ..ImportedGoods::default()
+            }),
+            ..base
+        };
+        assert!(
+            get(&inputs(&credit), "vat_mention")
+                .starts_with("Pour les biens expédiés depuis un pays tiers : TVA due en Allemagne")
+        );
     }
 
     /// An invoice under the United Kingdom's VAT names the seller's number
