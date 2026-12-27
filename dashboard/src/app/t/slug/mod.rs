@@ -13,6 +13,7 @@ pub mod carts;
 pub mod categories;
 pub mod checkpoints;
 pub mod costs;
+pub mod crawlers;
 pub mod customers;
 pub mod delete;
 pub mod discounts;

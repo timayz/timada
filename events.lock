@@ -464,6 +464,7 @@ event timada-pages/Article::SeoSet { meta_title: String, meta_description: Strin
 event timada-pages/Article::Unpublished { unpublished_by: String }
 event timada-pages/ArticleSlug::Claimed { article_id: String, article_version: u16 }
 event timada-pages/ArticleSlug::Released unit
+event timada-pages/Crawlers::CrawlersSet { training_refused: bool, set_by: String }
 event timada-pages/GoogleTag::GoogleSaleValueSet { profit: bool, set_by: String }
 event timada-pages/GoogleTag::GoogleTagSet { analytics_id: Option<String>, ads_id: Option<String>, purchase_label: Option<String>, add_to_cart_label: Option<String>, begin_checkout_label: Option<String>, enhanced_conversions: bool, set_by: String }
 event timada-pages/Languages::CountriesSet { countries: Vec<String>, set_by: String }

@@ -6,8 +6,8 @@
 //! the dashboard is away.
 
 use timada_storefront::{
-    SITEMAP_CONTENT_TYPE, Sitemap, SitemapIndex, absolute_url, robots_txt, sitemap_articles,
-    sitemap_categories, sitemap_pages, sitemap_parts, sitemap_products,
+    SITEMAP_CONTENT_TYPE, Sitemap, SitemapIndex, absolute_url, crawler_rules, robots_txt_for,
+    sitemap_articles, sitemap_categories, sitemap_pages, sitemap_parts, sitemap_products,
 };
 use topcoat::{
     Result,
@@ -172,7 +172,7 @@ pub async fn robots(cx: &Cx) -> Result<impl IntoResponse> {
             (CONTENT_TYPE, "text/plain; charset=utf-8"),
             (CACHE_CONTROL, CACHE),
         ],
-        robots_txt(&sitemap, &disallow),
+        robots_txt_for(&sitemap, &disallow, crawler_rules(cx).await?),
     ))
 }
 

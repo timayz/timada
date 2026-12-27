@@ -524,6 +524,26 @@ test("the storefront shows the catalogue in French", async ({
   expect(rules).toContain("User-agent: *\nDisallow: /account\nDisallow: /cart\n");
   expect(rules).toContain("Disallow: /*?*couleur=\n");
   expect(rules).toContain(`Sitemap: ${app.url}/sitemap.xml\n`);
+  // And the crawlers of AI companies, by name: the ones an assistant sends
+  // to answer its user are welcome, and so are the ones that train models
+  // until the merchant asks them to stay out.
+  expect(rules).toContain("User-agent: OAI-SearchBot\nUser-agent: ChatGPT-User\n");
+  expect(rules).toContain("User-agent: cohere-ai\nDisallow: /account\n");
+  await page.goto(`/t/${slug}/crawlers`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("AI crawlers");
+  await expect(page.locator("[data-crawlers-training]")).toHaveAttribute("data-crawlers-training", "welcome");
+  await page.getByRole("checkbox", { name: "Ask the crawlers that train AI models to stay out of the shop" }).check();
+  await page.getByRole("button", { name: "Save the choice" }).click();
+  await expect(page.getByRole("status")).toContainText("asks the training crawlers to stay out");
+  await expect(page.locator("[data-crawlers-training]")).toHaveAttribute("data-crawlers-training", "refused");
+  await expect(page.locator('[data-crawlers="training"]')).toContainText("Asked to stay out");
+  await expect(async () => {
+    const asked = await (await request.get(`${app.url}/robots.txt`)).text();
+    expect(asked).toContain("User-agent: cohere-ai\nDisallow: /\n");
+    // The assistants' crawlers and the search engines' read on.
+    expect(asked).toContain("User-agent: DuckAssistBot\nDisallow: /account\n");
+    expect(asked).toContain("User-agent: *\nDisallow: /account\n");
+  }).toPass({ timeout: 15_000 });
   const sitemap = await request.get(`${app.url}/sitemap.xml`);
   expect(sitemap.headers()["content-type"]).toContain("application/xml");
   const files = await sitemap.text();

@@ -286,6 +286,43 @@ pub fn newsletter_popup_id() -> String {
     evento::hash_ids(vec!["newsletter-popup"])
 }
 
+/// The stream of what the shop tells crawlers: one per tenant store.
+pub fn crawlers_id() -> String {
+    evento::hash_ids(vec!["crawlers"])
+}
+
+/// The crawlers an AI assistant sends to find or read a page for its user,
+/// by the name each gives in its `User-agent` and obeys in `robots.txt`: a
+/// list that grows. A shop welcomes them: they are what lets an assistant
+/// name it and send a shopper.
+pub const ASSISTANT_CRAWLERS: [&str; 8] = [
+    "OAI-SearchBot",
+    "ChatGPT-User",
+    "PerplexityBot",
+    "Perplexity-User",
+    "Claude-SearchBot",
+    "Claude-User",
+    "MistralAI-User",
+    "DuckAssistBot",
+];
+
+/// The crawlers that gather pages to train AI models, by the name each
+/// obeys in `robots.txt`: a list that grows. They send no visitor; whether
+/// they read the shop is the merchant's choice. `Google-Extended` and
+/// `Applebot-Extended` are names only: refusing them takes nothing from
+/// what Google Search or Apple's own search read.
+pub const TRAINING_CRAWLERS: [&str; 9] = [
+    "GPTBot",
+    "ClaudeBot",
+    "anthropic-ai",
+    "Google-Extended",
+    "Applebot-Extended",
+    "CCBot",
+    "Bytespider",
+    "meta-externalagent",
+    "cohere-ai",
+];
+
 /// The stream of what the shop's short texts say in `language`.
 pub fn shop_wording_id(language: &str) -> String {
     evento::hash_ids(vec!["shop-wording", language])

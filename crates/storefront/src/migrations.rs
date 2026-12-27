@@ -480,6 +480,16 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             max_days INTEGER NOT NULL
         );",
         ),
+        // What the shop tells the crawlers of AI companies: one row, there
+        // once the merchant said; none, every crawler is welcome.
+        Migration::up(
+            "0006_crawlers",
+            "CREATE TABLE storefront_crawlers (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            -- 1: the crawlers that train AI models are asked to stay out.
+            training_refused INTEGER NOT NULL
+        );",
+        ),
     ],
 );
 
@@ -505,6 +515,7 @@ pub const TABLES: &[&str] = &[
     "storefront_google_tag",
     "storefront_meta_pixel",
     "storefront_newsletter_popup",
+    "storefront_crawlers",
     "storefront_languages",
     "storefront_translations",
     "storefront_text_translations",
