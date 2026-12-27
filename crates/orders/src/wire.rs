@@ -4,6 +4,8 @@
 //! read the catalog and how the shop sells, and the dashboard answers for
 //! the one cart or order whose id it names, in the key's tenant.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 use timada_catalog::DeliveryDays;
@@ -28,6 +30,54 @@ pub struct CartAnswer {
     /// delivered there, and one at the shop's prices anywhere else.
     #[serde(default)]
     pub markets: Vec<String>,
+    /// How the company the shop sells as stands with VAT, and which of the
+    /// cart's goods leave from outside the EU: what the VAT a checkout
+    /// says the total includes is estimated with. `None` while the shop
+    /// sells as no company (and from a dashboard older than the field): a
+    /// storefront then takes the seller to charge VAT at home.
+    #[serde(default)]
+    pub tax: Option<CartTax>,
+}
+
+/// What an estimate of the VAT in a cart's total needs beyond its lines
+/// ([`CartAnswer::tax`]): the seller's standing, as its invoices will read
+/// it, and where the goods leave from. For the storefront's own sums:
+/// nothing here is for a shopper to read, least of all where goods come
+/// from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CartTax {
+    /// Has a VAT number; without one, the exemption for small businesses.
+    pub vat_registered: bool,
+    /// Registered for the EU One-Stop Shop.
+    pub oss_registered: bool,
+    /// Registered for the United Kingdom's VAT.
+    pub uk_vat_registered: bool,
+    /// Registered with the EU's Import One-Stop Shop: the goods below are
+    /// taxed apart from the rest of a sale.
+    pub ioss_registered: bool,
+    /// The products of the cart whose goods reach a buyer in the EU from
+    /// outside it, by id. Only told of a seller registered with the Import
+    /// One-Stop Shop, for whom it changes the VAT.
+    #[serde(default)]
+    pub outside: Vec<String>,
+    /// The same list for each country (two capital letters) a supplier's
+    /// read says otherwise of: a product shipped from inside the EU to one
+    /// country and from outside it to another. A country not named goes by
+    /// `outside`.
+    #[serde(default)]
+    pub outside_in: BTreeMap<String, Vec<String>>,
+}
+
+impl CartTax {
+    /// Whether the goods of `product_id` reach a buyer in `country` (two
+    /// capital letters) from outside the EU.
+    pub fn sent_from_outside(&self, product_id: &str, country: &str) -> bool {
+        self.outside_in
+            .get(country)
+            .unwrap_or(&self.outside)
+            .iter()
+            .any(|id| id == product_id)
+    }
 }
 
 /// One parcel of `GET /store/orders/{order_id}/parcels`, as a shopper may
@@ -519,6 +569,35 @@ mod tests {
         order.parcels = vec![parcel(&[InTransit])];
         order.delivery = None;
         assert!(!order.is_late(40 * day));
+    }
+
+    /// Where a product's goods leave from goes by the country a read said
+    /// otherwise of, by the shop's list everywhere else; a dashboard that
+    /// says nothing of tax (an older one) is read all the same.
+    #[test]
+    fn a_cart_s_goods_leave_from_where_the_country_s_read_says() {
+        let tax = CartTax {
+            ioss_registered: true,
+            outside: vec!["tree".into(), "sofa".into()],
+            outside_in: BTreeMap::from([("DE".to_owned(), vec!["sofa".to_owned()])]),
+            ..CartTax::default()
+        };
+        assert!(tax.sent_from_outside("tree", "FR"));
+        assert!(!tax.sent_from_outside("tree", "DE"));
+        assert!(tax.sent_from_outside("sofa", "DE"));
+        assert!(!tax.sent_from_outside("mug", "FR"));
+        let said: CartTax = serde_json::from_str(
+            r#"{"vat_registered":true,"oss_registered":false,"uk_vat_registered":false,"ioss_registered":false}"#,
+        )
+        .unwrap();
+        assert!(said.vat_registered && said.outside.is_empty() && said.outside_in.is_empty());
+        let older: CartAnswer = serde_json::from_value(serde_json::json!({
+            "cart": CartState::default(),
+            "quote": Quote::default(),
+            "shipping_methods": [],
+        }))
+        .unwrap();
+        assert_eq!(older.tax, None);
     }
 
     /// A write the store refused travels as its code, and comes back as a

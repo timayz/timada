@@ -262,8 +262,8 @@ Not held:
 - Goods already in the United Kingdom when they are sold (a supplier's
   warehouse there): the United Kingdom's VAT is then due whatever the parcel is
   worth. They are taxed like goods sent from abroad.
-- The checkout's line "of which VAT": a storefront does not know whether the
-  company is registered, and shows none for Great Britain.
+- The checkout's line "of which VAT" is estimated without the pound's rate:
+  a parcel priced in another currency is taken to be under the 135 £.
 - Children's clothing (0 %) and the 5 % rate have no kind of goods here.
 
 ### Goods sent from outside the EU (IOSS)
@@ -341,6 +341,15 @@ sale to the shopper, which is what is invoiced here.
 - **Said on the order.** The order's page says, under its invoices, that
   goods of the sale carry a country's VAT under the scheme, or that their
   parcel is taxed at import and who is asked for it.
+- **At the checkout.** The line "of which VAT" is estimated the same way
+  (#1073): the dashboard tells the storefront, with the cart, how the
+  company stands with VAT and which of the cart's products leave from
+  outside the EU (`CartAnswer::tax`, for each country a supplier's read says
+  otherwise of too). Under the limit the line names the buyer's country and
+  its rate (`VAT DE 19%`); a cart of both kinds taxed in two countries names
+  both (`VAT FR + DE`); above the limit the total holds no VAT for those
+  goods and the line leaves them out. A cart in another currency than the
+  euro is taken to be under the limit: a storefront has no rate.
 - **In the store.** `Book::ImportedGoodsTaxed` is written beside the
   document's `InvoiceIssued` or `CreditNoteIssued`. For a document of both
   kinds, the `vat` of that first event is of the other goods alone (so the

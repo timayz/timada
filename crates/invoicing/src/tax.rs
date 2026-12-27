@@ -884,6 +884,15 @@ pub fn decide_imported(
     })
 }
 
+/// The lines of a sale of `count` that [`decide_imported`] did not take:
+/// the rest of the sale, which [`decide_sale`] taxes without them. All of
+/// them when it took none.
+pub fn lines_beside(imported: Option<&Imported>, count: usize) -> Vec<usize> {
+    (0..count)
+        .filter(|line| imported.is_none_or(|imported| !imported.lines.contains(line)))
+        .collect()
+}
+
 /// The VAT in the price of a kind of goods sold at home, in basis points:
 /// France's rate for it, or none for a seller exempt of VAT. What a margin
 /// is worked out with before any sale says where it goes.

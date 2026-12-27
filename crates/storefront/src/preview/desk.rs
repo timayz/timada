@@ -244,6 +244,7 @@ impl Store {
             shipping_methods,
             priced_for: None,
             markets: Vec::new(),
+            tax: None,
         })
     }
 

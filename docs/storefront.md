@@ -1040,10 +1040,16 @@ into the tenant's store whenever the merchant changes the Stripe settings.
   open payment back by its request id for the page after the redirect.
 - Each `CartLineView` carries its `tax_category`. `CartView::vat_estimate(country)`
   gives the VAT the total includes when shipped there (`VatEstimate::label()` reads
-  `VAT FR 20%`), or `None` outside the EU. It is an estimate for display, of a sale
-  under the EU distance-sales threshold whatever its currency: the invoice decides,
-  from the merchant's VAT standing, the year's sales abroad (one in another currency
-  counted at the day's euro rate), the postal code and a buyer's VAT number.
+  `VAT FR 20%`), or `None` where it holds none (outside the EU, a seller exempt of
+  VAT). The dashboard sends the seller's VAT standing with the cart, so the estimate
+  takes the rates its invoice would: the country's own for a company in the One-Stop
+  Shop, the United Kingdom's for one registered there, and for one with the Import
+  One-Stop Shop the buyer's country's on the goods sent from outside the EU (none
+  in a parcel of them worth more than 150 €, taxed when it is imported). Goods taxed
+  in two countries name both (`VAT FR + DE`). It is an estimate for display, of a
+  sale under the EU distance-sales threshold whatever its currency: the invoice
+  decides, from the year's sales abroad (one in another currency counted at the
+  day's euro rate), the postal code and a buyer's VAT number too.
 - The order (`order_of_cart`, `order`) arrives once the provider told the dashboard the
   shopper confirmed the payment, usually a second after the browser comes back; for
   goods the shop holds, its money is taken a moment later (`status` `Paid`). Its

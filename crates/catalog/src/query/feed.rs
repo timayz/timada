@@ -437,6 +437,27 @@ pub async fn supplier_costs(
     Ok(row.map(|(json,)| json.0))
 }
 
+/// What a supplier asks for a product delivered to each country a read
+/// said something of, by country, as the read model has it. A seek a
+/// product, on the table's key.
+pub async fn supplier_costs_by_country(
+    db: &Db,
+    tenant_id: &str,
+    product_id: &str,
+) -> Result<Vec<(String, crate::SupplierCosts)>> {
+    let rows: Vec<(String, Json<crate::SupplierCosts>)> = db
+        .fetch_all(
+            "SELECT country, costs_json FROM catalog_country_costs
+             WHERE tenant_id = ?1 AND product_id = ?2 ORDER BY country",
+            (tenant_id, product_id),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(country, json)| (country, json.0))
+        .collect())
+}
+
 /// What the read model has of the costs of one product; nothing said is
 /// the default.
 pub async fn product_costs(db: &Db, tenant_id: &str, product_id: &str) -> Result<ProductCosts> {
