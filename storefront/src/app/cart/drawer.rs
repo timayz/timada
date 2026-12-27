@@ -93,6 +93,7 @@ pub async fn cart_drawer(
     Ok(view! {
         <div id="cart" class="drawer" data-cart-drawer="" data-count=(count)
             data-publishable-key=(&publishable_key) data-amount=(total_cents)
+            data-left-out=(timada_storefront::payments_left_out())
             data-currency=(currency.to_lowercase()) data-countries=(&countries) data-shipping=(&rates)
             data-start-path=(href!(crate::app::checkout::start::start))
             data-return-path=(href!(crate::app::checkout::complete::index))
@@ -396,7 +397,7 @@ async function express() {
     mode: "payment",
     amount: Number(drawer.dataset.amount),
     currency: drawer.dataset.currency,
-    captureMethod: "manual",
+    excludedPaymentMethodTypes: drawer.dataset.leftOut.split(","),
   });
   const button = stripeElements.create("expressCheckout", { buttonHeight: 44 });
   button.mount("#drawer-express-checkout");

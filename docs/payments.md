@@ -1,9 +1,10 @@
 # Payments
 
-Shoppers pay by card on the merchant's own Stripe account. Checking out only holds the
+Shoppers pay on the merchant's own Stripe account. Checking out only holds the
 money on the shopper's card (Stripe's manual capture); the order exists from then on,
 and the money is taken later: at once for goods the shop holds, once the supplier has
-the goods for goods it buys after the sale (AliExpress). How it works is in
+the goods for goods it buys after the sale (AliExpress). A payment method that cannot
+hold money takes it at checkout (see *Methods that take the money at once*). How it works is in
 `docs/architecture.md` (*Payments*); the storefront side is in `docs/storefront.md`
 (*Cart and checkout*). This page covers setting it up and testing it locally.
 
@@ -11,7 +12,8 @@ the goods for goods it buys after the sale (AliExpress). How it works is in
 
 1. The storefront asks to pay for a cart (`start_payment`).
 2. The dashboard prices the cart, opens a PaymentIntent with the tenant's Stripe key,
-   held only (`capture_method=manual`), and hands back what the card form needs. It
+   held only with every method that can hold
+   (`payment_method_options[<method>][capture_method]=manual`), and hands back what the card form needs. It
    refuses instead when the price moved since the shopper saw it, an item is off sale or
    Stripe is not set up. It also notes who supplies the goods: a line the shop buys on
    AliExpress once the order is placed makes the order wait for it. The payments
@@ -35,8 +37,36 @@ The shopper is mailed at each step that concerns their money: the confirmation o
 order exists (saying when the card is only held), the payment taken once the invoice is
 issued, and the cancellation, saying whether money goes back (`docs/mail.md`).
 
-Only payment methods that can hold money are offered: cards, Apple Pay, Google Pay,
-Link, PayPal, Klarna. SEPA debit, iDEAL and Bancontact cannot, and leave the form.
+## Methods that take the money at once
+
+The form offers what the merchant turned on in their Stripe account. Cards, Apple Pay,
+Google Pay, Link, PayPal, Klarna, Scalapay, MobilePay and the other methods Stripe lets
+hold money hold it, as above. iDEAL, Bancontact, TWINT, Bizum and Swish cannot hold: a
+payment opened with manual capture as a whole would leave them out of the form, so the
+hold is asked method by method and these take the money when the shopper pays (#971).
+For such an order:
+
+- Stripe says `payment_intent.succeeded` with no hold before it, and the order is paid
+  from its first write (`Order::Placed` and `Order::Paid` together): the confirmation
+  mail does not speak of a hold, and the invoice and the "payment taken" mail follow at
+  once, before the supplier order exists.
+- Whatever gives a hold back gives the money back by a refund instead: an order
+  cancelled before the supplier has it (by the shopper, the merchant, or AliExpress
+  closing it), a payment confirmed after its goods went to someone else. The shopper
+  sees a debit, then a credit a few days later (up to seven for iDEAL), and the order
+  gets a credit note. Stripe does not always return its fee on a refund.
+- Nothing lapses: the week a card holds money, the reminder before it ends and *Take
+  the payment* do not apply.
+
+TWINT needs prices in Swiss francs and Stripe's approval, Bizum Stripe's approval, Swish
+prices in Swedish kronor and Stripe's preview access.
+
+Methods that say days later whether the money came (SEPA and other bank debits,
+Multibanco, vouchers paid at a counter) are left out of the form
+(`timada_core::PAYMENTS_LEFT_OUT`, sent with the payment as
+`excluded_payment_method_types` and to the form as `excludedPaymentMethodTypes`): an
+order is placed once its payment is held or taken, and nothing holds the goods that
+long.
 
 The goods and the discount's use are held from step 2 for thirty minutes. A payment
 confirmed after that (a card form left open, a slow bank, a webhook delivered late) has

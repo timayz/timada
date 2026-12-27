@@ -386,7 +386,8 @@ by construction.
    node that claims the request first (`Cart::CheckoutClaimed`, written at the version
    read; the other nodes leave it alone, and the claimant goes on after an error or a
    restart), holds the goods and the code, prices the cart from the store, opens a
-   PaymentIntent with the tenant's key, held only (manual capture; the request id is
+   PaymentIntent with the tenant's key, held only with every method that can hold (manual
+   capture asked method by method; the others take the money at once; the request id is
    the idempotency key, so a retry opens the same payment, and Stripe still opening it
    (409) is asked again) and records it (`Cart::PaymentRequested`, with the supplier that
    buys some of its goods once the order is placed, if any) or the refusal, which alone

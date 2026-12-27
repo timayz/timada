@@ -6,7 +6,7 @@
 {% endif %}
 <p>Votre commande <strong>{{ order.reference }}</strong> chez <strong>{{ shop.name }}</strong> est annulée.</p>
 {% if refunded %}
-<p>La somme que vous avez payée est en cours de remboursement sur votre carte.</p>
+<p>La somme que vous avez payée est en cours de remboursement, sur le moyen de paiement utilisé.</p>
 {% else %}
 <p>Rien n'a été débité : le montant réservé sur votre carte est libéré.</p>
 {% endif %}

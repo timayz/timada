@@ -263,7 +263,7 @@ impl FakeStripe {
         // stripe-mock answers with its fixture's currency.
         json["currency"] = json!(intent.currency);
         json["metadata"] = json!(intent.metadata);
-        json["capture_method"] = json!("manual");
+        json["capture_method"] = json!("automatic_async");
         // stripe-mock's charge says nothing true about this payment.
         json["latest_charge"] = Value::Null;
         json["status"] = json!(if intent.captured {

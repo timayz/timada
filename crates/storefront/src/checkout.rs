@@ -298,6 +298,14 @@ pub enum PaymentOutcome {
     Awaited { seen: String },
 }
 
+/// The payment methods the payment form leaves out, as the payment service
+/// names them, joined by commas: the ones the dashboard leaves out of the
+/// payment it opens ([`timada_core::PAYMENTS_LEFT_OUT`]), for the page that
+/// builds the form (`excludedPaymentMethodTypes`).
+pub fn payments_left_out() -> String {
+    timada_core::PAYMENTS_LEFT_OUT.join(",")
+}
+
 /// Reads what became of the payment under way, and settles the browser's
 /// cookies with it. The order exists once Stripe told the dashboard the
 /// shopper confirmed the payment, which may take a moment longer than the
