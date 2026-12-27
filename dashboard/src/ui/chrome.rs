@@ -137,7 +137,7 @@ struct Section {
 
 /// A tenant's sections, in rail order. The labels are what the pages and
 /// the browser tests call them.
-static SECTIONS: [Section; 40] = [
+static SECTIONS: [Section; 41] = [
     Section {
         key: "products",
         label: "Products",
@@ -283,6 +283,12 @@ static SECTIONS: [Section; 40] = [
         group: Group::Storefront,
     },
     Section {
+        key: "crawlers",
+        label: "AI crawlers",
+        icon: icons::CRAWLERS,
+        group: Group::Storefront,
+    },
+    Section {
         key: "languages",
         label: "Languages",
         icon: icons::LANGUAGES,
@@ -397,10 +403,9 @@ fn allowed(nav: &TenantNav, key: &str) -> bool {
         "messages" => nav.messages,
         "newsletter" => nav.newsletter,
         "automations" => nav.automations,
-        "pages" | "articles" | "announcements" | "newsletter_popup" | "languages" | "redirects"
-        | "google_tag" | "meta_pixel" | "google" | "search_console" | "merchant_center" => {
-            nav.pages
-        }
+        "pages" | "articles" | "announcements" | "newsletter_popup" | "crawlers" | "languages"
+        | "redirects" | "google_tag" | "meta_pixel" | "google" | "search_console"
+        | "merchant_center" => nav.pages,
         "payments" => nav.payments,
         "aliexpress" => nav.aliexpress,
         "shipping" => nav.shipping,
@@ -441,6 +446,7 @@ pub fn section_url(cx: &Cx, slug: &str, key: &str) -> String {
         "articles" => href!(t::articles::index, t::slug: slug).resolve(cx),
         "announcements" => href!(t::announcements::index, t::slug: slug).resolve(cx),
         "newsletter_popup" => href!(t::newsletter_popup::index, t::slug: slug).resolve(cx),
+        "crawlers" => href!(t::crawlers::index, t::slug: slug).resolve(cx),
         "languages" => href!(t::languages::index, t::slug: slug).resolve(cx),
         "redirects" => href!(t::redirects::index, t::slug: slug).resolve(cx),
         "search_console" => href!(t::search_console::index, t::slug: slug).resolve(cx),

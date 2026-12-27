@@ -221,6 +221,21 @@ pub enum NewsletterPopup {
     },
 }
 
+/// What the shop tells the crawlers of AI companies in its `robots.txt`:
+/// one stream per shop, with the id [`crawlers_id`](crate::crawlers_id).
+/// Search engines' crawlers, and the ones an AI assistant sends to answer
+/// its user, are welcome whatever it says.
+#[evento::aggregate(name = "timada-pages/Crawlers")]
+pub enum Crawlers {
+    /// The choice whole, as it stands from now on.
+    CrawlersSet {
+        /// Whether the crawlers that gather pages to train AI models are
+        /// asked to stay out of the whole shop.
+        training_refused: bool,
+        set_by: String,
+    },
+}
+
 /// What the shop's short texts say in one more language: the messages of
 /// its top bar and its newsletter pop-up. One stream per language, with the
 /// id [`shop_wording_id`](crate::shop_wording_id). Their own streams keep

@@ -8,6 +8,7 @@
 mod announcements;
 mod article;
 mod article_slug_index;
+mod crawlers;
 mod google_tag;
 mod languages;
 mod meta_pixel;
@@ -22,6 +23,7 @@ use std::ops::Deref;
 
 pub use announcements::*;
 pub use article::*;
+pub use crawlers::*;
 pub use google_tag::*;
 pub use languages::*;
 pub use meta_pixel::*;

@@ -357,6 +357,61 @@ pub fn robots_txt(sitemap: &str, disallow: &[&str]) -> String {
     txt
 }
 
+/// A `robots.txt` that also says what the shop does with the crawlers of
+/// AI companies, as `rules` have it: the ones an AI assistant sends to
+/// answer its user ([`ASSISTANT_CRAWLERS`](timada_pages::ASSISTANT_CRAWLERS))
+/// are welcome as search engines are, and the ones that gather pages to
+/// train models ([`TRAINING_CRAWLERS`](timada_pages::TRAINING_CRAWLERS))
+/// are welcome too or kept out of the whole shop, the merchant's choice.
+///
+/// A crawler follows the group that names it and no other, so each group
+/// repeats what every crawler is kept out of.
+pub fn robots_txt_for(sitemap: &str, disallow: &[&str], rules: crate::CrawlerRules) -> String {
+    fn group(txt: &mut String, said: &str, crawlers: &[&str], disallow: &[&str]) {
+        txt.push_str(&format!("# {said}\n"));
+        for crawler in crawlers {
+            txt.push_str(&format!("User-agent: {crawler}\n"));
+        }
+        for path in disallow {
+            txt.push_str(&format!("Disallow: {path}\n"));
+        }
+        if disallow.is_empty() {
+            txt.push_str("Disallow:\n");
+        }
+        txt.push('\n');
+    }
+    let mut txt = String::new();
+    group(
+        &mut txt,
+        "Search engines, and every crawler not named below: welcome.",
+        &["*"],
+        disallow,
+    );
+    group(
+        &mut txt,
+        "Crawlers an AI assistant sends to answer its user: welcome.",
+        &timada_pages::ASSISTANT_CRAWLERS,
+        disallow,
+    );
+    if rules.training_refused {
+        group(
+            &mut txt,
+            "Crawlers that gather pages to train AI models: asked to stay out.",
+            &timada_pages::TRAINING_CRAWLERS,
+            &["/"],
+        );
+    } else {
+        group(
+            &mut txt,
+            "Crawlers that gather pages to train AI models: welcome.",
+            &timada_pages::TRAINING_CRAWLERS,
+            disallow,
+        );
+    }
+    txt.push_str(&format!("Sitemap: {sitemap}\n"));
+    txt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,6 +575,44 @@ mod tests {
         assert_eq!(
             robots_txt("/sitemap.xml", &[]),
             "User-agent: *\nDisallow:\n\nSitemap: /sitemap.xml\n"
+        );
+    }
+
+    #[test]
+    fn robots_say_what_the_shop_does_with_the_crawlers_of_ai_companies() {
+        let welcome = robots_txt_for(
+            "https://shop.example/sitemap.xml",
+            &["/cart"],
+            crate::CrawlerRules::default(),
+        );
+        // Every crawler as before, and each kind of AI crawler by name,
+        // kept out of the same pages.
+        assert!(welcome.starts_with(
+            "# Search engines, and every crawler not named below: welcome.\n\
+             User-agent: *\nDisallow: /cart\n\n"
+        ));
+        assert!(welcome.contains("User-agent: OAI-SearchBot\nUser-agent: ChatGPT-User\n"));
+        assert!(welcome.contains("User-agent: cohere-ai\nDisallow: /cart\n\n"));
+        assert!(!welcome.contains("Disallow: /\n"));
+        assert!(welcome.ends_with("\nSitemap: https://shop.example/sitemap.xml\n"));
+
+        let refused = robots_txt_for(
+            "/sitemap.xml",
+            &["/cart"],
+            crate::CrawlerRules {
+                training_refused: true,
+            },
+        );
+        // The training crawlers out of everything; the assistants' and the
+        // search engines' as they were.
+        assert!(refused.contains("User-agent: GPTBot\n"));
+        assert!(refused.contains("User-agent: cohere-ai\nDisallow: /\n\n"));
+        assert!(refused.contains("User-agent: DuckAssistBot\nDisallow: /cart\n\n"));
+        assert!(refused.contains("User-agent: *\nDisallow: /cart\n\n"));
+        // A shop that keeps nobody out of anything still says so by name.
+        assert!(
+            robots_txt_for("/sitemap.xml", &[], crate::CrawlerRules::default())
+                .contains("User-agent: Claude-User\nUser-agent: MistralAI-User\nUser-agent: DuckAssistBot\nDisallow:\n\n")
         );
     }
 }

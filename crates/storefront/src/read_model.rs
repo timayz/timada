@@ -78,6 +78,7 @@ pub fn catalog_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(crate::google_tag::on_google_tag_event())
         .handler(crate::meta_pixel::on_meta_pixel_event())
         .handler(crate::newsletter_popup::on_newsletter_popup_event())
+        .handler(crate::crawlers::on_crawlers_event())
         .handler(crate::languages::on_languages_event())
         .handler(crate::translations::on_translation_event())
         .handler(crate::translations::on_text_translation_event())
