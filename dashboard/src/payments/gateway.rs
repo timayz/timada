@@ -105,6 +105,9 @@ pub struct PaymentStatus {
     pub currency: String,
     /// Unix seconds the hold lapses at, for a card.
     pub capture_before: Option<u64>,
+    /// What the shopper paid with, as the provider names it (`card`,
+    /// `ideal`, `paypal`), once they confirmed it.
+    pub method: Option<String>,
     /// Cancelled by the provider on its own: the hold lapsed.
     pub lapsed: bool,
     pub metadata: HashMap<String, String>,
@@ -322,11 +325,15 @@ fn left_out() -> Vec<PaymentIntentExcludedPaymentMethodTypes> {
 
 /// The payment as [`PaymentStatus`] says it.
 fn status_of(intent: PaymentIntent) -> PaymentStatus {
-    let capture_before = intent
+    let details = intent
         .latest_charge
         .as_ref()
         .and_then(|charge| charge.as_object())
-        .and_then(|charge| charge.payment_method_details.as_ref())
+        .and_then(|charge| charge.payment_method_details.as_ref());
+    let method = details
+        .map(|details| details.type_.trim().to_owned())
+        .filter(|method| !method.is_empty());
+    let capture_before = details
         .and_then(|details| details.card.as_ref())
         .and_then(|card| card.capture_before)
         .map(|at| at.max(0) as u64);
@@ -337,6 +344,7 @@ fn status_of(intent: PaymentIntent) -> PaymentStatus {
         amount_received: intent.amount_received.max(0) as u64,
         currency: intent.currency.to_string(),
         capture_before,
+        method,
         lapsed: matches!(
             intent.cancellation_reason,
             Some(

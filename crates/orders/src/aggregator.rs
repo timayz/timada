@@ -434,6 +434,11 @@ pub enum Order {
     /// (`fr`), written with `Placed`; the shop's mails about the order go
     /// out in it. Without it they go out in the shop's default language.
     LanguageSet { language: String, set_by: String },
+    /// What the shopper paid with, as the provider names it (`card`,
+    /// `ideal`, `paypal`), written with `Placed` when the provider said it:
+    /// the order's invoice names it. Without it, the order only knows it
+    /// was paid through the provider.
+    PaidWith { method: String, told_by: String },
     /// The shopper asked for the shop's news at checkout, written with
     /// `Placed`: a confirmation link goes to the order's address.
     NewsletterOptInSet { set_by: String },

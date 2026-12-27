@@ -69,7 +69,9 @@ cheap ones of the 2026 e-invoicing reform:
   *Remise CODE* row under the lines, before and including VAT.
 - **VAT and totals.** VAT per rate: base, tax and total. Then the totals excluding
   VAT, of VAT, and including VAT.
-- **Payment.** *Facture acquittée : payée par carte bancaire le …*
+- **Payment.** *Facture acquittée : payée par carte bancaire le …*, naming what the
+  shopper paid with as the payment provider says it: *par iDEAL*, *par PayPal*, *par
+  Bancontact*… An order whose method the provider did not say reads *payée en ligne*.
 
 VAT is worked out once per rate on the sum of its lines, never per line, so the
 rounding never drifts. A credit note corrects one invoice: it names it, and spreads

@@ -327,15 +327,18 @@ pub async fn reconcile(
                 currency: status.currency.to_ascii_uppercase(),
                 capture_before: status.capture_before,
             };
+            let method = status.method.as_deref();
             // Taken already (a method that cannot hold money): the order is
             // paid from its first write. One placed by another node meanwhile
             // comes back as it stands, so the payment is recorded either way.
             let placing = if captured {
                 orders
-                    .place_paid_order(DASHBOARD_ACTOR, cart_id, payment)
+                    .place_paid_order(DASHBOARD_ACTOR, cart_id, payment, method)
                     .await
             } else {
-                orders.place_order(DASHBOARD_ACTOR, cart_id, payment).await
+                orders
+                    .place_order(DASHBOARD_ACTOR, cart_id, payment, method)
+                    .await
             };
             match placing {
                 Ok(placed) if captured => {

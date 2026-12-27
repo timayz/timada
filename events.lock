@@ -403,6 +403,7 @@ event timada-orders/Order::LineUnfilled { product_id: String, variant_id: Option
 event timada-orders/Order::NewsletterOptInSet { set_by: String }
 event timada-orders/Order::OffersTaken { offers: Vec<Option<String>>, taken_by: String }
 event timada-orders/Order::Paid { payment_id: String, amount_cents: u64, paid_by: String }
+event timada-orders/Order::PaidWith { method: String, told_by: String }
 event timada-orders/Order::PaymentReleased { payment_id: String, released_by: String }
 event timada-orders/Order::Placed { reference: String, cart_id: String, email: String, shipping: ShippingAddress, note: Option<String>, lines: Vec<OrderLine>, currency: String, total_cents: u64, payment: Payment, supplier: Option<String>, placed_by: String }
 event timada-orders/Order::RefundRequested { payment_id: String, amount_cents: u64, idempotency_key: String, requested_by: String }

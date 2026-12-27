@@ -211,7 +211,7 @@ pub async fn open_payment(orders: &Orders, cart_id: &str, checkout: Checkout) ->
 pub async fn place(orders: &Orders, cart_id: &str, checkout: Checkout) -> PlacedOrder {
     let (_, payment) = open_payment(orders, cart_id, checkout).await;
     orders
-        .place_order(DASHBOARD, cart_id, payment)
+        .place_order(DASHBOARD, cart_id, payment, None)
         .await
         .unwrap()
 }

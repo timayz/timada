@@ -2335,7 +2335,7 @@ async fn a_store_with_a_checkout_key_sells() {
     // The provider confirms to the dashboard: the order exists, its money
     // held.
     let placed = merchant
-        .place_order("timada-dashboard", &cart_id, payment)
+        .place_order("timada-dashboard", &cart_id, payment, None)
         .await
         .unwrap();
     let order = store.order_of_cart(&cart_id).await.unwrap().unwrap();

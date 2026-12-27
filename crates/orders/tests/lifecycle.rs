@@ -686,7 +686,7 @@ async fn a_hold_about_to_lapse_is_not_ordered_from_the_supplier() {
     let lapses_at = 1_000_000;
     payment.capture_before = Some(lapses_at);
     let order_id = orders
-        .place_order(DASHBOARD, &cart_id, payment)
+        .place_order(DASHBOARD, &cart_id, payment, None)
         .await
         .unwrap()
         .order_id;
@@ -765,7 +765,7 @@ async fn the_shopper_cancels_until_the_supplier_may_have_the_order() {
             .await
             .unwrap();
         orders
-            .place_order(DASHBOARD, &cart_id, payment)
+            .place_order(DASHBOARD, &cart_id, payment, None)
             .await
             .unwrap()
             .order_id
@@ -874,7 +874,7 @@ async fn the_merchant_is_reminded_once_before_a_held_card_lapses() {
     let (_, mut payment) = open_payment(&orders, &cart_id, checkout()).await;
     payment.capture_before = Some(1_000_000);
     let dated = orders
-        .place_order(DASHBOARD, &cart_id, payment)
+        .place_order(DASHBOARD, &cart_id, payment, None)
         .await
         .unwrap()
         .order_id;

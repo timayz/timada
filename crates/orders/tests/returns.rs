@@ -72,7 +72,7 @@ async fn a_payment_goes_back_once_for_the_reason_asked_first() {
     // Meanwhile it makes no order.
     assert!(matches!(
         orders
-            .place_order(DASHBOARD, &cart_id, payment.clone())
+            .place_order(DASHBOARD, &cart_id, payment.clone(), None)
             .await,
         Err(OrderError::PaymentNotFound)
     ));
@@ -129,7 +129,7 @@ async fn a_second_payment_of_an_order_goes_back_and_the_first_never_does() {
     let (_, first) = open_payment(&orders, &cart_id, checkout()).await;
     let (second_request, second) = open_payment(&orders, &cart_id, checkout()).await;
     orders
-        .place_order(DASHBOARD, &cart_id, first.clone())
+        .place_order(DASHBOARD, &cart_id, first.clone(), None)
         .await
         .unwrap();
 
@@ -296,7 +296,7 @@ async fn a_return_the_provider_refuses_for_good_is_settled() {
     let (_, first) = open_payment(&orders, &cart_id, checkout()).await;
     let (_, second) = open_payment(&orders, &cart_id, checkout()).await;
     orders
-        .place_order(DASHBOARD, &cart_id, first.clone())
+        .place_order(DASHBOARD, &cart_id, first.clone(), None)
         .await
         .unwrap();
     // Nobody asked to give it back: nothing to refuse.
