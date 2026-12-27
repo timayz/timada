@@ -11,7 +11,7 @@ use evento::{
 };
 use timada_core::db::{Db, Value, execute, params_from_iter};
 
-use crate::aggregator::book::{CreditNoteIssued, InvoiceIssued, UkVatCharged};
+use crate::aggregator::book::{CreditNoteIssued, ImportedGoodsTaxed, InvoiceIssued, UkVatCharged};
 use crate::query::DOCUMENTS;
 use crate::value_object::{DocumentKind, VatSubtotal, document_label};
 
@@ -26,7 +26,68 @@ pub fn read_model_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(on_invoice_issued())
         .handler(on_credit_note_issued())
         .handler(on_uk_vat_charged())
+        .handler(on_imported_goods_taxed())
         .any_routing_key()
+}
+
+/// The goods of a document sent from outside the EU, one row per rate,
+/// with what each is in euros at the document's own rate; a parcel taxed
+/// at import carries no VAT and gets one row, at no rate, of what was paid
+/// for it. The event says all of it.
+#[evento::subscription]
+async fn on_imported_goods_taxed<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<ImportedGoodsTaxed>,
+) -> anyhow::Result<()> {
+    let db: Db = context.extract();
+    let env = (event.tenant.as_str(), &event.data);
+    db.write(&env, |tx, (tenant_id, data)| {
+        Box::pin(async move {
+            let unlisted = [VatSubtotal {
+                rate_bps: 0,
+                base_cents: data.total_cents,
+                vat_cents: 0,
+            }];
+            let rows: &[VatSubtotal] = if data.vat.is_empty() {
+                &unlisted
+            } else {
+                &data.vat
+            };
+            // In euros already without a rate.
+            let in_euros = |cents: u64| match &data.euro_rate {
+                Some(rate) => rate.to_euro_cents(cents).map(|cents| cents as i64),
+                None => Some(cents as i64),
+            };
+            for subtotal in rows {
+                execute(
+                    tx,
+                    "INSERT INTO invoicing_import_lines (tenant_id, document_id, credit_note,
+                        regime, country, alone, rate_bps, base_cents, vat_cents, base_eur_cents,
+                        vat_eur_cents, issued_at, company_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                     ON CONFLICT (tenant_id, document_id, rate_bps) DO NOTHING",
+                    params_from_iter([
+                        Value::from(*tenant_id),
+                        Value::from(data.document_id.as_str()),
+                        Value::from(data.credit_note),
+                        Value::from(data.regime.as_str()),
+                        Value::from(data.tax_country.as_str()),
+                        Value::from(data.alone),
+                        Value::from(i64::from(subtotal.rate_bps)),
+                        Value::from(subtotal.base_cents as i64),
+                        Value::from(subtotal.vat_cents as i64),
+                        Value::from(in_euros(subtotal.base_cents)),
+                        Value::from(in_euros(subtotal.vat_cents)),
+                        Value::from(data.issued_at as i64),
+                        Value::from(data.company_id.as_str()),
+                    ]),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+    })
+    .await
 }
 
 /// The United Kingdom's VAT of a document, one row per rate, in pence: the

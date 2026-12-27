@@ -74,6 +74,32 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             );
         CREATE INDEX invoicing_uk_vat_lines_company ON invoicing_uk_vat_lines (company_id, issued_at);",
         ),
+        // The goods of a document sent from outside the EU, by document
+        // and rate: under the Import One-Stop Shop (`ioss`), what a
+        // company's monthly return sums, in euros; taxed at import
+        // (`import`), one row without VAT, for the order's page (#1063).
+        // `alone` is 0 for a document that holds other goods too, whose
+        // rows of `invoicing_vat_lines` are of those alone.
+        Migration::up(
+            "0003_import_lines",
+            "CREATE TABLE invoicing_import_lines (
+                tenant_id TEXT NOT NULL,
+                document_id TEXT NOT NULL,
+                credit_note INTEGER NOT NULL,
+                regime TEXT NOT NULL,
+                country TEXT NOT NULL,
+                alone INTEGER NOT NULL,
+                rate_bps INTEGER NOT NULL,
+                base_cents INTEGER NOT NULL,
+                vat_cents INTEGER NOT NULL,
+                base_eur_cents INTEGER,
+                vat_eur_cents INTEGER,
+                issued_at INTEGER NOT NULL,
+                company_id TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, document_id, rate_bps)
+            );
+        CREATE INDEX invoicing_import_lines_company ON invoicing_import_lines (company_id, regime, issued_at);",
+        ),
     ],
 );
 
@@ -84,4 +110,5 @@ pub const TABLES: &[&str] = &[
     "invoicing_vat_lines",
     "invoicing_tallies",
     "invoicing_uk_vat_lines",
+    "invoicing_import_lines",
 ];

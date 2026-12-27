@@ -66,6 +66,29 @@ pub fn uk_vat_note(regime: &str, tax_country: &str, registered: bool) -> Option<
     }
 }
 
+/// What an order's page says of the goods of its invoice that were sent
+/// from outside the EU, taxed under `regime` for `country` (#1063): that
+/// they carry that country's VAT under the Import One-Stop Shop, or that
+/// the parcel is taxed when imported. `alone` is whether the invoice holds
+/// no other goods. `None` for any other regime.
+pub fn imports_note(regime: &str, country: &str, alone: bool) -> Option<String> {
+    let goods = if alone {
+        "The goods of this sale were"
+    } else {
+        "Some goods of this sale were"
+    };
+    let there = crate::sales_report::countries::country_name(country);
+    match regime {
+        "ioss" => Some(format!(
+            "{goods} sent from outside the EU in a parcel worth 150 € or less: they carry the VAT of {there}, taken out of the price the shopper paid, and are counted on the company's IOSS return."
+        )),
+        "import" => Some(format!(
+            "{goods} sent from outside the EU in a parcel worth more than 150 €: they carry no VAT on the invoice. Import VAT and duty are asked of the shopper when the parcel reaches {there}, unless the supplier sends it duty paid."
+        )),
+        _ => None,
+    }
+}
+
 /// How a document is taxed, as a page says it.
 pub fn regime_label(regime: &str, country: &str) -> String {
     match regime {
@@ -204,6 +227,17 @@ mod tests {
         assert_eq!(uk_vat_note("domestic", "FR", true), None);
         assert_eq!(regime_label("uk_vat", "GB"), "United Kingdom VAT");
         assert_eq!(regime_label("ioss", "DE"), "DE, Import One-Stop Shop");
+        assert!(
+            imports_note("ioss", "DE", true)
+                .unwrap()
+                .starts_with("The goods of this sale were sent from outside the EU in a parcel worth 150 € or less: they carry the VAT of Germany")
+        );
+        assert!(
+            imports_note("import", "DE", false)
+                .unwrap()
+                .starts_with("Some goods of this sale were sent from outside the EU in a parcel worth more than 150 €")
+        );
+        assert_eq!(imports_note("oss", "DE", true), None);
         assert_eq!(regime_label("import", "DE"), "Taxed at import (DE)");
     }
 }

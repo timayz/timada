@@ -518,6 +518,8 @@ pub const KEPT_OF_A_DELETED_TENANT: &[&str] = &[
     "invoicing_documents",
     "invoicing_vat_lines",
     "invoicing_tallies",
+    "invoicing_uk_vat_lines",
+    "invoicing_import_lines",
     "research_studies",
 ];
 

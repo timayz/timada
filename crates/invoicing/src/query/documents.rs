@@ -150,6 +150,70 @@ pub async fn uk_vat_return(
     .await
 }
 
+/// One line of a return to the Import One-Stop Shop: the goods sent from
+/// outside the EU to consumers of a country, taxed there at a rate, in
+/// euro cents, credit notes deducted.
+#[derive(Debug, Clone, FromRow, PartialEq, Eq)]
+pub struct IossRow {
+    pub country: String,
+    pub rate_bps: i64,
+    pub base_eur_cents: i64,
+    pub vat_eur_cents: i64,
+}
+
+/// What a company declares to the Import One-Stop Shop for `[from, to)`
+/// (Unix seconds), every tenant of it together: the VAT of each EU country
+/// charged on the goods sent there from outside the EU in parcels worth
+/// 150 € or less, by country and rate, in euros (a document in another
+/// currency counts for what it is worth at its own euro rate).
+pub async fn ioss_return(
+    db: &Db,
+    company_id: &str,
+    from: i64,
+    to: i64,
+) -> anyhow::Result<Vec<IossRow>> {
+    db.fetch_all(
+        "SELECT country, rate_bps,
+            SUM(CASE credit_note WHEN 1 THEN -1 ELSE 1 END * coalesce(base_eur_cents, 0))
+                AS base_eur_cents,
+            SUM(CASE credit_note WHEN 1 THEN -1 ELSE 1 END * coalesce(vat_eur_cents, 0))
+                AS vat_eur_cents
+         FROM invoicing_import_lines INDEXED BY invoicing_import_lines_company
+         WHERE company_id = ?1 AND regime = 'ioss' AND issued_at >= ?2 AND issued_at < ?3
+         GROUP BY country, rate_bps
+         ORDER BY country, rate_bps DESC",
+        (company_id, from, to),
+    )
+    .await
+}
+
+/// How the goods of a document that were sent from outside the EU are
+/// taxed.
+#[derive(Debug, Clone, FromRow, PartialEq, Eq)]
+pub struct ImportedPart {
+    /// `ioss` or `import`.
+    pub regime: String,
+    /// The country they went to.
+    pub country: String,
+    /// The document holds no other goods.
+    pub alone: bool,
+}
+
+/// The goods of the document `document_id` that were sent from outside the
+/// EU and taxed apart; `None` for a document with none such.
+pub async fn imported_part(
+    db: &Db,
+    tenant_id: &str,
+    document_id: &str,
+) -> anyhow::Result<Option<ImportedPart>> {
+    db.fetch_optional(
+        "SELECT regime, country, alone FROM invoicing_import_lines
+         WHERE tenant_id = ?1 AND document_id = ?2 LIMIT 1",
+        (tenant_id, document_id),
+    )
+    .await
+}
+
 /// The invoice of an order, as an export names it: its number and the VAT
 /// it carries.
 #[derive(Debug, Clone, FromRow, PartialEq, Eq)]
@@ -169,7 +233,10 @@ pub async fn invoice_of_order(
     db.fetch_optional(
         "SELECT d.label AS label,
             coalesce((SELECT sum(v.vat_cents) FROM invoicing_vat_lines v
-                WHERE v.tenant_id = d.tenant_id AND v.document_id = d.id), 0) AS vat_cents
+                WHERE v.tenant_id = d.tenant_id AND v.document_id = d.id), 0)
+            + coalesce((SELECT sum(i.vat_cents) FROM invoicing_import_lines i
+                WHERE i.tenant_id = d.tenant_id AND i.document_id = d.id AND i.alone = 0), 0)
+                AS vat_cents
          FROM invoicing_documents d
          WHERE d.tenant_id = ?1 AND d.order_id = ?2 AND d.kind = 'invoice'
          ORDER BY d.issued_at LIMIT 1",

@@ -4873,3 +4873,147 @@ async fn a_suppliers_item_is_sent_from_outside_the_eu_unless_a_read_found_it_ins
     links.unlink("alice", &link_id).await.unwrap();
     assert!(!outside(tree, "DE").await);
 }
+
+/// The goods of an invoice sent from outside the EU are kept for the
+/// company's monthly IOSS return and for the order's page, apart from the
+/// document's other VAT, which the One-Stop Shop return still reads alone
+/// (#1063).
+#[tokio::test]
+async fn imported_goods_are_on_the_ioss_return_and_off_the_one_stop_shops() {
+    use timada_invoicing::tax::TaxProfile;
+    use timada_invoicing::{Ledger, NewCreditNote, NewInvoice, NewInvoiceLine};
+    const TENANT: &str = "acme";
+    let store = evento::Turso::in_memory_concurrent().await.unwrap();
+    db::migrate_store_read_models(&store).await.unwrap();
+    let db = db::Db::from(store.clone());
+    let invoicing = timada_invoicing::Command::new(store.clone(), TENANT);
+    let line = |name: &str, cents: u64, outside_eu: bool| NewInvoiceLine {
+        name: name.into(),
+        quantity: 1,
+        unit_amount_cents: cents,
+        tax_category: "standard".into(),
+        outside_eu,
+        ..Default::default()
+    };
+    let to_berlin = |order_id: &str, lines: Vec<NewInvoiceLine>| {
+        let mut invoice = NewInvoice {
+            company_id: "company-1".into(),
+            tenant_id: TENANT.into(),
+            series_code: "ACME".into(),
+            order_id: order_id.into(),
+            order_reference: order_id.into(),
+            currency: "EUR".into(),
+            total_cents: lines.iter().map(NewInvoiceLine::total_cents).sum(),
+            lines,
+            issued_by: "test".into(),
+            // The One-Stop Shop for what leaves the EU's warehouses, the
+            // Import One-Stop Shop for what comes from outside.
+            tax: TaxProfile {
+                vat_registered: true,
+                oss_registered: true,
+                uk_vat_registered: false,
+                ioss_registered: true,
+            },
+            ..NewInvoice::default()
+        };
+        invoice.delivery.country = "DE".into();
+        invoice.delivery.postal_code = "10115".into();
+        invoice
+    };
+    // 2026-12-27.
+    let now = 1_798_329_600;
+    let ledger = Ledger(store.clone());
+    // A tree from outside (119.00 €) and a bowl from an EU warehouse
+    // (23.80 €), both at Germany's 19 %.
+    let both = invoicing
+        .issue_invoice(
+            to_berlin(
+                "o1",
+                vec![line("Tree", 11_900, true), line("Bowl", 2_380, false)],
+            ),
+            &ledger,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(both.regime, timada_invoicing::tax::TaxRegime::Oss);
+    assert_eq!(both.total_vat_cents, 1_900 + 380);
+    // A dear tree alone: taxed at import.
+    let dear = invoicing
+        .issue_invoice(
+            to_berlin("o2", vec![line("Big tree", 23_800, true)]),
+            &ledger,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(dear.regime, timada_invoicing::tax::TaxRegime::Import);
+    // A quarter of the first order given back.
+    invoicing
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_1".into(),
+                amount_cents: 3_570,
+                issued_by: "test".into(),
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    timada_invoicing::read_model_subscription::<evento::Turso>(db.clone())
+        .run_once(&store)
+        .await
+        .unwrap();
+
+    // The month's IOSS return: the tree, less a quarter of it.
+    let owed = timada_invoicing::ioss_return(&db, "company-1", 0, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        owed,
+        vec![timada_invoicing::IossRow {
+            country: "DE".into(),
+            rate_bps: 1900,
+            base_eur_cents: 10_000 - 2_500,
+            vat_eur_cents: 1_900 - 475,
+        }]
+    );
+    assert!(
+        timada_invoicing::ioss_return(&db, "company-1", 0, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The One-Stop Shop's: the bowl alone, less a quarter of it.
+    let oss = timada_invoicing::oss_return(&db, "company-1", 0, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(oss.len(), 1);
+    assert_eq!(oss[0].country, "DE");
+    assert_eq!(oss[0].base_cents, 2_000 - 500);
+    assert_eq!(oss[0].vat_cents, 380 - 95);
+    // What each order's page reads.
+    let part = timada_invoicing::imported_part(&db, TENANT, &both.document_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((part.regime.as_str(), part.alone), ("ioss", false));
+    assert_eq!(part.country, "DE");
+    let part = timada_invoicing::imported_part(&db, TENANT, &dear.document_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((part.regime.as_str(), part.alone), ("import", true));
+    // An export names the whole VAT of an invoice of both kinds.
+    let named = timada_invoicing::invoice_of_order(&db, TENANT, "o1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(named.vat_cents, 2_280);
+    let named = timada_invoicing::invoice_of_order(&db, TENANT, "o2")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(named.vat_cents, 0);
+}
