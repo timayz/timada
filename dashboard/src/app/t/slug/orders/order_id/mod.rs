@@ -192,6 +192,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         }
         _ => None,
     };
+    // What its invoice says of goods sent from outside the EU: under the
+    // Import One-Stop Shop, or taxed at import.
+    let imports_note = match documents.iter().find(|doc| !doc.is_credit_note()) {
+        Some(invoice) => timada_invoicing::imported_part(db, access.tenant_id(), &invoice.id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+            .and_then(|part| {
+                crate::app::t::slug::invoices::imports_note(&part.regime, &part.country, part.alone)
+            }),
+        None => None,
+    };
     // Where each mail to the shopper about it stands, by kind.
     let sent = order_mails(db, access.tenant_id(), &order.id)
         .await
@@ -634,6 +645,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 }
                 if let Some(note) = uk_vat_note {
                     <p class="mb-3 text-sm text-muted-foreground" data-order-uk-vat="">(note)</p>
+                }
+                if let Some(note) = &imports_note {
+                    <p class="mb-3 text-sm text-muted-foreground" data-imports-note="">(note)</p>
                 }
                 <ul class="space-y-1 text-sm">
                     for doc in &documents {

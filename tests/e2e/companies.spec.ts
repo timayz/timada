@@ -64,6 +64,16 @@ test("two shops sell as one company, each in its own series", async ({ page, bro
   await page.getByRole("button", { name: "Record the IOSS number" }).click();
   await expect(page.getByRole("status")).toContainText("IOSS number recorded.");
   await expect(page.locator("[data-ioss]")).toHaveAttribute("data-ioss", "IM2501234567");
+  // Its monthly return, with nothing sold yet, a month at a time.
+  await page.locator("[data-ioss-return]").click();
+  await expect(page).toHaveURL(/\/companies\/[^/]+\/ioss-return$/);
+  await expect(page.getByRole("heading", { name: "IOSS return" })).toBeVisible();
+  await expect(page.locator("[data-ioss-unregistered]")).toHaveCount(0);
+  await expect(page.locator("[data-ioss-empty]")).toBeVisible();
+  const month = await page.locator("[data-ioss-month]").getAttribute("data-ioss-month");
+  await page.getByRole("link", { name: "Previous month" }).click();
+  await expect(page.locator("[data-ioss-month]")).not.toHaveAttribute("data-ioss-month", month!);
+  await page.getByRole("link", { name: /^Back to / }).click();
   await expect(page.locator("[data-uk-vat-effect]")).toContainText("135 £ or less carries the United Kingdom's VAT");
 
   // Its return to HMRC: three months at a time, nothing sold there yet.

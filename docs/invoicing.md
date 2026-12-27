@@ -324,6 +324,18 @@ sale to the shopper, which is what is invoiced here.
 - **Later documents.** A credit note gives back each part its own VAT, in
   proportion to what the invoice charged for each. The two documents of
   goods sent in place of others are taxed as the goods they replace were.
+- **What the scheme is owed.** Each such document's goods from outside the
+  EU are kept by rate in `invoicing_import_lines`, with what they are in
+  euros. `/companies/<id>/ioss-return?month=2026-12` sums a month of them
+  across every tenant of the company, credit notes deducted, by country and
+  rate: the scheme's return is monthly. A document in another currency
+  counts at its own euro rate (the day it was issued); the scheme asks for
+  the rate of the last day of the month, and the page says to check those
+  lines against it. Parcels taxed at import are not on it. The company's
+  page links to it.
+- **Said on the order.** The order's page says, under its invoices, that
+  goods of the sale carry a country's VAT under the scheme, or that their
+  parcel is taxed at import and who is asked for it.
 - **In the store.** `Book::ImportedGoodsTaxed` is written beside the
   document's `InvoiceIssued` or `CreditNoteIssued`. For a document of both
   kinds, the `vat` of that first event is of the other goods alone (so the
