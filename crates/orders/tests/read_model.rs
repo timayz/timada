@@ -182,6 +182,7 @@ async fn orders_are_counted_by_what_brought_them() {
     let letter = Click {
         utm_source: Some("lettre".into()),
         utm_medium: Some("email".into()),
+        landing: Some("/p/mug".into()),
         ..Click::default()
     };
     for source in [from(ad.clone()), from(ad), from(letter), None] {
@@ -214,6 +215,31 @@ async fn orders_are_counted_by_what_brought_them() {
             // An order whose storefront did not say counts apart.
             count(None, 1),
             count(Some("lettre / email"), 1),
+        ]
+    );
+    // Each sale keeps the page its shopper landed on, when the arrival
+    // says: a channel's sales are read page by page.
+    let everything = timada_orders::Period {
+        from: 0,
+        to: i64::MAX,
+    };
+    let landed: Vec<(Option<String>, Option<String>, i64)> =
+        timada_orders::sales_by_landing(&pool, TENANT, everything)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.source, row.landing, row.orders))
+            .collect();
+    assert_eq!(
+        landed,
+        [
+            (Some("google / cpc".to_owned()), None, 2),
+            (None, None, 1),
+            (
+                Some("lettre / email".to_owned()),
+                Some("/p/mug".to_owned()),
+                1
+            ),
         ]
     );
     // Only the orders placed since, and only this tenant's.

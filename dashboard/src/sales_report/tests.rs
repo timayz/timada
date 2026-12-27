@@ -1,6 +1,7 @@
 use timada_core::db::params_from_iter;
 
 use super::*;
+use timada_orders::ChannelKind;
 
 const SHOP: &str = "tenant-shop";
 const ACCOUNT: &str = "1234567890";
@@ -296,30 +297,31 @@ async fn sales_are_set_against_what_the_ads_that_brought_them_cost() {
         .await
         .unwrap();
     let lines: Vec<&str> = file.lines().collect();
-    assert_eq!(lines[0], "total,,,EUR,6,6,357.00,0.00,,100.00,3.57,,,,");
+    assert_eq!(lines[0], "total,,,EUR,6,6,357.00,0.00,,100.00,3.57,,,,,,");
     assert!(
-        lines.contains(&"source,google / cpc,,EUR,3,,218.00,0.00,,,,,,,"),
+        lines.contains(&"source,google / cpc,,EUR,3,,218.00,0.00,,,,,,,,paid-search,"),
         "{file}"
     );
     assert!(
-        lines.contains(&"channel,google-ads,Google Ads,EUR,3,,218.00,0.00,,100.00,2.18,,,,"),
+        lines.contains(&"channel,google-ads,Google Ads,EUR,3,,218.00,0.00,,100.00,2.18,,,,,,"),
         "{file}"
     );
     assert!(
-        lines.contains(&"channel,free,Without a paid click,EUR,2,,119.00,0.00,35.00,,,,,,"),
+        lines.contains(&"channel,free,Without a paid click,EUR,2,,119.00,0.00,35.00,,,,,,,,"),
         "{file}"
     );
     assert!(
-        lines.contains(&"product,01TREE,Cat tree,EUR,,2,198.00,,60.00,40.00,4.95,3.30,20.00,,"),
+        lines.contains(&"product,01TREE,Cat tree,EUR,,2,198.00,,60.00,40.00,4.95,3.30,20.00,,,,"),
         "{file}"
     );
     assert!(
-        lines.contains(&"product,01old,01old,EUR,,0,0.00,,,10.00,0.00,,-10.00,,"),
+        lines.contains(&"product,01old,01old,EUR,,0,0.00,,,10.00,0.00,,-10.00,,,,"),
         "{file}"
     );
     assert!(
-        lines
-            .contains(&"category,cat-trees,Cat trees,EUR,,2,198.00,,60.00,40.00,4.95,3.30,20.00,,"),
+        lines.contains(
+            &"category,cat-trees,Cat trees,EUR,,2,198.00,,60.00,40.00,4.95,3.30,20.00,,,,"
+        ),
         "{file}"
     );
 }
@@ -399,7 +401,7 @@ async fn without_rates_sales_in_another_currency_are_left_out() {
         .unwrap();
     assert_eq!(
         file.lines().next(),
-        Some("total,,,EUR,1,1,99.00,0.00,30.00,,,,,,")
+        Some("total,,,EUR,1,1,99.00,0.00,30.00,,,,,,,,")
     );
 }
 
@@ -439,9 +441,9 @@ async fn the_file_tells_the_sales_by_state_of_the_united_states() {
     assert_eq!(
         states,
         vec![
-            "us_state,CA,California,USD,2,,75.00,5.00,,,,,,,",
-            "us_state,NY,New York,USD,1,,20.00,0.00,,,,,,,",
-            "us_state,,,USD,1,,10.00,0.00,,,,,,,",
+            "us_state,CA,California,USD,2,,75.00,5.00,,,,,,,,,",
+            "us_state,NY,New York,USD,1,,20.00,0.00,,,,,,,,,",
+            "us_state,,,USD,1,,10.00,0.00,,,,,,,,,",
         ]
     );
 }
@@ -599,9 +601,9 @@ async fn each_country_s_sales_are_set_against_what_its_own_campaigns_cost() {
     assert_eq!(
         lines,
         vec![
-            "country,FR,France,EUR,2,4,300.00,10.00,80.00,50.00,4.00,,30.00,,",
-            "country,BE,Belgium,EUR,2,4,70.00,0.00,,,,,,,",
-            "country,DE,Germany,EUR,1,2,50.00,0.00,15.00,25.00,2.00,,-10.00,,",
+            "country,FR,France,EUR,2,4,300.00,10.00,80.00,50.00,4.00,,30.00,,,,",
+            "country,BE,Belgium,EUR,2,4,70.00,0.00,,,,,,,,,",
+            "country,DE,Germany,EUR,1,2,50.00,0.00,15.00,25.00,2.00,,-10.00,,,,",
         ]
     );
 }
@@ -681,15 +683,15 @@ async fn sales_in_another_currency_are_counted_at_their_day_s_rate() {
     .await
     .unwrap();
     let lines: Vec<&str> = file.lines().collect();
-    assert_eq!(lines[0], "total,,,EUR,1,1,99.00,0.00,30.00,,,,,,");
+    assert_eq!(lines[0], "total,,,EUR,1,1,99.00,0.00,30.00,,,,,,,,");
     assert!(
         lines.contains(
-            &"channel,google-ads,Google Ads,USD,1,,108.90,0.00,33.00,50.00,2.18,,-17.00,,"
+            &"channel,google-ads,Google Ads,USD,1,,108.90,0.00,33.00,50.00,2.18,,-17.00,,,,"
         ),
         "{lines:?}"
     );
     assert!(
-        lines.contains(&"product,01TREE,Cat tree,USD,,1,108.90,,33.00,50.00,2.18,3.30,-17.00,,"),
+        lines.contains(&"product,01TREE,Cat tree,USD,,1,108.90,,33.00,50.00,2.18,3.30,-17.00,,,,"),
         "{lines:?}"
     );
 }
@@ -886,13 +888,180 @@ async fn a_country_is_read_since_the_day_it_was_opened() {
     assert_eq!(
         lines,
         vec![
-            "since_opened,DE,Germany,EUR,2,,200.00,,65.00,60.00,,,5.00,2026-11-10,2026-11-12",
-            "since_opened,FR,France,EUR,1,,90.00,,30.00,40.00,,,-10.00,2026-11-01,2026-11-01",
+            "since_opened,DE,Germany,EUR,2,,200.00,,65.00,60.00,,,5.00,2026-11-10,2026-11-12,,",
+            "since_opened,FR,France,EUR,1,,90.00,,30.00,40.00,,,-10.00,2026-11-01,2026-11-01,,",
         ]
     );
-    // Every line has the file's fifteen columns.
+    // Every line has the file's seventeen columns.
     assert!(
-        file.lines().all(|line| line.split(',').count() == 15),
+        file.lines()
+            .all(|line| line.split(',').count() == SALES_COLUMNS.len()),
         "{file}"
     );
+}
+
+#[tokio::test]
+async fn sales_are_read_by_kind_of_channel_and_assistant_by_assistant() {
+    let db = shop().await;
+    let tree = ("01TREE", "Cat tree");
+    let post = ("01POST", "Scratching post");
+    // ChatGPT tags its links; Perplexity only leaves its host.
+    order(
+        &db,
+        "a1",
+        Some("chatgpt.com / (not set)"),
+        tree,
+        9_900,
+        Some(3_000),
+    )
+    .await;
+    order(
+        &db,
+        "a2",
+        Some("chatgpt.com / referral"),
+        post,
+        2_000,
+        Some(500),
+    )
+    .await;
+    order(
+        &db,
+        "a3",
+        Some("perplexity.ai / referral"),
+        tree,
+        9_900,
+        None,
+    )
+    .await;
+    order(&db, "g1", Some("google / cpc"), tree, 9_900, Some(3_000)).await;
+    order(
+        &db,
+        "g2",
+        Some("google.fr / referral"),
+        post,
+        2_000,
+        Some(500),
+    )
+    .await;
+    order(&db, "n1", None, post, 2_000, Some(500)).await;
+    for (id, landing) in [("a1", "/p/cat-tree"), ("a2", "/p/cat-tree"), ("a3", "/")] {
+        db.execute(
+            "UPDATE orders_sales SET landing = ?3 WHERE tenant_id = ?1 AND order_id = ?2",
+            (SHOP, id, landing),
+        )
+        .await
+        .unwrap();
+    }
+
+    let report = ad_report(&db, None, SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
+    let kinds = &report.kinds;
+    let read: Vec<(&str, i64, i64, Option<i64>)> = kinds
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                row.kind.key(),
+                row.sums.orders,
+                row.sums.revenue_cents,
+                row.sums.whole_profit_cents(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        vec![
+            ("paid-search", 1, 9_900, Some(3_000)),
+            ("organic-search", 1, 2_000, Some(500)),
+            // One of the three does not say what it left.
+            ("ai-assistants", 3, 21_800, None),
+            ("direct", 1, 2_000, Some(500)),
+        ]
+    );
+    assert_eq!(kinds.share_bps(ChannelKind::Assistant), Some(6_106));
+    assert_eq!(kinds.share_bps(ChannelKind::Mail), Some(0));
+
+    // The two spellings of ChatGPT are one assistant.
+    let read: Vec<(&str, i64, i64, Option<i64>)> = kinds
+        .assistants
+        .iter()
+        .map(|row| {
+            (
+                row.name,
+                row.sums.orders,
+                row.sums.revenue_cents,
+                row.sums.whole_profit_cents(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        vec![
+            ("ChatGPT", 2, 11_900, Some(3_500)),
+            ("Perplexity", 1, 9_900, None),
+        ]
+    );
+
+    // What the assistants' orders bought, and where they landed.
+    let bought: Vec<(Option<&str>, &str, i64, i64)> = kinds
+        .products_of(ChannelKind::Assistant)
+        .map(|row| {
+            (
+                row.channel.assistant,
+                row.product_id.as_str(),
+                row.quantity,
+                row.sales_cents,
+            )
+        })
+        .collect();
+    assert_eq!(
+        bought,
+        vec![
+            (Some("ChatGPT"), "01TREE", 1, 9_900),
+            (Some("ChatGPT"), "01POST", 1, 2_000),
+            (Some("Perplexity"), "01TREE", 1, 9_900),
+        ]
+    );
+    let landed: Vec<(Option<&str>, Option<&str>, i64, i64)> = kinds
+        .landings_of(ChannelKind::Assistant)
+        .map(|row| {
+            (
+                row.channel.assistant,
+                row.landing.as_deref(),
+                row.orders,
+                row.revenue_cents,
+            )
+        })
+        .collect();
+    assert_eq!(
+        landed,
+        vec![
+            (Some("ChatGPT"), Some("/p/cat-tree"), 2, 11_900),
+            (Some("Perplexity"), Some("/"), 1, 9_900),
+        ]
+    );
+    assert_eq!(kinds.landings_of(ChannelKind::Direct).count(), 1);
+
+    // The file names each source's kind, then says the same.
+    let file = sales_lines(&db, None, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
+    let lines: Vec<&str> = file.lines().collect();
+    for line in [
+        "source,chatgpt.com / (not set),,EUR,1,,99.00,0.00,30.00,,,,,,,ai-assistants,ChatGPT",
+        "source,,,EUR,1,,20.00,0.00,5.00,,,,,,,direct,",
+        "channel_kind,ai-assistants,AI assistants,EUR,3,,218.00,0.00,,,,,,,,ai-assistants,",
+        "channel_kind,paid-search,Paid search,EUR,1,,99.00,0.00,30.00,,,,,,,paid-search,",
+        "assistant,ChatGPT,ChatGPT,EUR,2,,119.00,0.00,35.00,,,,,,,ai-assistants,ChatGPT",
+        "channel_product,01TREE,Cat tree,EUR,,1,99.00,,30.00,,,,,,,ai-assistants,ChatGPT",
+        "channel_landing,/p/cat-tree,,EUR,2,,119.00,,,,,,,,,ai-assistants,ChatGPT",
+        "channel_landing,,,EUR,1,,20.00,,,,,,,,,direct,",
+    ] {
+        assert!(lines.contains(&line), "{line}\n{file}");
+    }
+    // As many cells on every line as the file has columns.
+    for line in &lines {
+        assert_eq!(line.matches(',').count() + 1, SALES_COLUMNS.len(), "{line}");
+    }
 }

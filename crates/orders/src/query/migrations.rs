@@ -32,7 +32,10 @@ pub const MIGRATION_APP: &str = "orders";
 /// delivered in the United States ([`us_state`](crate::us_state)), `NULL`
 /// when the address does not tell: [`sales_by_us_state`](crate::sales_by_us_state)
 /// sums a country's sales by it. Both are `NULL` on a row written before
-/// they were kept, until the read model is rebuilt.
+/// they were kept, until the read model is rebuilt. Its `landing` is the
+/// path of the shop its shopper last arrived on, `NULL` when the storefront
+/// did not say, or on a row written before it was kept:
+/// [`sales_by_landing`](crate::sales_by_landing) sums a channel's sales by it.
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[
@@ -225,6 +228,11 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         CREATE INDEX orders_orders_replacements_wanted
                 ON orders_orders (tenant_id, placed_at, id)
                 WHERE replacements_wanted > 0;",
+        ),
+        // The page of the shop each sale's shopper landed on.
+        Migration::up(
+            "0008_sale_landing",
+            "ALTER TABLE orders_sales ADD COLUMN landing TEXT;",
         ),
     ],
 );

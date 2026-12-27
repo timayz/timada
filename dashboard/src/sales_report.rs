@@ -22,6 +22,7 @@
 
 pub mod convert;
 pub mod countries;
+pub mod kinds;
 pub mod opening;
 
 use std::collections::BTreeMap;
@@ -30,8 +31,8 @@ use timada_catalog::{FeedItems, feed_items};
 use timada_core::format_amount;
 use timada_google::{MAX_ADS_PRODUCT_ROWS, ads_account_of, ads_by_product, ads_totals};
 use timada_orders::{
-    Period, SourceSales, sales_by_product_source, sales_by_source, sales_by_us_state, sales_totals,
-    us_state_name,
+    PAID_MEDIUMS, Period, SourceSales, sales_by_landing, sales_by_product_source, sales_by_source,
+    sales_by_us_state, sales_totals, us_state_name,
 };
 
 use crate::db::Db;
@@ -49,19 +50,6 @@ pub enum Paid {
     /// No paid click: a search, a mail, a link, a visit typed in.
     Free,
 }
-
-/// The mediums campaigns tag a paid click with.
-const PAID_MEDIUMS: [&str; 9] = [
-    "cpc",
-    "ppc",
-    "cpm",
-    "paid",
-    "paidsearch",
-    "paid_search",
-    "paidsocial",
-    "paid_social",
-    "display",
-];
 
 /// The kind of click a channel (`source / medium`) is; one the storefront
 /// did not say is no paid click.
@@ -247,6 +235,9 @@ pub struct AdReport {
     /// The currencies sales were left out in: no rate says what they are
     /// worth in the report's.
     pub left_out: Vec<String>,
+    /// The same sales by the kind of channel that brought the shopper, the
+    /// AI assistants one by one.
+    pub kinds: kinds::KindReport,
 }
 
 impl AdReport {
@@ -424,6 +415,12 @@ pub async fn ad_report(
         &report.currency,
         account.is_some().then_some(report.spend_cents),
     );
+    report.kinds = kinds::kind_report(
+        &sources,
+        &sold,
+        &sales_by_landing(db, tenant_id, period).await?,
+        &report.currency,
+    );
 
     // By product: what Google Ads was paid for each, and what the orders
     // it brought bought of each.
@@ -481,7 +478,7 @@ pub async fn ad_report(
 }
 
 /// The columns of the sales file.
-pub const SALES_COLUMNS: [&str; 15] = [
+pub const SALES_COLUMNS: [&str; 17] = [
     "section",
     "key",
     "name",
@@ -497,6 +494,8 @@ pub const SALES_COLUMNS: [&str; 15] = [
     "after_ads",
     "opened_on",
     "paid_back_on",
+    "channel_kind",
+    "assistant",
 ];
 
 /// One line of the sales file: `cells`, then the columns it does not fill
@@ -524,6 +523,28 @@ fn signed(cents: i64) -> String {
     }
 }
 
+/// The first three cells of a line of the sales file.
+fn sums_cells(section: &str, key: &str, name: &str) -> Vec<String> {
+    vec![section.to_owned(), key.to_owned(), name.to_owned()]
+}
+
+/// The cells of what a kind of channel, or an assistant, adds up to: from
+/// the currency to the profit, the ad columns left empty.
+fn kind_cells(currency: &str, sums: &kinds::Sums) -> Vec<String> {
+    vec![
+        currency.to_owned(),
+        sums.orders.to_string(),
+        String::new(),
+        format_amount(sums.revenue_cents.max(0) as u64),
+        format_amount(sums.refunded_cents.max(0) as u64),
+        sums.whole_profit_cents().map(signed).unwrap_or_default(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+    ]
+}
+
 /// The sales report of `tenant_id` over `period` as the lines of a CSV
 /// file, without its head: the totals a currency, then each source, each
 /// kind of click, each product, each category, each country something was
@@ -535,7 +556,13 @@ fn signed(cents: i64) -> String {
 /// period's last day (`since_opened`: what its campaigns cost and what its
 /// orders left since `opened_on`, the day it first cost something, and
 /// `paid_back_on`, the first day the second reached the first; see
-/// [`opening`]), told apart by their first cell. A profit is left empty
+/// [`opening`]), told apart by their first cell. After the sources come the
+/// kinds of channel (`channel_kind`: paid search, organic search, AI
+/// assistants…, see [`kinds`]), each assistant (`assistant`), the products
+/// each kind's orders bought (`channel_product`) and the pages of the shop
+/// they landed on (`channel_landing`, in the currency paid); the last two
+/// columns say which kind, and which assistant, such a line and each
+/// `source` line is of. A profit is left empty
 /// where not every sale says what it left. The kinds of click, the
 /// products, the categories and the countries are in one currency: with
 /// `rates`, the sales in another are counted in it, each at its day's rate.
@@ -583,25 +610,90 @@ pub async fn sales_lines(
             ],
         );
     }
+    // The cells that say which kind of channel a line is of, and which
+    // assistant: the file's last two.
+    let of = |channel: timada_orders::Channel| {
+        [
+            String::new(),
+            String::new(),
+            channel.kind.key().to_owned(),
+            channel.assistant.unwrap_or("").to_owned(),
+        ]
+    };
     for source in sales_by_source(db, tenant_id, period).await? {
-        line(
-            &mut out,
-            &[
-                "source".to_owned(),
-                crate::export::typed(source.source.as_deref().unwrap_or("")),
-                String::new(),
-                source.currency.clone(),
-                source.orders.to_string(),
-                String::new(),
-                cents(source.revenue_cents),
-                cents(source.refunded_cents),
-                whole(source.profit_cents, source.costed_orders, source.orders),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ],
-        );
+        let mut cells = vec![
+            "source".to_owned(),
+            crate::export::typed(source.source.as_deref().unwrap_or("")),
+            String::new(),
+            source.currency.clone(),
+            source.orders.to_string(),
+            String::new(),
+            cents(source.revenue_cents),
+            cents(source.refunded_cents),
+            whole(source.profit_cents, source.costed_orders, source.orders),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ];
+        cells.extend(of(timada_orders::channel_kind(source.source.as_deref())));
+        line(&mut out, &cells);
+    }
+    for row in &report.kinds.rows {
+        let mut cells = sums_cells("channel_kind", row.kind.key(), row.kind.label());
+        cells.extend(kind_cells(&report.currency, &row.sums));
+        cells.extend(of(timada_orders::Channel {
+            kind: row.kind,
+            assistant: None,
+        }));
+        line(&mut out, &cells);
+    }
+    for row in &report.kinds.assistants {
+        let mut cells = sums_cells("assistant", row.name, row.name);
+        cells.extend(kind_cells(&report.currency, &row.sums));
+        cells.extend(of(timada_orders::Channel {
+            kind: timada_orders::ChannelKind::Assistant,
+            assistant: Some(row.name),
+        }));
+        line(&mut out, &cells);
+    }
+    for row in &report.kinds.products {
+        let mut cells = vec![
+            "channel_product".to_owned(),
+            row.product_id.clone(),
+            crate::export::typed(&row.name),
+            report.currency.clone(),
+            String::new(),
+            row.quantity.to_string(),
+            cents(row.sales_cents),
+            String::new(),
+            row.whole_profit_cents().map(signed).unwrap_or_default(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ];
+        cells.extend(of(row.channel));
+        line(&mut out, &cells);
+    }
+    for row in &report.kinds.landings {
+        let mut cells = vec![
+            "channel_landing".to_owned(),
+            crate::export::typed(row.landing.as_deref().unwrap_or("")),
+            String::new(),
+            row.currency.clone(),
+            row.orders.to_string(),
+            String::new(),
+            cents(row.revenue_cents),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ];
+        cells.extend(of(row.channel));
+        line(&mut out, &cells);
     }
     for row in &report.channels {
         line(

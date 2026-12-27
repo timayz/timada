@@ -294,6 +294,15 @@ async fn a_changed_key_answers_by_the_change_from_the_next_call_on() {
     assert_eq!(said["by_country"]["countries"], json!([]));
     assert_eq!(said["by_country"]["ad_spend_of_no_country"], "0.00");
     assert_eq!(said["since_opened"]["countries"], json!([]));
+    // No kind of channel either; the assistants told apart are named, and
+    // visits are said not to be counted.
+    assert_eq!(said["by_channel_kind"]["kinds"], json!([]));
+    assert_eq!(said["by_channel_kind"]["ai_assistants"], json!([]));
+    assert_eq!(
+        said["by_channel_kind"]["ai_assistants_told_apart"][0],
+        "ChatGPT"
+    );
+    assert_eq!(said["by_channel_kind"]["visits"], Value::Null);
 
     // And takes them back.
     tenancy

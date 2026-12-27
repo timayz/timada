@@ -17,6 +17,13 @@
 //! (`crate::sales_report`): for the shop, by kind of click (paid or not),
 //! by product and by category, each beside its break-even.
 //!
+//! The same sales are read by the kind of channel that brought the shopper
+//! (`crate::sales_report::kinds`, #974): paid search, organic search, AI
+//! assistants, social networks, mail, other sites, or nothing said; the
+//! assistants one by one, and for the kind picked (`?kind=`), the products
+//! its orders bought and the pages of the shop they landed on. Orders only:
+//! the shop counts no visits.
+//!
 //! The same sales are read by the country they were delivered in, each
 //! beside what its own campaigns cost (`crate::sales_report::countries`,
 //! #965): a country that was just opened is judged on its own. Then each
@@ -29,8 +36,8 @@ pub mod export;
 use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
 use timada_catalog::format_money;
 use timada_orders::{
-    Period, Standing, UNITED_STATES, best_sellers, sales_by_category, sales_by_source,
-    sales_totals, us_state_name,
+    ChannelKind, Period, Standing, UNITED_STATES, best_sellers, known_assistants,
+    sales_by_category, sales_by_source, sales_totals, us_state_name,
 };
 use timada_tenancy::PERMISSION_ORDERS_READ;
 use topcoat::{
@@ -52,6 +59,7 @@ use crate::components::table::{
 use crate::db::Db;
 use crate::export::{schedule_card, schedule_view};
 use crate::sales_report::countries::{campaign_countries, country_report};
+use crate::sales_report::kinds::{BoughtRow, LandingRow};
 use crate::sales_report::opening::openings;
 use crate::sales_report::{ItemRow, Paid, Verdict, ad_report};
 use crate::sales_tax::{Thresholds, standings, threshold_label};
@@ -64,6 +72,8 @@ use crate::ui::{
 const BEST_SELLERS: i64 = 20;
 /// How many products are listed against what their ads cost.
 const AD_PRODUCTS: usize = 50;
+/// How many products, and how many landing pages, a kind of channel lists.
+const KIND_ROWS: usize = 20;
 /// The periods offered, in days up to today, with what the menu calls them.
 const SPANS: [(u32, &str); 4] = [
     (7, "Last 7 days"),
@@ -82,6 +92,9 @@ pub struct SalesQuery {
     /// The first and the last day, `YYYY-MM-DD`, both included.
     from: Option<String>,
     to: Option<String>,
+    /// The kind of channel whose products and landing pages are listed
+    /// ([`ChannelKind::key`]); the AI assistants without one.
+    kind: Option<String>,
     /// A flash from the schedule's form.
     error: Option<String>,
     message: Option<String>,
@@ -207,6 +220,20 @@ fn profit_label(profit_cents: i64, costed: i64, all: i64, currency: &str) -> Str
     }
 }
 
+/// A kind of channel in the middle of a sentence.
+fn kind_phrase(kind: ChannelKind) -> &'static str {
+    match kind {
+        ChannelKind::PaidSearch => "paid search",
+        ChannelKind::OtherPaid => "the other paid clicks",
+        ChannelKind::OrganicSearch => "organic search",
+        ChannelKind::Assistant => "the AI assistants",
+        ChannelKind::Social => "the social networks",
+        ChannelKind::Mail => "mail",
+        ChannelKind::Referral => "the other sites",
+        ChannelKind::Direct => "the direct visits",
+    }
+}
+
 /// How long a country has been open: `1 day`, `12 days`.
 fn days_label(days: i64) -> String {
     match days {
@@ -327,6 +354,48 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let free_share = ads
         .free_share_bps()
         .map(|bps| format!("{}.{} %", bps / 100, (bps % 100) / 10));
+    let kind = query
+        .kind
+        .as_deref()
+        .and_then(ChannelKind::of_key)
+        .unwrap_or(ChannelKind::Assistant);
+    let kind_rows: Vec<(
+        ChannelKind,
+        crate::sales_report::kinds::Sums,
+        String,
+        String,
+    )> = ads
+        .kinds
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                row.kind,
+                row.sums.clone(),
+                ads.kinds
+                    .share_bps(row.kind)
+                    .map(|bps| format!("{}.{} %", bps / 100, (bps % 100) / 10))
+                    .unwrap_or_default(),
+                format!("?from={first}&to={last}&kind={}#sales-kind", row.kind.key()),
+            )
+        })
+        .collect();
+    let assistants = ads.kinds.assistants.clone();
+    let assistants_known = known_assistants().collect::<Vec<_>>().join(", ");
+    let kind_products: Vec<BoughtRow> = ads
+        .kinds
+        .products_of(kind)
+        .take(KIND_ROWS)
+        .cloned()
+        .collect();
+    let kind_landings: Vec<LandingRow> = ads
+        .kinds
+        .landings_of(kind)
+        .take(KIND_ROWS)
+        .cloned()
+        .collect();
+    let by_assistant = kind == ChannelKind::Assistant;
+    let kind_title = format!("What {} sold", kind_phrase(kind));
     let ad_products: Vec<ItemRow> = ads.products.iter().take(AD_PRODUCTS).cloned().collect();
     let ad_categories: Vec<ItemRow> = ads.categories.clone();
     let export_url = href!(export::export, slug: slug.clone())
@@ -501,6 +570,151 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                         (signed_money(left, &ads.currency))
                                     }
                                 )
+                            )
+                        }
+                    )
+                )
+            )
+
+            section_card(
+                title: Some("By kind of channel"),
+                description: Some("The orders by what brought the shopper last: a paid click from a search engine, another paid click, a search engine's own results, an AI assistant, a social network, a mail, a link on another site, or nothing said. Only orders are read: the shop counts no visits, so a channel that brings visitors who do not buy does not show here. A shopper who did not allow measuring, and an assistant that opens the shop without saying where it comes from, count as direct."),
+                attrs: attributes! { data-sales-kinds=(&ads.currency) },
+                table(
+                    table_header(
+                        table_row(
+                            table_head("Kind of channel")
+                            table_head(attrs: attributes! { class="text-right" }, "Orders")
+                            table_head(attrs: attributes! { class="text-right" }, "Revenue")
+                            table_head(attrs: attributes! { class="text-right" }, "Share")
+                            table_head(attrs: attributes! { class="text-right" }, "Refunds")
+                            table_head(attrs: attributes! { class="text-right" }, "Profit")
+                        )
+                    )
+                    table_body(
+                        if kind_rows.is_empty() {
+                            empty_row(colspan: 6, text: "Nothing sold over these days.")
+                        }
+                        for (row_kind, sums, share, detail) in &kind_rows {
+                            table_row(
+                                attrs: attributes! { data-sales-kind=(row_kind.key()) },
+                                table_cell(<a href=(detail) class=(LINK)>(row_kind.label())</a>)
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-orders=(sums.orders) }, (sums.orders))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-revenue=(sums.revenue_cents) }, (money(sums.revenue_cents, &ads.currency)))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (share))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (money(sums.refunded_cents, &ads.currency)))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (profit_label(sums.profit_cents, sums.costed_orders, sums.orders, &ads.currency)))
+                            )
+                        }
+                    )
+                )
+            )
+
+            section_card(
+                title: Some("AI assistants"),
+                description: Some("The orders an AI assistant brought, assistant by assistant: known by the address it tags its links with, or by the site the shopper came from."),
+                attrs: attributes! { data-sales-assistants=(&ads.currency) },
+                table(
+                    table_header(
+                        table_row(
+                            table_head("Assistant")
+                            table_head(attrs: attributes! { class="text-right" }, "Orders")
+                            table_head(attrs: attributes! { class="text-right" }, "Revenue")
+                            table_head(attrs: attributes! { class="text-right" }, "Refunds")
+                            table_head(attrs: attributes! { class="text-right" }, "Profit")
+                        )
+                    )
+                    table_body(
+                        if assistants.is_empty() {
+                            empty_row(colspan: 5, text: "No order came from an AI assistant over these days.")
+                        }
+                        for row in &assistants {
+                            table_row(
+                                attrs: attributes! { data-sales-assistant=(row.name) },
+                                table_cell((row.name))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-orders=(row.sums.orders) }, (row.sums.orders))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-revenue=(row.sums.revenue_cents) }, (money(row.sums.revenue_cents, &ads.currency)))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (money(row.sums.refunded_cents, &ads.currency)))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (profit_label(row.sums.profit_cents, row.sums.costed_orders, row.sums.orders, &ads.currency)))
+                            )
+                        }
+                    )
+                )
+                <p class="mt-4 text-sm text-muted-foreground">"The assistants told apart: " (&assistants_known) "."</p>
+            )
+
+            section_card(
+                title: Some(&kind_title),
+                description: Some("The products the orders of one kind of channel bought, by what their lines were sold for, and the pages of the shop their shoppers landed on, by the orders that followed. A page's orders are told in the currency they were paid in."),
+                attrs: attributes! { id="sales-kind" data-sales-kind-detail=(kind.key()) },
+                filter_bar(
+                    <input type="hidden" name="from" value=(&first)>
+                    <input type="hidden" name="to" value=(&last)>
+                    <label class="text-sm" for="sales-kind-of">"Kind of channel"</label>
+                    select(
+                        attrs: attributes! { id="sales-kind-of" name="kind" class="w-56" },
+                        for each in ChannelKind::ALL {
+                            <option value=(each.key()) selected=(each == kind)>(each.label())</option>
+                        }
+                    )
+                    button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Show this kind")
+                )
+                table(
+                    attrs: attributes! { data-sales-kind-products="" },
+                    table_header(
+                        table_row(
+                            table_head("Product")
+                            if by_assistant {
+                                table_head("Assistant")
+                            }
+                            table_head(attrs: attributes! { class="text-right" }, "Sold")
+                            table_head(attrs: attributes! { class="text-right" }, "Sales")
+                            table_head(attrs: attributes! { class="text-right" }, "Profit")
+                        )
+                    )
+                    table_body(
+                        if kind_products.is_empty() {
+                            empty_row(colspan: 5, text: "Nothing sold through this kind of channel over these days.")
+                        }
+                        for row in &kind_products {
+                            table_row(
+                                attrs: attributes! { data-sales-kind-product=(&row.product_id) },
+                                table_cell((&row.name))
+                                if by_assistant {
+                                    table_cell((row.channel.assistant.unwrap_or("")))
+                                }
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-quantity=(row.quantity) }, (row.quantity))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (money(row.sales_cents, &ads.currency)))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (profit_label(row.profit_cents, row.costed_quantity, row.quantity, &ads.currency)))
+                            )
+                        }
+                    )
+                )
+                table(
+                    attrs: attributes! { class="mt-6" data-sales-kind-landings="" },
+                    table_header(
+                        table_row(
+                            table_head("Landing page")
+                            if by_assistant {
+                                table_head("Assistant")
+                            }
+                            table_head(attrs: attributes! { class="text-right" }, "Orders")
+                            table_head(attrs: attributes! { class="text-right" }, "Revenue")
+                        )
+                    )
+                    table_body(
+                        if kind_landings.is_empty() {
+                            empty_row(colspan: 4, text: "No order came through this kind of channel over these days.")
+                        }
+                        for row in &kind_landings {
+                            table_row(
+                                attrs: attributes! { data-sales-kind-landing=(row.landing.as_deref().unwrap_or("")) },
+                                table_cell((row.landing.as_deref().unwrap_or("Not said")))
+                                if by_assistant {
+                                    table_cell((row.channel.assistant.unwrap_or("")))
+                                }
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-orders=(row.orders) }, (row.orders))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (money(row.revenue_cents, &row.currency)))
                             )
                         }
                     )
@@ -899,6 +1113,7 @@ mod tests {
             days: days.map(str::to_owned),
             from: from.map(str::to_owned),
             to: to.map(str::to_owned),
+            kind: None,
             error: None,
             message: None,
         }
