@@ -404,9 +404,10 @@ pub async fn quote_for(
     // What a sale would leave, as the catalog will work it out once the
     // draft holds its cost: with the VAT of where the shop sells and what
     // a sale costs the shop beyond the goods.
-    let vat_bps = crate::margins::PriceVat::of(store, tenant)
-        .await?
-        .rate_bps(timada_catalog::TAX_CATEGORY_STANDARD);
+    // A supplier's item leaves from outside the EU unless it meets no
+    // border, which a company with the Import One-Stop Shop taxes apart.
+    let vat = crate::margins::PriceVat::of(store, tenant).await?;
+    let outside = borders != Borders::Free;
     let shop = timada_catalog::load_sale_costs(store, &tenant.id)
         .await?
         .costs;
@@ -417,7 +418,12 @@ pub async fn quote_for(
             Margin::of(
                 *price,
                 &currency,
-                vat_bps,
+                vat.rate_of(
+                    timada_catalog::TAX_CATEGORY_STANDARD,
+                    outside,
+                    *price,
+                    &currency,
+                ),
                 UnitCosts {
                     cost_cents: Some(sku.cost_cents),
                     border_free: borders == Borders::Free,

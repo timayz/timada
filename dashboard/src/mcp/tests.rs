@@ -3562,6 +3562,64 @@ async fn a_shop_that_only_ships_outside_the_eu_has_no_vat_in_its_margins() {
             .await
             .starts_with("A sale at home, VAT taken out")
     );
+
+    // The company joins the Import One-Stop Shop and the shop sends the
+    // gloves from outside the EU (#1073): at home they carry France's VAT
+    // as before, and none once a pair is worth more than 150 € without
+    // it, taxed when it is imported.
+    let vat_at = async |price: u64| {
+        crate::proposals::Costing::of(&rig.store, &rig.shop, &rig.product)
+            .await
+            .unwrap()
+            .unwrap()
+            .margin(None, price)
+            .unwrap()
+            .vat_cents
+    };
+    assert_eq!(vat_at(24_000).await, 4_000);
+    tenancy
+        .set_company_ioss(ALICE, &company.id, Some("IM2501234567"))
+        .await
+        .unwrap();
+    assert_eq!(vat_at(24_000).await, 4_000);
+    timada_catalog::Command::new(rig.store.clone(), &rig.shop)
+        .set_sent_from_outside(ALICE, &rig.product, true)
+        .await
+        .unwrap();
+    assert_eq!(left().await, 658);
+    assert_eq!(vat_at(18_000).await, 3_000);
+    assert_eq!(vat_at(18_001).await, 0);
+    assert_eq!(vat_at(24_000).await, 0);
+    // What `get_product` says each thing leaves is worked out the same
+    // way, from what the shop pays for it: for a draft, and once it is on
+    // sale and read from the feed's row, which holds no cost of its own.
+    let margin_said = || async {
+        let (refused, product) = rig
+            .call(
+                "get_product",
+                json!({ "shop": "acme-moto", "product_id": rig.product }),
+            )
+            .await;
+        assert!(!refused, "{product}");
+        product["margins"][0]["margin"].clone()
+    };
+    assert_eq!(margin_said().await, "6.58");
+    timada_catalog::Command::new(rig.store.clone(), &rig.shop)
+        .publish_product(ALICE, &rig.product)
+        .await
+        .unwrap();
+    timada_catalog::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    assert!(
+        timada_catalog::feed_product(&rig.db, &rig.shop, &rig.product)
+            .await
+            .unwrap()
+            .is_some(),
+        "on sale: in the feed"
+    );
+    assert_eq!(margin_said().await, "6.58");
 }
 
 #[tokio::test]

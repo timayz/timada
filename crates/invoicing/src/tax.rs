@@ -931,20 +931,36 @@ pub fn uk_rate_bps(profile: TaxProfile, country: &str, category: &str) -> Option
 /// sale of the year, the buyer's VAT number taken at its word, and that
 /// tax carried over to `total_cents`, what is charged once a discount came
 /// off the lines and shipping was added (an invoice spreads both over the
-/// lines' rates). The invoice says what the sale carried; this is known
-/// when the payment is asked for, and is what a margin is told with
-/// meanwhile.
+/// lines' rates). `outside` says, a line at a time, which goods are sent
+/// from outside the EU: a seller registered with the Import One-Stop Shop
+/// has them taxed apart ([`decide_imported`]), the parcel held against its
+/// limit in euros alone, no rate being at hand for another currency. The
+/// invoice says what the sale carried; this is known when the payment is
+/// asked for, and is what a margin is told with meanwhile.
 pub fn expected_vat_cents(
     profile: TaxProfile,
     destination: &Destination,
     lines: &[(&str, u64)],
+    outside: &[bool],
     currency: &str,
     total_cents: u64,
 ) -> u64 {
+    let imported = decide_imported(
+        profile,
+        destination,
+        &Sale {
+            lines,
+            currency,
+            ..Sale::default()
+        },
+        outside,
+    );
+    let beside = lines_beside(imported.as_ref(), lines.len());
+    let sold_beside: Vec<(&str, u64)> = beside.iter().map(|line| lines[*line]).collect();
     let decision = decide(
         profile,
         destination,
-        lines,
+        &sold_beside,
         currency,
         None,
         DistanceSales::default(),
@@ -953,15 +969,19 @@ pub fn expected_vat_cents(
     if goods == 0 {
         return 0;
     }
-    let vat: u64 = vat_breakdown(
-        lines
-            .iter()
-            .zip(&decision.rates)
-            .filter_map(|((_, amount), rate)| rate.map(|rate| (rate, *amount))),
-    )
-    .iter()
-    .map(|subtotal| subtotal.vat_cents)
-    .sum();
+    let taxed = beside
+        .iter()
+        .zip(&decision.rates)
+        .chain(
+            imported
+                .iter()
+                .flat_map(|imported| imported.lines.iter().zip(&imported.rates)),
+        )
+        .filter_map(|(line, rate)| rate.map(|rate| (rate, lines[*line].1)));
+    let vat: u64 = vat_breakdown(taxed)
+        .iter()
+        .map(|subtotal| subtotal.vat_cents)
+        .sum();
     let carried =
         (u128::from(vat) * u128::from(total_cents) + u128::from(goods) / 2) / u128::from(goods);
     carried as u64
@@ -986,16 +1006,23 @@ mod tests {
         let lines = [("standard", 6_000), ("books", 2_110)];
         // 10.00 at 20 % and 1.10 at 5.5 %.
         assert_eq!(
-            expected_vat_cents(REGISTERED, &to("FR", "75001"), &lines, "EUR", 8_110),
+            expected_vat_cents(REGISTERED, &to("FR", "75001"), &lines, &[], "EUR", 8_110),
             1_110
         );
         // Half off the goods halves their tax; shipping carries its share.
         assert_eq!(
-            expected_vat_cents(REGISTERED, &to("FR", "75001"), &lines, "EUR", 4_055),
+            expected_vat_cents(REGISTERED, &to("FR", "75001"), &lines, &[], "EUR", 4_055),
             555
         );
         assert_eq!(
-            expected_vat_cents(REGISTERED, &to("FR", "75001"), &lines, "EUR", 8_110 + 811),
+            expected_vat_cents(
+                REGISTERED,
+                &to("FR", "75001"),
+                &lines,
+                &[],
+                "EUR",
+                8_110 + 811
+            ),
             1_221
         );
         // None where none applies: an exempt seller, goods leaving the EU.
@@ -1004,17 +1031,18 @@ mod tests {
                 TaxProfile::default(),
                 &to("FR", "75001"),
                 &lines,
+                &[],
                 "EUR",
                 8_110
             ),
             0
         );
         assert_eq!(
-            expected_vat_cents(REGISTERED, &to("US", "10001"), &lines, "EUR", 8_110),
+            expected_vat_cents(REGISTERED, &to("US", "10001"), &lines, &[], "EUR", 8_110),
             0
         );
         assert_eq!(
-            expected_vat_cents(REGISTERED, &to("FR", "75001"), &[], "EUR", 0),
+            expected_vat_cents(REGISTERED, &to("FR", "75001"), &[], &[], "EUR", 0),
             0
         );
         assert_eq!(home_rate_bps(REGISTERED, "standard"), 2_000);
@@ -1060,6 +1088,76 @@ mod tests {
             currency,
             ..Sale::default()
         }
+    }
+
+    /// What a sale is expected to carry before its invoice, with goods
+    /// sent from outside the EU among it (#1073): theirs apart, the rest
+    /// as before, both carried over to what is charged.
+    #[test]
+    fn a_sale_is_expected_to_carry_the_vat_its_goods_from_outside_will() {
+        let berlin = to("DE", "10115");
+        // A mug held in France and a cat tree sent from outside the EU.
+        let lines = [("standard", 1_250), ("standard", 6_000)];
+        let outside = [false, true];
+        // 2.08 at France's 20 % under the threshold, 9.58 at Germany's 19 %.
+        assert_eq!(
+            expected_vat_cents(WITH_IOSS, &berlin, &lines, &outside, "EUR", 7_250),
+            208 + 958
+        );
+        assert_eq!(lines_beside(None, 2), vec![0, 1]);
+        // A tenth more for delivery: a tenth more VAT.
+        assert_eq!(
+            expected_vat_cents(WITH_IOSS, &berlin, &lines, &outside, "EUR", 7_975),
+            1_283
+        );
+        // To France the tree carries France's VAT: one rate on the whole.
+        assert_eq!(
+            expected_vat_cents(
+                WITH_IOSS,
+                &to("FR", "75001"),
+                &lines,
+                &outside,
+                "EUR",
+                7_250
+            ),
+            1_208
+        );
+        // Without the scheme, or told of no goods from outside: as before.
+        assert_eq!(
+            expected_vat_cents(REGISTERED, &berlin, &lines, &outside, "EUR", 7_250),
+            1_208
+        );
+        assert_eq!(
+            expected_vat_cents(WITH_IOSS, &berlin, &lines, &[], "EUR", 7_250),
+            1_208
+        );
+        // A sofa worth more than 150 € without VAT is taxed at import: the
+        // sale carries the mug's VAT alone, and none on its own.
+        let dear = [("standard", 1_250), ("standard", 24_000)];
+        assert_eq!(
+            expected_vat_cents(WITH_IOSS, &berlin, &dear, &outside, "EUR", 25_250),
+            208
+        );
+        assert_eq!(
+            expected_vat_cents(WITH_IOSS, &berlin, &dear[1..], &[true], "EUR", 24_000),
+            0
+        );
+        // In another currency the parcel cannot be held against the limit
+        // here, and is taken to be under it. No rate: the rest is taxed
+        // where it goes, as before.
+        assert_eq!(
+            expected_vat_cents(WITH_IOSS, &berlin, &dear[1..], &[true], "SEK", 24_000),
+            24_000 - 20_168
+        );
+        // A business that gave a VAT number buys as before: no VAT.
+        let business = Destination {
+            vat_number: Some("DE123456789".into()),
+            ..berlin.clone()
+        };
+        assert_eq!(
+            expected_vat_cents(WITH_IOSS, &business, &lines, &outside, "EUR", 7_250),
+            0
+        );
     }
 
     #[test]
@@ -2102,21 +2200,21 @@ mod tests {
         let lines = [("standard", 6_000), ("books", 2_000)];
         // 10.00 £ on the lamp, none on the book.
         assert_eq!(
-            expected_vat_cents(IN_UK, &london, &lines, "GBP", 8_000),
+            expected_vat_cents(IN_UK, &london, &lines, &[], "GBP", 8_000),
             1_000
         );
         assert_eq!(
-            expected_vat_cents(REGISTERED, &london, &lines, "GBP", 8_000),
+            expected_vat_cents(REGISTERED, &london, &lines, &[], "GBP", 8_000),
             0
         );
         // Above the limit: none, it is asked at the border.
         assert_eq!(
-            expected_vat_cents(IN_UK, &london, &[("standard", 30_000)], "GBP", 30_000),
+            expected_vat_cents(IN_UK, &london, &[("standard", 30_000)], &[], "GBP", 30_000),
             0
         );
         // In euros, before any rate is read: taken to be under the limit.
         assert_eq!(
-            expected_vat_cents(IN_UK, &london, &lines, "EUR", 8_000),
+            expected_vat_cents(IN_UK, &london, &lines, &[], "EUR", 8_000),
             1_000
         );
         assert_eq!(uk_rate_bps(IN_UK, "gb", "standard"), Some(2_000));

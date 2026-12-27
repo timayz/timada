@@ -934,7 +934,18 @@ shopper or a storefront is ever told:
   (`PriceVat::rate_in`). An order's own VAT follows its address, not this rule: a
   sale to Great Britain keeps the United Kingdom's VAT it is expected to carry with
   its costs, so the sales report, the profit after ads and the break-even return of
-  the country's campaign take it out.
+  the country's campaign take it out. And one kind of goods is read apart (#1073):
+  those a company registered with the Import One-Stop Shop sends into the EU from
+  outside it (`ProductCosts::leaves_from_outside`: a supplier's item unless a read
+  found it shipped from inside the EU, the shop's own once the merchant ticked it on
+  the product's costs) carry the VAT of where they go, France's where no country is
+  asked about, and none once one is worth more than 150 € without it, taxed when it
+  is imported (`PriceVat::rate_of`, `rate_of_in`). What reads many products at once
+  hands the catalog both sets of rates and the limit (`VatInPrices`,
+  `PriceVat::in_prices`), and says which products of a page are a supplier's items
+  (`margins::mark_supplied`, one read of the page's range of ids, asked only of a
+  company in the scheme). A price in another currency than the euro is taken to be
+  under the limit.
 
 `timada_catalog::Margin` is the arithmetic, in one place: price, less VAT, cost,
 sending, border, fixed costs and payment fee; the break-even return on ad spend is the
@@ -951,8 +962,9 @@ orders read each line's cost stream and the shop's sale costs and reckon
 usual way, once more for each product sent its own), the border (once a product), the
 fixed costs and the payment fee on the total. The dashboard adds the VAT the sale is
 expected to carry (`expected_vat_cents`: the lines taxed as a first sale of the year
-would be, carried over to the total), since the orders know no tax and the invoice
-comes later. It is written with the payment (`Cart::CostsReckoned`) and copied to the
+would be, those sent from outside the EU apart for a company with the Import
+One-Stop Shop, carried over to the total), since the orders know no tax and the
+invoice comes later. It is written with the payment (`Cart::CostsReckoned`) and copied to the
 order (`Order::CostsKept`), so costs that move afterwards change nothing an order
 says. Nothing is kept for a sale none of whose goods has a cost, nor when the shop's
 costs are in another currency than the sale. `OrderState::profit_cents` is the total

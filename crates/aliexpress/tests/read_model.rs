@@ -494,6 +494,26 @@ async fn a_page_tells_an_aliexpress_line_from_the_rows() {
         ]
     );
     assert!(linked_products(&db, "acme", &[]).await.unwrap().is_empty());
+    // Over a range of ids, both ends included: each product once, the
+    // unlinked and the other shop's left out.
+    assert_eq!(
+        timada_aliexpress::linked_between(&db, "acme", "product-1", "product-5")
+            .await
+            .unwrap(),
+        ["product-1", "product-2"]
+    );
+    assert_eq!(
+        timada_aliexpress::linked_between(&db, "acme", "product-2", "product-2")
+            .await
+            .unwrap(),
+        ["product-2"]
+    );
+    assert!(
+        timada_aliexpress::linked_between(&db, "acme", "product-3", "product-9")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     let line = |product_id: &str, variant_id: Option<&str>, quantity: u32| OrderLine {
         product_id: product_id.to_owned(),
