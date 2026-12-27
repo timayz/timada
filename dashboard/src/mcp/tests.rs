@@ -4609,9 +4609,15 @@ async fn a_prepared_replacement_waits_and_offers_the_shopper_nothing() {
     // offer: nothing was mailed to the shopper.
     let google = crate::google::Google::new(None, &Default::default());
     let aliexpress = no_aliexpress(&rig);
-    crate::proposals::apply::settle_with(&rig.store, &google, Some(&aliexpress), &rig.shop, &id)
-        .await
-        .unwrap();
+    crate::proposals::apply::settle_with(
+        &rig.store,
+        &google,
+        (Some(&aliexpress), None),
+        &rig.shop,
+        &id,
+    )
+    .await
+    .unwrap();
     let order = orders
         .load_order(&unfilled.order_id)
         .await
@@ -4641,9 +4647,15 @@ async fn an_approved_replacement_is_offered_to_the_shopper_once() {
     let google = crate::google::Google::new(None, &Default::default());
     let aliexpress = no_aliexpress(&rig);
     let settle = async |id: &str| {
-        crate::proposals::apply::settle_with(&rig.store, &google, Some(&aliexpress), &rig.shop, id)
-            .await
-            .unwrap();
+        crate::proposals::apply::settle_with(
+            &rig.store,
+            &google,
+            (Some(&aliexpress), None),
+            &rig.shop,
+            id,
+        )
+        .await
+        .unwrap();
         proposals.load_proposal(id).await.unwrap().unwrap()
     };
     let propose = async |choices: Value| {

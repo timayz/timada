@@ -634,6 +634,216 @@ async fn a_campaign_on_the_shops_name_is_a_search_campaign_with_one_ad() {
     );
 }
 
+/// The Demand Gen campaign of France, as its page prepares it.
+fn demand() -> Draft {
+    Draft {
+        kind: KIND_ADS_CAMPAIGN.to_owned(),
+        subject_id: campaign_subject(CAMPAIGN_DEMAND, "FR"),
+        values: [
+            (CAMPAIGN_NAME, "Demand Gen · Acme · FR"),
+            (CAMPAIGN_DAILY_BUDGET, "20"),
+            (CAMPAIGN_COUNTRY, "FR"),
+            (CAMPAIGN_FEED_LABEL, "FR"),
+            (CAMPAIGN_LANGUAGE, "fr"),
+            (CAMPAIGN_START, START_PAUSED),
+            (CAMPAIGN_HEADLINE, "Découvrez notre sélection"),
+            (CAMPAIGN_DESCRIPTION, "Acme : livraison à domicile."),
+            (CAMPAIGN_BUSINESS_NAME, "Acme"),
+        ]
+        .into_iter()
+        .map(|(field, value)| (field.to_owned(), value.to_owned()))
+        .collect(),
+        reason: "A Demand Gen campaign for France.".to_owned(),
+        source: SOURCE.to_owned(),
+        valid_until: None,
+        ..Draft::default()
+    }
+}
+
+/// Gives the rig's shop an address and a wide logo, kept in `media`.
+async fn with_logo(rig: &Rig, media: &Media) {
+    use crate::media::test_support::{png, rendered};
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .set_storefront_address(ALICE, Some("https://acme.example"))
+        .await
+        .unwrap();
+    let picture = media
+        .keep(
+            &rig.shop,
+            "logo1",
+            rendered(&png(300, 120, [200, 0, 0, 255])),
+        )
+        .await
+        .unwrap();
+    timada_tenancy::Command(rig.store.clone())
+        .set_mail_branding(
+            ALICE,
+            &rig.shop,
+            timada_tenancy::SetMailBranding {
+                logo: Some(timada_tenancy::MailLogo {
+                    id: "logo1".to_owned(),
+                    picture,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_demand_gen_campaign_shows_the_countrys_feed_under_one_ad_signed_with_the_logo() {
+    let rig = Rig::new().await;
+    let media = Media::in_memory("https://acme.example/media");
+    with_logo(&rig, &media).await;
+    let id = rig.approved(demand(), &[]).await;
+    crate::proposals::apply::settle_with(
+        &rig.store,
+        &rig.google,
+        (None, Some(&media)),
+        &rig.shop,
+        &id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rig.proposal(&id).await.status, ProposalStatus::Applied);
+    let campaign = rig.campaign(CAMPAIGN_DEMAND).await.unwrap();
+    assert_eq!(campaign.ad_groups.len(), 1);
+    assert_eq!(campaign.country(), "FR");
+    assert_eq!(campaign.live_at, None);
+    // The Shopping campaign is another stream.
+    assert!(rig.campaign(CAMPAIGN_SHOPPING).await.is_none());
+
+    let batch = &rig.mutations()[0];
+    let budget = creates(batch, "campaignBudgetOperation")[0];
+    assert_eq!(budget["amountMicros"], "20000000");
+    assert_eq!(budget["explicitlyShared"], false);
+    let created = creates(batch, "campaignOperation")[0];
+    assert_eq!(created["advertisingChannelType"], "DEMAND_GEN");
+    assert_eq!(created["status"], "PAUSED");
+    // Google sets the bids.
+    assert_eq!(created["maximizeConversions"], json!({}));
+    assert!(created.get("manualCpc").is_none());
+    assert_eq!(
+        created["shoppingSetting"],
+        json!({"merchantId": "5550001", "feedLabel": "FR"})
+    );
+    let group = creates(batch, "adGroupOperation")[0];
+    assert!(group.get("type").is_none());
+    assert!(group.get("cpcBidMicros").is_none());
+    // Where and to whom is said on the ad group, then the feed's
+    // products but the ones kept out of ads (the label is the third).
+    assert!(creates(batch, "campaignCriterionOperation").is_empty());
+    let criteria = creates(batch, "adGroupCriterionOperation");
+    assert_eq!(criteria.len(), 5);
+    assert_eq!(
+        criteria[0]["location"]["geoTargetConstant"],
+        "geoTargetConstants/2250"
+    );
+    assert_eq!(
+        criteria[1]["language"]["languageConstant"],
+        "languageConstants/1002"
+    );
+    assert_eq!(criteria[2]["listingGroup"], json!({"type": "SUBDIVISION"}));
+    assert_eq!(criteria[3]["negative"], true);
+    assert_eq!(
+        criteria[3]["listingGroup"]["caseValue"]["productCustomAttribute"],
+        json!({"index": "INDEX2", "value": "no_ads"})
+    );
+    assert!(criteria[4].get("negative").is_none());
+    assert_eq!(
+        criteria[4]["listingGroup"]["caseValue"]["productCustomAttribute"],
+        json!({"index": "INDEX2"})
+    );
+    // The logo goes up with the campaign: the wide one, on a square.
+    let asset = creates(batch, "assetOperation")[0];
+    assert_eq!(asset["type"], "IMAGE");
+    let sent = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(asset["imageAsset"]["data"].as_str().unwrap())
+            .unwrap()
+    };
+    let logo = image::load_from_memory(&sent).unwrap();
+    assert_eq!((logo.width(), logo.height()), (300, 300));
+    let ad = &creates(batch, "adGroupAdOperation")[0]["ad"];
+    assert_eq!(ad["finalUrls"], json!(["https://acme.example"]));
+    assert_eq!(
+        ad["demandGenProductAd"],
+        json!({
+            "headline": {"text": "Découvrez notre sélection"},
+            "description": {"text": "Acme : livraison à domicile."},
+            "businessName": {"text": "Acme"},
+            "logoImage": {"asset": asset["resourceName"]},
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_demand_gen_campaign_is_not_created_without_the_shops_logo() {
+    let rig = Rig::new().await;
+    let media = Media::in_memory("https://acme.example/media");
+    with_logo(&rig, &media).await;
+    // A server that holds no pictures.
+    let id = rig.approved(demand(), &[]).await;
+    rig.settle(&id).await;
+    let failed = rig.proposal(&id).await;
+    assert_eq!(failed.status, ProposalStatus::Failed);
+    assert!(rig.mutations().is_empty());
+    assert!(rig.campaign(CAMPAIGN_DEMAND).await.is_none());
+
+    // The logo was taken off the shop's mails since.
+    timada_tenancy::Command(rig.store.clone())
+        .clear_mail_branding(ALICE, &rig.shop)
+        .await
+        .unwrap();
+    let id = rig.approved(demand(), &[]).await;
+    crate::proposals::apply::settle_with(
+        &rig.store,
+        &rig.google,
+        (None, Some(&media)),
+        &rig.shop,
+        &id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rig.proposal(&id).await.status, ProposalStatus::Failed);
+    assert!(rig.mutations().is_empty());
+}
+
+#[test]
+fn a_logo_is_set_whole_on_a_white_square() {
+    use crate::media::test_support::png;
+    let squared = square_logo(&png(300, 120, [200, 0, 0, 255])).unwrap();
+    let logo = image::load_from_memory(&squared).unwrap().to_rgba8();
+    assert_eq!((logo.width(), logo.height()), (300, 300));
+    assert_eq!(logo.get_pixel(0, 0).0, [255, 255, 255, 255]);
+    assert_eq!(logo.get_pixel(150, 150).0, [200, 0, 0, 255]);
+    assert_eq!(logo.get_pixel(150, 299).0, [255, 255, 255, 255]);
+    // Google Ads takes none under 128 pixels, and what is no picture is
+    // none.
+    assert!(square_logo(&png(100, 40, [0, 0, 0, 255])).is_err());
+    assert!(square_logo(b"not a picture").is_err());
+}
+
+#[test]
+fn a_demand_gen_ad_starts_in_the_countrys_language() {
+    let (headline, description) = demand_texts("fr", "Acme");
+    assert_eq!(headline, "Découvrez notre sélection");
+    assert_eq!(
+        description,
+        "Acme : Commandez en ligne, livraison à domicile."
+    );
+    let (headline, description) = demand_texts("sv", "Acme");
+    assert_eq!(headline, "Discover our selection");
+    assert_eq!(description, "Acme: Order online, delivered to your door.");
+    for language in ["fr", "de", "nl", "it", "es", "en"] {
+        let (headline, description) = demand_texts(language, &"Long name ".repeat(12));
+        assert!(headline.chars().count() <= 40, "{language}");
+        assert!(description.chars().count() <= 90, "{language}");
+    }
+}
+
 /// What a tuning round proposes for the products that sell well.
 #[tokio::test]
 async fn a_winners_campaign_outranks_the_first_and_shows_the_products_named() {

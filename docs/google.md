@@ -384,7 +384,8 @@ Ads (`CountryLeft`), and what Google Ads did not take is said on the page,
 where a member asks again (`LeaveFailed`). It never leaves its last
 country.
 
-Two campaigns are offered in each country:
+Two campaigns are offered in each country to start with (a third, once
+the Shopping campaign runs, is [the Demand Gen campaign](#a-demand-gen-campaign-a-country-1061)):
 
 | Kind | What Google Ads gets |
 |---|---|
@@ -512,6 +513,98 @@ again there.
   (`FROM campaign_criterion … type IN ('LOCATION')`) is the one Google's
   location guide gives; the `remove` operation inside `googleAds:mutate` is
   written from the guide's description, which shows no JSON.
+
+## A Demand Gen campaign a country (#1061)
+
+A Shopping campaign shows a product to whoever searches for it. A Demand
+Gen campaign shows the same products to people who are not searching: on
+YouTube, Discover and Gmail, to the ones Google takes for likely buyers.
+A country whose Shopping campaign runs may have one beside it (kind
+`demand`), prepared, read as a proposal, approved, set running and paused
+as the others are, on the same page.
+
+**What it needs that a Shopping campaign does not.**
+
+| | Where the shop gives it |
+|---|---|
+| An ad of its own: one headline (40 characters), one description (90), the name it is signed with (25) | the campaign's form, started in the country's language (`campaigns::demand_texts`), the shop's name as the signature |
+| A square logo, 128 pixels a side at least | the logo of the shop's mails (`/t/{slug}/mail`, the look). timada sets it whole on a white square and sends it as a PNG with the campaign (`campaigns::square_logo`), so a wide logo does |
+| A language | the campaign's form: the people of the country who read it are shown the ad, which leads to the shop's pages in that language |
+| Sales already counted | nothing to give: the country's Shopping campaign must run first |
+
+No picture of a product and no audience is asked for. The products'
+pictures come from the feed, and Google looks for the people (its
+"optimized targeting"), as a campaign of this kind does when it is given no
+audience.
+
+**Bound to the country's feed**, as the Shopping campaign:
+`shoppingSetting.merchantId` and `shoppingSetting.feedLabel`, the label of
+the country's Shopping campaign to start with. One ad group shows every
+product of that feed but the ones the feed's label for campaigns marks
+`no_ads` (a listing group tree of two branches). So a product or a category
+kept out of ads is kept out here too.
+
+**What Google Ads gets** (one request, all or none):
+
+| | |
+|---|---|
+| Budget | its own, a day's amount, not shared (Google Ads refuses a shared one here) |
+| Campaign | `advertisingChannelType: DEMAND_GEN`, no sub type, `maximizeConversions`, the feed |
+| Ad group | no type, no channel named (it shows wherever such a campaign does), no audience |
+| Ad group criteria | the country, the language, then the two branches of the products |
+| Asset | the logo, `IMAGE` |
+| Ad | `demandGenProductAd`: headline, description, name, logo, and the shop's address in the ad's language |
+
+**Bids are Google's.** A campaign of this kind takes no manual bid, so
+the form has none, and Google is asked for the most sales the day's budget
+brings. That is why the country's Shopping campaign must run first (the
+check "The country's Shopping campaign runs"): Google sets these bids from
+the sales the account has counted. It is also why no tuning round reads
+it: there is no bid, no device adjustment and no search to change. The
+three weeks a new campaign is left alone are said on its card as on the
+others.
+
+**Its cost is counted as any campaign's.** The daily read asks for every
+campaign of the account, whatever its kind, so its days are kept with the
+others. Its cost is in the account's totals, in the checkpoints, and in
+the country's line of [the sales report](#profit-after-ads-689) and of
+"since each country opened" (a campaign's country is read from its
+stream). An order that came from one of its ads is a Google Ads order: the
+click carries the same identifier.
+
+| Check (`demand`) | Read from |
+|---|---|
+| A Google Ads account is chosen, the tag counts the sales, the shop delivers there | as the other kinds |
+| The country's Shopping campaign runs | the country's `shopping` campaign has a `WentLive` |
+| Merchant Center accepts every product there | as `shopping` |
+| The feed tells campaigns which products are kept out of ads | the feed's label for campaigns is chosen |
+| The shop's address is known | as `brand` |
+| The shop has a logo to sign the ad with | the look of the shop's mails has a logo, 128 pixels at least on its longer side |
+| Google Ads shows ads in the country's language | the language is one of the twelve `language_constant_of` knows |
+
+| Setting | Default | Limits |
+|---|---|---|
+| Campaign name | `Demand Gen · {shop} · {country}` | no other campaign of the account bears it |
+| Daily budget | 20.00 | Google Ads refuses one under its least for the currency (about 5 a day), said on the proposal |
+| Feed label | the one of the country's Shopping campaign | as `shopping` |
+| Language | the country's, among the ones the shop is read in | two letters, one the shop is read in and Google Ads is told by here |
+| Starts | paused | paused or live |
+| Headline, description, name | in the campaign's language; the shop's name | 40, 90 and 25 characters, a line each |
+
+The logo is read where the server keeps the shops' pictures when the
+approval is applied. A server that does not hold it yet fails the proposal
+with that reason, and nothing is sent.
+
+**Not confirmed against a real account** (read in Google's documentation
+on 2026-12-27, v26): that `maximizeConversions` alone is taken (one page
+lists it, another names "Maximize Clicks, Target CPA, Maximize Conversions,
+and Target ROAS"); the limits of a product ad's texts, which the reference
+does not state (40, 90 and 25 are the ones of Google Ads' own form); that
+a listing group may exclude a branch in a campaign of this kind; that an
+ad group given no audience runs on Google's own choice of people; the
+least daily budget, which Google Ads gives by currency
+(`currency_constant.demand_gen_info`) and is not asked here; the numbers of
+the languages (`languageConstants/1002` for French).
 
 ## Tuning rounds (#692)
 

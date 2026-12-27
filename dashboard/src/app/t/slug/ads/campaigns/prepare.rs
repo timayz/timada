@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use timada_google::{
-    CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_COUNTRY, CAMPAIGN_DAILY_BUDGET,
-    CAMPAIGN_DESCRIPTIONS, CAMPAIGN_FEED_LABEL, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS,
-    CAMPAIGN_LANGUAGE, CAMPAIGN_NAME, CAMPAIGN_PHONE, CAMPAIGN_START, CAMPAIGN_TABLET,
-    campaign_fields,
+    CAMPAIGN_AD_GROUPS, CAMPAIGN_BID, CAMPAIGN_BUSINESS_NAME, CAMPAIGN_COUNTRY,
+    CAMPAIGN_DAILY_BUDGET, CAMPAIGN_DESCRIPTION, CAMPAIGN_DESCRIPTIONS, CAMPAIGN_FEED_LABEL,
+    CAMPAIGN_HEADLINE, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS, CAMPAIGN_LANGUAGE, CAMPAIGN_NAME,
+    CAMPAIGN_PHONE, CAMPAIGN_START, CAMPAIGN_TABLET, campaign_fields,
 };
 use timada_tenancy::PERMISSION_ADS_MANAGE;
 use topcoat::{
@@ -54,6 +54,12 @@ pub struct CampaignForm {
     headlines: String,
     #[serde(default)]
     descriptions: String,
+    #[serde(default)]
+    headline: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    business_name: String,
 }
 
 impl CampaignForm {
@@ -72,6 +78,9 @@ impl CampaignForm {
             CAMPAIGN_KEYWORDS => &self.keywords,
             CAMPAIGN_HEADLINES => &self.headlines,
             CAMPAIGN_DESCRIPTIONS => &self.descriptions,
+            CAMPAIGN_HEADLINE => &self.headline,
+            CAMPAIGN_DESCRIPTION => &self.description,
+            CAMPAIGN_BUSINESS_NAME => &self.business_name,
             _ => "",
         }
     }

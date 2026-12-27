@@ -20,8 +20,8 @@ use timada_google::aggregator::{
     AdsAdGroupRow, AdsCampaignRow, AdsNumbers, AdsProductRow, AdsTermRow,
 };
 use timada_google::{
-    AdsAccount, AdsDayReport, CAMPAIGN_BRAND, CAMPAIGN_SHOPPING, CAMPAIGN_WINNERS, CampaignPlan,
-    geo_target_of,
+    AdsAccount, AdsDayReport, CAMPAIGN_BRAND, CAMPAIGN_DEMAND, CAMPAIGN_SHOPPING, CAMPAIGN_WINNERS,
+    CampaignPlan, geo_target_of, language_constant_of,
 };
 
 use super::{Google, GoogleFault, reason, unavailable};
@@ -437,8 +437,11 @@ pub struct CampaignContext {
     /// Which of the feed's custom labels says a product's category (0 to
     /// 4).
     pub label: u8,
-    /// Where the ad of a campaign on the shop's name leads.
+    /// Where the ad of a campaign on the shop's name, or of a Demand Gen
+    /// campaign, leads.
     pub final_url: String,
+    /// The logo of a Demand Gen ad: a square PNG.
+    pub logo: Vec<u8>,
 }
 
 /// The last part of a resource's name: Google Ads' number for it.
@@ -461,6 +464,128 @@ fn modifier(percent: i32) -> f64 {
     f64::from(100 + percent) / 100.0
 }
 
+/// The operations that create the Demand Gen campaign `plan` describes:
+/// its budget, the campaign bound to the country's feed, one ad group
+/// that shows in the country to the people who read the language, every
+/// product of the feed but the ones kept out of ads, the shop's logo, and
+/// one ad made of the feed's products.
+fn demand_operations(
+    customer_id: &str,
+    plan: &CampaignPlan,
+    context: &CampaignContext,
+) -> Vec<Value> {
+    use base64::Engine as _;
+    let of = |kind: &str, id: i64| format!("customers/{customer_id}/{kind}/{id}");
+    let (budget, campaign, group_id) = (of("campaignBudgets", -1), of("campaigns", -2), -3);
+    let ad_group = of("adGroups", group_id);
+    let mut operations = vec![
+        json!({ "campaignBudgetOperation": { "create": {
+            "resourceName": budget,
+            "amountMicros": plan.daily_budget_micros.to_string(),
+            "deliveryMethod": "STANDARD",
+            // Google Ads refuses a shared budget on a Demand Gen campaign.
+            "explicitlyShared": false,
+        } } }),
+        json!({ "campaignOperation": { "create": {
+            "resourceName": campaign,
+            "name": plan.name,
+            // No sub type: Google Ads refuses one here.
+            "advertisingChannelType": "DEMAND_GEN",
+            "status": if plan.live { "ENABLED" } else { "PAUSED" },
+            // Google sets what a click is paid: no manual bid is taken
+            // by a campaign of this kind.
+            "maximizeConversions": {},
+            "campaignBudget": budget,
+            "containsEuPoliticalAdvertising": "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING",
+            // The feed of the campaign's country, and no other, as the
+            // country's Shopping campaign.
+            "shoppingSetting": {
+                "merchantId": context.merchant_id,
+                "feedLabel": plan.feed_label,
+            },
+        } } }),
+        // No channel is named: it shows wherever a campaign of this kind
+        // does. No audience either: Google looks for the likely buyers.
+        json!({ "adGroupOperation": { "create": {
+            "resourceName": ad_group,
+            "name": plan.name,
+            "campaign": campaign,
+            "status": "ENABLED",
+        } } }),
+    ];
+    // Where and to whom: said on the ad group, for a campaign of this
+    // kind.
+    if let Some(number) = geo_target_of(&plan.country) {
+        operations.push(json!({ "adGroupCriterionOperation": { "create": {
+            "adGroup": ad_group,
+            "location": { "geoTargetConstant": format!("geoTargetConstants/{number}") },
+        } } }));
+    }
+    if let Some(number) = language_constant_of(&plan.language) {
+        operations.push(json!({ "adGroupCriterionOperation": { "create": {
+            "adGroup": ad_group,
+            "language": { "languageConstant": format!("languageConstants/{number}") },
+        } } }));
+    }
+    // Every product of the feed, but the ones its label says are kept
+    // out of ads.
+    let index = format!("INDEX{}", context.label);
+    let root = format!("customers/{customer_id}/adGroupCriteria/{group_id}~-4");
+    operations.push(json!({ "adGroupCriterionOperation": { "create": {
+        "resourceName": root,
+        "adGroup": ad_group,
+        "status": "ENABLED",
+        "listingGroup": { "type": "SUBDIVISION" },
+    } } }));
+    operations.push(json!({ "adGroupCriterionOperation": { "create": {
+        "adGroup": ad_group,
+        "status": "ENABLED",
+        "negative": true,
+        "listingGroup": {
+            "type": "UNIT",
+            "parentAdGroupCriterion": root,
+            "caseValue": { "productCustomAttribute": {
+                "index": index,
+                "value": timada_catalog::OUT_OF_ADS_LABEL,
+            } },
+        },
+    } } }));
+    operations.push(json!({ "adGroupCriterionOperation": { "create": {
+        "adGroup": ad_group,
+        "status": "ENABLED",
+        "listingGroup": {
+            "type": "UNIT",
+            "parentAdGroupCriterion": root,
+            "caseValue": { "productCustomAttribute": { "index": index } },
+        },
+    } } }));
+    let logo = of("assets", -5);
+    operations.push(json!({ "assetOperation": { "create": {
+        "resourceName": logo,
+        "name": format!("{} · logo", plan.name),
+        "type": "IMAGE",
+        "imageAsset": {
+            "data": base64::engine::general_purpose::STANDARD.encode(&context.logo),
+        },
+    } } }));
+    let line = |lines: &[String]| json!({ "text": lines.first().cloned().unwrap_or_default() });
+    operations.push(json!({ "adGroupAdOperation": { "create": {
+        "adGroup": ad_group,
+        "status": "ENABLED",
+        "ad": {
+            "name": plan.name,
+            "finalUrls": [context.final_url],
+            "demandGenProductAd": {
+                "headline": line(&plan.headlines),
+                "description": line(&plan.descriptions),
+                "businessName": { "text": plan.business_name },
+                "logoImage": { "asset": logo },
+            },
+        },
+    } } }));
+    operations
+}
+
 /// The operations that create the campaign `plan` describes in the account
 /// `customer_id`, to send together: Google Ads takes them all or none.
 /// What one creates is named by a number below zero until Google Ads gives
@@ -470,6 +595,9 @@ pub fn campaign_operations(
     plan: &CampaignPlan,
     context: &CampaignContext,
 ) -> Vec<Value> {
+    if plan.kind == CAMPAIGN_DEMAND {
+        return demand_operations(customer_id, plan, context);
+    }
     let of = |kind: &str, id: &str| format!("customers/{customer_id}/{kind}/{id}");
     let mut next = 0i64;
     let mut temp = || {

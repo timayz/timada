@@ -1009,6 +1009,7 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
             d.store.clone(),
             d.google.clone(),
             Some(d.aliexpress.clone()),
+            Some(d.media.clone()),
         )
     }),
     // A paused campaign a member asked to run is set running at Google

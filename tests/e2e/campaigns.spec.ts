@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { crc32, deflateSync } from "node:zlib";
 import { registerWithEmail, uniqueEmail } from "./email";
 import { FakeGoogle } from "./google";
 import { productTab } from "./forms";
 import { addShippingMethod, connectStripe } from "./shop";
-import { publishProduct } from "./storefront";
+import { PNG, publishProduct } from "./storefront";
 import { FakeStripe } from "./stripe";
 import { setLegalIdentity } from "./tenants";
 import { createTenant, uniqueTenant } from "./tenants";
@@ -19,7 +20,10 @@ import { createTenant, uniqueTenant } from "./tenants";
 // it runs and to leave it alone for three weeks. A second country has a
 // path of its own to walk first (its language, what the catalog says in
 // it, a member's word on payments, VAT, legal pages and feed), then gets a
-// campaign of its own, with its own budget, and is paused alone.
+// campaign of its own, with its own budget, and is paused alone. Last, the
+// country whose Shopping campaign runs gets a Demand Gen campaign beside
+// it, once the shop has a logo large enough: the same feed, one ad signed
+// with the logo set on a square, and no bid.
 
 test("a shop prepares a campaign a country, approves each and runs or pauses each alone", async ({ page }) => {
   const google = new FakeGoogle();
@@ -357,9 +361,9 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
       await expect(page.getByRole("status")).toContainText("The market is being checked.");
       // The page follows the check: what was found shows without a load.
       await expect(found("market_check")).toContainText("2 of 2 addresses do not answer", { timeout: 30_000 });
-      await expect(found("market_check")).toContainText("/de/kratzbaume/kratzbaum (404)");
+      await expect(found("market_check")).toContainText("/de/kratzbaume/kratzbaum?country=DE (404)");
       await expect(step("market_check")).toHaveAttribute("data-launch-state", "todo");
-      expect(asked.sort()).toEqual(["/de/kratzbaume", "/de/kratzbaume/kratzbaum"]);
+      expect(asked.sort()).toEqual(["/de/kratzbaume", "/de/kratzbaume/kratzbaum?country=DE"]);
       // Released in German, the storefront answers: checked again, it holds.
       speaksGerman = true;
       await step("market_check").getByRole("button", { name: "Check the market" }).click();
@@ -438,10 +442,121 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     await page.goto(`/t/${shop.slug}/ads/campaigns`);
     await expect(shopping).toHaveAttribute("data-country", "FR");
     await expect(shopping.locator("[data-campaign-status]")).toHaveAttribute("data-campaign-status", "live");
+
+    // France's Shopping campaign runs: a Demand Gen campaign may come
+    // beside it, once the shop has a logo large enough to sign its ad.
+    const demand = page.locator("[data-campaign=demand]");
+    const waits = (key: string) => demand.locator(`[data-campaign-check=${key}]`);
+    for (const key of ["shopping", "products", "label", "address", "language"]) {
+      await expect(waits(key)).toHaveAttribute("data-met", "true");
+    }
+    await expect(waits("logo")).toHaveAttribute("data-met", "false");
+    await expect(waits("logo")).toContainText("Give the shop a logo");
+    await expect(demand.locator("[data-campaign-form]")).toHaveCount(0);
+    // Germany's is paused: its Demand Gen campaign waits for it.
+    await page.goto(`/t/${shop.slug}/ads/campaigns?country=DE`);
+    await expect(waits("shopping")).toHaveAttribute("data-met", "false");
+    await expect(waits("shopping")).toContainText("Create DE's Shopping campaign and set it running first");
+    const giveLogo = async (picture: Buffer) => {
+      await page.goto(`/t/${shop.slug}/mail?tab=look`);
+      await page
+        .locator("[data-mail-branding]")
+        .getByLabel(/^(Logo|Replace the logo)$/)
+        .setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: picture });
+      await page.getByRole("button", { name: "Save the look" }).click();
+      await expect(page.getByRole("status")).toContainText("all your mails carry this look");
+      await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    };
+    await giveLogo(PNG);
+    await expect(waits("logo")).toContainText("smaller than 128 pixels");
+    await giveLogo(png(240, 90));
+    await expect(waits("logo")).toHaveAttribute("data-met", "true");
+    const demandForm = demand.locator("[data-campaign-form]");
+    await expect(demandForm.getByLabel("Campaign name")).toHaveValue(`Demand Gen · ${shop.name} · FR`);
+    await expect(demandForm.getByLabel("Daily budget")).toHaveValue("20.00");
+    await expect(demandForm.getByLabel("Feed label")).toHaveValue("FR");
+    await expect(demandForm.getByLabel("Language")).toHaveValue("fr");
+    await expect(demandForm.getByLabel("Headline")).toHaveValue("Découvrez notre sélection");
+    // No bid to give: Google sets it.
+    await expect(demandForm.getByLabel("Starting bid")).toHaveCount(0);
+    // An ad's line has its length.
+    await demandForm.getByLabel("Headline").fill("x".repeat(41));
+    await demandForm.getByRole("button", { name: "Prepare the campaign" }).click();
+    await expect(page.getByRole("alert")).toContainText("one headline of 40 characters at most");
+    await demandForm.getByLabel("Headline").fill("Tout pour votre chat");
+    await demandForm.getByRole("button", { name: "Prepare the campaign" }).click();
+    await expect(page.getByRole("status")).toContainText("The campaign is prepared.");
+    const demandProposal = page.url().split("?")[0];
+    await expect(page.getByText("Demand Gen campaign · FR").first()).toBeVisible();
+    const sent = google.adsMutations.length;
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByRole("status")).toContainText("Approved");
+    await page.goto(demandProposal);
+    await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
+      timeout: 30_000,
+    });
+    expect(google.adsMutations).toHaveLength(sent + 1);
+    expect(google.adsCampaigns).toHaveLength(3);
+    expect(google.adsCampaigns[2].status).toBe("PAUSED");
+    const demandOperations = google.adsMutations.at(-1)!;
+    const demandCampaign = demandOperations.find((o) => o.campaignOperation)!.campaignOperation.create;
+    expect(demandCampaign.advertisingChannelType).toBe("DEMAND_GEN");
+    expect(demandCampaign.maximizeConversions).toEqual({});
+    expect(demandCampaign.shoppingSetting).toEqual({ merchantId: "5550001", feedLabel: "FR" });
+    // France, and the people there who read French, said on the ad group.
+    expect(placesOf(demandOperations)).toEqual([]);
+    const said = demandOperations.filter((o) => o.adGroupCriterionOperation).map((o) => o.adGroupCriterionOperation.create);
+    expect(said.find((c) => c.location).location.geoTargetConstant).toBe("geoTargetConstants/2250");
+    expect(said.find((c) => c.language).language.languageConstant).toBe("languageConstants/1002");
+    // The feed's products, but the ones kept out of ads.
+    expect(said.find((c) => c.negative).listingGroup.caseValue.productCustomAttribute).toEqual({
+      index: "INDEX3",
+      value: "no_ads",
+    });
+    // The logo goes up with it, set on a square.
+    const asset = demandOperations.find((o) => o.assetOperation)!.assetOperation.create;
+    const logo = Buffer.from(asset.imageAsset.data, "base64");
+    expect(logo.subarray(1, 4).toString()).toBe("PNG");
+    expect([logo.readUInt32BE(16), logo.readUInt32BE(20)]).toEqual([240, 240]);
+    const ad = demandOperations.find((o) => o.adGroupAdOperation)!.adGroupAdOperation.create.ad;
+    expect(ad.demandGenProductAd.headline).toEqual({ text: "Tout pour votre chat" });
+    expect(ad.demandGenProductAd.businessName).toEqual({ text: shop.name.slice(0, 25) });
+    expect(ad.demandGenProductAd.logoImage).toEqual({ asset: asset.resourceName });
+    // The page says what Google Ads holds, and counts it with France's.
+    await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    await expect(demand.locator("[data-campaign-name]")).toContainText(`Demand Gen · ${shop.name} · FR`);
+    await expect(demand.locator("[data-campaign-feed]")).toContainText("« FR »");
+    await expect(demand.locator("[data-campaign-status]")).toHaveAttribute("data-campaign-status", "paused");
+    await expect(countries.locator("[data-campaign-country=FR]")).toContainText("2 campaigns");
   } finally {
     await google.stop();
   }
 });
+
+/// A PNG of `width` × `height` in one colour.
+function png(width: number, height: number): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(data.length);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([head, body, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  // Eight bits a channel, red green blue.
+  header.set([8, 2, 0, 0, 0], 8);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 3, 0x80)]);
+  const rows = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
 
 test("a campaign Google Ads refuses says why on its proposal", async ({ page }) => {
   const google = new FakeGoogle();

@@ -101,7 +101,17 @@ pub const CAMPAIGN_BRAND: &str = "brand";
 pub const CAMPAIGN_WINNERS: &str = "winners";
 
 /// Every kind of campaign timada creates.
-pub const CAMPAIGN_KINDS: [&str; 3] = [CAMPAIGN_SHOPPING, CAMPAIGN_BRAND, CAMPAIGN_WINNERS];
+/// A Demand Gen campaign: the products of the country's feed, shown by
+/// Google where people are not searching (YouTube, Discover, Gmail), to
+/// the people Google takes for likely buyers. Google sets the bids.
+pub const CAMPAIGN_DEMAND: &str = "demand";
+/// Every kind of campaign timada creates.
+pub const CAMPAIGN_KINDS: [&str; 4] = [
+    CAMPAIGN_SHOPPING,
+    CAMPAIGN_BRAND,
+    CAMPAIGN_WINNERS,
+    CAMPAIGN_DEMAND,
+];
 
 /// The stream of the campaign of one kind a shop was given before each
 /// country had its own: one campaign for every country the shop sold in.
@@ -177,6 +187,12 @@ pub const CAMPAIGN_DESCRIPTIONS: &str = "descriptions";
 /// space, the product's name.
 pub const CAMPAIGN_PRODUCTS: &str = "products";
 
+/// Of a Demand Gen campaign: the one headline of its ad.
+pub const CAMPAIGN_HEADLINE: &str = "headline";
+/// Of a Demand Gen campaign: the one description of its ad.
+pub const CAMPAIGN_DESCRIPTION: &str = "description";
+/// Of a Demand Gen campaign: the name the ad is signed with.
+pub const CAMPAIGN_BUSINESS_NAME: &str = "business_name";
 pub const START_PAUSED: &str = "paused";
 pub const START_LIVE: &str = "live";
 
@@ -217,12 +233,28 @@ pub const WINNERS_FIELDS: [&str; 7] = [
     CAMPAIGN_PRODUCTS,
 ];
 
+/// The settings of a Demand Gen campaign, in the order a form shows them.
+/// No bid: Google sets what a click is paid, for the most sales the
+/// budget brings.
+pub const DEMAND_FIELDS: [&str; 9] = [
+    CAMPAIGN_NAME,
+    CAMPAIGN_DAILY_BUDGET,
+    CAMPAIGN_COUNTRY,
+    CAMPAIGN_FEED_LABEL,
+    CAMPAIGN_LANGUAGE,
+    CAMPAIGN_START,
+    CAMPAIGN_HEADLINE,
+    CAMPAIGN_DESCRIPTION,
+    CAMPAIGN_BUSINESS_NAME,
+];
+
 /// The settings a campaign of `kind` takes; none for no kind.
 pub fn campaign_fields(kind: &str) -> &'static [&'static str] {
     match kind {
         CAMPAIGN_SHOPPING => &SHOPPING_FIELDS,
         CAMPAIGN_BRAND => &BRAND_FIELDS,
         CAMPAIGN_WINNERS => &WINNERS_FIELDS,
+        CAMPAIGN_DEMAND => &DEMAND_FIELDS,
         _ => &[],
     }
 }
@@ -253,6 +285,11 @@ pub const MAX_HEADLINE_LEN: usize = 30;
 pub const MIN_DESCRIPTIONS: usize = 2;
 pub const MAX_DESCRIPTIONS: usize = 4;
 pub const MAX_AD_DESCRIPTION_LEN: usize = 90;
+/// What the ad of a Demand Gen campaign takes.
+pub const MAX_DEMAND_HEADLINE_LEN: usize = 40;
+pub const MAX_BUSINESS_NAME_LEN: usize = 25;
+/// The least a side of the logo of a Demand Gen ad measures, in pixels.
+pub const MIN_LOGO_SIDE: u32 = 128;
 /// The least and the most a device's clicks are paid against the others,
 /// in hundredths: Google Ads takes from a tenth to ten times the bid.
 pub const MIN_ADJUSTMENT: i32 = -90;
@@ -372,6 +409,36 @@ fn parse_cents(value: &str) -> Option<u64> {
         _ => fraction.parse().ok()?,
     };
     Some(whole * 100 + cents)
+}
+
+/// Google Ads' number for a language people read (two letters), for the
+/// campaigns that say whom they show to by language; `None` for one not
+/// told by here.
+pub fn language_constant_of(language: &str) -> Option<u32> {
+    Some(match language {
+        "en" => 1000,
+        "de" => 1001,
+        "fr" => 1002,
+        "es" => 1003,
+        "it" => 1004,
+        "da" => 1009,
+        "nl" => 1010,
+        "fi" => 1011,
+        "no" => 1013,
+        "pt" => 1014,
+        "sv" => 1015,
+        "pl" => 1030,
+        _ => return None,
+    })
+}
+
+/// One line of an ad, of `longest` characters at most.
+fn ad_line(value: &str, longest: usize) -> Result<String, GoogleError> {
+    let line = value.trim();
+    if line.is_empty() || line.chars().count() > longest || line.chars().any(char::is_control) {
+        return Err(GoogleError::InvalidAdText);
+    }
+    Ok(line.to_owned())
 }
 
 /// The lines of a text that say something, trimmed.
@@ -499,6 +566,10 @@ pub fn normalize_campaign_field(
             if language.len() != 2 || !language.bytes().all(|b| b.is_ascii_lowercase()) {
                 return Err(GoogleError::InvalidLanguage);
             }
+            // A Demand Gen campaign shows to the people who read it.
+            if kind == CAMPAIGN_DEMAND && language_constant_of(&language).is_none() {
+                return Err(GoogleError::InvalidLanguage);
+            }
             Ok(language)
         }
         CAMPAIGN_PHONE | CAMPAIGN_TABLET => {
@@ -529,6 +600,9 @@ pub fn normalize_campaign_field(
             .map(|group| ad_group_line(&group.category_id, &group.name))
             .collect::<Vec<_>>()
             .join("\n")),
+        CAMPAIGN_HEADLINE => ad_line(value, MAX_DEMAND_HEADLINE_LEN),
+        CAMPAIGN_DESCRIPTION => ad_line(value, MAX_AD_DESCRIPTION_LEN),
+        CAMPAIGN_BUSINESS_NAME => ad_line(value, MAX_BUSINESS_NAME_LEN),
         CAMPAIGN_KEYWORDS => {
             checked_lines(value, (1, MAX_CAMPAIGN_KEYWORDS), MAX_KEYWORD_LEN, || {
                 GoogleError::InvalidKeywords
@@ -577,8 +651,12 @@ pub struct CampaignPlan {
     pub products: Vec<AdGroupPlan>,
     /// Of a campaign on the shop's name.
     pub keywords: Vec<String>,
+    /// Of a Demand Gen campaign too: its one headline, its one
+    /// description.
     pub headlines: Vec<String>,
     pub descriptions: Vec<String>,
+    /// Of a Demand Gen campaign: the name its ad is signed with.
+    pub business_name: String,
 }
 
 /// The campaign of `kind` that `settings` (field, value) describe, each
@@ -622,6 +700,9 @@ pub fn plan_of<'a>(
             CAMPAIGN_KEYWORDS => plan.keywords = listed(),
             CAMPAIGN_HEADLINES => plan.headlines = listed(),
             CAMPAIGN_DESCRIPTIONS => plan.descriptions = listed(),
+            CAMPAIGN_HEADLINE => plan.headlines = vec![value],
+            CAMPAIGN_DESCRIPTION => plan.descriptions = vec![value],
+            CAMPAIGN_BUSINESS_NAME => plan.business_name = value,
             _ => {}
         }
     }
@@ -1235,6 +1316,72 @@ mod tests {
         assert_eq!(
             refused(CAMPAIGN_BRAND, CAMPAIGN_DESCRIPTIONS, "One only."),
             "google_invalid_descriptions"
+        );
+    }
+
+    #[test]
+    fn a_demand_gen_campaign_takes_one_ad_and_no_bid() {
+        let demand = [
+            (CAMPAIGN_NAME, "Demand Gen · Acme · DE"),
+            (CAMPAIGN_DAILY_BUDGET, "20"),
+            (CAMPAIGN_COUNTRY, "de"),
+            (CAMPAIGN_FEED_LABEL, "de"),
+            (CAMPAIGN_LANGUAGE, "DE"),
+            (CAMPAIGN_START, START_PAUSED),
+            (CAMPAIGN_HEADLINE, " Entdecken Sie unsere Auswahl "),
+            (CAMPAIGN_DESCRIPTION, "Online bestellen."),
+            (CAMPAIGN_BUSINESS_NAME, "Acme"),
+        ];
+        assert_eq!(
+            plan_of(CAMPAIGN_DEMAND, demand).unwrap(),
+            CampaignPlan {
+                kind: CAMPAIGN_DEMAND.into(),
+                name: "Demand Gen · Acme · DE".into(),
+                daily_budget_micros: 20_000_000,
+                country: "DE".into(),
+                feed_label: "DE".into(),
+                language: "de".into(),
+                headlines: vec!["Entdecken Sie unsere Auswahl".into()],
+                descriptions: vec!["Online bestellen.".into()],
+                business_name: "Acme".into(),
+                ..CampaignPlan::default()
+            }
+        );
+        let with = |field: &str, value: &str| {
+            plan_of(
+                CAMPAIGN_DEMAND,
+                demand
+                    .into_iter()
+                    .map(|(named, held)| (named, if named == field { value } else { held })),
+            )
+        };
+        let long = "x".repeat(41);
+        for (field, value) in [
+            (CAMPAIGN_HEADLINE, long.as_str()),
+            (CAMPAIGN_HEADLINE, ""),
+            (CAMPAIGN_DESCRIPTION, &"x".repeat(91)),
+            (CAMPAIGN_BUSINESS_NAME, &"x".repeat(26)),
+            (CAMPAIGN_BUSINESS_NAME, "two\nlines"),
+        ] {
+            assert!(
+                matches!(with(field, value), Err(GoogleError::InvalidAdText)),
+                "{field}"
+            );
+        }
+        // A language Google Ads is not told by here: the ad would show to
+        // nobody known.
+        assert!(matches!(
+            with(CAMPAIGN_LANGUAGE, "ja"),
+            Err(GoogleError::InvalidLanguage)
+        ));
+        // Google sets the bids: a campaign of this kind takes none.
+        assert!(matches!(
+            normalize_campaign_field(CAMPAIGN_DEMAND, CAMPAIGN_BID, "0.30"),
+            Err(GoogleError::InvalidCampaign)
+        ));
+        assert_eq!(
+            campaign_of_subject(&campaign_subject(CAMPAIGN_DEMAND, "DE")),
+            Some((CAMPAIGN_DEMAND, "DE"))
         );
     }
 

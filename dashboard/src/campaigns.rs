@@ -24,6 +24,16 @@
 //! making a second. So an approval seen by two nodes, or by one that
 //! stopped between Google's answer and the record, ends with one campaign.
 //!
+//! A country whose Shopping campaign runs may have a Demand Gen campaign
+//! beside it: the same feed, shown by Google where people are not
+//! searching, to the people it takes for likely buyers. It needs what a
+//! Shopping campaign does not, an ad of its own (one headline, one
+//! description, the name it is signed with, written in the country's
+//! language) and a square logo: the shop's logo of its mails, set on a
+//! white square ([`square_logo`]). Google sets its bids, so no tuning
+//! round reads it; its cost is counted with the country's, as any
+//! campaign's.
+//!
 //! A campaign created paused is set running by a member:
 //! `LiveRequested` is the intent, and [`subscription`] tells Google Ads,
 //! then records since when it runs. One set running at Google Ads itself is
@@ -41,19 +51,22 @@ use timada_catalog::CategoryRow;
 use timada_google::aggregator::{CampaignAdGroup, LeaveRequested, LiveRequested, PauseRequested};
 use timada_google::{
     ACCESS_ADS, ACCESS_MERCHANT_CENTER, AdsAccount, CAMPAIGN_AD_GROUPS, CAMPAIGN_BID,
-    CAMPAIGN_BRAND, CAMPAIGN_COUNTRY, CAMPAIGN_DAILY_BUDGET, CAMPAIGN_DESCRIPTIONS,
-    CAMPAIGN_FEED_LABEL, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS, CAMPAIGN_LANGUAGE, CAMPAIGN_NAME,
+    CAMPAIGN_BRAND, CAMPAIGN_BUSINESS_NAME, CAMPAIGN_COUNTRY, CAMPAIGN_DAILY_BUDGET,
+    CAMPAIGN_DEMAND, CAMPAIGN_DESCRIPTION, CAMPAIGN_DESCRIPTIONS, CAMPAIGN_FEED_LABEL,
+    CAMPAIGN_HEADLINE, CAMPAIGN_HEADLINES, CAMPAIGN_KEYWORDS, CAMPAIGN_LANGUAGE, CAMPAIGN_NAME,
     CAMPAIGN_PHONE, CAMPAIGN_SHOPPING, CAMPAIGN_START, CAMPAIGN_TABLET, CampaignPlan,
     CampaignState, ConnectionState, CreatedCampaign, DEFAULT_BID, DEFAULT_PHONE, DEFAULT_TABLET,
-    GOOGLE_ACTOR, GoogleError, MAX_AD_DESCRIPTION_LEN, MAX_ADS_NAME_LEN, MAX_CAMPAIGN_AD_GROUPS,
-    MAX_HEADLINE_LEN, START_PAUSED, ad_group_line, campaign_of_subject, campaign_subject,
-    geo_target_of, plan_of,
+    GOOGLE_ACTOR, GoogleError, MAX_AD_DESCRIPTION_LEN, MAX_ADS_NAME_LEN, MAX_BUSINESS_NAME_LEN,
+    MAX_CAMPAIGN_AD_GROUPS, MAX_DEMAND_HEADLINE_LEN, MAX_HEADLINE_LEN, MIN_LOGO_SIDE, START_PAUSED,
+    ad_group_line, campaign_of_subject, campaign_subject, geo_target_of, language_constant_of,
+    plan_of,
 };
 use timada_proposals::{KIND_ADS_CAMPAIGN, MAX_REASON_LEN, ProposalState, waiting_about};
 
 use crate::cluster::Executor;
 use crate::db::Db;
 use crate::google::{CampaignContext, FoundCampaign, Google, GoogleFault};
+use crate::media::Media;
 use crate::proposals::Draft;
 
 /// The cursor identity of the subscription, in the store.
@@ -79,6 +92,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         CAMPAIGN_SHOPPING => "Shopping campaign",
         CAMPAIGN_BRAND => "Search campaign on the shop's name",
         timada_google::CAMPAIGN_WINNERS => "Campaign for the products that sell",
+        CAMPAIGN_DEMAND => "Demand Gen campaign",
         _ => "Campaign",
     }
 }
@@ -100,6 +114,9 @@ pub fn field_label(field: &str) -> &'static str {
         timada_google::CAMPAIGN_PRODUCTS => "Products",
         CAMPAIGN_HEADLINES => "Headlines",
         CAMPAIGN_DESCRIPTIONS => "Descriptions",
+        CAMPAIGN_HEADLINE => "Headline",
+        CAMPAIGN_DESCRIPTION => "Description",
+        CAMPAIGN_BUSINESS_NAME => "Name the ad is signed with",
         _ => "Setting",
     }
 }
@@ -335,6 +352,156 @@ pub fn brand_texts(language: &str, shop: &str) -> (Vec<String>, Vec<String>) {
     )
 }
 
+/// What the ad of a Demand Gen campaign says to start with, in
+/// `language`: its headline, then its description. English for a language
+/// no text is kept in.
+pub fn demand_texts(language: &str, shop: &str) -> (String, String) {
+    let (headline, description) = match language {
+        "fr" => (
+            "Découvrez notre sélection",
+            "Commandez en ligne, livraison à domicile.",
+        ),
+        "de" => (
+            "Entdecken Sie unsere Auswahl",
+            "Online bestellen, Lieferung nach Hause.",
+        ),
+        "nl" => ("Ontdek onze selectie", "Bestel online, thuisbezorgd."),
+        "it" => (
+            "Scopri la nostra selezione",
+            "Ordina online, consegna a domicilio.",
+        ),
+        "es" => (
+            "Descubre nuestra selección",
+            "Compra online, entrega a domicilio.",
+        ),
+        _ => (
+            "Discover our selection",
+            "Order online, delivered to your door.",
+        ),
+    };
+    // French sets a space before a colon.
+    let colon = if language == "fr" { " :" } else { ":" };
+    (
+        cut(headline, MAX_DEMAND_HEADLINE_LEN),
+        cut(
+            &format!("{shop}{colon} {description}"),
+            MAX_AD_DESCRIPTION_LEN,
+        ),
+    )
+}
+
+/// Why the shop's logo cannot sign an ad; `None` for one that can. Google
+/// Ads takes a square of [`MIN_LOGO_SIDE`] pixels at least: the logo is
+/// set on a white square, so only its size counts.
+fn logo_missing(tenant: &timada_tenancy::TenantState) -> Option<String> {
+    let logo = tenant
+        .mail_branding
+        .as_ref()
+        .and_then(|branding| branding.logo.as_ref());
+    match logo {
+        None => Some(
+            "Give the shop a logo, on the page of its mails' look: the ad is signed with it."
+                .to_owned(),
+        ),
+        Some(logo) if logo.picture.width.max(logo.picture.height) < MIN_LOGO_SIDE => Some(format!(
+            "The shop's logo is smaller than {MIN_LOGO_SIDE} pixels: Google Ads takes none so small. Give a larger one, on the page of its mails' look."
+        )),
+        Some(_) => None,
+    }
+}
+
+/// `picture` (in any format the shop keeps) as Google Ads takes a logo: a
+/// PNG, square, the picture whole in its middle on white.
+pub fn square_logo(picture: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let logo = image::load_from_memory(picture)?.to_rgba8();
+    let side = logo.width().max(logo.height());
+    anyhow::ensure!(side >= MIN_LOGO_SIDE, "a logo of {side} pixels");
+    let mut square = image::RgbaImage::from_pixel(side, side, image::Rgba([255, 255, 255, 255]));
+    image::imageops::overlay(
+        &mut square,
+        &logo,
+        i64::from((side - logo.width()) / 2),
+        i64::from((side - logo.height()) / 2),
+    );
+    let mut out = std::io::Cursor::new(Vec::new());
+    square.write_to(&mut out, image::ImageFormat::Png)?;
+    Ok(out.into_inner())
+}
+
+/// The shop's logo as a Demand Gen ad takes it, or why there is none for
+/// the member to read.
+async fn logo_of(
+    store: &Executor,
+    media: Option<&Media>,
+    tenant_id: &str,
+) -> anyhow::Result<Result<Vec<u8>, String>> {
+    let tenant = timada_tenancy::Command(store.clone())
+        .load_tenant_any(tenant_id)
+        .await?;
+    let Some(logo) = tenant
+        .and_then(|tenant| tenant.mail_branding)
+        .and_then(|branding| branding.logo)
+    else {
+        return Ok(Err(
+            "The shop has no logo any more to sign the ad with.".to_owned()
+        ));
+    };
+    let Some(media) = media else {
+        return Ok(Err(
+            "This server holds no pictures to read the shop's logo from.".to_owned(),
+        ));
+    };
+    let Some(held) = media
+        .read(tenant_id, timada_core::Rendition::Page, &logo.id)
+        .await?
+    else {
+        return Ok(Err(
+            "The shop's logo is not on this server yet. Nothing was changed: prepare it again."
+                .to_owned(),
+        ));
+    };
+    let squared = tokio::task::spawn_blocking(move || square_logo(&held.bytes)).await?;
+    Ok(squared.map_err(|err| format!("The shop's logo cannot sign an ad ({err}).")))
+}
+
+/// What a campaign that shows the country's feed asks of Merchant Center
+/// there.
+async fn products_check(
+    db: &Db,
+    connection: Option<&ConnectionState>,
+    tenant_id: &str,
+    country: &str,
+) -> anyhow::Result<Check> {
+    let merchant = connection
+        .filter(|connection| connection.reads(ACCESS_MERCHANT_CENTER))
+        .and_then(|connection| connection.merchant.clone());
+    let standing = match &merchant {
+        Some(merchant) => {
+            timada_google::merchant_standing(db, tenant_id, &merchant.account_id, Some(country))
+                .await?
+        }
+        None => None,
+    };
+    Ok(Check::of(
+        "products",
+        "Merchant Center accepts every product there",
+        match (&merchant, &standing) {
+            (None, _) => Some(
+                "Connect Google with Merchant Center turned on, and choose the shop's Merchant Center account."
+                    .to_owned(),
+            ),
+            (_, None) => {
+                Some("Merchant Center was not read yet: its page says when it will be.".to_owned())
+            }
+            (_, Some(standing)) if !standing.all_accepted_for_ads() => Some(format!(
+                "Merchant Center does not accept every product for Shopping ads in {country} yet: {} refused, {} still looked at, {} not sent there.",
+                standing.ads.refused, standing.ads.pending, standing.ads.absent
+            )),
+            _ => None,
+        },
+    ))
+}
+
 /// One thing a campaign waits for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
@@ -513,41 +680,7 @@ pub async fn ready(
     };
     match kind {
         CAMPAIGN_SHOPPING => {
-            let merchant = connection
-                .as_ref()
-                .filter(|connection| connection.reads(ACCESS_MERCHANT_CENTER))
-                .and_then(|connection| connection.merchant.clone());
-            let standing = match &merchant {
-                Some(merchant) => {
-                    timada_google::merchant_standing(
-                        db,
-                        tenant_id,
-                        &merchant.account_id,
-                        Some(country),
-                    )
-                    .await?
-                }
-                None => None,
-            };
-            checks.push(Check::of(
-                "products",
-                "Merchant Center accepts every product there",
-                match (&merchant, &standing) {
-                    (None, _) => Some(
-                        "Connect Google with Merchant Center turned on, and choose the shop's Merchant Center account."
-                            .to_owned(),
-                    ),
-                    (_, None) => Some(
-                        "Merchant Center was not read yet: its page says when it will be."
-                            .to_owned(),
-                    ),
-                    (_, Some(standing)) if !standing.all_accepted_for_ads() => Some(format!(
-                        "Merchant Center does not accept every product for Shopping ads in {country} yet: {} refused, {} still looked at, {} not sent there.",
-                        standing.ads.refused, standing.ads.pending, standing.ads.absent
-                    )),
-                    _ => None,
-                },
-            ));
+            checks.push(products_check(db, connection.as_ref(), tenant_id, country).await?);
             let label = timada_catalog::Command::new(store.clone(), tenant_id)
                 .load_feed_ads_label()
                 .await?;
@@ -615,6 +748,88 @@ pub async fn ready(
                         .join("\n"),
                 ),
             ]);
+        }
+        CAMPAIGN_DEMAND => {
+            // Google sets this campaign's bids from the sales it saw: the
+            // country's Shopping campaign brings them first.
+            let shopping = held(store, tenant_id, CAMPAIGN_SHOPPING, country).await?;
+            checks.push(Check::of(
+                "shopping",
+                "The country's Shopping campaign runs",
+                shopping
+                    .is_none_or(|campaign| campaign.live_at.is_none())
+                    .then(|| {
+                        format!(
+                            "Create {country}'s Shopping campaign and set it running first: Google sets a Demand Gen campaign's bids from the sales the account has counted, and a Shopping campaign brings them for less."
+                        )
+                    }),
+            ));
+            checks.push(products_check(db, connection.as_ref(), tenant_id, country).await?);
+            let label = timada_catalog::Command::new(store.clone(), tenant_id)
+                .load_feed_ads_label()
+                .await?;
+            checks.push(Check::of(
+                "label",
+                "The feed tells campaigns which products are kept out of ads",
+                label.is_none().then(|| {
+                    "Choose the feed's label for campaigns, on the Shopping feed's page: the campaign leaves out the products it marks as kept out of ads."
+                        .to_owned()
+                }),
+            ));
+            let address = orders.storefront_address().await?;
+            checks.push(Check::of(
+                "address",
+                "The shop's address is known",
+                address
+                    .is_none()
+                    .then(|| "Say where shoppers find the shop: the ad leads there.".to_owned()),
+            ));
+            checks.push(Check::of(
+                "logo",
+                "The shop has a logo to sign the ad with",
+                logo_missing(tenant),
+            ));
+            let languages = timada_pages::Command::new(store.clone(), tenant_id)
+                .languages()
+                .await?;
+            let language = match &languages {
+                Some(languages) => language_for(country, &languages.main, &languages.spoken()),
+                None => language_for(country, "", &[]),
+            };
+            checks.push(Check::of(
+                "language",
+                "Google Ads shows ads in the country's language",
+                language_constant_of(&language).is_none().then(|| {
+                    format!(
+                        "The ad would be written in « {language} », which timada cannot tell Google Ads to show to."
+                    )
+                }),
+            ));
+            let (headline, description) = demand_texts(&language, &tenant.name);
+            ready.defaults = vec![
+                (
+                    CAMPAIGN_NAME,
+                    format!("Demand Gen · {} · {country}", tenant.name),
+                ),
+                (CAMPAIGN_DAILY_BUDGET, "20.00".to_owned()),
+                (CAMPAIGN_COUNTRY, country.to_owned()),
+                (
+                    CAMPAIGN_FEED_LABEL,
+                    held(store, tenant_id, CAMPAIGN_SHOPPING, country)
+                        .await?
+                        .map(|campaign| campaign.setting(CAMPAIGN_FEED_LABEL).to_owned())
+                        .filter(|label| !label.is_empty())
+                        .unwrap_or_else(|| country.to_owned()),
+                ),
+                (CAMPAIGN_LANGUAGE, language),
+                (CAMPAIGN_START, START_PAUSED.to_owned()),
+                (CAMPAIGN_HEADLINE, headline),
+                (CAMPAIGN_DESCRIPTION, description),
+                (
+                    CAMPAIGN_BUSINESS_NAME,
+                    cut(&tenant.name, MAX_BUSINESS_NAME_LEN),
+                ),
+            ];
         }
         _ => {
             let address = orders.storefront_address().await?;
@@ -749,6 +964,10 @@ pub async fn draft(
             "The shop's Shopping campaign for {country}: Standard Shopping with manual bids, one ad group a category through the feed's label, showing the feed Merchant Center knows as « {} ».",
             plan.feed_label
         ),
+        (None, CAMPAIGN_DEMAND) => format!(
+            "A Demand Gen campaign for {country}: the products of the feed Merchant Center knows as « {} », but the ones kept out of ads, shown on YouTube, Discover and Gmail to the people there who read « {} ». Google sets the bids, for the most sales the daily budget brings; the ad is signed with the shop's logo.",
+            plan.feed_label, plan.language
+        ),
         (None, _) => format!(
             "A Search campaign on the shop's own name for {country}, written in « {} ».",
             plan.language
@@ -773,7 +992,7 @@ pub async fn draft(
                 left_out.join(", ")
             ));
         }
-    } else if kind == CAMPAIGN_BRAND {
+    } else if kind == CAMPAIGN_BRAND || kind == CAMPAIGN_DEMAND {
         // The ad leads to the shop's pages in that language: they are
         // there only in the ones the shop is read in.
         let languages = timada_pages::Command::new(store.clone(), tenant_id)
@@ -931,7 +1150,7 @@ fn adopted(plan: &CampaignPlan, found: &FoundCampaign) -> Option<Vec<CampaignAdG
 /// the store failed.
 pub async fn create(
     store: &Executor,
-    google: &Google,
+    (google, media): (&Google, Option<&Media>),
     tenant_id: &str,
     proposal: &ProposalState,
 ) -> anyhow::Result<Made> {
@@ -979,7 +1198,7 @@ pub async fn create(
         };
         context.merchant_id = merchant.account_id.clone();
     }
-    if kind == CAMPAIGN_SHOPPING {
+    if kind == CAMPAIGN_SHOPPING || kind == CAMPAIGN_DEMAND {
         let label = timada_catalog::Command::new(store.clone(), tenant_id)
             .load_feed_ads_label()
             .await?;
@@ -987,7 +1206,14 @@ pub async fn create(
             return refused("The feed has no label for campaigns any more.");
         };
         context.label = label;
-    } else if kind == CAMPAIGN_BRAND {
+    }
+    if kind == CAMPAIGN_DEMAND {
+        context.logo = match logo_of(store, media, tenant_id).await? {
+            Ok(logo) => logo,
+            Err(why) => return refused(why),
+        };
+    }
+    if kind == CAMPAIGN_BRAND || kind == CAMPAIGN_DEMAND {
         let address = timada_orders::Command::new(store.clone(), tenant_id)
             .storefront_address()
             .await?;
