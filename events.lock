@@ -141,6 +141,7 @@ event timada-catalog/ProductCost::BorderFreeSet { product_id: String, free: bool
 event timada-catalog/ProductCost::CostSet { product_id: String, amount_cents: Option<u64>, set_by: String }
 event timada-catalog/ProductCost::OwnCostsSet { product_id: String, shipping_cents: Option<u64>, import_cents: Option<u64>, set_by: String }
 event timada-catalog/ProductCost::OwnImportShareSet { product_id: String, import_bps: Option<u32>, set_by: String }
+event timada-catalog/ProductCost::SentFromOutsideSet { product_id: String, outside: bool, set_by: String }
 event timada-catalog/ProductCost::ShippedInsideSet { product_id: String, inside: bool, set_by: String }
 event timada-catalog/ProductCost::VariantCostsSet { product_id: String, costs: Vec<VariantCost>, set_by: String }
 event timada-catalog/ProductOrdered::Ordered { order_id: String, ordered_by: String }

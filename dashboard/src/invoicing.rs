@@ -442,12 +442,13 @@ fn invoice_line(line: &timada_orders::OrderLine) -> NewInvoiceLine {
 }
 
 /// Whether the goods of the product `product_id` are sent to a buyer in
-/// `country`, in the EU, from outside it: the product is a supplier's item
-/// (an AliExpress link fills it), and the last read of that supplier did
-/// not find it shipped from inside the EU (`border_free`, for that country
-/// when it was read for it, else as the product's own costs say). A
-/// product the shop holds itself, with no supplier, is taken to leave
-/// from inside the EU.
+/// `country`, in the EU, from outside it
+/// ([`timada_catalog::ProductCosts::leaves_from_outside`]). A supplier's
+/// item (an AliExpress link fills the product) is unless the last read of
+/// that supplier found it shipped from inside the EU (`border_free`, for
+/// that country when it was read for it, else as the product's own costs
+/// say). A product the shop holds itself, with no supplier, is when the
+/// merchant said so on its costs (#1073).
 pub async fn sent_from_outside<E: Executor + Clone>(
     store: &E,
     tenant_id: &str,
@@ -458,12 +459,9 @@ pub async fn sent_from_outside<E: Executor + Clone>(
         .load_link_of_product(product_id)
         .await?
         .is_some();
-    if !linked {
-        return Ok(false);
-    }
     let costs =
         timada_catalog::load_product_costs_in(store, tenant_id, product_id, country).await?;
-    Ok(!costs.border_free)
+    Ok(costs.leaves_from_outside(linked))
 }
 
 /// The lines of `order` as its money was taken for them: those it holds

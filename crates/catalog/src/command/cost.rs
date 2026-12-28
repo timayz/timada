@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use crate::aggregator::{
     BorderFreeSet, CostSet, CountryCostsForgotten, CountryCostsSet, ImportShareSet, MarginTiersSet,
-    OwnCostsSet, OwnImportShareSet, SaleCostsSet, ShippedInsideSet, SupplierTaxSet,
-    VariantCostsSet,
+    OwnCostsSet, OwnImportShareSet, SaleCostsSet, SentFromOutsideSet, ShippedInsideSet,
+    SupplierTaxSet, VariantCostsSet,
 };
 use crate::command::normalize_country;
 use crate::error::CatalogError;
@@ -38,6 +38,7 @@ pub fn product_cost_projection<E: Executor>() -> Projection<E, ProductCostState>
         .handler(on_own_import_share_set())
         .handler(on_border_free_set())
         .handler(on_shipped_inside_set())
+        .handler(on_sent_from_outside_set())
         .strict()
 }
 
@@ -114,6 +115,17 @@ async fn on_shipped_inside_set(
     state.id = event.aggregate_id.to_owned();
     state.product_id = event.data.product_id.to_owned();
     state.costs.shipped_inside = event.data.inside;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_sent_from_outside_set(
+    event: Event<SentFromOutsideSet>,
+    state: &mut ProductCostState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    state.product_id = event.data.product_id.to_owned();
+    state.costs.sent_from_outside = event.data.outside;
     Ok(())
 }
 
@@ -508,6 +520,39 @@ impl<E: Executor> super::Command<E> {
             .event(&BorderFreeSet {
                 product_id: product_id.to_owned(),
                 free,
+                set_by: actor.to_owned(),
+            })
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(())
+    }
+
+    /// Says whether the shop sends the product itself from outside the EU:
+    /// the merchant's word, which counts while no supplier's item stands
+    /// behind the product. The same is a no-op, and so is a product without
+    /// costs said not to be.
+    pub async fn set_sent_from_outside(
+        &self,
+        actor: &str,
+        product_id: &str,
+        outside: bool,
+        routing_key: Option<String>,
+    ) -> Result<(), CatalogError> {
+        self.require_editable(product_id).await?;
+        let state = self.load_product_cost_state(product_id).await?;
+        if state
+            .as_ref()
+            .is_some_and(|state| state.costs.sent_from_outside)
+            == outside
+        {
+            return Ok(());
+        }
+        write_product_cost(state.as_ref(), product_id)?
+            .routing_key_opt(routing_key)
+            .event(&SentFromOutsideSet {
+                product_id: product_id.to_owned(),
+                outside,
                 set_by: actor.to_owned(),
             })
             .tenant(&self.tenant)

@@ -289,8 +289,13 @@ sale to the shopper, which is what is invoiced here.
   when it is a supplier's item (an AliExpress link fills it) and the last
   read of the supplier did not find it shipped from inside the EU (for the
   buyer's country when it was read for it, else as the product's own costs
-  say). A product with no supplier, and one shipped from a warehouse in the
-  EU, is taxed as before. The answer is read when the invoice is issued.
+  say). A product with no supplier is when the merchant ticked "The shop
+  sends it from outside the EU" on its Cost & margin tab
+  (`ProductCost::SentFromOutsideSet`, #1073); a supplier's item is told by
+  its reads alone, whatever was ticked before it was linked. A product
+  neither says so of, and one shipped from a warehouse in the EU, is taxed
+  as before. The answer is read when the invoice is issued
+  (`ProductCosts::leaves_from_outside`).
 - **Who buys.** A consumer in the EU's VAT area: France, the other members,
   Northern Ireland. A business that gave a VAT number VIES confirms buys as
   before (reverse charge), and so does everyone outside the EU.
