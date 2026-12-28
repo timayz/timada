@@ -173,6 +173,13 @@ Change the tag to the release you want, along with `topcoat` when that release m
 it, and build: cargo fetches the rest. The library still moves between releases, so
 expect the build to name what to adapt.
 
+Upgrade timada first, then the shop, the same day. A shop built on a later release
+than the timada it reads comes up empty: `/store/status` says « connected », and only
+the log says « this API key may not read … events ». A shop left on an earlier release
+goes on showing the catalog and filling carts, and no more is promised: the release's
+notes say, under *Upgrading*, what it cannot follow meanwhile
+([Upgrading](https://github.com/timayz/timada#upgrading)).
+
 The shop keeps its copy of the catalog across releases (`STORE_DB`, on the chart's
 volume). When a release makes the library read something more of the shop (a country's
 prices, a new setting), its first start reads the shop again from the beginning, by
