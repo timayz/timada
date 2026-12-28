@@ -40,4 +40,5 @@ rand.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+ulid.workspace = true
 rust_iso3166.workspace = true

@@ -3769,6 +3769,78 @@ async fn a_store_knows_the_languages_it_is_read_in() {
     store.shutdown().await;
 }
 
+/// What a dashboard newer than the shop might write one day on a stream the
+/// shop loads whole: an event its library has no handler for.
+mod later {
+    #[evento::aggregate(name = "timada-pages/Languages")]
+    pub enum Languages {
+        LaterSaid { said: String },
+    }
+}
+
+/// A shop that does not get past an event says so at once in its status,
+/// and which event: here one of a kind its library does not know (#1131).
+/// The worker itself calls that running for as long as it tries again.
+#[tokio::test]
+async fn a_store_held_at_an_event_says_so_at_once() {
+    let h = harness(None).await;
+    let acme = h.create("acme").await;
+    let (token, _) = h.key(&acme).await;
+    let pages = h.pages(&acme);
+    let db = h.local_db("acme-shop").await;
+    let store = Store::connect(h.config(&token), db.clone()).await.unwrap();
+    pages
+        .set_languages("alice", "fr", &["en".to_owned()])
+        .await
+        .unwrap();
+    eventually("the languages reach the local copy", async || {
+        timada_storefront::published_languages(&db)
+            .await
+            .unwrap()
+            .is_some()
+    })
+    .await;
+    assert_eq!(
+        store.status().await.subscription,
+        SubscriptionState::Running
+    );
+
+    let mut write = evento::append(timada_pages::languages_id());
+    write
+        .original_version(1)
+        .event(&later::LaterSaid {
+            said: "more".to_owned(),
+        })
+        .tenant(&acme.id)
+        .commit(pages.executor())
+        .await
+        .unwrap();
+    let mut held = None;
+    eventually(
+        "the status says where the copy stands",
+        async || match store.status().await.subscription {
+            SubscriptionState::Held(at) => {
+                held = Some(at);
+                true
+            }
+            _ => false,
+        },
+    )
+    .await;
+    let held = held.unwrap();
+    assert_eq!(held.event, "timada-pages/Languages::LaterSaid");
+    assert_eq!(
+        (held.stream.as_str(), held.version),
+        (timada_pages::languages_id().as_str(), 2)
+    );
+    assert!(held.error.contains("LaterSaid"), "{}", held.error);
+    assert!(held.attempts >= 1 && held.since > 0);
+    // The store itself answers: the shop is up, on the copy it has.
+    assert!(store.status().await.connected);
+
+    store.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_store_carries_what_a_product_and_a_category_say_in_other_languages() {
     use timada_catalog::{TranslationKind, TranslationText};

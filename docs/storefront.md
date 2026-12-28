@@ -1309,11 +1309,26 @@ that the release already had. An aggregate born since the release may still grow
 ```
 
 `connected` is a request to the store made just now (503 when it fails); `subscription`
-is `running`, `restarting` with the last error, or `stopped` with the reason; `products`
+is `running`, `held`, `restarting` with the last error, or `stopped` with the reason; `products`
 counts the published rows of the local copy; `lag_seconds` is how far the copy trails the
 store, as of the last time the subscription recorded its cursor (`null` until it first
 ran). A new replica, or one that was away, reads high and falls as it catches up: a
 balancer can keep shoppers off it until it reads low.
+
+`held` says the copy does not go on, from the first failure, and at which event:
+
+```json
+{ "state": "held", "event": "timada-pages/Languages::LaterSaid", "id": "01K…", "stream": "…", "version": 2,
+  "error": "… no handler …", "since": 1760000000, "attempts": 3 }
+```
+
+Nothing after that event is copied until it goes through: prices and stock stay as they
+were at `since`. A failure that passes (the store was slow to answer) reads `held` for a
+moment and `running` again. One that stays, with « no handler » in its error, is an event
+of a kind this library does not know, written by a dashboard newer than the shop: rebuild
+the shop on a later release. The answer stays 200: the shop still serves the copy it has,
+and a balancer that took every pod of it out would do worse. A monitor watches
+`subscription.state` and `since`.
 
 ## Looking at the pages without a store
 

@@ -13,8 +13,9 @@ use timada_core::db::Db;
 use crate::config::StoreConfig;
 use crate::db::StoreDb;
 use crate::error::StoreUnavailable;
+use crate::held::{Held, HeldEvent};
 use crate::money::MoneyFormat;
-use crate::read_model::catalog_subscription;
+use crate::read_model::watched_catalog_subscription;
 
 /// How long the catalog subscription waits before it goes on after a pass
 /// that failed, doubling up to [`MAX_RESTART_DELAY`] while it fails again.
@@ -50,6 +51,8 @@ struct Inner {
     /// store was away longer than its retries) is gone on from, at the
     /// local cursor, after a growing delay.
     subscription: Subscription,
+    /// The event one of its handlers last failed on, if it is not past it.
+    held: Held,
     /// The sample shop and what stands in for its dashboard, when this is
     /// a preview ([`Store::preview`]).
     preview: Option<(crate::preview::Sample, crate::preview::Desk)>,
@@ -85,6 +88,13 @@ pub enum SubscriptionState {
         error: String,
     },
     Running,
+    /// The copy does not go on: the event named fails each time it is
+    /// tried, and nothing after it is copied until it goes through. Said
+    /// from the first failure, long before the subscription gives the
+    /// pass up and restarts. An event of a kind this library does not
+    /// know (« no handler ») is one written by a dashboard newer than
+    /// the shop: the shop is to be rebuilt on a later release.
+    Held(HeldEvent),
     /// A pass kept failing (the store was unreachable for a while); the
     /// subscription goes on from its local cursor after a growing delay.
     Restarting {
@@ -147,7 +157,8 @@ impl Store {
         };
         // Supervised, it starts whether the store answers or not, and
         // handles its first event when it does.
-        let subscription = catalog_subscription(db.db().clone())
+        let held = Held::default();
+        let subscription = watched_catalog_subscription(db.db().clone(), held.clone())
             .supervised()
             .restart_backoff(FIRST_RESTART_DELAY, MAX_RESTART_DELAY)
             .start(&executor)
@@ -162,6 +173,7 @@ impl Store {
                 db,
                 api,
                 subscription,
+                held,
                 preview: None,
             }),
         })
@@ -186,6 +198,7 @@ impl Store {
                 db,
                 api: Some(api),
                 subscription,
+                held: Held::default(),
                 preview: Some((sample, desk)),
             }),
         }
@@ -352,6 +365,13 @@ impl Inner {
                     error: connecting_error(&client),
                 };
             }
+        }
+        // Whatever the worker calls it, trying again or restarting: an
+        // event that fails is where the copy stands.
+        if let Some(held) = self.held.at()
+            && !matches!(self.subscription.state(), State::Stopped(_))
+        {
+            return SubscriptionState::Held(held);
         }
         match self.subscription.state() {
             State::Running => SubscriptionState::Running,
