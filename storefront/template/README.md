@@ -173,6 +173,17 @@ Change the tag to the release you want, along with `topcoat` when that release m
 it, and build: cargo fetches the rest. The library still moves between releases, so
 expect the build to name what to adapt.
 
+The shop keeps its copy of the catalog across releases (`STORE_DB`, on the chart's
+volume). When a release makes the library read something more of the shop (a country's
+prices, a new setting), its first start reads the shop again from the beginning, by
+itself: the pages serve the copy it had meanwhile, and `/store/status` shows
+`lag_seconds` high, then falling. To ask for the same by hand, on a shop that is
+stopped:
+
+```sh
+storefront resync     # the next start copies the shop again
+```
+
 What changed in the base's own files is yours to take or leave. Each release is one
 commit and one tag in the template repository, so the difference between two of them is
 what to look at:

@@ -3769,6 +3769,84 @@ async fn a_store_knows_the_languages_it_is_read_in() {
     store.shutdown().await;
 }
 
+/// A shop that takes a release on the copy it had reads what its earlier
+/// library passed by: the migration that comes with a newly followed stream
+/// forgets the cursor, once, and the copy starts again (#1132). A restart
+/// alone goes on from the cursor and learns nothing of it; `copy_again` is
+/// the same, asked for by hand.
+#[tokio::test]
+async fn a_copy_starts_again_when_a_release_follows_one_more_stream() {
+    let h = harness(None).await;
+    let acme = h.create("acme").await;
+    let (token, _) = h.key(&acme).await;
+    let pages = h.pages(&acme);
+    let db = h.local_db("acme-shop").await;
+    let countries = async || {
+        timada_storefront::published_languages(&db)
+            .await
+            .unwrap()
+            .map(|languages| languages.countries)
+    };
+    let copied = async |store: &Store| {
+        eventually("the copy is through what was written", async || {
+            let status = store.status().await;
+            status.subscription == SubscriptionState::Running && status.lag_seconds == Some(0)
+        })
+        .await;
+    };
+    // As an earlier library left the copy: the languages, and nothing of
+    // the countries written meanwhile on a stream it did not follow.
+    let pass_by = async || {
+        db.execute("UPDATE storefront_languages SET countries_json = '[]'", ())
+            .await
+            .unwrap();
+    };
+
+    let store = Store::connect(h.config(&token), db.clone()).await.unwrap();
+    pages
+        .set_languages("alice", "fr", &["en-gb".to_owned()])
+        .await
+        .unwrap();
+    eventually("the countries reach the local copy", async || {
+        countries().await == Some(vec!["en-gb".to_owned()])
+    })
+    .await;
+    store.shutdown().await;
+
+    // Started again on the copy it had: it goes on from its cursor.
+    pass_by().await;
+    let store = Store::connect(h.config(&token), db.clone()).await.unwrap();
+    copied(&store).await;
+    assert_eq!(countries().await, Some(Vec::new()));
+    store.shutdown().await;
+
+    // The release that follows the stream: its migration was never applied
+    // to this copy, and applying it forgets the cursor.
+    db.execute(
+        "DELETE FROM _evento_turso_migrations WHERE app = 'storefront' AND name = '0007_copy_again'",
+        (),
+    )
+    .await
+    .unwrap();
+    let store = Store::connect(h.config(&token), db.clone()).await.unwrap();
+    eventually("the copy started again reads the countries", async || {
+        countries().await == Some(vec!["en-gb".to_owned()])
+    })
+    .await;
+    store.shutdown().await;
+
+    // And by hand, on a shop that is stopped.
+    pass_by().await;
+    timada_storefront::copy_again(&db).await.unwrap();
+    let store = Store::connect(h.config(&token), db.clone()).await.unwrap();
+    eventually(
+        "a copy asked to start again reads the countries",
+        async || countries().await == Some(vec!["en-gb".to_owned()]),
+    )
+    .await;
+    store.shutdown().await;
+}
+
 /// What a dashboard newer than the shop might write one day on a stream the
 /// shop loads whole: an event its library has no handler for.
 mod later {
