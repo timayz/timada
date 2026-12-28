@@ -28,7 +28,7 @@ The fields a kind may change:
 | `product` | `name`, `description`, `meta_title`, `meta_description`, `price`, and `price:{variant id}` for one variant. Where it sits and whether it stays: `categories` (the ids of the categories it is filed under, a comma apart), `variant:{variant id}` (`kept` to `(removed)`), `removed` (`no` to `yes`: archived for good). What it says of itself: `attribute:{name}` (a fact of its table, empty for none) and `alt:{picture id}` |
 | `category` | `name`, `description`, `body`, `meta_title`, `meta_description`. Where it sits and whether it stays: `parent` (the id of the category above it, empty for the top level), `ads` (`shown` or `kept out`), `questions` (blocks an empty line apart, a question then its answer, as its own form takes them), `removed` (`no` to `yes`: archived for good) |
 | `new_category` | `name`, `meta_title` |
-| `ads_campaign` | the campaign's settings (`name`, `daily_budget`, `bid`, `countries`, …); the subject is the kind of campaign (`shopping`, `brand`, `demand`) and its country. See [the first campaign](google.md#the-first-campaign-691) |
+| `ads_campaign` | the campaign's settings (`name`, `daily_budget`, `bid`, `country`, `feed_label`, `language`, …); the subject is the kind of campaign (`shopping`, `brand`, `demand`) and its country. See [the first campaign](google.md#the-first-campaign-691) |
 | `ads_bid` | `max_cpc` of an ad group (`group:{id}`), or `adjustment` of a kind of device (`device:{device}`) |
 | `ads_exclusion` | `ads` of a product: `shown` or `kept out` |
 | `ads_negative_term` | `search` of a search: `shown` or `excluded`. The subject is the search as typed, the one subject with spaces in it |
@@ -170,7 +170,9 @@ offer a member changed since ends out of date.
 
 It is refused when it is prepared, and again when it is approved, when
 the order does not hold the goods, when goods may no longer be replaced
-(the payment is no longer only held, or the supplier has an order), when
+(`OrderState::may_replace`: the order left or is being cancelled, or, its
+payment only held, the supplier has an order for it; a paid order's goods
+are replaced as *An order AliExpress closes after taking it* tells), when
 a choice is the goods themselves or picked twice, and when a choice is not
 a published product priced in the order's currency. Beside its changes it
 says the goods, how many and at what price, and each choice by its name

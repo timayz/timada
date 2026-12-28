@@ -823,7 +823,7 @@ async fn a_countrys_campaign_is_tuned_alone() {
     assert!(
         last.notes
             .iter()
-            .any(|note| note.contains("not read country by country yet")),
+            .any(|note| note.contains("not a country's alone")),
         "{:?}",
         last.notes
     );

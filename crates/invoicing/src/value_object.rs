@@ -7,7 +7,7 @@ use crate::rates::ExchangeRate;
 use crate::tax::{Regime, TaxRegime};
 
 /// How many events one book stream (or one distance-ledger stream) holds
-/// before the series carries on in the next; a document is one to four
+/// before the series carries on in the next; a document is one to five
 /// events. Far below the 65 535 events a stream can take, so loading a
 /// book stays cheap.
 pub const BOOK_CHUNK: u16 = 1000;

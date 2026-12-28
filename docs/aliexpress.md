@@ -302,7 +302,9 @@ carries on. A read does four things:
   `aliexpress.ds.freight.query`, the call that already prices the delivery, so it
   costs nothing more). AliExpress's days always win: the product page shows them
   without a form. No days given clears the product's, and the shop's default (the
-  Shipping page) stands in. Shoppers in other countries see the same days;
+  Shipping page) stands in. A shopper in a country the shop reads apart is shown the
+  days the supplier's read for that country found (below, and
+  [markets](markets.md#delivery-time-to-a-country)); every other shopper sees these;
 - an item AliExpress no longer sells gets stock 0 everywhere and is taken off sale.
   It stays a draft until the merchant publishes it again.
 
@@ -312,15 +314,22 @@ is.
 
 ### A country priced from its own cost
 
-A market of the shop may start from what the supplier asks for the item
-delivered to that country, instead of the shop's price (see
-[markets](markets.md#from-the-suppliers-cost)). After the sweep read a
-linked product, it reads it again for each such country: the item, then
-its delivery there, two calls, each pair waited for in the products'
-lane. A member's own read does the same without waiting. Reads before a
-payment and a cart's do not: they go by the prices kept. A shop with a
-thousand linked products and two such countries spends four thousand
-more calls each time the sweep goes round.
+A country is read apart when the shop prices it apart (a market) or said
+what a sale there costs (see
+[markets](markets.md#what-a-sale-costs-and-leaves-in-a-country-970)). After
+the sweep read a linked product, it reads it again for each such country
+but the one the shop buys for (`Aliexpress::read_countries`): the item,
+then its delivery there, two calls, each pair waited for in the products'
+lane, as an import does for the item it just made. A member's own read
+does the same without waiting. Each read keeps what the supplier asks for the product delivered
+there (its costs in that country, which its margins there and the orders
+delivered there are read with) and the days the delivery takes; a country
+AliExpress does not deliver the item to has both forgotten. In a market
+that starts from the supplier's cost, instead of the shop's price (see
+[markets](markets.md#from-the-suppliers-cost)), the read also prices the
+product there. Reads before a payment and a cart's read no country: they
+go by what is kept. A shop with a thousand linked products and two such
+countries spends four thousand more calls each time the sweep goes round.
 
 ### The day's calls
 
@@ -347,7 +356,7 @@ orders', nor a member's searches any of them:
 
 | Lane | Part | What it reads |
 |---|---|---|
-| Products | 50 % | the imported products, for their price and stock, one call each (two when the cost moved) |
+| Products | 50 % | the imported products, for their price and stock, one call each (two when the cost moved), then two more for each country the shop reads apart |
 | Orders | 10 % | the open orders on AliExpress that no push came for in `order_read_every_secs`, one call per AliExpress order |
 | Parcels | 30 % | where the parcels of the orders shipped are, one call per AliExpress order, two when it has news and the shopper does not read English |
 | Search | 10 % | what members and their agents look for (*Finding products*): a page of results, the delivery of a result, one call each |
@@ -579,8 +588,12 @@ When an order cannot be placed because AliExpress stopped selling one of its ite
 has not enough of it left, or offers no delivery of it to the order's country that
 can be followed, the forward fails as before and the order is told which of its goods
 are missing (`Order::LineUnfilled`, with the reason the card shows). Nothing was
-bought and the shopper's money is still only held. The order page then has a
-*Replacements* card (#973):
+bought. The order page then has a *Replacements* card (#973). What follows is the
+usual case, a payment that is only held. An order whose money was taken already (a
+method that takes it at checkout, as iDEAL or Bancontact, `docs/payments.md`; or a
+member who took it by hand) is replaced as a paid order is, which
+*An order AliExpress closes after taking it* tells: the shop's days to answer, a
+refund in place of a smaller amount taken, and a credit note.
 
 - **What it proposes.** Up to three other products of the shop for each of the
   missing goods: on sale, priced in the order's currency, among the other
@@ -831,9 +844,10 @@ every AliExpress order of a shop's order AliExpress alone was to fill is closed,
 shop's order is cancelled when its money is only held: its hold is given back by
 the dashboard's payments (`timada-dashboard/order-payments`). Once the money is
 taken, the goods it held are told missing instead and the shopper is offered
-replacements (*An order AliExpress closes after taking it*). A mixed order, or one
-only partly closed, is shown on the card for the merchant to settle. A
-mixed order only shows them, for the merchant to fulfil.
+replacements (*An order AliExpress closes after taking it*), whatever else the order
+holds: the shop's own goods beside them, or other AliExpress orders still open.
+While the money is only held, a mixed order, or one only partly closed, is shown on
+the card for the merchant to settle.
 
 What a closed order held is recorded on the forward (`Forward::Dropped`, written with
 the read that tells it), so the goods that are no longer to come are told from those

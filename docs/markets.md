@@ -94,7 +94,7 @@ linked to an item of the supplier's. The Markets page says which a market
 starts from, and changes it (`set_market_cost_basis`, the event
 `MarketCostBasisSet` on the shop's markets).
 
-For such a market and a linked product (`Aliexpress::price_countries`):
+For such a market and a linked product (`Aliexpress::read_countries`):
 
 1. the item is read as delivered to the country, in the currency the shop
    buys in: its combinations, then its delivery there, with the EU's
@@ -217,8 +217,11 @@ and its mails carry that country's amounts and currency. A shopper who was
 shown another country's total is refused with `price_changed`, never
 charged a total they did not see.
 
-Not yet per country, and said on the pull requests of #967: a sale in
-another currency than the shop's costs records no profit (#970).
+An order paid in another currency than the shop's costs keeps them at the
+day's rate, in the currency it was paid in (see
+[What a sale costs, and leaves, in a country](#what-a-sale-costs-and-leaves-in-a-country-970));
+only one whose two currencies have no published rate between them records
+no profit.
 
 ## A discount code in another currency
 

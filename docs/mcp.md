@@ -95,7 +95,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `get_product` | One product whole: texts, categories, facts (attributes), options and each variant's values, code, cost and stock, pictures, the supplier's item, kept out of ads, margin and break-even | `products:read` |
 | `list_untranslated` | What a shop does not say whole yet in one of its other languages: products, categories, pages or articles, each with the fields its translation leaves empty; the shared words and the shipping methods it does not word yet | `products:read`; `pages:read` too for pages and articles, `shipping:manage` for shipping methods |
 | `supplier_settings` | The market the shop buys for on AliExpress and the rule that prices what it imports | `aliexpress:manage` |
-| `sales_report` | Orders, revenue, refunds, profit and Google Ads cost over the last days | `orders:read` |
+| `sales_report` | Orders, revenue, refunds, profit and Google Ads cost over the last days, a row a currency; then by the country delivered in, each beside what its own campaigns cost (`by_country`, in the Google Ads account's currency, a sale in another counted at its day's rate); each country since the day it was opened (`since_opened`, with `paid_back_on`); and by the kind of channel that brought the shopper (`by_channel_kind`, with the products bought and the pages landed on), the AI assistants one by one (`ai_assistants`) | `orders:read` |
 | `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches (with `country`, the ones of that country's Shopping campaign alone); the campaigns timada holds, each with its country; then that country's Shopping campaign: ad groups (ids, what a click is paid), devices and excluded searches | `orders:read` |
 | `search_console` | Clicks, impressions, position, top queries and pages | `pages:read` |
 | `merchant_center` | How many products Google accepts, looks at, refuses; with `country`, in that country alone | `pages:read` |
@@ -110,7 +110,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `list_shipping` | A shop's shipping methods and its return terms | `shipping:manage` |
 | `list_studies` | The niche studies of the key's user | none |
 | `list_keyword_places` | Where a study may be searched: the countries the keyword source has every figure for, with their languages, and the languages any other country may be asked in (search volumes and costs per click alone there) | none |
-| `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for (or that the market is too small for it), what the keyword source could not give for its country, the first results site by site and main keyword by main keyword, and the main keywords no specialist holds | none |
+| `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for (or that the market is too small for it), what the keyword source could not give for its country, the first results site by site and main keyword by main keyword, the main keywords no specialist holds, the study it was narrowed from or made from for another country, and, once its niche is studied in two countries, those countries side by side (`countries`) | none |
 | `list_proposals` | What waits for a person on a shop, 100 a page, by kind or about one product or category, with whether this key prepared each | `proposals:prepare` |
 | `search_supplier` | What AliExpress finds for a keyword, twenty results a page, each with whether the shop sells it already | `aliexpress:manage` |
 | `get_supplier_item` | One AliExpress item by its number or address: what it is, each combination with its values, costs and the price the shop's rule gives, its delivery, and whether the shop sells it | `aliexpress:manage` |
@@ -158,12 +158,12 @@ with the right to approve does.
 | `propose_category_removal` | A category retired for good, once nothing live sits under it | `proposals:prepare`, `products:read` |
 | `propose_category` | A new category, created as a draft once approved | `proposals:prepare`, `products:read` |
 | `propose_ads_exclusion` | A product kept out of ads; it stays in the shop | `proposals:prepare`, `orders:read` |
-| `fetch_keywords` | **Spends.** The keywords of one to five seeds, for a study of the key's user or one started here, on its own or narrowed from another (`narrowed_from`) | a key that may spend |
+| `fetch_keywords` | **Spends.** The keywords of one to five seeds, for a study of the key's user or one started here: on its own, narrowed from another (`narrowed_from`), or another made again for another country (`country_of`: up to twenty seeds as that country searches, the first five fetched now) | a key that may spend |
 | `draft_text` | **Spends.** The writer's texts for a product or a category, as the proposal the writer prepares | a key that may spend, `proposals:prepare`, `products:read` |
 | `draft_translation` | **Spends.** The writer's translation of a product, a category, a page or an article into one of the shop's other languages, as a proposal | a key that may spend, `proposals:prepare`; `products:read` or `pages:read` |
 | `propose_study_checks` | A study's hand checks: brands to drop, products at the supplier, specialists and generalists of the first results | none |
 | `propose_study_sale` | The typical sale a study is scored from: price, supplier cost, delivery, the border, VAT, fixed costs, payment fees | none |
-| `fetch_first_results` | Asks for the paid searches of a study's main keywords that still want theirs (a key that may spend) | none |
+| `fetch_first_results` | **Spends.** Asks for the paid searches of a study's main keywords that still want theirs (a key that may spend) | none |
 | `propose_study_link` | A study of the key's user linked to a shop, which its launch path then reads | `proposals:prepare`, `products:read` |
 | `propose_page` | A new page, written as a draft, or a change to one that exists | `proposals:prepare`, `pages:read` |
 | `propose_shipping_method` | A way to ship: name, price, countries, the worth from which it is free | `proposals:prepare`, `shipping:manage` |
@@ -259,7 +259,7 @@ empty value removes it, and the facts not named stay. In
 
 ### What spends
 
-Three tools cost the platform money, and are only for a key its user let
+Four tools cost the platform money, and are only for a key its user let
 spend:
 
 - `fetch_keywords` makes the call a study's page makes
@@ -287,9 +287,14 @@ spend:
   search the writer picked or was given. A thing that says everything in
   the language already costs nothing and is refused saying so.
 
-All three are made while the agent waits, by the code the pages' own requests
-go through, so a cap holds whoever asks. The answer says what the call
-cost, and so does the key's log.
+- `fetch_first_results` asks for one paid search a main keyword of a
+  study, counted as `fetch_keywords` is (below,
+  [A study's sale, its first results, its shop](#a-studys-sale-its-first-results-its-shop)).
+
+The first three are made while the agent waits, and the searches of the
+fourth one after the other off the call, all by the code the pages' own
+requests go through, so a cap holds whoever asks. The answer says what the
+call cost (for the fourth, so far), and so does the key's log.
 
 ### A study's hand checks
 
@@ -330,8 +335,13 @@ A shop's launch path starts from "A niche study says go", read from the
 study **linked to the shop**. `propose_study_link` prepares that link as a
 proposal on the shop (kind `study_link`): a study is its user's, but
 which one a shop goes by is the shop's to say. Approved, the study of
-whoever prepared it is linked; someone else's never is. A shop goes by
-the study linked last.
+whoever prepared it is linked; someone else's never is. A shop goes by one
+study a country and language, the last linked for them: a study made again
+for another country (`fetch_keywords` with `country_of`) is linked beside
+the first one, not in its place. The launch path's first step reads the
+study of the country the shop started with (`study_of_shop`); a country's
+texts and campaigns are written for that country's
+(`study_of_shop_in`).
 
 ### What the shop says of itself
 

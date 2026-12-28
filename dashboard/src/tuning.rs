@@ -856,7 +856,7 @@ pub(crate) async fn prepare_round(
     }
     if countries > 1 {
         round.notes.push(
-            "The break-even of a category or a product is the shop's, over every country it sells in: its sales are not read country by country yet. A product kept out of ads is kept out in every country."
+            "The break-even of a category or a product is the shop's, over every country it sells in: a round reads the shop's sales whole, not a country's alone. A product kept out of ads is kept out in every country."
                 .to_owned(),
         );
     }

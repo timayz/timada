@@ -148,20 +148,23 @@ Each mail has its own variables, all listed in the editor:
 | Order confirmation | `shop.*`, `order.reference`, `order.email`, `order.lines` (`name`, `variant`, `quantity`, `amount`), `order.subtotal`, `order.discount` (`code`, `amount`), `order.shipping_method` (`name`, `amount`, `free`), `order.total`, `order.delivery` (`min_days`, `max_days`), `order.shipping_address` and `order.billing_address` (`name`, `line1`, `line2`, `postal_code`, `city`, `country`), `order.note`, `link`, `payment_held` |
 | Payment taken | the order confirmation's, without `payment_held` |
 | Order cancelled | the order confirmation's, with `refunded` instead of `payment_held` |
-| Replacement offered | the order confirmation's, with `replacements` (`name`, `variant`, `quantity`, `choices`: `name`, `variant`, `price`, `back`) and `answer_before` instead of `payment_held` |
+| Replacement offered | the order confirmation's, with `replacements` (`name`, `variant`, `quantity`, `choices`: `name`, `variant`, `price`, `back`), `answer_before` and `paid` instead of `payment_held` |
 | Order shipped | the order confirmation's, with `tracking` and `tracking_url` instead of `payment_held` |
 | Parcel out for delivery, ready to collect, delivered, in trouble, on its way | the order confirmation's, with `parcel.number`, `parcel.news` and `parcel.steps` (`date`, `text`) instead of `payment_held` |
 | Review request | `shop.*`, `order.reference`, `products`, `link`, `valid_days` |
 
 The order mails follow the order. The confirmation goes out once the
-order is placed: its card is only held, and `payment_held` is true when the money is
-taken later, once the order is placed with its supplier (see `docs/payments.md`). The
+order is placed: `payment_held` is true when the money is only held and taken later,
+once the order is placed with its supplier (see `docs/payments.md`); the default
+wording names no card, since PayPal and the other methods that hold money are none.
+It is false for an order paid with a method that takes the money at checkout (iDEAL,
+Bancontact…), which is paid from its first write. The
 payment mail goes out once the money is taken, after the invoice is issued, so the
 order's page it links to shows the invoice. An order from the shop's own stock is
 charged at once and gets both within seconds. The cancellation goes out once the order
 is cancelled, by the merchant, the shopper or AliExpress, with its money settled:
-`refunded` is true when the money had been taken and goes back, false when the hold on
-the card was given back. The replacement mail goes out when a member offers the
+`refunded` is true when the money had been taken and goes back, false when the amount
+that was held was released. The replacement mail goes out when a member offers the
 shopper other products in place of goods the supplier no longer has
 (`docs/aliexpress.md`, *Goods AliExpress no longer has*): `replacements` lists the goods
 and, for each, the products offered (`price` is what one costs the shopper, `back` what
@@ -283,7 +286,7 @@ codes with their English names. A shop that never picked any mails in English.
 
 ### The built-in wording
 
-The twelve mails to shoppers (the sign-in code, the four about an order, the five about
+The thirteen mails to shoppers (the sign-in code, the five about an order, the five about
 a parcel, the review request and the newsletter confirmation) are worded in English,
 French, German, Dutch, Italian and Spanish (`ShopMailKind::WORDED_IN`,
 `crates/tenancy/src/mail_templates/{mail}.{language}.html`; the English file has no
@@ -296,7 +299,7 @@ writes them.
 
 Each wording holds the same blocks, variables and markup as the English one, which a
 test checks (`the_shopper_mails_are_worded_in_each_language_and_validate`); another
-language is its twelve files and its arms in `default_subject_in` and
+language is its thirteen files and its arms in `default_subject_in` and
 `default_html_in`. An amount in a mail is written as the language it goes out in
 writes it (`timada_core::write_money`, the storefront's own): the language of the
 wording picked, so a merchant's wording in the default language alone carries the
