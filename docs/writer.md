@@ -116,9 +116,11 @@ The marks are on the product's *Shopping feed* tab, where the merchant can
 take them off after rewriting a text by hand.
 
 A translation says the same of itself, language by language
-(`Translation::AiWritingDeclared`): a product translation the writer
-drafted, or an agent proposed, is marked for the name and the description
-the proposal words, in the write of the texts themselves. A feed in that
+(`timada-catalog/TranslationWriting`, a stream beside the translation's:
+a storefront built before it reads the translation's whole): a product
+translation the writer drafted, or an agent proposed, is marked for the
+name and the description the proposal words, before the texts themselves
+are written, in the same command. A feed in that
 language declares what it reads from the translation as the translation
 says, and what it leaves to the main language as the product says. The two
 boxes are on each language's card of the product's *Translations* tab.

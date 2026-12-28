@@ -698,18 +698,31 @@ pub mod translation {
         /// whole: a picture it leaves out is described as the main language
         /// does. A category has none.
         AltsSet { alts: Vec<ImageAlt>, set_by: String },
-        /// Whether a machine wrote a product's name and its description in
-        /// this language, which a shopping feed in it has to say. A
-        /// translation that has none of this event was written by a person
-        /// as far as anyone said; a category's carries none.
+        /// The translation is gone, whole: the thing is read in the main
+        /// language again, and its slug in this one is free.
+        Dropped { dropped_by: String },
+    }
+
+    /// Whether a machine wrote what a product says in one more language,
+    /// which a shopping feed in it has to say: one stream per translation
+    /// of a product, with the translation's own id
+    /// ([`translation_id`](crate::translation_id)). A stream of its own,
+    /// not one more event of [`Translation`]: a storefront built before it
+    /// reads that one whole, and would stop at an event it does not know;
+    /// and who wrote a text is the feeds' business, no shopper's page says
+    /// it. A translation that has none was written by a person as far as
+    /// anyone said; a category's has none.
+    #[evento::aggregate(name = "timada-catalog/TranslationWriting")]
+    pub enum TranslationWriting {
+        /// Whether a machine wrote the name and the description of
+        /// `subject_id`, a product, in `language`, both said whole.
         AiWritingDeclared {
+            subject_id: String,
+            language: String,
             name: bool,
             description: bool,
             declared_by: String,
         },
-        /// The translation is gone, whole: the thing is read in the main
-        /// language again, and its slug in this one is free.
-        Dropped { dropped_by: String },
     }
 
     /// The index `(kind, language, slug) → thing`: one stream per slug of a

@@ -5,7 +5,7 @@ use timada_core::claim::claim_is_fresh;
 use timada_core::{FormerSlug, leave_slug};
 
 use crate::aggregator::translation::{
-    Claimed, Dropped, Noted, PlaceholderMarked, SeoSet, SlugLanguages, Translation,
+    Claimed, Dropped, Marked, Noted, SeoSet, SlugLanguages, Translation, TranslationPlaceholder,
     TranslationSlug, Written,
 };
 use crate::error::PageError;
@@ -59,8 +59,15 @@ pub struct TextTranslationState {
     /// Gone: the text is read in the main language. The former slugs stay,
     /// for an old address to be answered from.
     pub dropped: bool,
+    /// The version it was at after its last `Written`, or once dropped:
+    /// what a placeholder's mark is made at.
+    pub written_version: u16,
     /// What it holds says what to write, and is not the merchant's text
-    /// yet: a seed's, until the title or the body is next written.
+    /// yet: a seed's, until the title or the body is next written. Said
+    /// by a stream of its own
+    /// ([`TranslationPlaceholder`](crate::aggregator::translation::TranslationPlaceholder)),
+    /// which [`Command::load_text_translation`] reads: a state loaded from
+    /// the projection alone, as a storefront's is, says `false`.
     pub placeholder: bool,
     /// Unix seconds of the last event.
     pub updated_at: u64,
@@ -78,7 +85,6 @@ pub fn text_translation_projection<E: Executor>() -> Projection<E, TextTranslati
         .handler(on_written())
         .handler(on_seo_set())
         .handler(on_dropped())
-        .handler(on_placeholder_marked())
         .strict()
 }
 
@@ -105,7 +111,7 @@ async fn on_written(event: Event<Written>, state: &mut TextTranslationState) -> 
     state.summary = event.data.summary.to_owned();
     state.body = event.data.body.to_owned();
     state.dropped = false;
-    state.placeholder = false;
+    state.written_version = event.version;
     state.updated_at = event.timestamp;
     Ok(())
 }
@@ -130,18 +136,36 @@ async fn on_dropped(event: Event<Dropped>, state: &mut TextTranslationState) -> 
     state.meta_title.clear();
     state.meta_description.clear();
     state.dropped = true;
-    state.placeholder = false;
+    state.written_version = event.version;
     state.updated_at = event.timestamp;
     Ok(())
 }
 
+/// The last mark made on a translation as a placeholder.
+#[evento::projection(id = id, name = "timada-pages/TranslationPlaceholderState")]
+#[evento::snapshot(none)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct TranslationPlaceholderState {
+    pub id: String,
+    /// The translation's [`written_version`](TextTranslationState::written_version)
+    /// when it was marked.
+    pub version: u16,
+}
+
+pub fn translation_placeholder_projection<E: Executor>()
+-> Projection<E, TranslationPlaceholderState> {
+    Projection::new::<TranslationPlaceholder>()
+        .handler(on_placeholder_marked())
+        .strict()
+}
+
 #[evento::handler]
 async fn on_placeholder_marked(
-    event: Event<PlaceholderMarked>,
-    state: &mut TextTranslationState,
+    event: Event<Marked>,
+    state: &mut TranslationPlaceholderState,
 ) -> anyhow::Result<()> {
-    state.placeholder = true;
-    state.updated_at = event.timestamp;
+    state.id = event.aggregate_id.to_owned();
+    state.version = event.data.version;
     Ok(())
 }
 
@@ -212,13 +236,34 @@ impl<E: Executor> Command<E> {
         subject_id: &str,
         language: &str,
     ) -> anyhow::Result<Option<TextTranslationState>> {
-        Ok(self
+        let Some(mut translation) = self
             .load_text_translation_any(kind, subject_id, language)
             .await?
-            .filter(|translation| !translation.dropped))
+            .filter(|translation| !translation.dropped)
+        else {
+            return Ok(None);
+        };
+        // The mark stands while the text is the one it was made at.
+        translation.placeholder = self
+            .load_translation_placeholder(&translation.id)
+            .await?
+            .is_some_and(|mark| mark.version == translation.written_version);
+        Ok(Some(translation))
     }
 
-    /// The translation, dropped or not.
+    async fn load_translation_placeholder(
+        &self,
+        translation_id: &str,
+    ) -> anyhow::Result<Option<TranslationPlaceholderState>> {
+        translation_placeholder_projection()
+            .load(translation_id)
+            .tenant(&self.tenant)
+            .execute(&self.executor)
+            .await
+    }
+
+    /// The translation, dropped or not, as its own stream has it: whether
+    /// it is a placeholder is not read.
     pub async fn load_text_translation_any(
         &self,
         kind: TextKind,
@@ -631,10 +676,20 @@ impl<E: Executor> Command<E> {
         else {
             return Ok(());
         };
-        state
-            .write()?
+        // On the mark's own stream, at the text as it stands: the next
+        // `Written` leaves the mark behind.
+        let mut write = match self.load_translation_placeholder(&state.id).await? {
+            Some(mark) => mark.write()?,
+            None => {
+                let mut write = evento::append(&state.id);
+                write.original_version(0);
+                write
+            }
+        };
+        write
             .routing_key_opt(routing_key)
-            .event(&PlaceholderMarked {
+            .event(&Marked {
+                version: state.written_version,
                 marked_by: actor.to_owned(),
             })
             .tenant(&self.tenant)

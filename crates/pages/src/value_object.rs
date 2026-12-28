@@ -340,6 +340,12 @@ pub fn languages_id() -> String {
     evento::hash_ids(vec!["languages"])
 }
 
+/// The stream of the languages the shop is worded in for one country: one
+/// per tenant store, beside [`languages_id`]'s.
+pub fn language_countries_id() -> String {
+    evento::hash_ids(vec!["language-countries"])
+}
+
 /// What a translation words: one of the shop's pages or an article of its
 /// blog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

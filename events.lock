@@ -167,7 +167,6 @@ event timada-catalog/StockItem::Untracked { untracked_by: String }
 event timada-catalog/StockPointer::Rolled { generation: u32, rolled_by: String }
 event timada-catalog/StockTake::Restored { restored_by: String }
 event timada-catalog/StockTake::Taken { cart_id: String, lines: Vec<TakenLine>, taken_by: String }
-event timada-catalog/Translation::AiWritingDeclared { name: bool, description: bool, declared_by: String }
 event timada-catalog/Translation::AltsSet { alts: Vec<ImageAlt>, set_by: String }
 event timada-catalog/Translation::BodyWritten { body: String, written_by: String }
 event timada-catalog/Translation::Described { description: String, described_by: String }
@@ -176,6 +175,7 @@ event timada-catalog/Translation::Named { kind: String, subject_id: String, lang
 event timada-catalog/Translation::QuestionsSet { questions: Vec<CategoryQuestion>, set_by: String }
 event timada-catalog/Translation::SeoSet { meta_title: String, meta_description: String, set_by: String }
 event timada-catalog/TranslationSlug::Claimed { subject_id: String, version: u16 }
+event timada-catalog/TranslationWriting::AiWritingDeclared { subject_id: String, language: String, name: bool, description: bool, declared_by: String }
 event timada-catalog/Word::Unworded { unworded_by: String }
 event timada-catalog/Word::Worded { language: String, term: String, wording: String, worded_by: String }
 event timada-discounts/Discount::AmountSetByHand { currency: String, amount_cents: Option<u64>, set_by: String }
@@ -470,7 +470,7 @@ event timada-pages/ArticleSlug::Released unit
 event timada-pages/Crawlers::CrawlersSet { training_refused: bool, set_by: String }
 event timada-pages/GoogleTag::GoogleSaleValueSet { profit: bool, set_by: String }
 event timada-pages/GoogleTag::GoogleTagSet { analytics_id: Option<String>, ads_id: Option<String>, purchase_label: Option<String>, add_to_cart_label: Option<String>, begin_checkout_label: Option<String>, enhanced_conversions: bool, set_by: String }
-event timada-pages/Languages::CountriesSet { countries: Vec<String>, set_by: String }
+event timada-pages/LanguageCountries::CountriesSet { countries: Vec<String>, set_by: String }
 event timada-pages/Languages::LanguagesSet { main: String, others: Vec<String>, set_by: String }
 event timada-pages/MetaPixel::ConversionRefused { order_id: String, reason: String, refused_by: String }
 event timada-pages/MetaPixel::ConversionsTokenRemoved { removed_by: String }
@@ -495,9 +495,9 @@ event timada-pages/ShopWording::AnnouncementWorded { language: String, announcem
 event timada-pages/ShopWording::PopupWorded { language: String, title: String, text: String, worded_by: String }
 event timada-pages/SlugLanguages::Noted { language: String }
 event timada-pages/Translation::Dropped { dropped_by: String }
-event timada-pages/Translation::PlaceholderMarked { marked_by: String }
 event timada-pages/Translation::SeoSet { meta_title: String, meta_description: String, set_by: String }
 event timada-pages/Translation::Written { kind: String, subject_id: String, language: String, title: String, slug: String, summary: String, body: String, written_by: String }
+event timada-pages/TranslationPlaceholder::Marked { version: u16, marked_by: String }
 event timada-pages/TranslationSlug::Claimed { subject_id: String, version: u16 }
 event timada-proposals/Notice::MailClaimed { by: String, until: u64 }
 event timada-proposals/Notice::MailDeferred { retry_at: u64, attempts: u32, reason: String }

@@ -9,8 +9,10 @@
 use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_core::db::Db;
 pub use timada_pages::ShopLanguages;
-use timada_pages::aggregator::Languages;
-use timada_pages::languages_projection;
+use timada_pages::aggregator::{LanguageCountries, Languages};
+use timada_pages::{
+    language_countries_id, language_countries_projection, languages_id, languages_projection,
+};
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
 
@@ -43,16 +45,40 @@ pub async fn shop_languages(cx: &Cx) -> Result<Option<ShopLanguages>> {
 #[evento::subscription_all]
 pub(crate) async fn on_languages_event<E: Executor>(
     context: &Context<'_, E>,
-    event: RawEvent<Languages>,
+    _event: RawEvent<Languages>,
 ) -> anyhow::Result<()> {
+    copy_languages(context).await
+}
+
+/// Copies the languages the shop is worded in for a country as they stand.
+#[evento::subscription_all]
+pub(crate) async fn on_language_countries_event<E: Executor>(
+    context: &Context<'_, E>,
+    _event: RawEvent<LanguageCountries>,
+) -> anyhow::Result<()> {
+    copy_languages(context).await
+}
+
+/// The one row, whole, from the two streams that say it: the languages and
+/// the ones worded for a country. Whichever event comes first writes what
+/// both say by then, so the order they arrive in does not matter. A shop
+/// has countries only once it has languages: until those are set, nothing
+/// is copied.
+async fn copy_languages<E: Executor>(context: &Context<'_, E>) -> anyhow::Result<()> {
     let db: Db = context.extract();
     let Some(state) = languages_projection()
-        .load(&event.aggregate_id)
+        .load(languages_id())
         .execute(context.executor)
         .await?
     else {
         return Ok(());
     };
+    let countries = language_countries_projection()
+        .load(language_countries_id())
+        .execute(context.executor)
+        .await?
+        .map(|state| state.countries)
+        .unwrap_or_default();
     db.execute(
         "INSERT INTO storefront_languages (id, main, others_json, countries_json)
          VALUES (1, ?1, ?2, ?3)
@@ -61,11 +87,11 @@ pub(crate) async fn on_languages_event<E: Executor>(
         (
             state.main.as_str(),
             serde_json::to_string(&state.others)?,
-            serde_json::to_string(&state.countries)?,
+            serde_json::to_string(&countries)?,
         ),
     )
     .await?;
     // A language worded for a country reads what its language says from
     // its first day.
-    crate::translations::follow_languages(&db, &state.countries).await
+    crate::translations::follow_languages(&db, &countries).await
 }

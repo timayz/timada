@@ -123,18 +123,29 @@ async fn a_shop_is_worded_for_a_country_beside_its_languages() {
         codes(&["en-gb", "en-us", "fr-be", "de", "de-ch"])
     );
 
-    // The same again writes nothing; the countries alone, one event.
+    // The same again writes nothing; the countries alone, one event, on
+    // the stream of their own: the languages' is the one a storefront
+    // built before the countries reads whole.
     let version = || async {
-        timada_pages::languages_projection()
+        let languages = timada_pages::languages_projection()
             .load(timada_pages::languages_id())
             .tenant(TENANT)
             .execute(pages.executor())
             .await
             .unwrap()
             .unwrap()
-            .aggregate_version
+            .aggregate_version;
+        let countries = timada_pages::language_countries_projection()
+            .load(timada_pages::language_countries_id())
+            .tenant(TENANT)
+            .execute(pages.executor())
+            .await
+            .unwrap()
+            .unwrap()
+            .aggregate_version;
+        (languages, countries)
     };
-    assert_eq!(version().await, 2);
+    assert_eq!(version().await, (1, 1));
     pages
         .set_languages(
             ALICE,
@@ -143,12 +154,12 @@ async fn a_shop_is_worded_for_a_country_beside_its_languages() {
         )
         .await
         .unwrap();
-    assert_eq!(version().await, 2);
+    assert_eq!(version().await, (1, 1));
     pages
         .set_languages(ALICE, "fr", &codes(&["de", "de-ch"]))
         .await
         .unwrap();
-    assert_eq!(version().await, 3);
+    assert_eq!(version().await, (1, 2));
     let set = pages.languages().await.unwrap().unwrap();
     assert_eq!(
         (set.others, set.countries),
@@ -159,7 +170,7 @@ async fn a_shop_is_worded_for_a_country_beside_its_languages() {
         .set_languages(ALICE, "en", &codes(&["de-ch"]))
         .await
         .unwrap();
-    assert_eq!(version().await, 4);
+    assert_eq!(version().await, (2, 2));
     let set = pages.languages().await.unwrap().unwrap();
     assert_eq!(set.main, "en");
     assert_eq!((set.others, set.countries), (codes(&[]), codes(&["de-ch"])));

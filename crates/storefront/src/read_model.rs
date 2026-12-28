@@ -80,6 +80,7 @@ pub fn catalog_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(crate::newsletter_popup::on_newsletter_popup_event())
         .handler(crate::crawlers::on_crawlers_event())
         .handler(crate::languages::on_languages_event())
+        .handler(crate::languages::on_language_countries_event())
         .handler(crate::translations::on_translation_event())
         .handler(crate::translations::on_text_translation_event())
         .handler(crate::words::on_word_event())

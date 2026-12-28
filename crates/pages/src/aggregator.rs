@@ -277,8 +277,16 @@ pub enum Languages {
         others: Vec<String>,
         set_by: String,
     },
-    /// The languages the storefront is also worded in for one country,
-    /// whole, each as `en-gb`
+}
+
+/// The languages a shop's storefront is also worded in for one country
+/// (« English, United Kingdom »): one stream per shop, with the id
+/// [`language_countries_id`](crate::language_countries_id). A stream of its
+/// own, not one more event of [`Languages`]: a storefront built before it
+/// reads that one whole, and would stop at an event it does not know.
+#[evento::aggregate(name = "timada-pages/LanguageCountries")]
+pub enum LanguageCountries {
+    /// The list whole, each as `en-gb`
     /// ([`country_language`](timada_core::languages::country_language)),
     /// none twice. Each has its own addresses (`/en-gb/…`) and may have its
     /// own translations; what it leaves unsaid is read from its language's
@@ -328,10 +336,24 @@ pub mod translation {
         /// The translation is gone, whole: the text is read in the main
         /// language again, and its slug in this one is free.
         Dropped { dropped_by: String },
-        /// What the translation holds is not the merchant's text yet: it
-        /// says what to write there, as a seed file does. It stays so
-        /// until the next `Written`, or until it is dropped.
-        PlaceholderMarked { marked_by: String },
+    }
+
+    /// Whether what a translation holds is not the merchant's text yet,
+    /// words that say what to write there, as a seed file's: one stream
+    /// per translation, with the translation's own id
+    /// ([`text_translation_id`](crate::text_translation_id)). A stream of
+    /// its own, not one more event of [`Translation`]: a storefront built
+    /// before it reads that one whole, and would stop at an event it does
+    /// not know; and a placeholder is the back office's business, shoppers
+    /// read it as it stands.
+    #[evento::aggregate(name = "timada-pages/TranslationPlaceholder")]
+    pub enum TranslationPlaceholder {
+        /// `version` is the version of the translation at its last
+        /// `Written` when the mark was made: the mark stands while the
+        /// translation is still at that text, and falls by itself at the
+        /// next `Written` or once it is dropped, with nothing more to
+        /// write here.
+        Marked { version: u16, marked_by: String },
     }
 
     /// The index `(language, slug) → article`: one stream per slug of a
