@@ -105,6 +105,13 @@ impl TranslationState {
 }
 
 pub fn translation_projection<E: Executor>() -> Projection<E, TranslationState> {
+    translation_reading().strict()
+}
+
+/// [`translation_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn translation_reading<E: Executor>() -> Projection<E, TranslationState> {
     Projection::new::<Translation>()
         .handler(on_named())
         .handler(on_described())
@@ -113,7 +120,6 @@ pub fn translation_projection<E: Executor>() -> Projection<E, TranslationState> 
         .handler(on_questions_set())
         .handler(on_alts_set())
         .handler(on_dropped())
-        .strict()
 }
 
 #[evento::handler]

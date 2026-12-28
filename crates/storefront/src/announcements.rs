@@ -8,7 +8,7 @@
 use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_core::db::{Db, FromRow, execute};
 use timada_pages::aggregator::Announcements;
-use timada_pages::{announcements_projection, render_announcement};
+use timada_pages::{announcements_reading, render_announcement};
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
 
@@ -80,7 +80,7 @@ pub(crate) async fn on_announcements_event<E: Executor>(
     event: RawEvent<Announcements>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let shown: Vec<_> = announcements_projection()
+    let shown: Vec<_> = announcements_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

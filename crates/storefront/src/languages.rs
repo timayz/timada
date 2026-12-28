@@ -11,7 +11,7 @@ use timada_core::db::Db;
 pub use timada_pages::ShopLanguages;
 use timada_pages::aggregator::{LanguageCountries, Languages};
 use timada_pages::{
-    language_countries_id, language_countries_projection, languages_id, languages_projection,
+    language_countries_id, language_countries_reading, languages_id, languages_reading,
 };
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
@@ -66,14 +66,14 @@ pub(crate) async fn on_language_countries_event<E: Executor>(
 /// is copied.
 async fn copy_languages<E: Executor>(context: &Context<'_, E>) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let Some(state) = languages_projection()
+    let Some(state) = languages_reading()
         .load(languages_id())
         .execute(context.executor)
         .await?
     else {
         return Ok(());
     };
-    let countries = language_countries_projection()
+    let countries = language_countries_reading()
         .load(language_countries_id())
         .execute(context.executor)
         .await?

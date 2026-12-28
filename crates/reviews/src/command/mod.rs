@@ -112,6 +112,13 @@ impl ReviewState {
 }
 
 pub fn review_projection<E: Executor>() -> Projection<E, ReviewState> {
+    review_reading().strict()
+}
+
+/// [`review_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn review_reading<E: Executor>() -> Projection<E, ReviewState> {
     Projection::new::<crate::aggregator::Review>()
         .handler(on_submitted())
         .handler(on_published())
@@ -120,7 +127,6 @@ pub fn review_projection<E: Executor>() -> Projection<E, ReviewState> {
         .handler(on_revised())
         .handler(on_replied())
         .handler(on_reply_removed())
-        .strict()
 }
 
 #[evento::handler]

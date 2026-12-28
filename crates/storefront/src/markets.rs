@@ -16,7 +16,7 @@
 
 use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_catalog::aggregator::market::{CountryPrice, Markets};
-use timada_catalog::{CountryAmount, country_price_projection, markets_projection};
+use timada_catalog::{CountryAmount, country_price_reading, markets_reading};
 use timada_core::db::{Connection, Db, execute, fetch_all, fetch_optional};
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
@@ -314,7 +314,7 @@ pub(crate) async fn on_markets_event<E: Executor>(
     event: RawEvent<Markets>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let Some(state) = markets_projection()
+    let Some(state) = markets_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -353,7 +353,7 @@ pub(crate) async fn on_country_price_event<E: Executor>(
         return Ok(());
     }
     let db: Db = context.extract();
-    let Some(state) = country_price_projection()
+    let Some(state) = country_price_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

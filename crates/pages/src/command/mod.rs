@@ -146,6 +146,13 @@ impl PageState {
 }
 
 pub fn page_projection<E: Executor>() -> Projection<E, PageState> {
+    page_reading().strict()
+}
+
+/// [`page_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn page_reading<E: Executor>() -> Projection<E, PageState> {
     Projection::new::<crate::aggregator::Page>()
         .handler(on_created())
         .handler(on_edited())
@@ -156,7 +163,6 @@ pub fn page_projection<E: Executor>() -> Projection<E, PageState> {
         .handler(on_image_added())
         .handler(on_image_removed())
         .handler(on_deleted())
-        .strict()
 }
 
 #[evento::handler]

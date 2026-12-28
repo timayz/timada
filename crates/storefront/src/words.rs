@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_catalog::aggregator::translation::Word;
-use timada_catalog::{word_key, word_projection};
+use timada_catalog::{word_key, word_reading};
 use timada_core::db::{Db, placeholders};
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
@@ -102,7 +102,7 @@ pub(crate) async fn on_word_event<E: Executor>(
     event: RawEvent<Word>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let Some(state) = word_projection()
+    let Some(state) = word_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

@@ -13,7 +13,7 @@ use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_core::FormerSlug;
 use timada_core::db::{Connection, Db, execute, fetch_all};
 use timada_pages::aggregator::Redirects;
-use timada_pages::redirects_projection;
+use timada_pages::redirects_reading;
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
 
@@ -348,7 +348,7 @@ pub(crate) async fn on_redirects_event<E: Executor>(
     event: RawEvent<Redirects>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let redirects = redirects_projection()
+    let redirects = redirects_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

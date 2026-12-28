@@ -10,7 +10,7 @@
 use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_core::db::{Db, FromRow, execute};
 use timada_pages::aggregator::Page;
-use timada_pages::{PageState, markdown_text, page_projection, render_markdown};
+use timada_pages::{PageState, markdown_text, page_reading, render_markdown};
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
 use topcoat_router::error::not_found;
@@ -200,7 +200,7 @@ pub(crate) async fn on_page_event<E: Executor>(
     event: RawEvent<Page>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let Some(page) = page_projection()
+    let Some(page) = page_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

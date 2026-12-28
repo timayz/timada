@@ -27,7 +27,7 @@ use timada_orders::OrderState;
 
 use crate::source::Browser;
 use timada_pages::aggregator::MetaPixel;
-use timada_pages::meta_pixel_projection;
+use timada_pages::meta_pixel_reading;
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
 use topcoat_router::request::{headers, original_uri};
@@ -82,7 +82,7 @@ pub(crate) async fn on_meta_pixel_event<E: Executor>(
     event: RawEvent<MetaPixel>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let pixel = meta_pixel_projection()
+    let pixel = meta_pixel_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?;

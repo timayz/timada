@@ -8,7 +8,7 @@
 use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_core::db::{Db, FromRow};
 use timada_pages::aggregator::NewsletterPopup as Popup;
-use timada_pages::newsletter_popup_projection;
+use timada_pages::newsletter_popup_reading;
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
 
@@ -66,7 +66,7 @@ pub(crate) async fn on_newsletter_popup_event<E: Executor>(
     event: RawEvent<Popup>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let settings = newsletter_popup_projection()
+    let settings = newsletter_popup_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

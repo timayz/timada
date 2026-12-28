@@ -496,15 +496,42 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         // while a shop on an earlier library passed them by: its copy
         // starts again, once, and reads them.
         Migration::up(COPY_AGAIN, FORGET_CURSOR),
+        // The kinds of event the copy passed over, a row each: ones its
+        // library has no handler for, written by a dashboard newer than the
+        // shop. What the status says of them.
+        Migration::up(
+            "0008_passed_over",
+            "CREATE TABLE storefront_passed_over (
+            -- The aggregate and the event, as the store names them.
+            event TEXT NOT NULL PRIMARY KEY,
+            count INTEGER NOT NULL,
+            -- The stream of the last one, and its version there.
+            stream TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            -- Unix seconds of the first and of the last.
+            since INTEGER NOT NULL,
+            last_at INTEGER NOT NULL
+        );",
+        ),
     ],
 );
 
 /// Forgets where the catalog subscription stands: it starts again from the
 /// first event and writes every row once more, whole, over the copy the
 /// shop goes on serving meanwhile. What a migration runs when its release
-/// makes the copy follow one more stream, and what
-/// [`copy_again`] runs when asked.
+/// makes the copy follow one more stream. From `0008_passed_over` on such
+/// a migration runs [`START_AGAIN`], which the release that makes the
+/// library know one more event of a stream it follows needs too: a shop
+/// on an earlier one passed over those it met.
 const FORGET_CURSOR: &str = "DELETE FROM subscriber WHERE key = 'storefront/catalog';";
+
+/// [`FORGET_CURSOR`], and what was noted of the events passed over: the
+/// copy that starts again notes the ones it still does not know. What
+/// [`copy_again`] runs when asked.
+const START_AGAIN: &[&str] = &[
+    "DELETE FROM subscriber WHERE key = 'storefront/catalog'",
+    "DELETE FROM storefront_passed_over",
+];
 
 const FIRST: &str = "0001_storefront";
 const COPY_AGAIN: &str = "0007_copy_again";
@@ -588,6 +615,7 @@ pub const TABLES: &[&str] = &[
     "storefront_country_listings",
     "storefront_country_delivery",
     "storefront_country_delivery_defaults",
+    "storefront_passed_over",
 ];
 
 /// Applies the library's pending migrations to the local database (evento's
@@ -612,7 +640,9 @@ pub async fn migrate(db: &Db) -> anyhow::Result<()> {
 /// it had until each is rewritten. The library's tables must be there
 /// ([`migrate`]).
 pub async fn copy_again(db: &Db) -> anyhow::Result<()> {
-    db.execute(FORGET_CURSOR.trim_end_matches(';'), ()).await?;
+    for statement in START_AGAIN {
+        db.execute(statement, ()).await?;
+    }
     Ok(())
 }
 
@@ -624,10 +654,8 @@ mod tests {
     /// migration, or from one that forgets the cursor.
     #[test]
     fn a_stream_followed_since_comes_with_a_copy_started_again() {
-        let mut followed: Vec<&str> = crate::read_model::catalog_handlers::<evento::Evento>()
-            .iter()
-            .map(|handler| handler.aggregate_type())
-            .collect();
+        let handlers = crate::read_model::catalog_handlers::<evento::Evento>();
+        let mut followed: Vec<&str> = handlers.iter().map(|handler| handler.handles()).collect();
         followed.sort_unstable();
         let listed: Vec<&str> = COPIED_FROM.iter().map(|(stream, _)| *stream).collect();
         assert_eq!(

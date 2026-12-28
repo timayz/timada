@@ -13,7 +13,7 @@ use timada_core::db::Db;
 use crate::config::StoreConfig;
 use crate::db::StoreDb;
 use crate::error::StoreUnavailable;
-use crate::held::{Held, HeldEvent};
+use crate::held::{Held, HeldEvent, PassedOver};
 use crate::money::MoneyFormat;
 use crate::read_model::watched_catalog_subscription;
 
@@ -75,6 +75,11 @@ pub struct StoreStatus {
     /// shoppers off it until it reads low. Unknown until the subscription
     /// first ran.
     pub lag_seconds: Option<i64>,
+    /// The kinds of event the copy passed over, ones this library has no
+    /// handler for: the dashboard is newer than the shop, and what those
+    /// events say is missing from the pages until the shop is rebuilt on a
+    /// later release. Empty for a shop that knows all it was told.
+    pub passed_over: Vec<PassedOver>,
 }
 
 /// Where the catalog subscription stands.
@@ -322,6 +327,7 @@ impl Store {
             products,
             last_event_at,
             lag_seconds,
+            passed_over: crate::held::passed_over(db).await.unwrap_or_default(),
         }
     }
 

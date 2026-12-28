@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_core::db::{Db, execute};
 use timada_pages::aggregator::ShopWording;
-use timada_pages::shop_wording_projection;
+use timada_pages::shop_wording_reading;
 
 /// The keys of the pop-up's title and of its text.
 pub(crate) const POPUP_TITLE: &str = "popup:title";
@@ -49,7 +49,7 @@ pub(crate) async fn on_shop_wording_event<E: Executor>(
     event: RawEvent<ShopWording>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let Some(state) = shop_wording_projection()
+    let Some(state) = shop_wording_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

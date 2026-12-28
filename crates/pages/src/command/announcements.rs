@@ -83,6 +83,13 @@ impl AnnouncementsState {
 }
 
 pub fn announcements_projection<E: Executor>() -> evento::Projection<E, AnnouncementsState> {
+    announcements_reading().strict()
+}
+
+/// [`announcements_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn announcements_reading<E: Executor>() -> evento::Projection<E, AnnouncementsState> {
     evento::Projection::new::<crate::aggregator::Announcements>()
         .handler(on_announcement_added())
         .handler(on_announcement_changed())
@@ -90,7 +97,6 @@ pub fn announcements_projection<E: Executor>() -> evento::Projection<E, Announce
         .handler(on_announcement_shown())
         .handler(on_announcement_moved())
         .handler(on_announcement_removed())
-        .strict()
 }
 
 #[evento::handler]

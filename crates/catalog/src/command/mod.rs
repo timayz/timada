@@ -630,6 +630,13 @@ impl ProductState {
 }
 
 pub fn product_projection<E: Executor>() -> Projection<E, ProductState> {
+    product_reading().strict()
+}
+
+/// [`product_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn product_reading<E: Executor>() -> Projection<E, ProductState> {
     Projection::new::<crate::aggregator::Product>()
         .handler(on_created())
         .handler(on_renamed())
@@ -676,7 +683,6 @@ pub fn product_projection<E: Executor>() -> Projection<E, ProductState> {
         .handler(on_feed_listing_set())
         .handler(on_compare_at_set())
         .handler(on_variant_compare_at_set())
-        .strict()
 }
 
 #[evento::handler]
@@ -1444,6 +1450,13 @@ pub struct CategoryState {
 }
 
 pub fn category_projection<E: Executor>() -> Projection<E, CategoryState> {
+    category_reading().strict()
+}
+
+/// [`category_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn category_reading<E: Executor>() -> Projection<E, CategoryState> {
     Projection::new::<crate::aggregator::category::Category>()
         .handler(on_category_created())
         .handler(on_category_renamed())
@@ -1461,7 +1474,6 @@ pub fn category_projection<E: Executor>() -> Projection<E, CategoryState> {
         .handler(on_category_published())
         .handler(on_category_kept_out_of_ads())
         .handler(on_category_allowed_in_ads())
-        .strict()
 }
 
 #[evento::handler]

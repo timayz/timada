@@ -18,9 +18,14 @@ pub struct BestSellersState {
 }
 
 pub fn best_sellers_projection<E: Executor>() -> Projection<E, BestSellersState> {
-    Projection::new::<BestSellers>()
-        .handler(on_ranked())
-        .strict()
+    best_sellers_reading().strict()
+}
+
+/// [`best_sellers_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn best_sellers_reading<E: Executor>() -> Projection<E, BestSellersState> {
+    Projection::new::<BestSellers>().handler(on_ranked())
 }
 
 #[evento::handler]

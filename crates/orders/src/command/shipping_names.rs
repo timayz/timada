@@ -23,9 +23,14 @@ pub struct ShippingNamesState {
 }
 
 pub fn shipping_names_projection<E: Executor>() -> Projection<E, ShippingNamesState> {
-    Projection::new::<ShippingNames>()
-        .handler(on_method_named())
-        .strict()
+    shipping_names_reading().strict()
+}
+
+/// [`shipping_names_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn shipping_names_reading<E: Executor>() -> Projection<E, ShippingNamesState> {
+    Projection::new::<ShippingNames>().handler(on_method_named())
 }
 
 #[evento::handler]

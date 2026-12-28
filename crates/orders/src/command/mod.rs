@@ -2494,11 +2494,17 @@ impl ShippingMethodsState {
 }
 
 pub fn shipping_methods_projection<E: Executor>() -> Projection<E, ShippingMethodsState> {
+    shipping_methods_reading().strict()
+}
+
+/// [`shipping_methods_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn shipping_methods_reading<E: Executor>() -> Projection<E, ShippingMethodsState> {
     Projection::new::<crate::aggregator::ShippingMethods>()
         .handler(on_method_added())
         .handler(on_method_changed())
         .handler(on_method_removed())
-        .strict()
 }
 
 #[evento::handler]

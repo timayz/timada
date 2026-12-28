@@ -13,7 +13,7 @@ use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_core::db::{Db, FromRow, execute};
 use timada_pages::aggregator::article::Article;
 pub use timada_pages::{ArticleBlock, ArticleHeading};
-use timada_pages::{ArticleState, article_projection, article_text, render_article};
+use timada_pages::{ArticleState, article_reading, article_text, render_article};
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
 use topcoat_router::error::not_found;
@@ -302,7 +302,7 @@ pub(crate) async fn on_article_event<E: Executor>(
     event: RawEvent<Article>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let Some(article) = article_projection()
+    let Some(article) = article_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

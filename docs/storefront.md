@@ -1278,9 +1278,14 @@ the page (`storefront/src/app/emails/opt_out/token`).
 ## What a released storefront reads
 
 A shop is built on the library at a release's tag and is not rebuilt when the
-dashboard is. Its one subscription loads each stream it follows whole, with a projection
-that fails on an event it does not know: one more event on such a stream would stop
-every shop built before it, for good, at that event.
+dashboard is. Up to v0.3.2 its one subscription loads each stream it follows whole, with
+a projection that fails on an event it does not know: one more event on such a stream
+stops every shop built on those releases, for good, at that event. A later library
+passes over such an event and says so in its status (`passed_over`): it reads each
+stream with the write model's handlers and without its check that every event is known
+(`product_reading()` beside `product_projection()`). That is a net, not a licence: what
+the event says is missing from the shop until it is rebuilt, and an event that changes
+what the others mean (a new way to withdraw a product) would leave the page wrong.
 
 So a stream a storefront's key reads (`catalog_reads()` in
 `dashboard/src/read_only_store.rs`) never gains an event once a release holds it. What
@@ -1306,7 +1311,9 @@ stream before. Each row is written whole, over the copy the pages go on serving;
 large shop reads `lag_seconds` high for a while. `COPIED_FROM` names, for each stream
 followed, the migration from which a copy holds it, and a test holds it to the
 subscription's handlers. `storefront resync` (`copy_again`) does the same by hand, on a
-shop that is stopped.
+shop that is stopped. The release that makes the library know one more event of a
+stream it already follows needs the same migration (`START_AGAIN`, which also empties
+the notes of what was passed over): the shops before it passed over those they met.
 
 `dashboard/tests/storefront_streams.rs` holds the rule: it compares `events.lock` with
 the last release tag's and fails on an event more on an aggregate of `catalog_reads()`
@@ -1315,7 +1322,7 @@ that the release already had. An aggregate born since the release may still grow
 ## `GET /store/status`
 
 ```json
-{ "connected": true, "subscription": { "state": "running" }, "products": 12, "last_event_at": 1760000000, "lag_seconds": 0 }
+{ "connected": true, "subscription": { "state": "running" }, "products": 12, "last_event_at": 1760000000, "lag_seconds": 0, "passed_over": [] }
 ```
 
 `connected` is a request to the store made just now (503 when it fails); `subscription`
@@ -1334,11 +1341,23 @@ balancer can keep shoppers off it until it reads low.
 
 Nothing after that event is copied until it goes through: prices and stock stay as they
 were at `since`. A failure that passes (the store was slow to answer) reads `held` for a
-moment and `running` again. One that stays, with « no handler » in its error, is an event
-of a kind this library does not know, written by a dashboard newer than the shop: rebuild
-the shop on a later release. The answer stays 200: the shop still serves the copy it has,
+moment and `running` again. The answer stays 200: the shop still serves the copy it has,
 and a balancer that took every pod of it out would do worse. A monitor watches
 `subscription.state` and `since`.
+
+`passed_over` lists the kinds of event the copy passed over: ones this library has no
+handler for, which a dashboard newer than the shop wrote.
+
+```json
+"passed_over": [ { "event": "timada-pages/Languages::LaterSaid", "count": 3, "stream": "…", "version": 2,
+                   "since": 1760000000, "last_at": 1760003600 } ]
+```
+
+The copy goes on: every other event, on that stream too, is copied as before. What those
+events say is missing from the pages until the shop is rebuilt on a release that knows
+them, whose first start reads the shop again from the beginning. Not empty means: take
+a later release. The count says how much, not exactly (an event delivered twice is
+counted twice), and starts again with the copy.
 
 ## Looking at the pages without a store
 

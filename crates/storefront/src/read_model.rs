@@ -38,15 +38,15 @@ use std::sync::{Arc, Mutex};
 use evento::{
     Executor,
     metadata::RawEvent,
-    subscription::{Context, Handler, SubscriptionBuilder},
+    subscription::{Context, SubscriptionBuilder},
 };
 use timada_catalog::aggregator::category::Category;
 use timada_catalog::aggregator::stock::StockItem;
 use timada_catalog::aggregator::{BestSellers, DeliveryDefault, ListingFilters, Product};
 use timada_catalog::{
-    CategoryLink, CategoryState, ProductState, StockState, StockSummary, best_sellers_projection,
-    category_counts, category_projection, delivery_default_projection, listing_filters_projection,
-    product_projection, stock_projection,
+    CategoryLink, CategoryState, ProductState, StockState, StockSummary, best_sellers_reading,
+    category_counts, category_reading, delivery_default_reading, listing_filters_reading,
+    product_reading, stock_reading,
 };
 use timada_core::FormerSlug;
 use timada_core::db::{
@@ -54,9 +54,9 @@ use timada_core::db::{
     search_key,
 };
 use timada_reviews::aggregator::Review;
-use timada_reviews::{ReviewState, review_projection};
+use timada_reviews::{ReviewState, review_reading};
 
-use crate::held::{Held, Watched};
+use crate::held::{Followed, Held, Watched};
 use crate::redirects::write_former_slugs;
 
 /// The cursor identity of the catalog subscription, in the local database.
@@ -88,36 +88,49 @@ pub(crate) fn watched_catalog_subscription<E: Executor>(
 /// comes with a migration that forgets the cursor, so a shop that takes
 /// the release on the copy it had reads what was written there before
 /// (`COPIED_FROM` in `migrations.rs`, which a test holds this list to).
-pub(crate) fn catalog_handlers<E: Executor>() -> Vec<Box<dyn Handler<E>>> {
+pub(crate) fn catalog_handlers<E: Executor>() -> Vec<Followed<E>> {
+    use timada_catalog::aggregator as catalog;
+    use timada_orders::aggregator as orders;
+    use timada_pages::aggregator as pages;
     vec![
-        Box::new(on_product_event()),
-        Box::new(on_category_event()),
-        Box::new(on_stock_event()),
-        Box::new(on_review_event()),
-        Box::new(crate::pages::on_page_event()),
-        Box::new(crate::articles::on_article_event()),
-        Box::new(crate::announcements::on_announcements_event()),
-        Box::new(crate::redirects::on_redirects_event()),
-        Box::new(crate::google_tag::on_google_tag_event()),
-        Box::new(crate::meta_pixel::on_meta_pixel_event()),
-        Box::new(crate::newsletter_popup::on_newsletter_popup_event()),
-        Box::new(crate::crawlers::on_crawlers_event()),
-        Box::new(crate::languages::on_languages_event()),
-        Box::new(crate::languages::on_language_countries_event()),
-        Box::new(crate::translations::on_translation_event()),
-        Box::new(crate::translations::on_text_translation_event()),
-        Box::new(crate::words::on_word_event()),
-        Box::new(crate::wordings::on_shop_wording_event()),
-        Box::new(crate::terms::on_shipping_methods_event()),
-        Box::new(crate::terms::on_shipping_names_event()),
-        Box::new(crate::terms::on_return_policy_event()),
-        Box::new(on_delivery_default_event()),
-        Box::new(on_best_sellers_event()),
-        Box::new(on_listing_filters_event()),
-        Box::new(crate::markets::on_markets_event()),
-        Box::new(crate::markets::on_country_price_event()),
-        Box::new(crate::delivery::on_country_delivery_event()),
-        Box::new(crate::delivery::on_country_delivery_defaults_event()),
+        Followed::new::<Product>(on_product_event()),
+        Followed::new::<Category>(on_category_event()),
+        Followed::new::<StockItem>(on_stock_event()),
+        Followed::new::<Review>(on_review_event()),
+        Followed::new::<pages::Page>(crate::pages::on_page_event()),
+        Followed::new::<pages::article::Article>(crate::articles::on_article_event()),
+        Followed::new::<pages::Announcements>(crate::announcements::on_announcements_event()),
+        Followed::new::<pages::Redirects>(crate::redirects::on_redirects_event()),
+        Followed::new::<pages::GoogleTag>(crate::google_tag::on_google_tag_event()),
+        Followed::new::<pages::MetaPixel>(crate::meta_pixel::on_meta_pixel_event()),
+        Followed::new::<pages::NewsletterPopup>(
+            crate::newsletter_popup::on_newsletter_popup_event(),
+        ),
+        Followed::new::<pages::Crawlers>(crate::crawlers::on_crawlers_event()),
+        Followed::new::<pages::Languages>(crate::languages::on_languages_event()),
+        Followed::new::<pages::LanguageCountries>(crate::languages::on_language_countries_event()),
+        Followed::new::<catalog::translation::Translation>(
+            crate::translations::on_translation_event(),
+        ),
+        Followed::new::<pages::translation::Translation>(
+            crate::translations::on_text_translation_event(),
+        ),
+        Followed::new::<catalog::translation::Word>(crate::words::on_word_event()),
+        Followed::new::<pages::ShopWording>(crate::wordings::on_shop_wording_event()),
+        Followed::new::<orders::ShippingMethods>(crate::terms::on_shipping_methods_event()),
+        Followed::new::<orders::ShippingNames>(crate::terms::on_shipping_names_event()),
+        Followed::new::<orders::ReturnPolicy>(crate::terms::on_return_policy_event()),
+        Followed::new::<DeliveryDefault>(on_delivery_default_event()),
+        Followed::new::<BestSellers>(on_best_sellers_event()),
+        Followed::new::<ListingFilters>(on_listing_filters_event()),
+        Followed::new::<catalog::market::Markets>(crate::markets::on_markets_event()),
+        Followed::new::<catalog::market::CountryPrice>(crate::markets::on_country_price_event()),
+        Followed::new::<catalog::country_delivery::CountryDelivery>(
+            crate::delivery::on_country_delivery_event(),
+        ),
+        Followed::new::<catalog::country_delivery::CountryDeliveryDefaults>(
+            crate::delivery::on_country_delivery_defaults_event(),
+        ),
     ]
 }
 
@@ -192,7 +205,7 @@ async fn on_product_event<E: Executor>(
         return Ok(());
     }
     let db: Db = context.extract();
-    let Some(product) = product_projection()
+    let Some(product) = product_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -218,7 +231,7 @@ async fn on_delivery_default_event<E: Executor>(
         return Ok(());
     }
     let db: Db = context.extract();
-    let state = delivery_default_projection()
+    let state = delivery_default_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?;
@@ -307,7 +320,7 @@ async fn on_stock_event<E: Executor>(
         return Ok(());
     }
     let db: Db = context.extract();
-    let Some(stock) = stock_projection()
+    let Some(stock) = stock_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -334,7 +347,7 @@ async fn on_stock_event<E: Executor>(
             recount_stock(&db, &stock).await?;
         }
         _ => {
-            let product = product_projection()
+            let product = product_reading()
                 .load(&stock.product_id)
                 .execute(context.executor)
                 .await?;
@@ -468,7 +481,7 @@ async fn on_category_event<E: Executor>(
         return Ok(());
     }
     let db: Db = context.extract();
-    let Some(category) = category_projection()
+    let Some(category) = category_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -490,7 +503,7 @@ async fn on_review_event<E: Executor>(
         return Ok(());
     }
     let db: Db = context.extract();
-    let Some(review) = review_projection()
+    let Some(review) = review_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -1230,7 +1243,7 @@ async fn on_best_sellers_event<E: Executor>(
         return Ok(());
     }
     let db: Db = context.extract();
-    let Some(state) = best_sellers_projection()
+    let Some(state) = best_sellers_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -1256,7 +1269,7 @@ async fn on_listing_filters_event<E: Executor>(
         return Ok(());
     }
     let db: Db = context.extract();
-    let Some(state) = listing_filters_projection()
+    let Some(state) = listing_filters_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

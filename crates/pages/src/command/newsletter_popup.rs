@@ -33,9 +33,14 @@ pub struct NewsletterPopupState {
 }
 
 pub fn newsletter_popup_projection<E: Executor>() -> evento::Projection<E, NewsletterPopupState> {
-    evento::Projection::new::<crate::aggregator::NewsletterPopup>()
-        .handler(on_popup_set())
-        .strict()
+    newsletter_popup_reading().strict()
+}
+
+/// [`newsletter_popup_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn newsletter_popup_reading<E: Executor>() -> evento::Projection<E, NewsletterPopupState> {
+    evento::Projection::new::<crate::aggregator::NewsletterPopup>().handler(on_popup_set())
 }
 
 #[evento::handler]
