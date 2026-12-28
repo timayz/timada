@@ -503,6 +503,9 @@ async fn issue_exchanges<E: Executor>(
 ) -> anyhow::Result<()> {
     let store: TenantStore = context.extract();
     let invoicing = timada_invoicing::Command::new(store.0, tenant_id);
+    // The exchanges gone through so far: what one sent, a later one may
+    // take back.
+    let mut earlier = Vec::new();
     for answer in order.replacements.iter().filter(|answer| answer.paid) {
         let Some(taken) = &answer.accepted else {
             continue;
@@ -511,12 +514,15 @@ async fn issue_exchanges<E: Executor>(
             continue;
         }
         let key = answer.version.to_string();
+        let before = earlier.clone();
+        earlier.push(key.clone());
         if invoicing.load_exchange(&order.id, &key).await?.is_some() {
             continue;
         }
         let exchange = NewExchange {
             order_id: order.id.clone(),
             key,
+            earlier: before,
             returned: answer.replaced.iter().map(invoice_line).collect(),
             // Line for line, at the price paid.
             sent: answer

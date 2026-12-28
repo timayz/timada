@@ -608,6 +608,7 @@ async fn goods_sent_in_place_of_others_get_a_credit_note_and_an_invoice() {
     let exchange = NewExchange {
         order_id: "o1".into(),
         key: "7".into(),
+        earlier: Vec::new(),
         returned: vec![exchange_line("Mug", 1250, "standard")],
         sent: vec![exchange_line("Cup", 1250, "standard")],
         discount_cents: 0,
@@ -737,6 +738,7 @@ async fn an_exchange_keeps_the_discount_and_each_kind_of_goods_its_rate() {
     let exchange = NewExchange {
         order_id: "o1".into(),
         key: "9".into(),
+        earlier: Vec::new(),
         returned: vec![exchange_line("Mug", 1250, "standard")],
         sent: vec![exchange_line("Atlas", 1250, "books")],
         discount_cents: 250,
@@ -822,6 +824,7 @@ async fn an_exchange_is_taxed_as_its_sale_was_and_counts_no_distance_sale() {
             NewExchange {
                 order_id: "o1".into(),
                 key: "3".into(),
+                earlier: Vec::new(),
                 returned: vec![lamp("Lamp")],
                 sent: vec![lamp("Lantern")],
                 discount_cents: 0,
@@ -871,6 +874,7 @@ async fn an_exchange_is_taxed_as_its_sale_was_and_counts_no_distance_sale() {
             NewExchange {
                 order_id: abroad.order_id.clone(),
                 key: "1".into(),
+                earlier: Vec::new(),
                 returned: vec![line("A")],
                 sent: vec![line("B")],
                 discount_cents: 0,
@@ -1697,6 +1701,7 @@ async fn a_parcel_to_great_britain_is_invoiced_with_uk_vat() {
             NewExchange {
                 order_id: "o1".into(),
                 key: "1".into(),
+                earlier: Vec::new(),
                 returned: vec![exchange_line("Mug", 1250, "standard")],
                 sent: vec![exchange_line("Atlas", 1250, "books")],
                 discount_cents: 0,
@@ -2090,6 +2095,7 @@ async fn an_invoice_tells_its_goods_from_outside_the_eu_from_the_others() {
             NewExchange {
                 order_id: "o1".into(),
                 key: "1".into(),
+                earlier: Vec::new(),
                 returned: vec![exchange_line("Mug", 1250, "standard")],
                 sent: vec![exchange_line("Cup", 1250, "standard")],
                 discount_cents: 0,
@@ -2115,6 +2121,7 @@ async fn an_invoice_tells_its_goods_from_outside_the_eu_from_the_others() {
             NewExchange {
                 order_id: "o1".into(),
                 key: "2".into(),
+                earlier: Vec::new(),
                 returned: vec![NewInvoiceLine {
                     quantity: 1,
                     ..exchange_line("Book", 1999, "books")
@@ -2133,6 +2140,55 @@ async fn an_invoice_tells_its_goods_from_outside_the_eu_from_the_others() {
     assert_eq!(exchange.invoice.imported, None);
     assert_eq!(exchange.invoice.lines[0].vat_rate_bps, Some(2000));
     assert_eq!(exchange.credit_note.lines[0].vat_rate_bps, Some(550));
+
+    // The cups do not go either: bowls in their place are taxed as the
+    // cups were, which the first invoice never named.
+    let exchange = cmd
+        .issue_exchange(
+            NewExchange {
+                order_id: "o1".into(),
+                key: "3".into(),
+                earlier: vec!["1".into(), "2".into()],
+                returned: vec![exchange_line("Cup", 1250, "standard")],
+                sent: vec![exchange_line("Bowl", 1250, "standard")],
+                discount_cents: 0,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    for document in [&exchange.credit_note, &exchange.invoice] {
+        assert_eq!(document.lines[0].vat_rate_bps, Some(1900));
+        assert_eq!(document.vat, vec![subtotal(1900, 2101, 399)]);
+        let part = document.imported.clone().unwrap();
+        assert_eq!(part.regime, TaxRegime::Ioss);
+        assert_eq!(part.total_cents, 2500);
+    }
+    // And a glass in place of the pen as the pen was: from inside the EU.
+    let exchange = cmd
+        .issue_exchange(
+            NewExchange {
+                order_id: "o1".into(),
+                key: "4".into(),
+                earlier: vec!["1".into(), "2".into(), "3".into()],
+                returned: vec![NewInvoiceLine {
+                    quantity: 1,
+                    ..exchange_line("Pen", 1999, "standard")
+                }],
+                sent: vec![NewInvoiceLine {
+                    quantity: 1,
+                    ..exchange_line("Glass", 1999, "standard")
+                }],
+                discount_cents: 0,
+                issued_by: "test".into(),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(exchange.invoice.imported, None);
+    assert_eq!(exchange.credit_note.lines[0].vat_rate_bps, Some(2000));
 }
 
 #[tokio::test]

@@ -990,6 +990,174 @@ async fn a_cheaper_replacement_on_a_paid_order_refunds_the_difference() {
     assert_eq!(order.status, OrderStatus::Paid);
 }
 
+/// The mugs of a paid order were replaced by cheaper cups and the
+/// difference refunded; the supplier closes the cups too. `again` is
+/// offered in their place.
+async fn cups_closed_too(orders: &Orders, order_id: &str, mug: &str, again: ReplacementChoice) {
+    let at = now();
+    orders
+        .offer_replacement(
+            ALICE,
+            order_id,
+            mug,
+            None,
+            vec![choice("cup", "Cup", 1000)],
+            at,
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    orders
+        .accept_replacement(SHOPPER, order_id, mug, None, "cup", None, at)
+        .await
+        .unwrap();
+    orders
+        .record_refund(DASHBOARD, order_id, "re_1", 450)
+        .await
+        .unwrap();
+    orders
+        .record_unfilled_line(DASHBOARD, order_id, "cup", None, "aliexpress", "Closed.")
+        .await
+        .unwrap();
+    orders
+        .offer_replacement(ALICE, order_id, "cup", None, vec![again], at, ANSWER_SECS)
+        .await
+        .unwrap();
+}
+
+/// The product taken in place runs out too. The shopper was already given
+/// the difference back for it: what is left to give back for those goods
+/// is what they were charged less that difference, and nothing for
+/// another product at the price of the first replacement (#1080).
+#[tokio::test]
+async fn goods_replaced_twice_on_a_paid_order_give_back_no_more_than_they_were_charged() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    cups_closed_too(&orders, &order_id, &mug, choice("bowl", "Bowl", 1000)).await;
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    // Two mugs at 12.50 charged 22.50 with the code; 4.50 went back.
+    assert_eq!(
+        order.replacement_back_cents("cup", None, Some(&choice("bowl", "Bowl", 1000))),
+        0
+    );
+    assert_eq!(
+        order.replacement_back_cents("cup", None, Some(&choice("jar", "Jar", 1900))),
+        0
+    );
+    assert_eq!(
+        order.replacement_back_cents("cup", None, Some(&choice("lid", "Lid", 800))),
+        360
+    );
+    assert_eq!(order.replacement_back_cents("cup", None, None), 1800);
+
+    orders
+        .decline_replacement(SHOPPER, &order_id, "cup", None, now())
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let pending = order.pending_refund.clone().expect("asked for");
+    assert_eq!(pending.amount_cents, 1800);
+    assert_eq!(order.refunded_cents + pending.amount_cents, 2250);
+    assert_eq!(order.replacements[1].back_cents, 1800);
+    // The documents take back the cups as they were invoiced: at the
+    // price paid for the mugs.
+    assert_eq!(order.replacements[1].replaced[0].unit_amount_cents, 1250);
+}
+
+/// Replaced a second time by a cheaper product still, then closed again:
+/// each answer gives back what the one before left, and the three
+/// together what the goods were charged.
+#[tokio::test]
+async fn a_cheaper_replacement_of_a_replacement_refunds_the_difference_once() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    cups_closed_too(&orders, &order_id, &mug, choice("lid", "Lid", 800)).await;
+    orders
+        .accept_replacement(SHOPPER, &order_id, "cup", None, "lid", None, now())
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    // 2.00 less a unit than the cups, 3.60 of what was charged.
+    assert_eq!(order.pending_refund.as_ref().unwrap().amount_cents, 360);
+    assert_eq!(order.lines[0].name, "Lid");
+    assert_eq!(order.lines[0].unit_amount_cents, 1250);
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_2", 360)
+        .await
+        .unwrap();
+    orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            "lid",
+            None,
+            vec![choice("bowl", "Bowl", 1000)],
+            now(),
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.replacement_back_cents("lid", None, None), 1440);
+    orders
+        .decline_replacement(SHOPPER, &order_id, "lid", None, now())
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let pending = order.pending_refund.clone().expect("asked for");
+    assert_eq!(order.refunded_cents + pending.amount_cents, 2250);
+    assert_eq!(order.total_cents, 3060, "what was charged");
+}
+
+/// Cups taken in place of the mugs left the order, refunded; cups taken
+/// later in place of the plate are other goods: what went back for the
+/// first is not counted against them.
+#[tokio::test]
+async fn what_went_back_for_goods_that_left_is_not_counted_against_others_of_the_same_name() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, plate) = paid(&orders, &catalog, &executor).await;
+    cups_closed_too(&orders, &order_id, &mug, choice("bowl", "Bowl", 1000)).await;
+    orders
+        .decline_replacement(SHOPPER, &order_id, "cup", None, now())
+        .await
+        .unwrap();
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_2", 1800)
+        .await
+        .unwrap();
+    // The plate at 9.00, charged 8.10: a cup at 8.00 gives 0.90 back.
+    orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &plate,
+            None,
+            vec![choice("cup", "Cup", 800)],
+            now(),
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    orders
+        .accept_replacement(SHOPPER, &order_id, &plate, None, "cup", None, now())
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.pending_refund.as_ref().unwrap().amount_cents, 90);
+    // A lid at 7.00 in place of that cup: 0.90 more, the 4.50 and the
+    // 18.00 of the mugs' cups left with them.
+    assert_eq!(
+        order.replacement_back_cents("cup", None, Some(&choice("lid", "Lid", 700))),
+        90
+    );
+}
+
 /// A dearer product on a paid order is sent at the price paid: nothing
 /// moves but the goods.
 #[tokio::test]
