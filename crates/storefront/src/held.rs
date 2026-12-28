@@ -93,13 +93,13 @@ impl Held {
 
 /// A handler of the catalog subscription, and the note of the event it
 /// fails on.
-pub(crate) struct Watched<H> {
-    handler: H,
+pub(crate) struct Watched<E: Executor> {
+    handler: Box<dyn Handler<E>>,
     held: Held,
 }
 
-impl<H> Watched<H> {
-    pub(crate) fn new(handler: H, held: &Held) -> Self {
+impl<E: Executor> Watched<E> {
+    pub(crate) fn new(handler: Box<dyn Handler<E>>, held: &Held) -> Self {
         Watched {
             handler,
             held: held.clone(),
@@ -107,7 +107,7 @@ impl<H> Watched<H> {
     }
 }
 
-impl<E: Executor, H: Handler<E>> Handler<E> for Watched<H> {
+impl<E: Executor> Handler<E> for Watched<E> {
     fn handle<'a>(
         &'a self,
         context: &'a Context<'a, E>,

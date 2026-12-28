@@ -47,6 +47,10 @@ enum Commands {
     Serve(Box<ServeArgs>),
     /// Prepare the local database and exit, without reaching the store
     Migrate,
+    /// Make the copy of the shop start again at the next start, without
+    /// reaching the store: every row is read from the store and written
+    /// once more. For a shop that is stopped
+    Resync,
     /// Serve the pages on a sample shop, with no store to connect to: every
     /// page in each state it can be in, listed at /preview
     Preview(PreviewArgs),
@@ -176,6 +180,12 @@ async fn main() -> anyhow::Result<()> {
         Commands::Migrate => {
             timada_storefront::migrate(db.db()).await?;
             tracing::info!("local database ready");
+            Ok(())
+        }
+        Commands::Resync => {
+            timada_storefront::migrate(db.db()).await?;
+            timada_storefront::copy_again(db.db()).await?;
+            tracing::info!("the copy of the shop starts again at the next start");
             Ok(())
         }
         Commands::Preview(_) => unreachable!("served above"),

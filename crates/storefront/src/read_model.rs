@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 use evento::{
     Executor,
     metadata::RawEvent,
-    subscription::{Context, SubscriptionBuilder},
+    subscription::{Context, Handler, SubscriptionBuilder},
 };
 use timada_catalog::aggregator::category::Category;
 use timada_catalog::aggregator::stock::StockItem;
@@ -74,74 +74,51 @@ pub(crate) fn watched_catalog_subscription<E: Executor>(
     db: Db,
     held: Held,
 ) -> SubscriptionBuilder<E> {
-    SubscriptionBuilder::new(CATALOG_SUBSCRIPTION)
+    let mut subscription = SubscriptionBuilder::new(CATALOG_SUBSCRIPTION)
         .data(db)
-        .data(Reflected::default())
-        .handler(Watched::new(on_product_event(), &held))
-        .handler(Watched::new(on_category_event(), &held))
-        .handler(Watched::new(on_stock_event(), &held))
-        .handler(Watched::new(on_review_event(), &held))
-        .handler(Watched::new(crate::pages::on_page_event(), &held))
-        .handler(Watched::new(crate::articles::on_article_event(), &held))
-        .handler(Watched::new(
-            crate::announcements::on_announcements_event(),
-            &held,
-        ))
-        .handler(Watched::new(crate::redirects::on_redirects_event(), &held))
-        .handler(Watched::new(
-            crate::google_tag::on_google_tag_event(),
-            &held,
-        ))
-        .handler(Watched::new(
-            crate::meta_pixel::on_meta_pixel_event(),
-            &held,
-        ))
-        .handler(Watched::new(
-            crate::newsletter_popup::on_newsletter_popup_event(),
-            &held,
-        ))
-        .handler(Watched::new(crate::crawlers::on_crawlers_event(), &held))
-        .handler(Watched::new(crate::languages::on_languages_event(), &held))
-        .handler(Watched::new(
-            crate::languages::on_language_countries_event(),
-            &held,
-        ))
-        .handler(Watched::new(
-            crate::translations::on_translation_event(),
-            &held,
-        ))
-        .handler(Watched::new(
-            crate::translations::on_text_translation_event(),
-            &held,
-        ))
-        .handler(Watched::new(crate::words::on_word_event(), &held))
-        .handler(Watched::new(
-            crate::wordings::on_shop_wording_event(),
-            &held,
-        ))
-        .handler(Watched::new(
-            crate::terms::on_shipping_methods_event(),
-            &held,
-        ))
-        .handler(Watched::new(crate::terms::on_shipping_names_event(), &held))
-        .handler(Watched::new(crate::terms::on_return_policy_event(), &held))
-        .handler(Watched::new(on_delivery_default_event(), &held))
-        .handler(Watched::new(on_best_sellers_event(), &held))
-        .handler(Watched::new(on_listing_filters_event(), &held))
-        .handler(Watched::new(crate::markets::on_markets_event(), &held))
-        .handler(Watched::new(
-            crate::markets::on_country_price_event(),
-            &held,
-        ))
-        .handler(Watched::new(
-            crate::delivery::on_country_delivery_event(),
-            &held,
-        ))
-        .handler(Watched::new(
-            crate::delivery::on_country_delivery_defaults_event(),
-            &held,
-        ))
-        .any_routing_key()
+        .data(Reflected::default());
+    for handler in catalog_handlers() {
+        subscription = subscription.handler(Watched::new(handler, &held));
+    }
+    subscription.any_routing_key()
+}
+
+/// One handler per stream the copy follows. A subscription goes on from
+/// the cursor it holds, whatever handlers it gained: a stream added here
+/// comes with a migration that forgets the cursor, so a shop that takes
+/// the release on the copy it had reads what was written there before
+/// (`COPIED_FROM` in `migrations.rs`, which a test holds this list to).
+pub(crate) fn catalog_handlers<E: Executor>() -> Vec<Box<dyn Handler<E>>> {
+    vec![
+        Box::new(on_product_event()),
+        Box::new(on_category_event()),
+        Box::new(on_stock_event()),
+        Box::new(on_review_event()),
+        Box::new(crate::pages::on_page_event()),
+        Box::new(crate::articles::on_article_event()),
+        Box::new(crate::announcements::on_announcements_event()),
+        Box::new(crate::redirects::on_redirects_event()),
+        Box::new(crate::google_tag::on_google_tag_event()),
+        Box::new(crate::meta_pixel::on_meta_pixel_event()),
+        Box::new(crate::newsletter_popup::on_newsletter_popup_event()),
+        Box::new(crate::crawlers::on_crawlers_event()),
+        Box::new(crate::languages::on_languages_event()),
+        Box::new(crate::languages::on_language_countries_event()),
+        Box::new(crate::translations::on_translation_event()),
+        Box::new(crate::translations::on_text_translation_event()),
+        Box::new(crate::words::on_word_event()),
+        Box::new(crate::wordings::on_shop_wording_event()),
+        Box::new(crate::terms::on_shipping_methods_event()),
+        Box::new(crate::terms::on_shipping_names_event()),
+        Box::new(crate::terms::on_return_policy_event()),
+        Box::new(on_delivery_default_event()),
+        Box::new(on_best_sellers_event()),
+        Box::new(on_listing_filters_event()),
+        Box::new(crate::markets::on_markets_event()),
+        Box::new(crate::markets::on_country_price_event()),
+        Box::new(crate::delivery::on_country_delivery_event()),
+        Box::new(crate::delivery::on_country_delivery_defaults_event()),
+    ]
 }
 
 /// What the local rows already reflect of each stream: the version of the

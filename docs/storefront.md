@@ -1298,6 +1298,16 @@ A storefront that must learn of the new stream follows it from the release that 
 it, and the handler of either stream writes the row from both, so the order their
 events arrive in does not matter (`languages.rs`).
 
+A subscription goes on from the cursor it holds, whatever handlers it gained. So the
+release that makes the copy follow one more stream brings a migration of the local
+database that forgets the cursor (`FORGET_CURSOR` in `migrations.rs`): a shop that takes
+it on the copy it had starts the copy again, once, and reads what was written on that
+stream before. Each row is written whole, over the copy the pages go on serving; a
+large shop reads `lag_seconds` high for a while. `COPIED_FROM` names, for each stream
+followed, the migration from which a copy holds it, and a test holds it to the
+subscription's handlers. `storefront resync` (`copy_again`) does the same by hand, on a
+shop that is stopped.
+
 `dashboard/tests/storefront_streams.rs` holds the rule: it compares `events.lock` with
 the last release tag's and fails on an event more on an aggregate of `catalog_reads()`
 that the release already had. An aggregate born since the release may still grow.
@@ -1702,6 +1712,8 @@ with `https://`, the shop's cookies are `Secure`: a browser sends them back over
 only, so the shop must then be reached at that address and not over plain http. `RUST_LOG` sets what is
 logged; by default `info`, with the search index and the store engine kept to warnings.
 `storefront migrate` prepares the local database and exits, without reaching the store.
+`storefront resync` makes the copy start again at the next start: for a shop that is
+stopped.
 
 Ctrl+C or `SIGTERM` stops it, even while it is still reaching the store. It stops taking
 connections, gives the requests under way `SHUTDOWN_TIMEOUT` seconds (10 by default) to

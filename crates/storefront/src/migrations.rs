@@ -12,7 +12,7 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[
         Migration::up(
-            "0001_storefront",
+            FIRST,
             // One row per product copied from the store, rewritten whole when
             // the product changes. The gallery, options, variants and
             // attributes are JSON: a page shows a product whole, so tables of
@@ -490,8 +490,67 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             training_refused INTEGER NOT NULL
         );",
         ),
+        // The streams the copy follows since the first migration (the
+        // markets and their prices, the delivery times by country, the
+        // crawlers, the languages worded for a country) were written to
+        // while a shop on an earlier library passed them by: its copy
+        // starts again, once, and reads them.
+        Migration::up(COPY_AGAIN, FORGET_CURSOR),
     ],
 );
+
+/// Forgets where the catalog subscription stands: it starts again from the
+/// first event and writes every row once more, whole, over the copy the
+/// shop goes on serving meanwhile. What a migration runs when its release
+/// makes the copy follow one more stream, and what
+/// [`copy_again`] runs when asked.
+const FORGET_CURSOR: &str = "DELETE FROM subscriber WHERE key = 'storefront/catalog';";
+
+const FIRST: &str = "0001_storefront";
+const COPY_AGAIN: &str = "0007_copy_again";
+
+/// The migrations that forget the cursor ([`FORGET_CURSOR`]).
+#[cfg(test)]
+const COPIES_AGAIN: &[&str] = &[COPY_AGAIN];
+
+/// Each stream the catalog subscription follows, with the migration from
+/// which a copy holds it: the first, or one that forgets the cursor. A
+/// subscription goes on from the cursor it has whatever handlers it
+/// gained, so a shop that takes a release on the copy it had would never
+/// read what was written on a new stream before (#1132). One more stream
+/// to follow is one more migration running [`FORGET_CURSOR`], named here;
+/// a test holds this list to the subscription's handlers.
+#[cfg(test)]
+const COPIED_FROM: &[(&str, &str)] = &[
+    ("timada-catalog/BestSellers", FIRST),
+    ("timada-catalog/Category", FIRST),
+    ("timada-catalog/CountryDelivery", COPY_AGAIN),
+    ("timada-catalog/CountryDeliveryDefaults", COPY_AGAIN),
+    ("timada-catalog/CountryPrice", COPY_AGAIN),
+    ("timada-catalog/DeliveryDefault", FIRST),
+    ("timada-catalog/ListingFilters", FIRST),
+    ("timada-catalog/Markets", COPY_AGAIN),
+    ("timada-catalog/Product", FIRST),
+    ("timada-catalog/StockItem", FIRST),
+    ("timada-catalog/Translation", FIRST),
+    ("timada-catalog/Word", FIRST),
+    ("timada-orders/ReturnPolicy", FIRST),
+    ("timada-orders/ShippingMethods", FIRST),
+    ("timada-orders/ShippingNames", FIRST),
+    ("timada-pages/Announcements", FIRST),
+    ("timada-pages/Article", FIRST),
+    ("timada-pages/Crawlers", COPY_AGAIN),
+    ("timada-pages/GoogleTag", FIRST),
+    ("timada-pages/LanguageCountries", COPY_AGAIN),
+    ("timada-pages/Languages", FIRST),
+    ("timada-pages/MetaPixel", FIRST),
+    ("timada-pages/NewsletterPopup", FIRST),
+    ("timada-pages/Page", FIRST),
+    ("timada-pages/Redirects", FIRST),
+    ("timada-pages/ShopWording", FIRST),
+    ("timada-pages/Translation", FIRST),
+    ("timada-reviews/Review", FIRST),
+];
 
 /// The tables [`MIGRATIONS`] create: what a copy of the catalog is made of.
 pub const TABLES: &[&str] = &[
@@ -544,4 +603,45 @@ pub async fn migrate(db: &Db) -> anyhow::Result<()> {
             anyhow::anyhow!("cannot prepare the local database: {err} ({applied} applied)")
         })?;
     Ok(())
+}
+
+/// Makes the copy start again: the catalog subscription forgets where it
+/// stands, and the next start reads the shop from its first event and
+/// writes every row once more. For a shop that is stopped: one that runs
+/// would write its cursor back. The rows stay, so the shop serves the copy
+/// it had until each is rewritten. The library's tables must be there
+/// ([`migrate`]).
+pub async fn copy_again(db: &Db) -> anyhow::Result<()> {
+    db.execute(FORGET_CURSOR.trim_end_matches(';'), ()).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream the copy follows is one a copy holds from its first
+    /// migration, or from one that forgets the cursor.
+    #[test]
+    fn a_stream_followed_since_comes_with_a_copy_started_again() {
+        let mut followed: Vec<&str> = crate::read_model::catalog_handlers::<evento::Evento>()
+            .iter()
+            .map(|handler| handler.aggregate_type())
+            .collect();
+        followed.sort_unstable();
+        let listed: Vec<&str> = COPIED_FROM.iter().map(|(stream, _)| *stream).collect();
+        assert_eq!(
+            followed, listed,
+            "the copy follows a stream COPIED_FROM does not name (or the reverse): add a \
+             migration that runs FORGET_CURSOR, list it in COPIES_AGAIN and name it there, so \
+             a shop that takes the release on the copy it had reads the stream from its \
+             first event (#1132)"
+        );
+        for (stream, migration) in COPIED_FROM {
+            assert!(
+                *migration == FIRST || COPIES_AGAIN.contains(migration),
+                "{stream}: {migration} does not forget the cursor"
+            );
+        }
+    }
 }
