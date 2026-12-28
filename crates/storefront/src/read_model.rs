@@ -56,6 +56,7 @@ use timada_core::db::{
 use timada_reviews::aggregator::Review;
 use timada_reviews::{ReviewState, review_projection};
 
+use crate::held::{Held, Watched};
 use crate::redirects::write_former_slugs;
 
 /// The cursor identity of the catalog subscription, in the local database.
@@ -64,37 +65,82 @@ pub const CATALOG_SUBSCRIPTION: &str = "storefront/catalog";
 /// Builds the subscription over every routing key of the store. `db` is the
 /// local database; start it with `.start(&executor)`.
 pub fn catalog_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
+    watched_catalog_subscription(db, Held::default())
+}
+
+/// [`catalog_subscription`], each handler noting in `held` the event it
+/// fails on, for the status to say where the copy stands still.
+pub(crate) fn watched_catalog_subscription<E: Executor>(
+    db: Db,
+    held: Held,
+) -> SubscriptionBuilder<E> {
     SubscriptionBuilder::new(CATALOG_SUBSCRIPTION)
         .data(db)
         .data(Reflected::default())
-        .handler(on_product_event())
-        .handler(on_category_event())
-        .handler(on_stock_event())
-        .handler(on_review_event())
-        .handler(crate::pages::on_page_event())
-        .handler(crate::articles::on_article_event())
-        .handler(crate::announcements::on_announcements_event())
-        .handler(crate::redirects::on_redirects_event())
-        .handler(crate::google_tag::on_google_tag_event())
-        .handler(crate::meta_pixel::on_meta_pixel_event())
-        .handler(crate::newsletter_popup::on_newsletter_popup_event())
-        .handler(crate::crawlers::on_crawlers_event())
-        .handler(crate::languages::on_languages_event())
-        .handler(crate::languages::on_language_countries_event())
-        .handler(crate::translations::on_translation_event())
-        .handler(crate::translations::on_text_translation_event())
-        .handler(crate::words::on_word_event())
-        .handler(crate::wordings::on_shop_wording_event())
-        .handler(crate::terms::on_shipping_methods_event())
-        .handler(crate::terms::on_shipping_names_event())
-        .handler(crate::terms::on_return_policy_event())
-        .handler(on_delivery_default_event())
-        .handler(on_best_sellers_event())
-        .handler(on_listing_filters_event())
-        .handler(crate::markets::on_markets_event())
-        .handler(crate::markets::on_country_price_event())
-        .handler(crate::delivery::on_country_delivery_event())
-        .handler(crate::delivery::on_country_delivery_defaults_event())
+        .handler(Watched::new(on_product_event(), &held))
+        .handler(Watched::new(on_category_event(), &held))
+        .handler(Watched::new(on_stock_event(), &held))
+        .handler(Watched::new(on_review_event(), &held))
+        .handler(Watched::new(crate::pages::on_page_event(), &held))
+        .handler(Watched::new(crate::articles::on_article_event(), &held))
+        .handler(Watched::new(
+            crate::announcements::on_announcements_event(),
+            &held,
+        ))
+        .handler(Watched::new(crate::redirects::on_redirects_event(), &held))
+        .handler(Watched::new(
+            crate::google_tag::on_google_tag_event(),
+            &held,
+        ))
+        .handler(Watched::new(
+            crate::meta_pixel::on_meta_pixel_event(),
+            &held,
+        ))
+        .handler(Watched::new(
+            crate::newsletter_popup::on_newsletter_popup_event(),
+            &held,
+        ))
+        .handler(Watched::new(crate::crawlers::on_crawlers_event(), &held))
+        .handler(Watched::new(crate::languages::on_languages_event(), &held))
+        .handler(Watched::new(
+            crate::languages::on_language_countries_event(),
+            &held,
+        ))
+        .handler(Watched::new(
+            crate::translations::on_translation_event(),
+            &held,
+        ))
+        .handler(Watched::new(
+            crate::translations::on_text_translation_event(),
+            &held,
+        ))
+        .handler(Watched::new(crate::words::on_word_event(), &held))
+        .handler(Watched::new(
+            crate::wordings::on_shop_wording_event(),
+            &held,
+        ))
+        .handler(Watched::new(
+            crate::terms::on_shipping_methods_event(),
+            &held,
+        ))
+        .handler(Watched::new(crate::terms::on_shipping_names_event(), &held))
+        .handler(Watched::new(crate::terms::on_return_policy_event(), &held))
+        .handler(Watched::new(on_delivery_default_event(), &held))
+        .handler(Watched::new(on_best_sellers_event(), &held))
+        .handler(Watched::new(on_listing_filters_event(), &held))
+        .handler(Watched::new(crate::markets::on_markets_event(), &held))
+        .handler(Watched::new(
+            crate::markets::on_country_price_event(),
+            &held,
+        ))
+        .handler(Watched::new(
+            crate::delivery::on_country_delivery_event(),
+            &held,
+        ))
+        .handler(Watched::new(
+            crate::delivery::on_country_delivery_defaults_event(),
+            &held,
+        ))
         .any_routing_key()
 }
 
