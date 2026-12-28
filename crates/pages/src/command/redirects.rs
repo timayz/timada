@@ -41,10 +41,16 @@ pub struct RedirectsState {
 }
 
 pub fn redirects_projection<E: Executor>() -> evento::Projection<E, RedirectsState> {
+    redirects_reading().strict()
+}
+
+/// [`redirects_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn redirects_reading<E: Executor>() -> evento::Projection<E, RedirectsState> {
     evento::Projection::new::<crate::aggregator::Redirects>()
         .handler(on_redirect_added())
         .handler(on_redirect_removed())
-        .strict()
 }
 
 #[evento::handler]

@@ -47,10 +47,16 @@ pub struct GoogleTagState {
 }
 
 pub fn google_tag_projection<E: Executor>() -> evento::Projection<E, GoogleTagState> {
+    google_tag_reading().strict()
+}
+
+/// [`google_tag_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn google_tag_reading<E: Executor>() -> evento::Projection<E, GoogleTagState> {
     evento::Projection::new::<crate::aggregator::GoogleTag>()
         .handler(on_google_tag_set())
         .handler(on_google_sale_value_set())
-        .strict()
 }
 
 #[evento::handler]

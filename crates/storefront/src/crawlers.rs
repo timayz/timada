@@ -8,7 +8,7 @@
 use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_core::db::Db;
 use timada_pages::aggregator::Crawlers;
-use timada_pages::crawlers_projection;
+use timada_pages::crawlers_reading;
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
 
@@ -47,7 +47,7 @@ pub(crate) async fn on_crawlers_event<E: Executor>(
     event: RawEvent<Crawlers>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let settings = crawlers_projection()
+    let settings = crawlers_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

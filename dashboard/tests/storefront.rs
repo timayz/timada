@@ -3822,8 +3822,15 @@ async fn a_copy_starts_again_when_a_release_follows_one_more_stream() {
 
     // The release that follows the stream: its migration was never applied
     // to this copy, and applying it forgets the cursor.
+    // (With the one after it, which a list applied in order needs gone too.)
+    let schema = db.store().connect().unwrap();
+    schema
+        .execute("DROP TABLE storefront_passed_over", ())
+        .await
+        .unwrap();
     db.execute(
-        "DELETE FROM _evento_turso_migrations WHERE app = 'storefront' AND name = '0007_copy_again'",
+        "DELETE FROM _evento_turso_migrations WHERE app = 'storefront'
+            AND name IN ('0007_copy_again', '0008_passed_over')",
         (),
     )
     .await
@@ -3856,32 +3863,33 @@ mod later {
     }
 }
 
-/// A shop that does not get past an event says so at once in its status,
-/// and which event: here one of a kind its library does not know (#1131).
-/// The worker itself calls that running for as long as it tries again.
+/// A shop goes on copying past an event of a kind its library does not
+/// know, which a dashboard newer than the shop wrote: it passes over it,
+/// says so in its status, and copies what comes after on the same stream
+/// (#1131).
 #[tokio::test]
-async fn a_store_held_at_an_event_says_so_at_once() {
+async fn a_store_passes_over_an_event_it_does_not_know_and_says_so() {
     let h = harness(None).await;
     let acme = h.create("acme").await;
     let (token, _) = h.key(&acme).await;
     let pages = h.pages(&acme);
     let db = h.local_db("acme-shop").await;
+    let others = async || {
+        timada_storefront::published_languages(&db)
+            .await
+            .unwrap()
+            .map(|languages| languages.others)
+    };
     let store = Store::connect(h.config(&token), db.clone()).await.unwrap();
     pages
         .set_languages("alice", "fr", &["en".to_owned()])
         .await
         .unwrap();
     eventually("the languages reach the local copy", async || {
-        timada_storefront::published_languages(&db)
-            .await
-            .unwrap()
-            .is_some()
+        others().await == Some(vec!["en".to_owned()])
     })
     .await;
-    assert_eq!(
-        store.status().await.subscription,
-        SubscriptionState::Running
-    );
+    assert!(store.status().await.passed_over.is_empty());
 
     let mut write = evento::append(timada_pages::languages_id());
     write
@@ -3891,6 +3899,91 @@ async fn a_store_held_at_an_event_says_so_at_once() {
         })
         .tenant(&acme.id)
         .commit(pages.executor())
+        .await
+        .unwrap();
+    // What the library knows, written after it on the same stream, is
+    // copied all the same.
+    // (Written as the newer dashboard would: this one's own commands do
+    // not get past the event either.)
+    let mut write = evento::append(timada_pages::languages_id());
+    write
+        .original_version(2)
+        .event(&timada_pages::aggregator::LanguagesSet {
+            main: "fr".to_owned(),
+            others: vec!["de".to_owned()],
+            set_by: "alice".to_owned(),
+        })
+        .tenant(&acme.id)
+        .commit(pages.executor())
+        .await
+        .unwrap();
+    eventually("the copy goes on past the event", async || {
+        others().await == Some(vec!["de".to_owned()])
+    })
+    .await;
+    let passed = async |store: &Store| {
+        let status = store.status().await;
+        assert_eq!(status.subscription, SubscriptionState::Running);
+        status
+            .passed_over
+            .into_iter()
+            .map(|passed| (passed.event, passed.count, passed.stream, passed.version))
+            .collect::<Vec<_>>()
+    };
+    let later_said = vec![(
+        "timada-pages/Languages::LaterSaid".to_owned(),
+        1,
+        timada_pages::languages_id(),
+        2,
+    )];
+    assert_eq!(passed(&store).await, later_said);
+    store.shutdown().await;
+
+    // A copy started again forgets what it noted, and notes once more what
+    // its library still does not know.
+    timada_storefront::copy_again(&db).await.unwrap();
+    assert!(
+        timada_storefront::published_languages(&db)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let store = Store::connect(h.config(&token), db.clone()).await.unwrap();
+    eventually("the copy started again notes the event", async || {
+        !store.status().await.passed_over.is_empty()
+    })
+    .await;
+    assert_eq!(passed(&store).await, later_said);
+    store.shutdown().await;
+}
+
+/// A shop that does not get past an event says so at once in its status,
+/// and which event (#1131). The worker itself calls that running for as
+/// long as it tries again.
+#[tokio::test]
+async fn a_store_held_at_an_event_says_so_at_once() {
+    let h = harness(None).await;
+    let acme = h.create("acme").await;
+    let (token, _) = h.key(&acme).await;
+    let pages = h.pages(&acme);
+    let db = h.local_db("acme-shop").await;
+    let store = Store::connect(h.config(&token), db.clone()).await.unwrap();
+    assert_eq!(
+        store.status().await.subscription,
+        SubscriptionState::Running
+    );
+
+    // The row the languages are copied into cannot be written.
+    let schema = db.store().connect().unwrap();
+    schema
+        .execute(
+            "ALTER TABLE storefront_languages RENAME TO storefront_languages_away",
+            (),
+        )
+        .await
+        .unwrap();
+    pages
+        .set_languages("alice", "fr", &["en".to_owned()])
         .await
         .unwrap();
     let mut held = None;
@@ -3906,15 +3999,31 @@ async fn a_store_held_at_an_event_says_so_at_once() {
     )
     .await;
     let held = held.unwrap();
-    assert_eq!(held.event, "timada-pages/Languages::LaterSaid");
+    assert_eq!(held.event, "timada-pages/Languages::LanguagesSet");
     assert_eq!(
         (held.stream.as_str(), held.version),
-        (timada_pages::languages_id().as_str(), 2)
+        (timada_pages::languages_id().as_str(), 1)
     );
-    assert!(held.error.contains("LaterSaid"), "{}", held.error);
     assert!(held.attempts >= 1 && held.since > 0);
     // The store itself answers: the shop is up, on the copy it has.
     assert!(store.status().await.connected);
+
+    // Once the event goes through, the copy goes on.
+    schema
+        .execute(
+            "ALTER TABLE storefront_languages_away RENAME TO storefront_languages",
+            (),
+        )
+        .await
+        .unwrap();
+    eventually("the copy goes on", async || {
+        store.status().await.subscription == SubscriptionState::Running
+            && timada_storefront::published_languages(&db)
+                .await
+                .unwrap()
+                .is_some()
+    })
+    .await;
 
     store.shutdown().await;
 }

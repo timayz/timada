@@ -201,6 +201,13 @@ impl StockState {
 }
 
 pub fn stock_projection<E: Executor>() -> Projection<E, StockState> {
+    stock_reading().strict()
+}
+
+/// [`stock_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn stock_reading<E: Executor>() -> Projection<E, StockState> {
     Projection::new::<StockItem>()
         .handler(on_opened())
         .handler(on_tracked())
@@ -210,7 +217,6 @@ pub fn stock_projection<E: Executor>() -> Projection<E, StockState> {
         .handler(on_released())
         .handler(on_consumed())
         .handler(on_restored())
-        .strict()
 }
 
 #[evento::handler]

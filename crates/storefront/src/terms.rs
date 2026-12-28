@@ -12,9 +12,7 @@ use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_core::db::{Db, Json, execute};
 use timada_orders::aggregator::{ReturnPolicy, ShippingMethods, ShippingNames};
 pub use timada_orders::{ReturnTerms, ShippingMethod};
-use timada_orders::{
-    return_policy_projection, shipping_methods_projection, shipping_names_projection,
-};
+use timada_orders::{return_policy_reading, shipping_methods_reading, shipping_names_reading};
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
 
@@ -66,7 +64,7 @@ pub(crate) async fn on_shipping_methods_event<E: Executor>(
     event: RawEvent<ShippingMethods>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let methods = shipping_methods_projection()
+    let methods = shipping_methods_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -88,7 +86,7 @@ pub(crate) async fn on_return_policy_event<E: Executor>(
     event: RawEvent<ReturnPolicy>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let terms = return_policy_projection()
+    let terms = return_policy_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -118,7 +116,7 @@ pub(crate) async fn on_shipping_names_event<E: Executor>(
     event: RawEvent<ShippingNames>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let Some(state) = shipping_names_projection()
+    let Some(state) = shipping_names_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

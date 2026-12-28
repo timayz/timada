@@ -90,9 +90,14 @@ pub struct LanguagesState {
 }
 
 pub fn languages_projection<E: Executor>() -> evento::Projection<E, LanguagesState> {
-    evento::Projection::new::<crate::aggregator::Languages>()
-        .handler(on_languages_set())
-        .strict()
+    languages_reading().strict()
+}
+
+/// [`languages_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn languages_reading<E: Executor>() -> evento::Projection<E, LanguagesState> {
+    evento::Projection::new::<crate::aggregator::Languages>().handler(on_languages_set())
 }
 
 /// The write model of the languages the shop is worded in for one country,
@@ -107,9 +112,14 @@ pub struct LanguageCountriesState {
 
 pub fn language_countries_projection<E: Executor>() -> evento::Projection<E, LanguageCountriesState>
 {
-    evento::Projection::new::<LanguageCountries>()
-        .handler(on_countries_set())
-        .strict()
+    language_countries_reading().strict()
+}
+
+/// [`language_countries_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn language_countries_reading<E: Executor>() -> evento::Projection<E, LanguageCountriesState> {
+    evento::Projection::new::<LanguageCountries>().handler(on_countries_set())
 }
 
 #[evento::handler]

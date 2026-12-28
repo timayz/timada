@@ -16,9 +16,14 @@ pub struct ListingFiltersState {
 }
 
 pub fn listing_filters_projection<E: Executor>() -> Projection<E, ListingFiltersState> {
-    Projection::new::<ListingFilters>()
-        .handler(on_filters_set())
-        .strict()
+    listing_filters_reading().strict()
+}
+
+/// [`listing_filters_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn listing_filters_reading<E: Executor>() -> Projection<E, ListingFiltersState> {
+    Projection::new::<ListingFilters>().handler(on_filters_set())
 }
 
 #[evento::handler]

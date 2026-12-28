@@ -41,11 +41,17 @@ impl MarketsState {
 }
 
 pub fn markets_projection<E: Executor>() -> Projection<E, MarketsState> {
+    markets_reading().strict()
+}
+
+/// [`markets_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn markets_reading<E: Executor>() -> Projection<E, MarketsState> {
     Projection::new::<Markets>()
         .handler(on_market_opened())
         .handler(on_market_closed())
         .handler(on_market_cost_basis_set())
-        .strict()
 }
 
 #[evento::handler]
@@ -178,11 +184,17 @@ impl CountryPriceState {
 }
 
 pub fn country_price_projection<E: Executor>() -> Projection<E, CountryPriceState> {
+    country_price_reading().strict()
+}
+
+/// [`country_price_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn country_price_reading<E: Executor>() -> Projection<E, CountryPriceState> {
     Projection::new::<CountryPrice>()
         .handler(on_worked_out())
         .handler(on_set_by_hand())
         .handler(on_worked_from_cost())
-        .strict()
 }
 
 #[evento::handler]

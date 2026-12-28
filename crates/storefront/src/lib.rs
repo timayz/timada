@@ -100,7 +100,7 @@ pub use error::*;
 pub use filters::*;
 pub use google_tag::*;
 pub use head::*;
-pub use held::HeldEvent;
+pub use held::{HeldEvent, PassedOver};
 pub use invoice::*;
 pub use languages::*;
 pub use live::*;

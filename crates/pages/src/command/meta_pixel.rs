@@ -37,13 +37,19 @@ pub struct MetaPixelState {
 }
 
 pub fn meta_pixel_projection<E: Executor>() -> evento::Projection<E, MetaPixelState> {
+    meta_pixel_reading().strict()
+}
+
+/// [`meta_pixel_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn meta_pixel_reading<E: Executor>() -> evento::Projection<E, MetaPixelState> {
     evento::Projection::new::<crate::aggregator::MetaPixel>()
         .handler(on_meta_pixel_set())
         .handler(on_conversions_token_set())
         .handler(on_conversions_token_removed())
         .handler(on_conversion_refused())
         .handler(on_meta_sale_value_set())
-        .strict()
 }
 
 #[evento::handler]

@@ -14,11 +14,11 @@ use std::collections::HashMap;
 use evento::{Executor, metadata::RawEvent, subscription::Context};
 pub use timada_catalog::TranslationKind;
 use timada_catalog::aggregator::translation::Translation as Stream;
-use timada_catalog::translation_projection;
+use timada_catalog::translation_reading;
 use timada_core::db::{Db, FromRow};
 pub use timada_pages::TextKind;
 use timada_pages::aggregator::translation::Translation as TextStream;
-use timada_pages::text_translation_projection;
+use timada_pages::text_translation_reading;
 
 use crate::query::{CategoryQuestion, search_key};
 use crate::redirects::write_former_slugs;
@@ -241,7 +241,7 @@ pub(crate) async fn on_translation_event<E: Executor>(
     event: RawEvent<Stream>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let Some(state) = translation_projection()
+    let Some(state) = translation_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -283,13 +283,13 @@ async fn copy_translation<E: Executor>(
     subject_id: &str,
     code: &str,
 ) -> anyhow::Result<()> {
-    let own = translation_projection()
+    let own = translation_reading()
         .load(timada_catalog::translation_id(kind, subject_id, code))
         .execute(executor)
         .await?;
     let shared = match timada_core::languages::fallback_of(code) {
         Some(language) => {
-            translation_projection()
+            translation_reading()
                 .load(timada_catalog::translation_id(kind, subject_id, language))
                 .execute(executor)
                 .await?
@@ -526,7 +526,7 @@ pub(crate) async fn on_text_translation_event<E: Executor>(
     event: RawEvent<TextStream>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let Some(state) = text_translation_projection()
+    let Some(state) = text_translation_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -568,13 +568,13 @@ async fn copy_text_translation<E: Executor>(
     subject_id: &str,
     code: &str,
 ) -> anyhow::Result<()> {
-    let own = text_translation_projection()
+    let own = text_translation_reading()
         .load(timada_pages::text_translation_id(kind, subject_id, code))
         .execute(executor)
         .await?;
     let shared = match timada_core::languages::fallback_of(code) {
         Some(language) => {
-            text_translation_projection()
+            text_translation_reading()
                 .load(timada_pages::text_translation_id(
                     kind, subject_id, language,
                 ))

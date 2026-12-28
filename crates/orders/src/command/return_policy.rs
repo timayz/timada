@@ -27,10 +27,16 @@ pub struct ReturnPolicyState {
 }
 
 pub fn return_policy_projection<E: Executor>() -> Projection<E, ReturnPolicyState> {
+    return_policy_reading().strict()
+}
+
+/// [`return_policy_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn return_policy_reading<E: Executor>() -> Projection<E, ReturnPolicyState> {
     Projection::new::<crate::aggregator::ReturnPolicy>()
         .handler(on_return_policy_set())
         .handler(on_return_policy_cleared())
-        .strict()
 }
 
 #[evento::handler]

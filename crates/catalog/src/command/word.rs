@@ -36,10 +36,16 @@ impl WordState {
 }
 
 pub fn word_projection<E: Executor>() -> Projection<E, WordState> {
+    word_reading().strict()
+}
+
+/// [`word_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn word_reading<E: Executor>() -> Projection<E, WordState> {
     Projection::new::<Word>()
         .handler(on_worded())
         .handler(on_unworded())
-        .strict()
 }
 
 #[evento::handler]

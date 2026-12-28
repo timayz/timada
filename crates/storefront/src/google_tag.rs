@@ -30,7 +30,7 @@ use timada_core::db::{Db, FromRow};
 use timada_orders::{OrderState, ShippingAddress};
 pub use timada_pages::GoogleTagSettings;
 use timada_pages::aggregator::GoogleTag;
-use timada_pages::google_tag_projection;
+use timada_pages::google_tag_reading;
 use topcoat_core::context::Cx;
 use topcoat_core::error::{Error, Result};
 
@@ -86,7 +86,7 @@ pub(crate) async fn on_google_tag_event<E: Executor>(
     event: RawEvent<GoogleTag>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let tag = google_tag_projection()
+    let tag = google_tag_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

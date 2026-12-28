@@ -72,6 +72,13 @@ impl ArticleState {
 }
 
 pub fn article_projection<E: Executor>() -> Projection<E, ArticleState> {
+    article_reading().strict()
+}
+
+/// [`article_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn article_reading<E: Executor>() -> Projection<E, ArticleState> {
     Projection::new::<crate::aggregator::article::Article>()
         .handler(on_created())
         .handler(on_edited())
@@ -84,7 +91,6 @@ pub fn article_projection<E: Executor>() -> Projection<E, ArticleState> {
         .handler(on_image_removed())
         .handler(on_cover_set())
         .handler(on_deleted())
-        .strict()
 }
 
 #[evento::handler]

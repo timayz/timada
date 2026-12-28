@@ -30,10 +30,16 @@ pub struct ShopWordingState {
 }
 
 pub fn shop_wording_projection<E: Executor>() -> Projection<E, ShopWordingState> {
+    shop_wording_reading().strict()
+}
+
+/// [`shop_wording_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn shop_wording_reading<E: Executor>() -> Projection<E, ShopWordingState> {
     Projection::new::<ShopWording>()
         .handler(on_announcement_worded())
         .handler(on_popup_worded())
-        .strict()
 }
 
 #[evento::handler]

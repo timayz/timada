@@ -30,9 +30,14 @@ pub struct CountryDeliveryState {
 }
 
 pub fn country_delivery_projection<E: Executor>() -> Projection<E, CountryDeliveryState> {
-    Projection::new::<CountryDelivery>()
-        .handler(on_country_days_set())
-        .strict()
+    country_delivery_reading().strict()
+}
+
+/// [`country_delivery_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn country_delivery_reading<E: Executor>() -> Projection<E, CountryDeliveryState> {
+    Projection::new::<CountryDelivery>().handler(on_country_days_set())
 }
 
 #[evento::handler]
@@ -58,9 +63,15 @@ pub struct CountryDeliveryDefaultsState {
 
 pub fn country_delivery_defaults_projection<E: Executor>()
 -> Projection<E, CountryDeliveryDefaultsState> {
-    Projection::new::<CountryDeliveryDefaults>()
-        .handler(on_country_default_days_set())
-        .strict()
+    country_delivery_defaults_reading().strict()
+}
+
+/// [`country_delivery_defaults_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn country_delivery_defaults_reading<E: Executor>()
+-> Projection<E, CountryDeliveryDefaultsState> {
+    Projection::new::<CountryDeliveryDefaults>().handler(on_country_default_days_set())
 }
 
 #[evento::handler]
@@ -123,9 +134,14 @@ pub struct DeliveryDefaultState {
 }
 
 pub fn delivery_default_projection<E: Executor>() -> Projection<E, DeliveryDefaultState> {
-    Projection::new::<crate::aggregator::DeliveryDefault>()
-        .handler(on_default_delivery_days_set())
-        .strict()
+    delivery_default_reading().strict()
+}
+
+/// [`delivery_default_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn delivery_default_reading<E: Executor>() -> Projection<E, DeliveryDefaultState> {
+    Projection::new::<crate::aggregator::DeliveryDefault>().handler(on_default_delivery_days_set())
 }
 
 #[evento::handler]

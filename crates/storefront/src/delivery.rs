@@ -8,9 +8,7 @@
 
 use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_catalog::aggregator::country_delivery::{CountryDelivery, CountryDeliveryDefaults};
-use timada_catalog::{
-    DeliveryDays, country_delivery_defaults_projection, country_delivery_projection,
-};
+use timada_catalog::{DeliveryDays, country_delivery_defaults_reading, country_delivery_reading};
 use timada_core::db::{Db, execute};
 
 use crate::query::Product;
@@ -84,7 +82,7 @@ pub(crate) async fn on_country_delivery_event<E: Executor>(
         return Ok(());
     }
     let db: Db = context.extract();
-    let Some(state) = country_delivery_projection()
+    let Some(state) = country_delivery_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?
@@ -129,7 +127,7 @@ pub(crate) async fn on_country_delivery_defaults_event<E: Executor>(
     event: RawEvent<CountryDeliveryDefaults>,
 ) -> anyhow::Result<()> {
     let db: Db = context.extract();
-    let Some(state) = country_delivery_defaults_projection()
+    let Some(state) = country_delivery_defaults_reading()
         .load(&event.aggregate_id)
         .execute(context.executor)
         .await?

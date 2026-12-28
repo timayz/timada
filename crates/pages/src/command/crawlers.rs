@@ -26,9 +26,14 @@ pub struct CrawlersState {
 }
 
 pub fn crawlers_projection<E: Executor>() -> evento::Projection<E, CrawlersState> {
-    evento::Projection::new::<crate::aggregator::Crawlers>()
-        .handler(on_crawlers_set())
-        .strict()
+    crawlers_reading().strict()
+}
+
+/// [`crawlers_projection`] without its check that every event of the stream is
+/// known: what a storefront copies from, passing over an event a later
+/// dashboard wrote and its library has no handler for.
+pub fn crawlers_reading<E: Executor>() -> evento::Projection<E, CrawlersState> {
+    evento::Projection::new::<crate::aggregator::Crawlers>().handler(on_crawlers_set())
 }
 
 #[evento::handler]
