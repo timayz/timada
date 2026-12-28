@@ -191,6 +191,36 @@ stopped:
 storefront resync     # the next start copies the shop again
 ```
 
+### What a release asks of your own pages
+
+The build names what the library changed. It cannot name what a release expects of the
+scripts in your pages, so those are listed here, and in the release's notes under
+*Upgrading*.
+
+- **After v0.3.2: the payment form.** A shop made from the base up to v0.3.2 opens
+  Stripe's form with `captureMethod: "manual"`, in `src/app/checkout/mod.rs` and in
+  `src/app/cart/drawer.rs`. timada no longer opens a payment held as a whole: it asks
+  for the hold method by method, so that the methods that cannot hold money (iDEAL,
+  Bancontact) are offered too. Stripe wants the form and the payment to agree, so take
+  the line out of both files when you take the release, and leave out of the form the
+  methods timada leaves out of the payment:
+
+  ```js
+  elements = stripe.elements({
+    mode: "payment",
+    amount: Number(form.dataset.amount),
+    currency: form.dataset.currency,
+    // no captureMethod any more
+    excludedPaymentMethodTypes: form.dataset.leftOut.split(","),
+  });
+  ```
+
+  with `data-left-out=(timada_storefront::payments_left_out())` on the element the
+  script reads (the checkout's form, the cart's drawer). The base's diff shows both.
+  A shop that keeps the line most likely takes no payment: Stripe refuses to confirm,
+  nothing is charged and no order is made. Do it in the same deployment as the
+  dashboard's upgrade, or with payments off meanwhile.
+
 What changed in the base's own files is yours to take or leave. Each release is one
 commit and one tag in the template repository, so the difference between two of them is
 what to look at:
