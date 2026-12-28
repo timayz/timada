@@ -2405,6 +2405,15 @@ test("the shop words its options, its facts and its filters once, for every prod
   await expect(page.getByLabel("Colour", { exact: true }).locator("option")).toHaveText(["Pink", "Bleu"]);
   await expect(page.locator("[data-attributes]")).toContainText("Material");
   await expect(page.locator("[data-attributes]")).toContainText("Leather");
+  // A pick writes the variant's address in the address bar, the English
+  // one: loaded again, the page is still the English page, on that pick.
+  await page.goto(`${SHOP}/en/p/collier`);
+  await expect(page).toHaveURL(`${SHOP}/en/chat/collier`);
+  await page.getByLabel("Colour", { exact: true }).selectOption("Bleu");
+  await expect(page).toHaveURL(new RegExp(`^${SHOP}/en/chat/collier\\?v=`));
+  expect((await page.reload())?.status()).toBe(200);
+  await expect(page).toHaveURL(new RegExp(`^${SHOP}/en/chat/collier\\?v=`));
+  await expect(page.getByLabel("Colour", { exact: true })).toHaveValue("Bleu");
   await page.goto(`${SHOP}/en/p/laisse`);
   await expect(page.getByLabel("Colour", { exact: true }).locator("option")).toHaveText(["Pink"]);
   // In French they are as the merchant wrote them.

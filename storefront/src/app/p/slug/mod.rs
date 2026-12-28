@@ -142,11 +142,19 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let few_left = product
         .left(picked.as_ref().map(|variant| variant.id.as_str()))
         .filter(|left| (1..=5).contains(left));
-    // Each variant's own address, in the variants' order.
+    // Each variant's own address, in the variants' order. The page's
+    // script writes them in the address bar: no link of a page, so turned
+    // to the visitor's language here.
+    let speaking = timada_storefront::speaking(cx).await;
     let variant_paths: Vec<String> = product
         .variants
         .iter()
-        .map(|variant| timada_storefront::with_query(&here, &VariantLink { v: &variant.id }))
+        .map(|variant| {
+            speaking.path(&timada_storefront::with_query(
+                &here,
+                &VariantLink { v: &variant.id },
+            ))
+        })
         .collect();
     // And the one search engines list it at, under the default address.
     let variant_listings: Vec<String> = product
@@ -158,7 +166,6 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     // For search engines: one address for the product whatever category
     // it was reached from and whatever variant or page of reviews is open,
     // and what this page shows as data.
-    let speaking = timada_storefront::speaking(cx).await;
     let there = timada_storefront::product_elsewhere(cx, &product).await?;
     let elsewhere = speaking.elsewhere(&path, |language| {
         timada_storefront::there(&there, language, &path)
