@@ -5,21 +5,28 @@
 //! that ships outside the EU VAT area only, the rate of a sale at home for
 //! every other (#867). One place outside has its VAT held: a shop that
 //! ships to Great Britain only, of a company registered for the United
-//! Kingdom's VAT, is read with that VAT in its prices (#969).
+//! Kingdom's VAT, is read with that VAT in its prices (#969). And one kind
+//! of goods is read apart: those a company registered with the Import
+//! One-Stop Shop sends into the EU from outside it carry the VAT of where
+//! they go, or none once one is worth more than 150 € without it, as its
+//! invoices will say (#1073).
 
 use std::collections::BTreeMap;
 
 use timada_catalog::{
-    FeedMargin, FeedRate, Margin, Market, SaleCostsState, ShopCosts, TAX_CATEGORIES, UnitCosts,
-    converted,
+    FeedMargin, FeedProduct, FeedRate, Margin, Market, OutsideVat, SaleCostsState, ShopCosts,
+    TAX_CATEGORIES, UnitCosts, VatInPrices, converted,
 };
+use timada_invoicing::rates::EURO;
 use timada_invoicing::tax::{
-    SELLER_COUNTRY, TaxProfile, home_rate_bps, in_eu, is_export, rate_bps, uk_rate_bps,
+    Destination, IOSS_CONSIGNMENT_LIMIT_EUR_CENTS, SELLER_COUNTRY, Sale, TaxProfile,
+    decide_imported, home_rate_bps, in_eu, is_export, rate_bps, takes_imports, uk_rate_bps,
 };
 use timada_orders::ShippingMethod;
 use timada_tenancy::TenantState;
 
 use crate::cluster::Executor;
+use crate::db::Db;
 use crate::ecb::EuroRates;
 
 /// The tenant as far as VAT goes: exempt until the company it sells as has
@@ -140,6 +147,134 @@ impl PriceVat {
         }
     }
 
+    /// The VAT in `price_cents` (VAT included, in `currency`) of one of a
+    /// kind of goods the shop sends from outside the EU
+    /// ([`timada_catalog::ProductCosts::leaves_from_outside`]), sold alone
+    /// to `country`, in basis points. From a company registered with the
+    /// Import One-Stop Shop to a country of the EU's VAT area, France
+    /// among them: that country's rate, or none when the thing is worth
+    /// more than 150 € without it (taxed when it is imported); a price in
+    /// another currency than the euro is taken to be under the limit, as
+    /// most are. Everywhere else and from every other company, what
+    /// [`Self::rate_in`] says of any goods.
+    pub fn rate_outside_in(
+        &self,
+        country: &str,
+        category: &str,
+        price_cents: u64,
+        currency: &str,
+    ) -> u32 {
+        let destination = Destination {
+            country: country.to_ascii_uppercase(),
+            ..Destination::default()
+        };
+        let sale = Sale {
+            lines: &[(category, price_cents)],
+            currency,
+            ..Sale::default()
+        };
+        match decide_imported(self.profile, &destination, &sale, &[true]) {
+            Some(imported) => imported.rates.first().copied().flatten().unwrap_or(0),
+            None => self.rate_in(country, category),
+        }
+    }
+
+    /// The same where no country is asked about: a sale at home, for a
+    /// shop that sells inside the EU; what [`Self::rate_bps`] says of any
+    /// goods for one that only sells outside it.
+    pub fn rate_outside(&self, category: &str, price_cents: u64, currency: &str) -> u32 {
+        match self.sells {
+            Sells::Inside | Sells::Both => {
+                self.rate_outside_in(SELLER_COUNTRY, category, price_cents, currency)
+            }
+            Sells::Outside | Sells::Britain => self.rate_bps(category),
+        }
+    }
+
+    /// The VAT in the price of one of a kind of goods, by where it leaves
+    /// from: [`Self::rate_outside`] for goods sent from outside the EU,
+    /// [`Self::rate_bps`] for the others.
+    pub fn rate_of(&self, category: &str, outside: bool, price_cents: u64, currency: &str) -> u32 {
+        if outside {
+            self.rate_outside(category, price_cents, currency)
+        } else {
+            self.rate_bps(category)
+        }
+    }
+
+    /// [`Self::rate_of`] for a sale to `country`.
+    pub fn rate_of_in(
+        &self,
+        country: &str,
+        category: &str,
+        outside: bool,
+        price_cents: u64,
+        currency: &str,
+    ) -> u32 {
+        if outside {
+            self.rate_outside_in(country, category, price_cents, currency)
+        } else {
+            self.rate_in(country, category)
+        }
+    }
+
+    /// Whether goods sent from outside the EU are read apart from the
+    /// others: for a sale to `country`, or where the shop sells when none
+    /// is asked about.
+    pub fn imports_apart(&self, country: Option<&str>) -> bool {
+        let country = match country {
+            Some(country) => country.to_ascii_uppercase(),
+            None if matches!(self.sells, Sells::Inside | Sells::Both) => SELLER_COUNTRY.to_owned(),
+            None => return false,
+        };
+        takes_imports(
+            self.profile,
+            &Destination {
+                country,
+                ..Destination::default()
+            },
+        )
+    }
+
+    /// What goods sent from outside the EU carry where they are read
+    /// apart, as the catalog takes it.
+    fn outside(&self, country: Option<&str>) -> Option<OutsideVat> {
+        let to = country.unwrap_or(SELLER_COUNTRY);
+        self.imports_apart(country).then(|| OutsideVat {
+            rates: TAX_CATEGORIES
+                .iter()
+                .map(|(category, _)| {
+                    (
+                        (*category).to_owned(),
+                        self.rate_outside_in(to, category, 0, EURO),
+                    )
+                })
+                .collect(),
+            none_above: Some((IOSS_CONSIGNMENT_LIMIT_EUR_CENTS, EURO.to_owned())),
+        })
+    }
+
+    /// The VAT in the shop's prices for a sale to `country`, for what
+    /// reads many products at once (a market's feed): [`Self::rate_in`] by
+    /// kind of goods, and what those sent from outside the EU carry
+    /// instead ([`Self::rate_outside_in`]).
+    pub fn in_prices_in(&self, country: &str) -> VatInPrices {
+        VatInPrices {
+            rates: self.by_category_in(country),
+            outside: self.outside(Some(country)),
+        }
+    }
+
+    /// The same where the shop sells: [`Self::rate_bps`] by kind of goods,
+    /// and what those sent from outside the EU carry instead
+    /// ([`Self::rate_outside`]).
+    pub fn in_prices(&self) -> VatInPrices {
+        VatInPrices {
+            rates: self.by_category(),
+            outside: self.outside(None),
+        }
+    }
+
     /// [`Self::rate_in`] for each kind of goods.
     pub fn by_category_in(&self, country: &str) -> BTreeMap<String, u32> {
         TAX_CATEGORIES
@@ -193,10 +328,58 @@ pub async fn feed_margin(
         label: usize::from(label),
         tiers,
         costs: costs.costs.clone(),
-        vat_bps: PriceVat::of(store, tenant).await?.by_category(),
+        vat: PriceVat::of(store, tenant).await?.in_prices(),
         rate: None,
         country: None,
     }))
+}
+
+/// Says which of `products`, a page read in the order of their ids, are a
+/// supplier's items, as the read model has the shop's imports: where their
+/// goods leave from hangs on it
+/// ([`timada_catalog::ProductCosts::leaves_from_outside`]). Asked only
+/// when `apart` says goods sent from outside the EU are read apart
+/// ([`PriceVat::imports_apart`], [`VatInPrices::outside`]): it changes no
+/// other margin.
+pub async fn mark_supplied(
+    db: &Db,
+    tenant_id: &str,
+    apart: bool,
+    products: &mut [FeedProduct],
+) -> anyhow::Result<()> {
+    let (Some(first), Some(last)) = (
+        products.iter().map(|product| product.id.as_str()).min(),
+        products.iter().map(|product| product.id.as_str()).max(),
+    ) else {
+        return Ok(());
+    };
+    if !apart {
+        return Ok(());
+    }
+    let linked = timada_aliexpress::linked_between(db, tenant_id, first, last).await?;
+    for product in products {
+        product.supplied = linked.binary_search(&product.id).is_ok();
+    }
+    Ok(())
+}
+
+/// Whether a supplier's item fills the product `product_id`, as the read
+/// model has the shop's imports; not asked, and `false`, unless `apart`
+/// ([`mark_supplied`]).
+pub async fn is_supplied(
+    db: &Db,
+    tenant_id: &str,
+    apart: bool,
+    product_id: &str,
+) -> anyhow::Result<bool> {
+    if !apart {
+        return Ok(false);
+    }
+    Ok(
+        timada_aliexpress::link_of_product(db, tenant_id, product_id)
+            .await?
+            .is_some(),
+    )
 }
 
 /// What a price paid in a country is worth in the currency of what the
@@ -453,6 +636,105 @@ mod tests {
         // Not registered there: an export like any other.
         assert_eq!(vat(Sells::Both).rate_in("GB", "standard"), 0);
         assert_eq!(vat(Sells::Both).rate_in("FR", "standard"), 2_000);
+    }
+
+    /// Goods a company with the Import One-Stop Shop sends from outside
+    /// the EU carry the VAT of where they go, and none once one is worth
+    /// more than 150 € without it; nothing else moves (#1073).
+    #[test]
+    fn goods_sent_from_outside_the_eu_carry_the_vat_of_where_they_go() {
+        let ioss = PriceVat {
+            profile: TaxProfile {
+                ioss_registered: true,
+                ..REGISTERED
+            },
+            sells: Sells::Both,
+        };
+        // The shop's own goods: as before.
+        assert_eq!(ioss.rate_of("standard", false, 6_000, "EUR"), 2_000);
+        assert_eq!(
+            ioss.rate_of_in("DE", "standard", false, 6_000, "EUR"),
+            2_000
+        );
+        // Sent from outside: the buyer's country's, France's at home.
+        assert_eq!(ioss.rate_of_in("DE", "standard", true, 6_000, "EUR"), 1_900);
+        assert_eq!(ioss.rate_of_in("de", "standard", true, 6_000, "EUR"), 1_900);
+        assert_eq!(ioss.rate_of_in("FR", "books", true, 1_000, "EUR"), 550);
+        assert_eq!(ioss.rate_of("standard", true, 6_000, "EUR"), 2_000);
+        // 178.50 is 150.00 without Germany's 19 %: the limit itself.
+        assert_eq!(
+            ioss.rate_of_in("DE", "standard", true, 17_850, "EUR"),
+            1_900
+        );
+        assert_eq!(ioss.rate_of_in("DE", "standard", true, 17_851, "EUR"), 0);
+        assert_eq!(ioss.rate_of("standard", true, 24_000, "EUR"), 0);
+        // In another currency it cannot be held against the limit.
+        assert_eq!(
+            ioss.rate_of_in("SE", "standard", true, 240_000, "SEK"),
+            rate_bps("SE", "standard")
+        );
+        // Outside the EU's VAT area a sale is an export, wherever it
+        // leaves from.
+        assert_eq!(ioss.rate_of_in("US", "standard", true, 6_000, "USD"), 0);
+        assert_eq!(ioss.rate_of_in("GB", "standard", true, 6_000, "GBP"), 0);
+        assert!(ioss.imports_apart(None) && ioss.imports_apart(Some("de")));
+        assert!(!ioss.imports_apart(Some("US")));
+
+        // The scheme stands whatever the company is in France.
+        let exempt = PriceVat {
+            profile: TaxProfile {
+                ioss_registered: true,
+                ..TaxProfile::default()
+            },
+            sells: Sells::Both,
+        };
+        assert_eq!(exempt.rate_of("standard", false, 6_000, "EUR"), 0);
+        assert_eq!(exempt.rate_of("standard", true, 6_000, "EUR"), 2_000);
+        // Without it nothing is read apart.
+        let without = vat(Sells::Both);
+        assert_eq!(
+            without.rate_of_in("DE", "standard", true, 24_000, "EUR"),
+            2_000
+        );
+        assert!(!without.imports_apart(None));
+        assert_eq!(without.in_prices().outside, None);
+        assert_eq!(without.in_prices_in("DE").outside, None);
+        // A shop that only sells outside the EU has no VAT in any price;
+        // a country of the EU asked about on its own still has.
+        let exports = PriceVat {
+            sells: Sells::Outside,
+            ..ioss
+        };
+        assert_eq!(exports.rate_of("standard", true, 6_000, "EUR"), 0);
+        assert_eq!(exports.in_prices().outside, None);
+        assert!(exports.imports_apart(Some("DE")));
+
+        // What the catalog is handed for many products at once says the
+        // same as the law, a cent at a time across the limit.
+        let germany = ioss.in_prices_in("DE");
+        let home = ioss.in_prices();
+        for category in ["standard", "books"] {
+            for price in 15_700..18_100 {
+                assert_eq!(
+                    germany.rate(category, true, price, "EUR"),
+                    ioss.rate_outside_in("DE", category, price, "EUR"),
+                    "{category} at {price} to Germany"
+                );
+                assert_eq!(
+                    home.rate(category, true, price, "EUR"),
+                    ioss.rate_outside(category, price, "EUR"),
+                    "{category} at {price} at home"
+                );
+            }
+            assert_eq!(
+                germany.rate(category, false, 24_000, "EUR"),
+                ioss.rate_in("DE", category)
+            );
+            assert_eq!(
+                home.rate(category, true, 240_000, "SEK"),
+                ioss.rate_outside(category, 240_000, "SEK")
+            );
+        }
     }
 
     /// A country priced apart in another currency is read at the day's

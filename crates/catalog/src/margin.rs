@@ -379,6 +379,62 @@ pub fn vat_in(price_cents: u64, vat_bps: u32) -> u64 {
     price_cents - excl as u64
 }
 
+/// The VAT in a shop's prices, by kind of goods, as whoever knows the tax
+/// law tells the catalog, which knows none: the rate of each kind, and what
+/// goods that reach their buyer from outside the EU carry instead where
+/// they are taxed apart
+/// ([`ProductCosts::leaves_from_outside`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VatInPrices {
+    /// In basis points; a kind it does not list carries none.
+    pub rates: BTreeMap<String, u32>,
+    /// `None` where goods sent from outside the EU are taxed like the
+    /// others.
+    pub outside: Option<OutsideVat>,
+}
+
+/// The VAT in the price of goods sent from outside the EU, where they are
+/// taxed apart ([`VatInPrices::outside`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OutsideVat {
+    /// In basis points, by kind of goods; a kind it does not list carries
+    /// none.
+    pub rates: BTreeMap<String, u32>,
+    /// What one may be worth without its VAT and still carry it, and the
+    /// currency that is in: a dearer one carries none, taxed when it is
+    /// imported. A price in another currency is taken to be under it.
+    pub none_above: Option<(u64, String)>,
+}
+
+impl VatInPrices {
+    /// The same rates for every product, wherever it leaves from.
+    pub fn flat(rates: BTreeMap<String, u32>) -> Self {
+        Self {
+            rates,
+            outside: None,
+        }
+    }
+
+    /// The VAT in `price_cents`, VAT included and in `currency`, of one of
+    /// a kind of goods, in basis points; `outside` says whether it reaches
+    /// its buyer from outside the EU.
+    pub fn rate(&self, category: &str, outside: bool, price_cents: u64, currency: &str) -> u32 {
+        let Some(apart) = self.outside.as_ref().filter(|_| outside) else {
+            return self.rates.get(category).copied().unwrap_or(0);
+        };
+        let rate = apart.rates.get(category).copied().unwrap_or(0);
+        match &apart.none_above {
+            Some((limit, theirs))
+                if theirs.eq_ignore_ascii_case(currency)
+                    && price_cents - vat_in(price_cents, rate) > *limit =>
+            {
+                0
+            }
+            _ => rate,
+        }
+    }
+}
+
 /// What selling one of a thing on its own leaves, line by line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Margin {
@@ -551,6 +607,38 @@ mod tests {
             cost_cents: Some(cost_cents),
             ..UnitCosts::default()
         }
+    }
+
+    /// Goods sent from outside the EU carry their own rate where they are
+    /// taxed apart, and none once one is worth more than the limit without
+    /// it, in the limit's currency.
+    #[test]
+    fn goods_sent_from_outside_carry_their_own_vat_up_to_a_limit() {
+        let usual = BTreeMap::from([("standard".to_owned(), 2_000), ("books".to_owned(), 550)]);
+        let flat = VatInPrices::flat(usual.clone());
+        assert_eq!(flat.rate("standard", false, 1_250, "EUR"), 2_000);
+        assert_eq!(flat.rate("standard", true, 30_000, "EUR"), 2_000);
+        assert_eq!(flat.rate("toys", true, 1_250, "EUR"), 0);
+        let apart = VatInPrices {
+            rates: usual,
+            outside: Some(OutsideVat {
+                rates: BTreeMap::from([("standard".to_owned(), 1_900)]),
+                none_above: Some((15_000, "EUR".to_owned())),
+            }),
+        };
+        // The shop's own goods are taxed as before.
+        assert_eq!(apart.rate("standard", false, 30_000, "EUR"), 2_000);
+        assert_eq!(apart.rate("books", false, 1_000, "EUR"), 550);
+        // 178.50 is 150.00 without 19 %: under the limit; a cent more is
+        // above it.
+        assert_eq!(apart.rate("standard", true, 6_000, "EUR"), 1_900);
+        assert_eq!(apart.rate("standard", true, 17_850, "EUR"), 1_900);
+        assert_eq!(apart.rate("standard", true, 17_851, "EUR"), 0);
+        assert_eq!(apart.rate("standard", true, 24_000, "eur"), 0);
+        // Another currency cannot be held against it.
+        assert_eq!(apart.rate("standard", true, 24_000, "SEK"), 1_900);
+        // A kind the rates apart do not list carries none.
+        assert_eq!(apart.rate("books", true, 1_000, "EUR"), 0);
     }
 
     #[test]

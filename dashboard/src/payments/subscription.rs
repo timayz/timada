@@ -524,10 +524,37 @@ impl Checkouts {
                 .iter()
                 .map(|line| (line.tax_category(), line.amount_cents()))
                 .collect();
+            // Which goods leave from outside the EU, as the invoice will
+            // ask: a company with the Import One-Stop Shop has them taxed
+            // apart, and no other sale is asked.
+            let mut outside = Vec::new();
+            if tax::takes_imports(profile, &destination) {
+                let mut known: std::collections::BTreeMap<&str, bool> =
+                    std::collections::BTreeMap::new();
+                for line in &pending.lines {
+                    let product_id = line.product_id.as_str();
+                    let sent = match known.get(product_id) {
+                        Some(sent) => *sent,
+                        None => {
+                            let sent = crate::invoicing::sent_from_outside(
+                                &self.store,
+                                tenant_id,
+                                product_id,
+                                &destination.country,
+                            )
+                            .await?;
+                            known.insert(product_id, sent);
+                            sent
+                        }
+                    };
+                    outside.push(sent);
+                }
+            }
             costs.vat_cents = tax::expected_vat_cents(
                 profile,
                 &destination,
                 &lines,
+                &outside,
                 &pending.currency,
                 pending.total_cents,
             );

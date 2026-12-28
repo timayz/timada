@@ -250,9 +250,9 @@ pub async fn in_market(
     // a sale there costs, and a price in the country's currency is read
     // at the day's rate against what the shop pays (#970).
     if let Some(margin) = &mut shop.margin {
-        margin.vat_bps = crate::margins::PriceVat::of(store, tenant)
+        margin.vat = crate::margins::PriceVat::of(store, tenant)
             .await?
-            .by_category_in(&market.country);
+            .in_prices_in(&market.country);
         let costs = timada_catalog::load_sale_costs(store, &tenant.id).await?;
         let own_currency = costs
             .costs
@@ -478,6 +478,13 @@ pub(crate) async fn worded_products(
 ) -> anyhow::Result<(Vec<timada_catalog::FeedProduct>, Option<String>)> {
     let mut products = feed_products(db, tenant_id, after, page).await?;
     let last = products.last().map(|product| product.id.clone());
+    // Which are a supplier's items, where the margin a label grades hangs
+    // on where the goods leave from: a read of the page's range of ids.
+    let apart = shop
+        .margin
+        .as_ref()
+        .is_some_and(|margin| margin.vat.outside.is_some());
+    crate::margins::mark_supplied(db, tenant_id, apart, &mut products).await?;
     // How long delivery of each takes to the country the feed is for,
     // where something was said of the product there: a seek a product.
     if let Some(country) = shop.country.as_deref() {

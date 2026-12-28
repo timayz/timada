@@ -801,6 +801,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 vat,
                 sale,
                 held.as_ref(),
+                link.is_some(),
             ));
         }
         Some(MarginView::of(

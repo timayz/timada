@@ -388,12 +388,13 @@ pub async fn path(store: &Executor, db: &Db, tenant: &TenantState) -> anyhow::Re
     let costs = timada_catalog::load_sale_costs(store, tenant_id).await?;
     let vat = crate::margins::PriceVat::of(store, tenant)
         .await?
-        .by_category();
+        .in_prices();
     let (mut on_sale, mut unknown, mut losing) = (0usize, Vec::new(), Vec::new());
     let mut after: Option<String> = None;
     loop {
-        let page =
+        let mut page =
             timada_catalog::feed_products(db, tenant_id, after.as_deref(), MARGIN_PAGE).await?;
+        crate::margins::mark_supplied(db, tenant_id, vat.outside.is_some(), &mut page).await?;
         for product in &page {
             let margins = timada_catalog::item_margins(product, &vat, costs.costs.as_ref());
             on_sale += margins.len();

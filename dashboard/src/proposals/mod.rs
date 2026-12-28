@@ -864,7 +864,12 @@ async fn placed(
 pub struct Costing {
     costs: timada_catalog::ProductCosts,
     pub currency: String,
-    vat_bps: u32,
+    vat: crate::margins::PriceVat,
+    /// Its kind of goods, for VAT.
+    tax_category: String,
+    /// Its goods reach a buyer in the EU from outside it: what a company
+    /// with the Import One-Stop Shop taxes apart, by what each is worth.
+    outside: bool,
     shop: Option<timada_catalog::ShopCosts>,
 }
 
@@ -893,18 +898,24 @@ impl Costing {
         else {
             return Ok(None);
         };
-        let vat_bps = crate::margins::PriceVat::of(store, &tenant)
-            .await?
-            .rate_bps(
-                product
-                    .tax_category
-                    .as_deref()
-                    .unwrap_or(timada_catalog::TAX_CATEGORY_STANDARD),
-            );
+        let vat = crate::margins::PriceVat::of(store, &tenant).await?;
+        // Where its goods leave from only counts for a company with the
+        // Import One-Stop Shop: no other is asked whose item it is.
+        let supplied = vat.profile.ioss_registered
+            && timada_aliexpress::Command::new(store.clone(), tenant_id)
+                .load_link_of_product(product_id)
+                .await?
+                .is_some();
         Ok(Some(Self {
+            outside: costs.leaves_from_outside(supplied),
             costs,
             currency,
-            vat_bps,
+            vat,
+            tax_category: product
+                .tax_category
+                .as_deref()
+                .unwrap_or(timada_catalog::TAX_CATEGORY_STANDARD)
+                .to_owned(),
             shop: catalog.load_sale_costs().await?.costs,
         }))
     }
@@ -920,7 +931,12 @@ impl Costing {
         timada_catalog::Margin::of(
             price_cents,
             &self.currency,
-            self.vat_bps,
+            self.vat.rate_of(
+                &self.tax_category,
+                self.outside,
+                price_cents,
+                &self.currency,
+            ),
             self.costs.unit_costs(variant_id),
             self.shop.as_ref(),
         )

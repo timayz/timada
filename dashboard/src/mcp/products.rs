@@ -265,10 +265,17 @@ pub async fn get(
     // What each thing on sale leaves, from the feed's own row; for a
     // product the feed does not carry (a draft), worked out the same way
     // from its price as it stands.
+    // Whether a supplier's item fills it: where its goods leave from, which
+    // a company with the Import One-Stop Shop taxes apart, hangs on it.
+    let supplied =
+        crate::margins::is_supplied(db, tenant_id, vat.profile.ioss_registered, product_id).await?;
     let margins: Vec<Value> = match timada_catalog::feed_product(db, tenant_id, product_id).await? {
-        Some(row) => {
+        Some(mut row) => {
             let shop_costs = timada_catalog::load_sale_costs(store, tenant_id).await?;
-            timada_catalog::item_margins(&row, &vat.by_category(), shop_costs.costs.as_ref())
+            // The row carries no cost: what the shop pays is the store's.
+            row.costs = costs.clone();
+            row.supplied = supplied;
+            timada_catalog::item_margins(&row, &vat.in_prices(), shop_costs.costs.as_ref())
                 .iter()
                 .map(|margin| margin_of(margin.as_ref()))
                 .collect()
@@ -292,7 +299,8 @@ pub async fn get(
             None => Vec::new(),
         },
     };
-    let by_country = margins_by_country(caller, shop, &catalog, &product, &costs, vat).await?;
+    let by_country =
+        margins_by_country(caller, shop, &catalog, &product, &costs, vat, supplied).await?;
     let mut variants = Vec::with_capacity(product.variants.len());
     for held in &product.variants {
         let on_hand = timada_catalog::on_hand(db, tenant_id, product_id, Some(&held.id)).await?;
@@ -395,6 +403,7 @@ async fn margins_by_country(
     product: &ProductState,
     costs: &timada_catalog::ProductCosts,
     vat: crate::margins::PriceVat,
+    supplied: bool,
 ) -> Result<Vec<Value>, Refused> {
     let Some(own_currency) = product.currency().map(str::to_owned) else {
         return Ok(Vec::new());
@@ -417,7 +426,6 @@ async fn margins_by_country(
             Some(market) => catalog.load_market_price(&product.id, market).await?,
             None => None,
         };
-        let vat_bps = vat.rate_in(&sale.country, product.tax_category());
         // What its supplier asks for it delivered there, where a read said.
         let there = catalog
             .load_supplier_costs(&product.id, &sale.country)
@@ -425,6 +433,19 @@ async fn margins_by_country(
         let costs = there
             .as_ref()
             .map_or_else(|| costs.clone(), |there| costs.in_country(there));
+        // The VAT of a sale there: goods sent from outside the EU carry
+        // their own, by what each thing is worth.
+        let outside = costs.leaves_from_outside(supplied);
+        let vat_of = |price: u64| {
+            vat.rate_of_in(
+                &sale.country,
+                product.tax_category(),
+                outside,
+                price,
+                &sale.currency,
+            )
+        };
+        let vat_bps = vat_of(0);
         let item = |variant_id: Option<&str>| {
             let price = if sale.priced_apart {
                 held.as_ref()
@@ -434,11 +455,23 @@ async fn margins_by_country(
                 product.amount_of(variant_id)
             };
             let margin = price.and_then(|price| {
-                sale.margin(price, &own_currency, vat_bps, costs.unit_costs(variant_id))
+                sale.margin(
+                    price,
+                    &own_currency,
+                    vat_of(price),
+                    costs.unit_costs(variant_id),
+                )
             });
             json!({
                 "variant_id": variant_id,
                 "price": price.map(format_amount),
+                // Its own when it is not the country's: goods sent from
+                // outside the EU worth more than 150 € without VAT carry
+                // none, taxed when they are imported.
+                "vat_percent": price
+                    .map(vat_of)
+                    .filter(|own| *own != vat_bps)
+                    .map(|own| f64::from(own) / 100.0),
                 "margin": margin.map(|margin| amount(margin.margin_cents())),
                 "break_even_return_on_ad_spend": margin
                     .and_then(|margin| margin.break_even_roas())

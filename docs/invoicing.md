@@ -350,6 +350,14 @@ sale to the shopper, which is what is invoiced here.
   both (`VAT FR + DE`); above the limit the total holds no VAT for those
   goods and the line leaves them out. A cart in another currency than the
   euro is taken to be under the limit: a storefront has no rate.
+- **In the margins.** A product's margin, in each country and in the
+  feeds' labels, the launch path, the proposals and `get_product`, and the
+  VAT an order is expected to carry before its invoice, take the same
+  rates (#1073): the buyer's country's on goods sent from outside the EU,
+  none on one worth more than 150 € without it (`crate::margins::PriceVat`,
+  `tax::expected_vat_cents`). A margin is of one thing sold alone, so the
+  150 € are held against that one thing; an order's expected VAT holds all
+  its goods from outside against them, as its invoice will.
 - **In the store.** `Book::ImportedGoodsTaxed` is written beside the
   document's `InvoiceIssued` or `CreditNoteIssued`. For a document of both
   kinds, the `vat` of that first event is of the other goods alone (so the

@@ -584,6 +584,29 @@ pub async fn linked_products(
         .collect()
 }
 
+/// The catalog products an import filled among those whose id is from
+/// `first` to `last`, both included, in the order of their ids: which of a
+/// page of products read in that order are a supplier's items. Read off
+/// the index on the product a link fills.
+pub async fn linked_between(
+    db: &Db,
+    tenant_id: &str,
+    first: &str,
+    last: &str,
+) -> anyhow::Result<Vec<String>> {
+    let rows: Vec<(String,)> = db
+        .fetch_all(
+            "SELECT DISTINCT product_id FROM aliexpress_products
+                INDEXED BY aliexpress_products_product
+             WHERE tenant_id = ?1 AND product_id >= ?2 AND product_id <= ?3
+               AND status = 'linked'
+             ORDER BY product_id",
+            (tenant_id, first, last),
+        )
+        .await?;
+    Ok(rows.into_iter().map(|(product_id,)| product_id).collect())
+}
+
 /// What of an order's lines AliExpress sells, as the read model has the
 /// shop's imports: what a page says of the order. The forward itself plans
 /// from the store ([`forward_items`](crate::forward_items) over the links'

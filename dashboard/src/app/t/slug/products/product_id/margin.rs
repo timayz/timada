@@ -118,6 +118,9 @@ impl CountryMargins {
     /// (`held`, in a country priced apart; the shop's own elsewhere), with
     /// what the shop pays for it there (`costs`: what its supplier asks
     /// for it delivered there when `supplier_read`, its own otherwise).
+    /// `supplied` says whether a supplier's item fills the product: where
+    /// its goods leave from, and so their VAT there, hangs on it.
+    #[allow(clippy::too_many_arguments)]
     pub fn of(
         product: &ProductState,
         costs: &ProductCosts,
@@ -126,12 +129,25 @@ impl CountryMargins {
         vat: PriceVat,
         sale: &CountrySale,
         held: Option<&CountryPriceState>,
+        supplied: bool,
     ) -> Self {
         let own_currency = product
             .currency()
             .unwrap_or(timada_catalog::CURRENCIES[0])
             .to_owned();
-        let vat_bps = vat.rate_in(&sale.country, product.tax_category());
+        // Goods sent from outside the EU carry their own VAT there, by
+        // what each thing is worth, at the price paid there.
+        let outside = costs.leaves_from_outside(supplied);
+        let vat_of = |price: u64| {
+            vat.rate_of_in(
+                &sale.country,
+                product.tax_category(),
+                outside,
+                price,
+                &sale.currency,
+            )
+        };
+        let vat_bps = vat_of(0);
         let row = |id: Option<&str>, label: String| {
             let price = if sale.priced_apart {
                 held.and_then(|held| held.amount_of(id))
@@ -139,8 +155,9 @@ impl CountryMargins {
             } else {
                 product.amount_of(id)
             };
-            let margin = price
-                .and_then(|price| sale.margin(price, &own_currency, vat_bps, costs.unit_costs(id)));
+            let margin = price.and_then(|price| {
+                sale.margin(price, &own_currency, vat_of(price), costs.unit_costs(id))
+            });
             CountryRow {
                 id: id.unwrap_or_default().to_owned(),
                 label,
@@ -188,6 +205,9 @@ impl CountryMargins {
         } else {
             format!(" VAT in the price: {}.", format_rate_fr(vat_bps))
         });
+        if outside && vat.imports_apart(Some(&sale.country)) {
+            read_with.push_str(IMPORTS_APART);
+        }
         if supplier_read {
             read_with.push_str(" Cost: what the supplier asks for it delivered there.");
         }
@@ -221,6 +241,10 @@ impl CountryMargins {
     }
 }
 
+/// What is said of goods a company with the Import One-Stop Shop sends
+/// from outside the EU, beside the VAT in their price.
+const IMPORTS_APART: &str = " Sent from outside the EU: the VAT of the buyer's country, under the Import One-Stop Shop; none on one worth more than 150 € without it, taxed when it is imported.";
+
 /// A rate in millionths as a person reads it, four decimals: `1.1533`.
 fn rate_label(micros: u64) -> String {
     let rounded = (micros + 50) / 100;
@@ -243,16 +267,22 @@ impl MarginView {
         countries: Vec<CountryMargins>,
         supplied: bool,
     ) -> Self {
-        let vat_bps = vat.rate_bps(product.tax_category());
         let currency = product
             .currency()
             .unwrap_or(timada_catalog::CURRENCIES[0])
             .to_owned();
+        // Goods sent from outside the EU carry their own VAT, by what
+        // each thing is worth.
+        let outside = costs.leaves_from_outside(supplied);
+        let vat_of = |price: u64| vat.rate_of(product.tax_category(), outside, price, &currency);
+        let vat_bps = vat_of(0);
+        let imports_apart = outside && vat.imports_apart(None);
         let amount = |cents: Option<u64>| cents.map(timada_core::format_amount).unwrap_or_default();
         let row = |id: Option<&str>, label: String, price: Option<u64>, on_sale: bool| {
             let unit = costs.unit_costs(id);
             let price = what_if.as_ref().map(|(cents, _)| *cents).or(price);
-            let margin = price.and_then(|price| Margin::of(price, &currency, vat_bps, unit, shop));
+            let margin =
+                price.and_then(|price| Margin::of(price, &currency, vat_of(price), unit, shop));
             MarginRow {
                 id: id.unwrap_or_default().to_owned(),
                 label,
@@ -319,6 +349,12 @@ impl MarginView {
             "None: a sale outside the EU carries none".to_owned()
         } else if vat_bps == 0 {
             "None".to_owned()
+        } else if imports_apart {
+            format!(
+                "{} ({}).{IMPORTS_APART}",
+                format_rate_fr(vat_bps),
+                tax_category_label(product.tax_category())
+            )
         } else {
             format!(
                 "{} ({})",
