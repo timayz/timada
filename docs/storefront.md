@@ -1768,7 +1768,8 @@ timada-storefront = { git = "https://github.com/timayz/timada", tag = "v0.1.2" }
 cargo fetches the repository once and finds `timada-storefront` and the crates of the
 workspace it depends on in it, so none of them is on crates.io: nothing there would be
 of use without the others, a version sent there stays for good, and the library still
-moves with every release. Taking a later release is changing the tag. Should the
+moves with every release. Taking a later release is changing the tag, once the
+dashboard is on that release and never before (the README, *Upgrading*). Should the
 library settle, publishing it is one line to change in the shop.
 
 `scripts/storefront-template.sh <dir>` writes the crate: the files of `storefront/`,

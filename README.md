@@ -82,6 +82,44 @@ all the same one.
 Every change goes through a branch and a pull request; `make check` must be green
 before one is opened.
 
+## Upgrading
+
+A dashboard and the shops it serves are upgraded apart: a shop is a repository of its
+own, built on the library at a tag. One order works: **the dashboard first, then each
+shop, the same day.**
+
+1. **The dashboard.** Do what the release's notes say under *Upgrading* (the image's
+   tag, a migration when there is one). With several nodes, let the roll go through in
+   one go, at a quiet hour, and do not leave it half-way. While the nodes are of two
+   releases, one not yet upgraded stops at the events the others write: an order placed
+   through an upgraded node is an error page when the older one is asked for it, a
+   shopper back from paying waits up to thirty seconds for their order, and a page drawn
+   by one node and styled by another is not styled. Nothing is lost: each node catches
+   up when it is upgraded.
+2. **Each shop.** Change the tag in its `Cargo.toml`, change in its own pages what the
+   release's notes ask, build and deploy. When the release reads something more of the
+   shop, the first start copies the shop again by itself (`docs/storefront.md`,
+   *What a released storefront reads*).
+
+Never the shop first. A library newer than the dashboard asks for streams that
+dashboard does not give: the shop comes up empty and stays so, `/store/status` says
+« connected », and only its log says « this API key may not read … events ».
+
+Between the two steps an older shop goes on showing the catalog and filling carts, and
+no more is promised: what a release adds is for shops built on it. So until every shop
+is on the release, leave alone what the notes say an older shop cannot follow. From
+v0.3.2 to the release after it:
+
+- an older shop takes no payment until its payment form is changed (the template's
+  README, *Taking a later release*);
+- do not open a country on *Markets*: its orders would be refused, the page showing
+  one price and the payment another;
+- do not record a United Kingdom VAT number or an IOSS number: the order page of a sale
+  invoiced under them is an error;
+- do not offer a replacement: the order page has no form to answer it, and the offer
+  lapses;
+- the choice about training crawlers is not followed.
+
 ## License
 
 Timada is source-available, in two parts:
