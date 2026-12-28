@@ -772,6 +772,19 @@ async fn the_rows_carry_the_costs_to_the_feed() {
             .unwrap(),
         None
     );
+    // Every country a read said something of, for one product.
+    assert_eq!(
+        timada_catalog::supplier_costs_by_country(&pool, TENANT, &id)
+            .await
+            .unwrap(),
+        vec![("GB".to_owned(), there.clone())]
+    );
+    assert!(
+        timada_catalog::supplier_costs_by_country(&pool, TENANT, &mug.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let british = of(&id).clone().costed_in(&there);
     assert_eq!(british.costs.unit_costs(Some(&beige)).cost_cents, Some(610));
     assert!(british.costs.border_free);

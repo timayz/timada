@@ -21,6 +21,7 @@
 //! `crate::app::store::carts` and `crate::app::store::orders` do the HTTP;
 //! the storefront library's `cart` module calls them.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use evento::EventFilter;
@@ -28,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use timada_invoicing::TaxDocument;
 use timada_orders::wire::{
-    CartAnswer, ParcelAnswer, Refusal, RequestAnswer, Started, TrackingAnswer,
+    CartAnswer, CartTax, ParcelAnswer, Refusal, RequestAnswer, Started, TrackingAnswer,
 };
 use timada_orders::{
     CartItem, CatalogReadModel, Checkout, Command, OrderError, OrderState, STOREFRONT_ACTOR,
@@ -140,13 +141,96 @@ pub async fn cart(
         Err(err) => return refused(err),
     };
     let shipping_methods = shop.shipping_methods().await?;
+    let tax = cart_tax(local, db, orders.tenant(), &quote).await?;
     ok(&CartAnswer {
         cart,
         quote,
         shipping_methods,
         priced_for,
         markets,
+        tax,
     })
+}
+
+/// What the storefront estimates the VAT in the cart's total with
+/// ([`CartTax`]): how the company the shop sells as stands with VAT, and,
+/// for one registered with the Import One-Stop Shop, which of the quoted
+/// products leave from outside the EU, as the invoice will ask
+/// (`crate::invoicing::sent_from_outside`). `None` for a shop that sells
+/// as no company. Read from this node's file and its read models, a moment
+/// behind the store: an estimate, which the invoice settles.
+async fn cart_tax(
+    local: &LocalReads,
+    db: &Db,
+    tenant_id: &str,
+    quote: &timada_orders::Quote,
+) -> anyhow::Result<Option<CartTax>> {
+    let tenancy = timada_tenancy::Command(local.0.clone());
+    let Some(tenant) = tenancy.load_tenant(tenant_id).await? else {
+        return Ok(None);
+    };
+    let Some(company) = tenancy.load_company_of(&tenant).await? else {
+        return Ok(None);
+    };
+    // As `crate::invoicing::tax_profile_of` reads a company (this module
+    // is also built without it, by the tests that drive it alone).
+    let legal = company.identity.as_ref();
+    let mut tax = CartTax {
+        vat_registered: legal.is_some_and(|legal| legal.is_vat_registered()),
+        oss_registered: legal.is_some_and(|legal| legal.oss_registered),
+        uk_vat_registered: company.uk_vat_number.is_some(),
+        ioss_registered: company.ioss_number.is_some(),
+        ..CartTax::default()
+    };
+    // Where the goods leave from changes the VAT of no other seller.
+    if !tax.ioss_registered {
+        return Ok(Some(tax));
+    }
+    let mut products: Vec<&str> = quote
+        .lines
+        .iter()
+        .map(|line| line.product_id.as_str())
+        .collect();
+    products.sort_unstable();
+    products.dedup();
+    // What a supplier's read says of a country, where it is not what the
+    // product's own costs say.
+    let mut elsewhere: BTreeMap<String, Vec<(&str, bool)>> = BTreeMap::new();
+    for product_id in products {
+        let supplied = timada_aliexpress::link_of_product(db, tenant_id, product_id)
+            .await?
+            .is_some();
+        let costs = timada_catalog::product_costs(db, tenant_id, product_id).await?;
+        let outside = costs.leaves_from_outside(supplied);
+        if outside {
+            tax.outside.push(product_id.to_owned());
+        }
+        if !supplied {
+            continue;
+        }
+        for (country, there) in
+            timada_catalog::supplier_costs_by_country(db, tenant_id, product_id).await?
+        {
+            let there = costs.in_country(&there).leaves_from_outside(true);
+            if there != outside {
+                elsewhere
+                    .entry(country)
+                    .or_default()
+                    .push((product_id, there));
+            }
+        }
+    }
+    for (country, said) in elsewhere {
+        let mut outside = tax.outside.clone();
+        for (product_id, there) in said {
+            outside.retain(|id| id != product_id);
+            if there {
+                outside.push(product_id.to_owned());
+            }
+        }
+        tax.outside_in.insert(country, outside);
+    }
+    Ok(Some(tax))
 }
 
 /// `POST /store/carts` with a [`CartItem`]: starts a cart holding it and

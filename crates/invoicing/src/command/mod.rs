@@ -52,8 +52,8 @@ use crate::error::InvoicingError;
 use crate::rates::{EURO, ExchangeRate, pence};
 use crate::tax::{
     Decision, Destination, DistanceSales, Sale, TaxProfile, TaxRegime, decide_imported,
-    decide_sale, is_distance_sale, needs_euro_rate, needs_euro_rate_for_imports, needs_pound_rate,
-    rate_under,
+    decide_sale, is_distance_sale, lines_beside, needs_euro_rate, needs_euro_rate_for_imports,
+    needs_pound_rate, rate_under,
 };
 use crate::value_object::{
     Address, BOOK_CHUNK, CREDIT_NOTE_PREFIX, DocumentKind, INVOICE_PREFIX, ImportedGoods,
@@ -957,13 +957,7 @@ impl<E: Executor> Command<E> {
             },
             &outside,
         );
-        let beside: Vec<usize> = (0..sold.len())
-            .filter(|line| {
-                imported
-                    .as_ref()
-                    .is_none_or(|imported| !imported.lines.contains(line))
-            })
-            .collect();
+        let beside = lines_beside(imported.as_ref(), sold.len());
         let sold_beside: Vec<(&str, u64)> = beside.iter().map(|line| sold[*line]).collect();
         let goods_beside: Vec<u64> = beside.iter().map(|line| goods[*line]).collect();
         let decide_with = |before: DistanceSales| {

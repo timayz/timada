@@ -2473,6 +2473,134 @@ async fn a_checkout_knows_how_to_pay_and_the_vat_in_the_total() {
     h.finish().await;
 }
 
+/// The VAT a checkout says is the one the company's invoice will take
+/// (#1073): the dashboard tells the storefront how the company stands and
+/// which goods leave from outside the EU, which a company with the Import
+/// One-Stop Shop taxes where they go, or not at all in a parcel worth more
+/// than 150 €.
+#[tokio::test]
+async fn a_checkout_estimates_the_vat_of_goods_sent_from_outside_the_eu() {
+    let h = harness(None).await;
+    let acme = h.create("acme").await;
+    let (token, _) = h
+        .key_with(&acme, &[SCOPE_STORE_READ, SCOPE_STORE_CHECKOUT])
+        .await;
+    let company = h
+        .platform
+        .create_company(
+            "alice",
+            timada_tenancy::LegalIdentity {
+                legal_name: "Acme SAS".into(),
+                legal_form: "SAS".into(),
+                siret: "12002701600092".into(),
+                line1: "1 rue de la Paix".into(),
+                postal_code: "75002".into(),
+                city: "Paris".into(),
+                country: "FR".into(),
+                contact_email: "shop@example.org".into(),
+                vat_number: Some("FR85120027016".into()),
+                oss_registered: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    h.platform
+        .link_tenant("alice", &company.id, &acme.id, None)
+        .await
+        .unwrap();
+    let catalog = h.catalog(&acme);
+    let sell = async |name: &str, cents: u64, outside: bool| {
+        let product = catalog
+            .create_product(
+                "alice",
+                CreateProduct {
+                    name: name.into(),
+                    slug: None,
+                },
+            )
+            .await
+            .unwrap();
+        catalog
+            .price_product("alice", &product.id, cents, "EUR")
+            .await
+            .unwrap();
+        catalog
+            .set_sent_from_outside("alice", &product.id, outside)
+            .await
+            .unwrap();
+        catalog.publish_product("alice", &product.id).await.unwrap();
+        product.id
+    };
+    // A mug the shop holds in France; a cat tree and a sofa it sends from
+    // outside the EU.
+    let mug = sell("Blue Mug", 1250, false).await;
+    let tree = sell("Cat Tree", 6000, true).await;
+    let sofa = sell("Cat Sofa", 24000, true).await;
+
+    let api = dashboard_endpoint(h.platform.0.clone(), h.db.clone()).await;
+    let db = h.local_db("ioss-shop").await;
+    let store = Store::connect(h.config(&token).api_url(api), db.clone())
+        .await
+        .unwrap();
+    let cart_of = async |products: &[&str]| {
+        let mut cart_id: Option<String> = None;
+        for product in products {
+            let id = store
+                .add_to_cart(cart_id.as_deref(), product, None, 1, None)
+                .await
+                .unwrap()
+                .unwrap();
+            cart_id.get_or_insert(id);
+        }
+        store.cart(&cart_id.unwrap(), None).await.unwrap().unwrap()
+    };
+    let said = |cart: &timada_storefront::CartView, country: &str| {
+        cart.vat_estimate(country)
+            .map(|estimate| (estimate.label(), estimate.vat_cents))
+    };
+
+    // Without an IOSS number, where the goods leave from changes nothing:
+    // France's VAT, in Germany too while the company sells little abroad.
+    let trees = cart_of(&[&tree]).await;
+    assert_eq!(said(&trees, "DE"), Some(("VAT FR 20%".to_owned(), 1000)));
+
+    h.platform
+        .set_company_ioss("alice", &company.id, Some("IM2501234567"))
+        .await
+        .unwrap();
+    // With one, they carry the VAT of where they go: 9.58 at Germany's
+    // 19 %, France's in France, none outside the EU.
+    let trees = cart_of(&[&tree]).await;
+    assert_eq!(said(&trees, "DE"), Some(("VAT DE 19%".to_owned(), 958)));
+    assert_eq!(said(&trees, "de"), Some(("VAT DE 19%".to_owned(), 958)));
+    assert_eq!(said(&trees, "FR"), Some(("VAT FR 20%".to_owned(), 1000)));
+    assert_eq!(said(&trees, "US"), None);
+    // The mug beside them is taxed as before, at home: two countries' VAT
+    // in one total to Germany, one rate in France.
+    let both = cart_of(&[&mug, &tree]).await;
+    assert_eq!(
+        said(&both, "DE"),
+        Some(("VAT FR + DE".to_owned(), 208 + 958))
+    );
+    assert_eq!(said(&both, "FR"), Some(("VAT FR 20%".to_owned(), 1208)));
+    // A sofa worth more than 150 € without VAT is taxed when it is
+    // imported: the total holds no VAT for it, in France either, and the
+    // mug beside it keeps its own.
+    let sofas = cart_of(&[&sofa]).await;
+    assert_eq!(said(&sofas, "DE"), None);
+    assert_eq!(said(&sofas, "FR"), None);
+    let mixed = cart_of(&[&sofa, &mug]).await;
+    assert_eq!(said(&mixed, "DE"), Some(("VAT FR 20%".to_owned(), 208)));
+    // The goods sent from outside are one parcel: the tree with the sofa
+    // is above the 150 € too.
+    let parcel = cart_of(&[&sofa, &tree]).await;
+    assert_eq!(said(&parcel, "DE"), None);
+
+    store.shutdown().await;
+    h.finish().await;
+}
+
 #[tokio::test]
 async fn a_store_shows_the_checkout_offers_and_prices_one_unit() {
     let h = harness(None).await;

@@ -63,7 +63,7 @@ use topcoat_router::request::client_ip;
 
 use timada_catalog::DeliveryDays;
 use timada_invoicing::tax;
-use timada_orders::wire::{CartAnswer, DiscountCode, Refusal, RequestAnswer, Started};
+use timada_orders::wire::{CartAnswer, CartTax, DiscountCode, Refusal, RequestAnswer, Started};
 pub use timada_orders::wire::{
     ParcelAnswer, ReplacementPick, ReplacementReply, StepAnswer, TrackingAnswer,
 };
@@ -283,6 +283,9 @@ pub struct CartView {
     /// here, and the shipping options and VAT estimate built from it, are
     /// written with.
     pub money: MoneyFormat,
+    /// What the dashboard said of the seller's VAT standing and of where
+    /// the goods leave from, for [`CartView::vat_estimate`] alone.
+    pub(crate) tax: Option<CartTax>,
 }
 
 impl CartView {
@@ -391,13 +394,19 @@ impl CartView {
     }
 
     /// The VAT the total includes when the goods go to `country` (ISO
-    /// 3166-1 alpha-2), at that destination's rates for what each line is.
-    /// An estimate for a page to show: the invoice decides, from the
-    /// merchant's VAT standing, the year's sales abroad, the postal code and
-    /// the buyer's VAT number. `None` when no VAT would apply (outside the
-    /// EU) or the cart has nothing priced. A storefront does not know
-    /// whether the merchant is registered for the United Kingdom's VAT: a
-    /// cart for Great Britain is estimated as an export, with none.
+    /// 3166-1 alpha-2), at the rates the seller's invoice would take for
+    /// what each line is: the dashboard says how the company stands with
+    /// VAT (exempt, in the One-Stop Shop, registered in the United
+    /// Kingdom, with the Import One-Stop Shop) and which goods leave from
+    /// outside the EU, which a company with the Import One-Stop Shop taxes
+    /// apart: the VAT of the buyer's country on them, or none in a parcel
+    /// of them worth more than 150 €, taxed when it is imported. An
+    /// estimate for a page to show: the invoice decides, from the year's
+    /// sales abroad, the postal code and the buyer's VAT number too.
+    /// `None` when no VAT would apply (outside the EU, a seller exempt of
+    /// VAT, goods all taxed at import) or the cart has nothing priced. A
+    /// cart the dashboard said nothing of (a shop that sells as no
+    /// company) is estimated as a seller's who charges VAT at home.
     pub fn vat_estimate(&self, country: &str) -> Option<VatEstimate> {
         self.vat_estimate_with(country, None)
     }
@@ -410,6 +419,7 @@ impl CartView {
         shipping: Option<&ShippingOption>,
     ) -> Option<VatEstimate> {
         let currency = self.currency.as_deref()?;
+        let country = country.to_ascii_uppercase();
         let lines: Vec<(&str, u64)> = self
             .lines
             .iter()
@@ -420,18 +430,51 @@ impl CartView {
                 )
             })
             .collect();
-        let decision = tax::decide(
+        let profile = self.tax.as_ref().map_or(
             tax::TaxProfile {
                 vat_registered: true,
-                oss_registered: false,
-                uk_vat_registered: false,
-                ioss_registered: false,
-            },
-            &tax::Destination {
-                country: country.to_ascii_uppercase(),
                 ..Default::default()
             },
-            &lines,
+            |tax| tax::TaxProfile {
+                vat_registered: tax.vat_registered,
+                oss_registered: tax.oss_registered,
+                uk_vat_registered: tax.uk_vat_registered,
+                ioss_registered: tax.ioss_registered,
+            },
+        );
+        let destination = tax::Destination {
+            country: country.clone(),
+            ..Default::default()
+        };
+        // The goods sent from outside the EU first, one parcel taxed
+        // apart, held against the 150 € in the cart's own currency: one
+        // in another is taken to be under it, as most are (the invoice
+        // has the day's euro rate, a storefront does not).
+        let outside: Vec<bool> = self
+            .lines
+            .iter()
+            .map(|line| {
+                self.tax
+                    .as_ref()
+                    .is_some_and(|tax| tax.sent_from_outside(&line.product_id, &country))
+            })
+            .collect();
+        let imported = tax::decide_imported(
+            profile,
+            &destination,
+            &tax::Sale {
+                lines: &lines,
+                currency,
+                ..Default::default()
+            },
+            &outside,
+        );
+        let beside = tax::lines_beside(imported.as_ref(), lines.len());
+        let sold_beside: Vec<(&str, u64)> = beside.iter().map(|line| lines[*line]).collect();
+        let decision = tax::decide(
+            profile,
+            &destination,
+            &sold_beside,
             // Under the threshold whatever the currency: a sale in another
             // currency counts at the euro rate of the day, which the invoice
             // has and a storefront does not.
@@ -439,27 +482,44 @@ impl CartView {
             None,
             tax::DistanceSales::default(),
         );
-        let sums: Vec<(u32, u64)> = decision
-            .rates
-            .iter()
-            .zip(&lines)
-            .filter_map(|(rate, (_, amount))| rate.map(|rate| (rate, *amount)))
-            .collect();
+        let mut sums: Vec<(u32, u64)> = Vec::with_capacity(lines.len());
+        // Whose VAT the total holds: one country's, or two for goods of
+        // both kinds taxed in two places.
+        let mut countries: Vec<String> = Vec::new();
+        for (line, rate) in beside.iter().zip(&decision.rates) {
+            if let Some(rate) = rate {
+                sums.push((*rate, lines[*line].1));
+                if !countries.contains(&decision.tax_country) {
+                    countries.push(decision.tax_country.clone());
+                }
+            }
+        }
+        if let Some(imported) = &imported {
+            for (line, rate) in imported.lines.iter().zip(&imported.rates) {
+                if let Some(rate) = rate {
+                    sums.push((*rate, lines[*line].1));
+                    if !countries.contains(&imported.tax_country) {
+                        countries.push(imported.tax_country.clone());
+                    }
+                }
+            }
+        }
         if sums.is_empty() {
             return None;
         }
-        // The discount comes off every rate in proportion; shipping comes
-        // on top of them the same way.
-        let subtotals = timada_invoicing::prorate(
-            &timada_invoicing::vat_breakdown(sums),
-            self.total_with(shipping),
-        );
+        // The discount comes off every line in proportion and shipping
+        // comes on top of them the same way: the goods that carry VAT take
+        // their share of the total, which goods taxed at import leave them.
+        let taxed: u64 = sums.iter().map(|(_, amount)| amount).sum();
+        let sold: u64 = lines.iter().map(|(_, amount)| amount).sum();
+        let share = timada_invoicing::spread(&[taxed, sold - taxed], self.total_with(shipping))[0];
+        let subtotals = timada_invoicing::prorate(&timada_invoicing::vat_breakdown(sums), share);
         let rate_bps = match subtotals.as_slice() {
             [only] => Some(only.rate_bps),
             _ => None,
         };
         Some(VatEstimate {
-            country: decision.tax_country,
+            country: countries.join(" + "),
             rate_bps,
             vat_cents: subtotals.iter().map(|subtotal| subtotal.vat_cents).sum(),
             currency: currency.to_owned(),
@@ -508,7 +568,10 @@ impl ShippingOption {
 /// The VAT a cart's total includes, as [`CartView::vat_estimate`] works it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VatEstimate {
-    /// The country whose VAT applies (`FR`).
+    /// The country whose VAT applies (`FR`, `XI` for Northern Ireland). A
+    /// cart whose goods are taxed in two places names both (`FR + DE`):
+    /// the seller's own goods at home and, from a seller with the Import
+    /// One-Stop Shop, those sent from outside the EU where they go.
     pub country: String,
     /// In basis points; `None` when the lines are taxed at several rates.
     pub rate_bps: Option<u32>,
@@ -682,6 +745,7 @@ impl Store {
             shipping_methods: methods,
             priced_for,
             markets,
+            tax,
         } = match answer {
             Some(Ok(answer)) => answer,
             Some(Err(err)) => return Err(err.into()),
@@ -837,6 +901,7 @@ impl Store {
             elsewhere,
             order_id: state.order_id,
             money: self.money().clone(),
+            tax,
         }))
     }
 
