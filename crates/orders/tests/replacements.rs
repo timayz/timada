@@ -1330,15 +1330,61 @@ async fn an_unanswered_offer_on_a_paid_order_refunds_the_goods_alone() {
     assert_eq!(not_so, None);
 }
 
-/// Goods a supplier closed its order for stay missing on a paid order when
-/// something else is ordered from it: only a held order is asked again
-/// whole.
+/// Goods a supplier could not fill when a paid order was first tried are
+/// for it to say again at the next try: an order may be paid before its
+/// supplier has it, and what a later try bought is no longer missing
+/// (#1123).
+#[tokio::test]
+async fn goods_a_supplier_lacked_for_a_paid_order_are_its_to_say_again_at_the_next_try() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    // The supplier took nothing: the order is paid, and not placed.
+    orders
+        .record_supplier_refusal(DASHBOARD, &order_id, "aliexpress", "None left.")
+        .await
+        .unwrap();
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "None left.")
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.replacements_wanted(), 1);
+    orders
+        .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", now())
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert!(order.unfilled.is_empty());
+    assert_eq!(order.replacements_wanted(), 0);
+
+    // Refused, told again, tried again: the same.
+    orders
+        .record_supplier_refusal(DASHBOARD, &order_id, "aliexpress", "None left.")
+        .await
+        .unwrap();
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "None left.")
+        .await
+        .unwrap();
+    orders
+        .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", now())
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert!(order.unfilled.is_empty());
+}
+
+/// Goods a supplier closed its order for, once it had taken it, stay
+/// missing on a paid order when it is asked again.
 #[tokio::test]
 async fn goods_missing_from_a_paid_order_stay_so_when_the_supplier_is_asked_again() {
     let (executor, _) = executor_with_pool().await;
     let orders = timada_orders::Command::new(executor.clone(), TENANT);
     let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
     let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    // The supplier took the order (`paid`): nothing said it refused.
     orders
         .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Closed.")
         .await

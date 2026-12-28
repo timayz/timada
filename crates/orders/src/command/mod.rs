@@ -1098,6 +1098,11 @@ pub struct OrderState {
     /// be asking now, or the supplier took it.
     #[serde(skip)]
     pub supplier_attempt_open: bool,
+    /// The order's version when the order to the supplier begun last was
+    /// begun: it asked for the order as it then stood. `None` when the
+    /// supplier was never asked. The shop's business, not a storefront's.
+    #[serde(skip)]
+    pub supplier_order_version: Option<u16>,
     /// The discount code it was paid with, if any.
     pub discount: Option<OrderDiscount>,
     /// The shipping it was paid with; `None` when shipping was included.
@@ -1498,6 +1503,19 @@ impl OrderState {
             && self.settled_outside.is_none()
     }
 
+    /// Whether `answer` was given after the order to the supplier begun
+    /// last: that order asked for the goods as they stood before it, so
+    /// what the shopper took is bought apart, by a purchase of its own. An
+    /// answer given before is part of what the supplier is asked for next,
+    /// and bought with the rest of the order, once. Whether the money was
+    /// taken says nothing of it: an order may be paid before the supplier
+    /// has it. Whether that last order went through is for the supplier's
+    /// side to say.
+    pub fn answered_since_ordered(&self, answer: &ReplacementAnswer) -> bool {
+        self.supplier_order_version
+            .is_some_and(|begun| begun < answer.version)
+    }
+
     /// Unix seconds the shopper's answer to an offer of replacements made
     /// at `now` is due before. While the money is only held:
     /// [`REPLACEMENT_ANSWER_MARGIN_SECS`](crate::REPLACEMENT_ANSWER_MARGIN_SECS)
@@ -1860,15 +1878,17 @@ async fn on_supplier_order_started(
     if order.supplier_attempt_open {
         order.supplier_uncertain = true;
         order.supplier_uncertain_at = Some(event.timestamp);
+    } else {
+        // Asked again: what it could not fill before is for it to say
+        // again, whether the money was taken or not (an order may be paid
+        // before the supplier has it). Not so after an order it may have
+        // taken: what was told missing since is what it closed that order
+        // for, and stays missing until settled.
+        order.unfilled.clear();
     }
     order.supplier_order = SupplierOrder::Started;
     order.supplier_attempt_open = true;
-    // Asked again: what it could not fill before is for it to say again.
-    // Not once the money is taken: the order was placed, and what the
-    // supplier then closed its order for stays missing until settled.
-    if !order.is_paid() {
-        order.unfilled.clear();
-    }
+    order.supplier_order_version = Some(event.version);
     order.updated_at = event.timestamp;
     Ok(())
 }

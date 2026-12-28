@@ -3142,6 +3142,262 @@ async fn goods_aliexpress_ran_out_of_are_replaced_and_bought() {
     assert_eq!(placed.items[0].sku_id, "12000037002");
 }
 
+/// The shopper of `order_id` takes the item's other combination in place
+/// of the one AliExpress lacks: the combination taken.
+async fn takes_the_other(shop: &Shop, order_id: &str) -> String {
+    let product = timada_catalog::Command::new(shop.store.clone(), &shop.tenant.id)
+        .load_product(&shop.product_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let (rose, blue) = (
+        product.variants[0].id.clone(),
+        product.variants[1].id.clone(),
+    );
+    let now = crate::auth::now();
+    shop.orders()
+        .offer_replacement(
+            ALICE,
+            order_id,
+            &shop.product_id,
+            Some(&rose),
+            vec![timada_orders::ReplacementChoice {
+                product_id: shop.product_id.clone(),
+                variant_id: Some(blue.clone()),
+                name: product.name.clone(),
+                unit_amount_cents: 862,
+                ..Default::default()
+            }],
+            now,
+            7 * 86_400,
+        )
+        .await
+        .unwrap();
+    shop.orders()
+        .accept_replacement(
+            timada_orders::STOREFRONT_ACTOR,
+            order_id,
+            &shop.product_id,
+            Some(&rose),
+            &shop.product_id,
+            Some(&blue),
+            now,
+        )
+        .await
+        .unwrap();
+    blue
+}
+
+/// An order paid before AliExpress has it (iDEAL, or taken by hand), whose
+/// goods ran out: what the shopper took is bought by the order's own
+/// forward, with the rest, and never asked for again, whoever asks (the
+/// button, a later answer, another node handling the same one). Its money
+/// being taken when they answered says nothing of what buys it (#1123).
+#[tokio::test]
+async fn a_replacement_taken_before_a_paid_order_is_placed_is_bought_once() {
+    let shop = Shop::new().await;
+    shop.stand_in.stock.store(0, Ordering::SeqCst);
+    let own = shop.order_to_place_as("paid-order", true).await;
+    assert!(matches!(
+        shop.forward_on(&shop.store, &own).await,
+        super::forward::ForwardResult::Failed(_)
+    ));
+    let paid_order = async || {
+        shop.orders()
+            .load_order("paid-order")
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    takes_the_other(&shop, "paid-order").await;
+    let order = paid_order().await;
+    let [answer] = order.replacements.as_slice() else {
+        panic!("{:?}", order.replacements);
+    };
+    assert!(answer.paid);
+    assert!(!order.answered_since_ordered(answer));
+    // Nothing is asked for while the order itself is not placed.
+    let asked = super::forward::request_replacements(&shop.store, &shop.tenant.id, &order, ALICE)
+        .await
+        .unwrap();
+    assert_eq!(asked, 0);
+
+    // The order is placed, as it now stands: the replacement is bought.
+    let own = shop
+        .links()
+        .request_forward(ALIEXPRESS_ACTOR, "paid-order", false)
+        .await
+        .unwrap();
+    let placed = shop.forward_on(&shop.store, &own).await;
+    assert!(
+        matches!(placed, super::forward::ForwardResult::Placed(_)),
+        "{placed:?}"
+    );
+    assert_eq!(shop.forward(&own).await.items[0].sku_id, "12000037002");
+    assert_eq!(shop.placed(), 1);
+
+    let order = paid_order().await;
+    assert!(!order.answered_since_ordered(&order.replacements[0]));
+    let asked = super::forward::request_replacements(&shop.store, &shop.tenant.id, &order, ALICE)
+        .await
+        .unwrap();
+    assert_eq!(asked, 0, "the replacement is asked for a second time");
+    // A forward asked for before, by a node that read the order earlier,
+    // buys nothing either.
+    let more = shop
+        .links()
+        .request_replacement_forward(ALICE, "paid-order", order.replacements[0].version, false)
+        .await
+        .unwrap();
+    let again = shop.forward_on(&shop.store, &more).await;
+    assert!(
+        matches!(again, super::forward::ForwardResult::Failed(_)),
+        "{again:?}"
+    );
+    assert_eq!(shop.placed(), 1, "the replacement was bought twice");
+}
+
+/// Goods AliExpress lacked when a paid order was first tried, and had when
+/// it was tried again: bought, they are no longer missing, and nothing is
+/// offered in their place (#1123).
+#[tokio::test]
+async fn goods_a_later_try_bought_for_a_paid_order_are_no_longer_missing() {
+    let shop = Shop::new().await;
+    shop.stand_in.stock.store(0, Ordering::SeqCst);
+    let own = shop.order_to_place_as("paid-order", true).await;
+    assert!(matches!(
+        shop.forward_on(&shop.store, &own).await,
+        super::forward::ForwardResult::Failed(_)
+    ));
+    let paid_order = async || {
+        shop.orders()
+            .load_order("paid-order")
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(paid_order().await.unfilled.len(), 1);
+    assert_eq!(paid_order().await.replacements_wanted(), 1);
+
+    shop.stand_in.stock.store(5, Ordering::SeqCst);
+    let own = shop
+        .links()
+        .request_forward(ALIEXPRESS_ACTOR, "paid-order", false)
+        .await
+        .unwrap();
+    let placed = shop.forward_on(&shop.store, &own).await;
+    assert!(
+        matches!(placed, super::forward::ForwardResult::Placed(_)),
+        "{placed:?}"
+    );
+    let order = paid_order().await;
+    assert!(order.unfilled.is_empty(), "{:?}", order.unfilled);
+    assert_eq!(order.replacements_wanted(), 0);
+}
+
+/// A card order whose goods ran out while its money was held: the shopper
+/// took another product, the order was placed and its money taken, then
+/// AliExpress closes it. What its own forward bought, the replacement with
+/// the rest, is told missing like any other goods, so its page proposes
+/// replacements or the money back (#1123).
+#[tokio::test]
+async fn a_replacement_the_orders_own_forward_bought_is_told_missing_when_closed() {
+    let shop = Shop::new().await;
+    shop.stand_in.stock.store(0, Ordering::SeqCst);
+    let own = shop.order_to_place_with(false).await;
+    assert!(matches!(
+        shop.forward_on(&shop.store, &own).await,
+        super::forward::ForwardResult::Failed(_)
+    ));
+    let blue = takes_the_other(&shop, "an-order").await;
+    let own = shop
+        .links()
+        .request_forward(ALIEXPRESS_ACTOR, "an-order", false)
+        .await
+        .unwrap();
+    assert!(matches!(
+        shop.forward_on(&shop.store, &own).await,
+        super::forward::ForwardResult::Placed(_)
+    ));
+    // The money is taken once AliExpress has the order.
+    shop.orders()
+        .request_capture("timada-dashboard", "an-order")
+        .await
+        .unwrap();
+    let order = shop.order().await;
+    shop.orders()
+        .record_payment(
+            "timada-dashboard",
+            "an-order",
+            &order.payment.payment_id,
+            order.payment.amount_cents,
+        )
+        .await
+        .unwrap();
+    // The seller closes it.
+    shop.push(PLACED_AE_ORDER, timada_aliexpress::ORDER_CLOSED)
+        .await;
+    shop.follow_pushes().await;
+    assert!(shop.forward(&own).await.all_closed());
+    let order = shop.order().await;
+    let [missing] = order.unfilled.as_slice() else {
+        panic!("nothing ships, the money is kept and nobody is told: {order:?}");
+    };
+    assert_eq!(missing.variant_id.as_deref(), Some(blue.as_str()));
+    assert_eq!(missing.reason, super::forward::CLOSED_AFTER_TAKING);
+    assert_eq!(order.replacements_wanted(), 1);
+    // Replaced as a paid order's goods are, not cancelled.
+    assert!(order.pending_cancellation.is_none());
+    assert_eq!(order.status, timada_orders::OrderStatus::Paid);
+
+    // What they take now is bought apart, the order being placed.
+    shop.stand_in.stock.store(5, Ordering::SeqCst);
+    let product = timada_catalog::Command::new(shop.store.clone(), &shop.tenant.id)
+        .load_product(&shop.product_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rose = product.variants[0].id.clone();
+    let now = crate::auth::now();
+    shop.orders()
+        .offer_replacement(
+            ALICE,
+            "an-order",
+            &shop.product_id,
+            Some(&blue),
+            vec![timada_orders::ReplacementChoice {
+                product_id: shop.product_id.clone(),
+                variant_id: Some(rose.clone()),
+                name: product.name.clone(),
+                unit_amount_cents: 862,
+                ..Default::default()
+            }],
+            now,
+            7 * 86_400,
+        )
+        .await
+        .unwrap();
+    shop.orders()
+        .accept_replacement(
+            timada_orders::STOREFRONT_ACTOR,
+            "an-order",
+            &shop.product_id,
+            Some(&blue),
+            &shop.product_id,
+            Some(&rose),
+            now,
+        )
+        .await
+        .unwrap();
+    let order = shop.order().await;
+    assert!(!order.answered_since_ordered(&order.replacements[0]));
+    assert!(order.answered_since_ordered(&order.replacements[1]));
+    let asked = super::forward::request_replacements(&shop.store, &shop.tenant.id, &order, ALICE)
+        .await
+        .unwrap();
+    assert_eq!(asked, 1);
+}
+
 /// An order paid in a country the shop prices apart is offered what that
 /// country buys: at the country's price, in its currency, what has no
 /// price there left out, and the cost kept is turned into the currency the
