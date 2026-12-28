@@ -175,7 +175,7 @@ pub async fn check(
     };
     if !order.may_replace() {
         return Err(Refusal::Setup(
-            "the order can no longer take a replacement: its payment is no longer only held, or its supplier has an order for it"
+            "the order can no longer take a replacement: it left, is being cancelled, or its supplier already has an order for it while its payment is only held"
                 .to_owned(),
         ));
     }
@@ -256,7 +256,7 @@ fn sentence(why: &Refused) -> String {
             nth(*place)
         ),
         Refused::Order(OrderError::NotReplaceable) => {
-            "The order can no longer take a replacement: its payment is no longer only held, or its supplier has an order for it."
+            "The order can no longer take a replacement: it left, is being cancelled, or its supplier already has an order for it while its payment is only held."
                 .to_owned()
         }
         Refused::Order(OrderError::HoldExpiring) => {

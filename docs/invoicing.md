@@ -34,8 +34,9 @@ its VAT obligations.
   registered without owning it, on `/admin/companies`.
 - **Owners.** A company's owners, and nobody else, see and edit its page
   `/companies/<id>`: its identity, its owners (added by the e-mail of a registered
-  user), its tenants, its EU sales of the year, its One-Stop Shop return and
-  its United Kingdom VAT return.
+  user), its tenants, its EU sales of the year, its IOSS number, and its three
+  returns: the One-Stop Shop's, the Import One-Stop Shop's (monthly) and the
+  United Kingdom's VAT.
 - **Linking a tenant.** On the tenant's `/t/<slug>/invoicing`, which needs
   `tenant:manage`, the member links the tenant to one of the companies they own.
   - The tenant takes a **series code**:
@@ -366,15 +367,11 @@ sale to the shopper, which is what is invoiced here.
 
 Not held:
 
-- A product the shop sends itself from outside the EU, with no supplier's
-  item behind it: nothing says where it leaves from.
 - A shop that buys for a country outside the EU and sells into the EU a
   product never read for that EU country: the product's own costs speak of
   the border of the country it buys for.
 - A currency the European Central Bank publishes no rate for: the invoice of
   such goods is not issued.
-- The checkout's line "of which VAT", and the margins: both still expect the
-  VAT of a sale whose goods leave France.
 - Duty. Under 150 € there is none; above it, it is asked with the import
   VAT.
 
@@ -445,7 +442,9 @@ How it holds under retries and several nodes (details in
   (a *book*), at the version the book was read at. The number and its document are
   therefore one write: a number is never taken without its document, and two
   writers never take the same one.
-- **A book is written in chunks of 1,000 events** (a document is one to four), each
+- **A book is written in chunks of 1,000 events** (a document is one to five: the document, then its discount, its
+  shipping, its euro rate, and the United Kingdom's VAT or the goods taxed under
+  the IOSS, each when it has one), each
   a stream of its own, and a pointer stream per series names the open chunk, so
   issuing reads the pointer and that one chunk however many documents the series
   holds. The writer that finds the chunk full opens the next one with the last
@@ -485,8 +484,6 @@ ten years the law asks.
 - Mailing the invoice to the shopper.
 - Factur-X (the PDF/A-3 with embedded XML that French B2B e-invoicing will need).
 - A business buyer's SIREN (French B2B e-invoicing).
-- Currency conversion: VAT on a non-euro invoice must also be stated in euros.
 - Special territories beyond the ones listed above.
-- Shipping costs, which orders do not have yet.
 - The `_overrides` of `tax_categories.json` stand in for rates the `world-tax`
   table lacks; once the crate carries them, the entries can go.

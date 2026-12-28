@@ -273,8 +273,9 @@ own address, the card, and the data the page hands it:
   `noindex`; each page further down keeps its own address (`?page=N`) and canonical,
   reached by plain links;
 - a product's page opens on one variant at `?v=<variant id>` (its price, its picture
-  first, its values picked), which the table of variants links to and the data gives
-  as that variant's offer; the canonical stays the address without it;
+  first, its values picked), which picking its values puts in the address bar
+  (the page's script, `history.replaceState`) and the data gives as that variant's
+  offer; the canonical stays the address without it;
 - the data names the brand, the GTIN and the maker's part number where the merchant
   gave them (`product.brand`, `product.gtin`, `product.mpn`, and `gtin` / `mpn` on each
   `Variant`). An option the merchant said is a colour, a size, a material or a pattern
@@ -974,7 +975,10 @@ back what the provider's card form needs, the shopper's browser confirms it with
 provider, which holds the money on the card, and the provider tells the dashboard.
 The order exists only then, `Authorized`; it is `Paid` once the money is taken, at
 once for goods the shop holds, once the supplier has them for goods it buys after the
-sale (`OrderState::supplier`). A storefront never creates an order, and its key
+sale (`OrderState::supplier`). A method that cannot hold money (iDEAL, Bancontact,
+TWINT…) takes it when the shopper pays: its order is `Paid` from its first write,
+and what would give a hold back refunds instead (`docs/payments.md`, *Methods that
+take the money at once*). A storefront never creates an order, and its key
 cannot.
 
 ```rust
@@ -1067,12 +1071,17 @@ into the tenant's store whenever the merchant changes the Stripe settings.
   taken, or no choice for the money back. A product taken replaces the goods' lines,
   as many, at its price and never more than they cost
   (`ReplacementChoice::unit_for`); the money back takes them out of the order, which
-  is cancelled when they were all it held. Nothing was charged yet either way, and the
-  card is asked later for what the order is then worth. `OrderState::replacements`
-  keeps what was answered. Refusals: `no_replacement_offered`, `replacement_expired`
-  past `answer_before` (the order is then cancelled, nothing charged),
-  `not_replaceable`. The template's order page shows the offer and both answers; like
-  cancelling, offer it only on an order the shopper holds.
+  is cancelled when they were all it held. While the money is only held, nothing was
+  charged yet either way, and the payment is taken later for what the order is then
+  worth. On an order already paid (`OrderState::replaces_paid()`) the total stays
+  what was charged: a cheaper product refunds the difference, the money back refunds
+  the goods (`OrderState::replacement_back_cents` says how much), and a dearer
+  product moves no money. `OrderState::replacements` keeps what was answered.
+  Refusals: `no_replacement_offered`, `replacement_expired` past `answer_before` (an
+  order whose money is held is then cancelled, nothing charged; a paid one has those
+  goods refunded and the rest goes on), `refund_pending` while another refund of
+  the order is on its way, `not_replaceable`. The template's order page
+  shows the offer and both answers; like cancelling, offer it only on an order the shopper holds.
 - Shipping: when the merchant set up shipping methods (`/t/{slug}/shipping`),
   `CartView::shipping_options` lists them, priced for the cart (`amount_cents` is 0
   once the goods, less any discount, reach a method's free-above threshold), and
@@ -1516,8 +1525,9 @@ let title = t!(cart_title).resolve(cx);
 - **A count** chooses its words in the file, not in the page: `{ $count -> [one] … *[other] … }`.
 - **A sentence a script shows** is written by the page in a `data-say-…` attribute the
   script reads; no script holds a sentence.
-- **The countries' names** are apart, in `checkout/countries/fr.ftl` and `en.ftl`, keyed
-  by country code and read with `country_name(cx, code)`.
+- **The countries' names** are apart, a file a language in `checkout/countries/`
+  (`fr.ftl`, `en.ftl`, `de.ftl`, `nl.ftl`, `it.ftl`, `es.ftl`), keyed by country code and read
+  with `country_name(cx, code)`.
 - **The languages:** French, English, German (`de`), Dutch (`nl`), Italian (`it`) and
   Spanish (`es`). German says « Sie »; Dutch, Italian and Spanish say « je », « tu »
   and « tú », as the large shops of those countries do. Reword what does not suit you:
@@ -1543,11 +1553,13 @@ let title = t!(cart_title).resolve(cx);
   | Language | Euros | Another currency | A rate |
   | --- | --- | --- | --- |
   | French | `1 234,50€` | `1 234,50 USD` | `5,5` |
-  | English | `€1,234.50` | `1,234.50 USD` | `5.5` |
+  | English | `€1,234.50` | `$1,234.50`, `£1,234.50`, `CA$1,234.50`, `A$1,234.50`; `1,234.50 SEK` | `5.5` |
   | German | `1.234,50 €` | `1.234,50 USD` | `5,5` |
   | Dutch | `€ 1.234,50` | `1.234,50 USD` | `5,5` |
   | Italian, Spanish | `1234,50 €`, `12.345,50 €` | `1234,50 USD` | `5,5` |
 
+  English sets the sign of a dollar or a pound before the amount, as a shopper there
+  reads it; every other currency, and every other language, has the code after it.
   Any other language is written as English until `write_money` knows its way.
 
 ### An address per language
@@ -1626,9 +1638,9 @@ as they are.
 - **Sitemap.** `/sitemap.xml` lists the files of each language
   (`/en/sitemap-pages.xml`, `/en/sitemap-products.xml?part=N`), each with its own
   addresses and slugs.
-- **Not yet:** the search matches the main language's words, the lines of a cart and an
-  order keep the name the product had when it was added, and a translation's former
-  slug is not redirected.
+- **Not yet:** the search matches the main language's words, and the lines of a cart
+  and an order keep the name the product had when it was added. (A translation's
+  former slug is redirected, in its language: `storefront_former_slugs`.)
 
 ### Settings
 

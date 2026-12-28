@@ -786,9 +786,12 @@ words each product as its translation does (name, description), its variants by 
 shop's word list, and links it at its address in that language (`/en/…`, each part of
 the path the slug of that language). The catalog's read model keeps what that takes
 (`catalog_translations`, `catalog_words`), so a feed reads no stream. A product with no
-translation is listed as the main language says it, as the storefront reads it. One
-currency and one price per product: a market changes the delivery prices, not the
-product's. The reviews feed has one address: its format names no market.
+translation is listed as the main language says it, as the storefront reads it. A
+country the shop prices apart (`docs/markets.md`) is listed at its own prices, in its
+currency (`FeedProduct::priced_in`), a product with no price there left out; every
+other country's feed lists the shop's own prices, and each feed's links say which
+prices its pages show (`FeedLinks`). The reviews feed has one address: its format
+names no market.
 
 What the feed does with the data:
 
@@ -966,8 +969,13 @@ would be, those sent from outside the EU apart for a company with the Import
 One-Stop Shop, carried over to the total), since the orders know no tax and the
 invoice comes later. It is written with the payment (`Cart::CostsReckoned`) and copied to the
 order (`Order::CostsKept`), so costs that move afterwards change nothing an order
-says. Nothing is kept for a sale none of whose goods has a cost, nor when the shop's
-costs are in another currency than the sale. `OrderState::profit_cents` is the total
+says. The costs are those of the country the order is delivered to
+(`docs/markets.md`), and a sale paid in another currency than the shop's costs has
+them reckoned at the day's euro reference rate and told in the currency it was paid
+in (`PendingPayment::costs_currency`, `Command::costs_at_rate`,
+`OrderCosts::reckon_at`). Nothing is kept for a sale none of whose goods has a cost,
+nor when no rate is published between the two currencies.
+`OrderState::profit_cents` is the total
 less all of it, known only when every line had a cost; the order's page shows it.
 Both fields are `#[serde(skip)]` on what the store API answers a storefront.
 
@@ -983,9 +991,9 @@ its total, and one sold at a loss at zero (`OrderState::conversion_value_cents`)
 ### The sales report
 
 `/t/{slug}/sales` sums a period's orders: revenue, orders, average basket, refunds and
-profit, then the same by the channel that brought the shopper, by product (the best
-sellers) and by category. The orders read-model subscription writes, in the
-transaction that writes an order's row, what the order counts for (`orders_sales`) and
+profit, then the same by the channel that brought the shopper, by the kind of
+channel, by country, by product (the best sellers) and by category. The orders
+read-model subscription writes, in the transaction that writes an order's row, what the order counts for (`orders_sales`) and
 what each of its lines does (`orders_sale_lines`): narrow rows, summed at the time of
 asking off their `placed_at` indexes (`crates/orders/src/query/sales.rs`). Nothing is
 kept per day, so a period is any two instants, and the page takes its days from the
@@ -1000,6 +1008,41 @@ line sold for), less its own goods (`OrderCosts::line_profits`), so the lines ad
 to the order. The report by category joins the catalog's memberships as they stand
 today (`catalog_product_categories`, in the same database), so a product in two
 categories counts in both.
+
+**By kind of channel.** `timada_orders::channel_kind` reads a kind off the channel an
+order is counted under (`source / medium`): paid search, other paid clicks, organic
+search, AI assistants, social networks, mail, other sites, direct or not told. It is
+worked out when the report is read and kept nowhere, so a host added to the list
+names the orders it already brought. The assistants are told one by one (ChatGPT,
+Perplexity, Gemini and the others, each known by its hosts and by the bare names a
+campaign gives as `utm_source`); a paid medium wins, so `chatgpt.com / cpc` is a paid
+click. For the kind picked (`?kind=`, the assistants at first) the page lists the
+products its orders bought and the pages of the shop its shoppers landed on: a sale
+keeps the path its shopper last arrived on (`orders_sales.landing`,
+`sales_by_landing`), empty on the rows written before it was kept until the read
+model is rebuilt. Only orders are read: the shop counts no visits by channel
+(`dashboard/src/sales_report/kinds.rs`).
+
+**By country.** A sale counts in the country it was delivered in
+(`sales_by_country`): orders, revenue, refunds and profit, each country beside what
+its own Google Ads campaigns cost over the same days, the return, and what is left
+after ads, told only when each of its orders kept its costs
+(`dashboard/src/sales_report/countries.rs`). A campaign timada did not create names
+no country: its cost is shown apart. A second card reads each country **since it was
+opened**, the first day one of its own campaigns cost something: its spend added up
+day after day against what its orders left before ads, how far ahead or behind it
+stands, the furthest it fell behind, and the first day it paid for itself
+(`sales_report/opening.rs`). A country with no campaign of its own has no opening
+day and is not listed there.
+
+**Another currency.** The totals and the sources stay a row a currency, as sold. What
+is set against the ad spend (paid and free, the kinds of channel, the products, the
+categories, the countries) is counted in the report's currency (the Google Ads
+account's when spend was read, else the one the shop sold the most in): a sale in another
+one at the euro reference rate of the UTC day it was placed, its refunds at the same (`sales_report/convert.rs`; `sales_by_day` and
+`product_sales_by_day` read only those sales, a row a day). The page names the
+currencies counted that way, and those left out because no rate says. A landing
+page's revenue is not converted.
 
 A sale's row also keeps where it was delivered: the country, and for the United States
 the state, read from the ZIP code (`crates/orders/src/us_state.rs`: the first three
@@ -1607,22 +1650,34 @@ Events are encoded with bitcode, which is positional: a stored event's layout, a
 every type nested in it, is frozen once a deployment has written it. `events.lock` at
 the workspace root records every event, every encoded type and every snapshotted view;
 `dashboard/tests/events_lock.rs` fails when a line changes, so no shape changes by
-accident. Nothing has been deployed yet, so the rules today are:
+accident. Timada is released and production holds events, so what the last release
+tag has is frozen:
 
-- A shape changes in place: edit the variant, the field or the enum, run
-  `EVENTO_LOCK=force cargo test -p timada-dashboard --test events_lock` and commit the
-  lock. Local stores holding the old shape are made afresh (`make reset`).
-- Nothing is kept for data no deployment wrote: no old variant, no upcast, no
-  fallback. The code reads as if written in one go.
-- The read-model tables are one migration per crate (`0001`), edited in place the same
-  way; `make reset` recreates the local database.
+- A persisted variant, field or enum that a release has is never edited or removed.
+  Add a variant, a companion event, or a new event with
+  `#[evento(upcast_to = New)]` on the old one (as `Document::Recorded` is read as a
+  `Filed`), and record it with
+  `EVENTO_LOCK=update cargo test -p timada-dashboard --test events_lock`. The lock is
+  never forced. Before reshaping anything, look at the last tag
+  (`git show <tag>:events.lock`): only a shape no release has, written on main since
+  that tag, may still change in place.
+- A read-model migration that a release has is never edited: a crate's
+  `query/migrations.rs` takes a new one after the last (`0005_…`, `0006_…`), which
+  `migrate` applies to a database that holds the earlier ones. A column added that way
+  is empty on the rows already written until the read model is rebuilt
+  (`timada-dashboard rebuild`); say so where it matters.
+- A shop built from an earlier release keeps reading its streams: the storefront's
+  copy of the catalog projects each stream it reads whole (`catalog_reads()` in
+  `dashboard/src/read_only_store.rs` names them) and stops at an event it does not
+  know. A new fact goes in a stream of its own, which a shop built before it never
+  asks for, not as one more event of a stream those shops read (as `CountryDelivery`
+  and `CountryCost` did, `docs/markets.md`).
+- An older node stops at an event it does not know until it is upgraded: during a
+  rolling update the nodes are of two versions, so the code that writes a new event
+  may run before every node can read it. Nothing is lost once the update ends.
 
-From the first production release on, a persisted variant, field or enum is never
-edited or removed: add a variant, a companion event, or a new event with
-`#[evento(upcast_to = New)]` on the old one, record it with `EVENTO_LOCK=update`, and
-add a new read-model migration rather than editing one. A snapshotted view whose shape
-changes bumps `.revision(n)`; its name is pinned with `name = "timada-<ctx>/<View>"` so
-a move does not orphan snapshots.
+A snapshotted view whose shape changes bumps `.revision(n)`; its name is pinned with
+`name = "timada-<ctx>/<View>"` so a move does not orphan snapshots.
 
 ## Configuration
 

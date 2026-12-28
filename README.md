@@ -8,8 +8,9 @@ shop's events from, and a storefront library with a shop to start your own from
 [evento](https://crates.io/crates/evento); the web layer is
 [topcoat](https://crates.io/crates/topcoat).
 
-Nothing has been deployed yet: shapes and schemas change in place until the first
-release.
+It is released and runs shops: what a release stored, events and read-model tables,
+is read by every later one. A stored event is never edited nor removed, and a
+migration that shipped is never edited (*Evolving events* in `docs/architecture.md`).
 
 ## Working on it
 
@@ -37,11 +38,11 @@ against it, see `seeds/README.md` and `docs/storefront.md`.
 
 | | |
 |---|---|
-| `crates/*` | the bounded contexts (identity, tenancy, catalog, orders, discounts, invoicing, reviews, shoppers, newsletter, automations, pages, support, aliexpress, research, google), `timada-core` for what they share, `timada-storefront` for headless shops |
+| `crates/*` | the bounded contexts (identity, tenancy, catalog, orders, discounts, invoicing, reviews, shoppers, newsletter, automations, pages, support, aliexpress, research, google, launch, proposals, writer), `timada-core` for what they share, `timada-storefront` for headless shops, `catalog-import` to fill a catalog from a snapshot, `loadtest` for crowds of random shoppers |
 | `dashboard/` | the composition root: the web app, the store API, the subscriptions, the CLI (`serve`, `migrate`, `reset`, `seed`, `snapshot`) |
 | `storefront/` | a shop on the storefront library with no brand and no colours, to start your own from; each release writes it to [timada-storefront-template](https://github.com/timayz/timada-storefront-template), the repository a merchant makes theirs from |
 | `tests/e2e` | the Playwright suite |
-| `docs/` | `architecture.md` first, then one file per area (`storefront`, `payments`, `invoicing`, `mail`, `automations`, `aliexpress`, `keywords`, `google`, `loadtest`) |
+| `docs/` | `architecture.md` first, then one file per area (`storefront`, `payments`, `invoicing`, `markets`, `mail`, `automations`, `aliexpress`, `keywords`, `google`, `launch`, `proposals`, `writer`, `mcp`, `loadtest`, `sizing`) |
 
 ## Releasing
 

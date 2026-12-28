@@ -167,8 +167,9 @@ model and costs nothing: the draft ends saying so. To have one text
 written again, empty it on the translations page first. Texts of more than
 24,000 characters together are not drafted in one call.
 
-A translated name or description is not yet declared as written by a
-machine in that language's feed: the feed reads the product's own marks.
+A translated name or description the writer drafted is declared as written
+by a machine in that language's feed once its proposal is applied (see
+[Declared as written by a machine](#declared-as-written-by-a-machine)).
 
 ## What it costs
 

@@ -653,9 +653,11 @@ each with its country (`Phones · DE`).
 
 Two things are still the shop's, over every country:
 
-- **The break-even** of a category or a product. The shop's sales are not
-  read per country yet (#965), nor its costs (#970); a round of a shop
-  with campaigns in several countries says so under "Left alone".
+- **The break-even** of a category or a product. A round reads the shop's
+  sales whole, not a country's alone: the sales report tells each country's
+  sales and what they left (#965, #970), a round does not read them yet. A
+  round of a shop with campaigns in several countries says so under "Left
+  alone".
 - **A product kept out of ads.** The feeds share the mark, so it is kept
   out in every country. A round proposes it only for a product the shop's
   orders never sold, whatever the country.
@@ -717,6 +719,14 @@ own orders say, on the same days (`dashboard/src/sales_report.rs`):
   the daily read keeps), what the orders Google Ads brought bought of it, the return
   (sales for 1 spent), the **break-even** and the gap between the two. A return above
   the break-even earns, one below costs.
+- **By country**: the orders delivered in each country beside what that country's
+  own campaigns cost (#964), the return and what is left after ads; the cost of a
+  campaign timada did not create is told apart, in no country. The campaign made
+  before each country had its own counts whole for the shop's home country.
+- **Since each country opened**: from the first day one of a country's own campaigns
+  cost something, its spend added up day after day against what its orders left
+  before ads, and the first day it paid for itself (`sales_report/opening.rs`). The
+  spend goes back as far as Google Ads' numbers are kept.
 
 The break-even is what has to be sold for 1 left before ads, from the period's own
 sales of the product or the category: the lines that kept their costs (#546). A
@@ -724,8 +734,12 @@ product with ads paid for and nothing sold costs, whatever its break-even.
 
 What to keep in mind when reading it:
 
-- The spend is in the **account's currency**; sales in another currency are left out
-  of the comparison.
+- The spend is in the **account's currency**, and so is the comparison: a sale in
+  another currency is counted at the euro reference rate of the UTC day it was
+  placed, its refunds at the same (`sales_report/convert.rs`). The page names the
+  currencies counted that way; one the Bank publishes no rate for is left out, and
+  named. A tuning round and a checkpoint still read only what was sold in the
+  account's own currency.
 - The days are the same calendar days on both sides: the shop's clock for the orders,
   the account's for the spend. Two different time zones shift a day's edges by their
   difference.
@@ -735,9 +749,18 @@ What to keep in mind when reading it:
   reports, is on `/t/{slug}/ads`.
 
 The same numbers leave as a CSV file from the page, and on a schedule like the other
-exports (#625): a row a currency for the totals, then each source, each kind of
-click, each product, each category and each state of the United States something was
-delivered in, told apart by their first cell.
+exports (#625), seventeen columns a line (`SALES_COLUMNS`), the sections told apart
+by their first cell: a row a currency for the totals (`total`), each source
+(`source`), each kind of channel and each AI assistant (`channel_kind`, `assistant`),
+the products each kind's orders bought and the pages they landed on
+(`channel_product`, `channel_landing`), each kind of click (`channel`), each product,
+each category, each country something was delivered or advertised in (`country`),
+each country since it was opened (`since_opened`, with `opened_on` and
+`paid_back_on`) and each state of the United States something was delivered in
+(`us_state`). The `total` and `source` lines are as sold, a row a currency; the
+kinds of click, the products, the categories and the countries are in the account's
+currency, as on the page. The last two columns say which kind of channel, and which
+assistant, a `source` line is of.
 
 ## Merchant Center (#687)
 

@@ -464,7 +464,6 @@ fn within(current: u64, price: u64, tolerance_bps: u32) -> bool {
     u128::from(current.abs_diff(price)) * 10_000 <= u128::from(current) * u128::from(tolerance_bps)
 }
 
-/// The currency `sku` quotes its price in when that is not `currency`.
 /// What the shop's rule makes of each combination of `link` as `product`
 /// was read for another country than the shop's own: the price the shop
 /// would ask were that country's cost its own, in `currency` (what
@@ -546,6 +545,7 @@ pub fn supplier_costs(
     }
 }
 
+/// The currency `sku` quotes its price in when that is not `currency`.
 fn quoted_elsewhere(sku: &AeSku, currency: Option<&str>) -> Option<String> {
     let currency = currency?;
     let quoted = sku.currency.as_deref()?.to_ascii_uppercase();
