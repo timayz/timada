@@ -1179,7 +1179,7 @@ pub const CLOSED_AFTER_TAKING: &str =
 /// closed in `forward` held (`Order::LineUnfilled`), so its page proposes
 /// replacements. Whether closures are the order's replacements' business
 /// rather than a cancellation's: goods were told missing now or before, or
-/// the shopper answered for some already. `false` when nothing closed, or
+/// the shopper answered for some since the order was placed. `false` when nothing closed, or
 /// when none of what closed can be told from the order's lines (cancelled
 /// whole as before, when all of it closed).
 async fn tell_lost<E: evento::Executor + Clone>(
@@ -1200,18 +1200,27 @@ async fn tell_lost<E: evento::Executor + Clone>(
     let links = order_links(store, tenant_id, &order.lines).await?;
     let plan = forward_items(&order.lines, &links);
     let orders = timada_orders::Command::new(store.clone(), tenant_id);
-    let mut told = !order.replacements.is_empty() || !order.unfilled.is_empty();
+    // An answer given before the order was placed settled goods AliExpress
+    // never had an order for: it says nothing of what was closed since.
+    let mut told = !order.unfilled.is_empty()
+        || order
+            .replacements
+            .iter()
+            .any(|answer| order.answered_since_ordered(answer));
     for item in plan.items.iter().filter(|item| {
         lost.iter()
             .any(|gone| gone.ae_product_id == item.ae_product_id && gone.sku_id == item.sku_id)
     }) {
-        // What the shopper took in place of goods is being bought by a
-        // forward of its own: not this one's to call missing.
+        // What the shopper took in place of goods once the order was
+        // placed is being bought by a forward of its own: not this one's
+        // to call missing. What they took before, the order's own forward
+        // bought with the rest, and lost like the rest.
         let taken = order.replacements.iter().any(|answer| {
-            answer
-                .accepted
-                .as_ref()
-                .is_some_and(|choice| choice.is(&item.product_id, item.variant_id.as_deref()))
+            order.answered_since_ordered(answer)
+                && answer
+                    .accepted
+                    .as_ref()
+                    .is_some_and(|choice| choice.is(&item.product_id, item.variant_id.as_deref()))
         });
         if taken && forward.id == timada_aliexpress::forward_id(&order.id) {
             continue;
@@ -1238,6 +1247,12 @@ async fn tell_lost<E: evento::Executor + Clone>(
 /// asked for. One already asked for, placed or being placed is left as it
 /// is; one that failed is asked for again. A replacement the shop does not
 /// buy on AliExpress has nothing to place.
+///
+/// Only what was taken after the order was placed
+/// ([`answered_since_ordered`](OrderState::answered_since_ordered)): a
+/// replacement taken before, whether the money was taken by then or not,
+/// was bought by the order's own forward with the rest, and is never asked
+/// for again.
 pub async fn request_replacements<E: evento::Executor + Clone>(
     store: &E,
     tenant_id: &str,
@@ -1255,7 +1270,11 @@ pub async fn request_replacements<E: evento::Executor + Clone>(
         return Ok(0);
     }
     let mut asked = 0;
-    for answer in order.replacements.iter().filter(|answer| answer.paid) {
+    for answer in order
+        .replacements
+        .iter()
+        .filter(|answer| order.answered_since_ordered(answer))
+    {
         let id = replacement_forward_id(&order.id, answer.version);
         let Some(lines) = replacement_lines(order, &id) else {
             continue;
@@ -1291,6 +1310,10 @@ fn replacement_lines(order: &OrderState, forward_id: &str) -> Option<Vec<OrderLi
         .replacements
         .iter()
         .find(|answer| replacement_forward_id(&order.id, answer.version) == forward_id)?;
+    // Taken before the order was placed: the order's own forward buys it.
+    if !order.answered_since_ordered(answer) {
+        return None;
+    }
     let choice = answer.accepted.as_ref()?;
     let held = order
         .lines

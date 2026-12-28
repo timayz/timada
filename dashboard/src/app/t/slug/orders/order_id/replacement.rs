@@ -277,10 +277,12 @@ fn priced(
 impl ReplacementCard {
     /// The card of `order`, or `None` when it has nothing to show: no goods
     /// said missing, no answer given, and nothing left to replace.
+    /// `on_aliexpress`: the order itself was placed there.
     pub async fn of(
         db: &Db,
         tenant_id: &str,
         order: &OrderState,
+        on_aliexpress: bool,
         can_manage: bool,
         sent: &[OrderMailRow],
     ) -> anyhow::Result<Option<Self>> {
@@ -476,10 +478,12 @@ impl ReplacementCard {
                 }
             })
             .collect();
+        // Those alone: what the shopper took before the order was placed
+        // was bought with it.
         let taken = order
             .replacements
             .iter()
-            .filter(|answer| answer.paid && answer.accepted.is_some())
+            .filter(|answer| order.answered_since_ordered(answer) && answer.accepted.is_some())
             .count();
         let placed = bought
             .iter()
@@ -492,7 +496,8 @@ impl ReplacementCard {
             open,
             paid: order.is_paid(),
             purchases,
-            to_place: order.replaces_paid()
+            to_place: on_aliexpress
+                && order.replaces_paid()
                 && order.replacement_offers.is_empty()
                 && taken > placed,
             can_manage,

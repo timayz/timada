@@ -361,9 +361,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     }
     // Goods the supplier no longer has, what could go in their place, and
     // what the shopper answered.
-    let replacements = ReplacementCard::of(db, access.tenant_id(), &order, can_manage, &sent)
-        .await
-        .map_err(topcoat::Error::from_anyhow)?;
+    let placed = forward.as_ref().is_some_and(|forward| {
+        matches!(forward.status, ForwardStatus::Placed | ForwardStatus::Done)
+    });
+    let replacements =
+        ReplacementCard::of(db, access.tenant_id(), &order, placed, can_manage, &sent)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?;
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let lines: Vec<LineRow> = order
