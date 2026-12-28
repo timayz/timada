@@ -1011,7 +1011,10 @@ payment asks method by method that the money be held, which the form has no
 word for, so no `captureMethod` is given; the methods the dashboard leaves out
 of the payment are left out of the form too). On submit, call
 `elements.submit()`, then `start_payment`, then `confirmPayment` with the client
-secret it returned. The dashboard copies the key
+secret it returned. A page made up to v0.3.2 gives `captureMethod: "manual"`,
+which no longer agrees with the payment: the template's README (*What a release
+asks of your own pages*) says what to change when the shop takes a later
+release. The dashboard copies the key
 into the tenant's store whenever the merchant changes the Stripe settings.
 
 - Every call returns `Result<Result<T, OrderError>>`: the outer error is the store
