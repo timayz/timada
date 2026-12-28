@@ -402,6 +402,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
     let cancelling = order.pending_cancellation.clone();
     let can_fulfil = can_manage && status == OrderStatus::Paid && cancelling.is_none();
+    // What waits about goods the supplier will not send: not marked as
+    // fulfilled until it is settled.
+    let fulfil_waits: Option<&'static str> = order
+        .may_leave()
+        .err()
+        .and_then(|err| err.code())
+        .map(crate::ui::describe_error);
     let amount = format_money(order.payment.amount_cents, &order.payment.currency);
     // Where the money stands: held on the card, being taken, taken, settled
     // outside timada, or given back.
@@ -874,7 +881,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 </div>
                             </form>
                         }
-                        if can_fulfil {
+                        if let Some(waits) = fulfil_waits.filter(|_| can_fulfil) {
+                            <div class="flex flex-col gap-2" data-order-fulfil-waits="">
+                                <h3 class="text-sm font-medium">"Not marked as fulfilled yet"</h3>
+                                <p class="text-sm text-muted-foreground">(waits)</p>
+                            </div>
+                        } else if can_fulfil {
                             <form method="post" action=(href!(fulfil::fulfil, slug: slug.clone(), order_id: order_id.clone())) class="flex flex-col gap-4">
                                 field(
                                     field_label(attrs: attributes! { for="order-tracking" }, "Tracking number (optional)")

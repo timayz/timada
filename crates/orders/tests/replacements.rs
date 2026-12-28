@@ -1351,3 +1351,170 @@ async fn goods_missing_from_a_paid_order_stay_so_when_the_supplier_is_asked_agai
     assert_eq!(order.unfilled.len(), 1);
     assert_eq!(order.replacements_wanted(), 1);
 }
+
+/// A paid order holds mugs the supplier closed and a plate of the shop's.
+/// While the shopper is offered something else for the mugs, the order is
+/// not marked fulfilled for the plate that left: it would end the choice
+/// and the refund promised past the time to answer (#1081). Past that
+/// time the mugs are refunded as promised, and the order then leaves.
+#[tokio::test]
+async fn an_order_is_not_fulfilled_while_a_replacement_is_offered() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Closed.")
+        .await
+        .unwrap();
+    let at = now();
+    let due = orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![choice("cup", "Cup", 1000)],
+            at,
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+
+    let left = orders.fulfil_order(ALICE, &order_id, None, None).await;
+    assert!(
+        matches!(left, Err(OrderError::ReplacementPending)),
+        "{left:?}"
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Paid);
+    // The promise stands: the choice, and the date past which it is settled.
+    assert!(order.may_replace());
+    assert_eq!(order.replacement_due_at(), Some(due));
+
+    // Nobody answered: the mugs are refunded, the rest goes on.
+    let settled = orders
+        .expire_replacement(DASHBOARD, &order_id, &mug, None, due)
+        .await
+        .unwrap();
+    assert_eq!(settled, Some(Declined::Dropped));
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.pending_refund.as_ref().unwrap().amount_cents, 2250);
+    assert!(order.may_leave().is_ok());
+    orders
+        .fulfil_order(ALICE, &order_id, Some("6A1".to_owned()), None)
+        .await
+        .unwrap();
+    // What was asked for before it left is still recorded.
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_1", 2250)
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Fulfilled);
+    assert_eq!(order.refunded_cents, 2250);
+}
+
+/// Goods told missing with nothing offered for them hold the order back
+/// too: nothing was promised yet, but once it left nothing could be given
+/// back for them. A member who offers nothing takes them out, which
+/// refunds them as a shopper taking their money back would have.
+#[tokio::test]
+async fn goods_told_missing_are_settled_before_the_order_leaves() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, plate) = paid(&orders, &catalog, &executor).await;
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Closed.")
+        .await
+        .unwrap();
+    let left = orders.fulfil_order(ALICE, &order_id, None, None).await;
+    assert!(matches!(left, Err(OrderError::GoodsMissing)), "{left:?}");
+
+    // Not goods anybody said were missing.
+    let other = orders.refund_missing(ALICE, &order_id, &plate, None).await;
+    assert!(matches!(other, Err(OrderError::LineNotFound)), "{other:?}");
+    // An offer standing is answered, or taken back, first.
+    let at = now();
+    orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![choice("cup", "Cup", 1000)],
+            at,
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    let offered = orders.refund_missing(ALICE, &order_id, &mug, None).await;
+    assert!(
+        matches!(offered, Err(OrderError::ReplacementPending)),
+        "{offered:?}"
+    );
+    orders
+        .withdraw_replacement(ALICE, &order_id, &mug, None)
+        .await
+        .unwrap();
+    // Taken back, the mugs are still missing.
+    let left = orders.fulfil_order(ALICE, &order_id, None, None).await;
+    assert!(matches!(left, Err(OrderError::GoodsMissing)), "{left:?}");
+
+    let taken_out = orders
+        .refund_missing(ALICE, &order_id, &mug, None)
+        .await
+        .unwrap();
+    assert_eq!(taken_out, Declined::Dropped);
+    // Told twice, the first stands.
+    let again = orders
+        .refund_missing(ALICE, &order_id, &mug, None)
+        .await
+        .unwrap();
+    assert_eq!(again, Declined::Dropped);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert!(order.unfilled.is_empty());
+    assert_eq!(order.lines.len(), 1);
+    assert_eq!(order.pending_refund.as_ref().unwrap().amount_cents, 2250);
+    let [answer] = order.replacements.as_slice() else {
+        panic!("{:?}", order.replacements);
+    };
+    assert!(answer.paid && !answer.by_shopper && answer.accepted.is_none());
+    assert_eq!(answer.back_cents, 2250);
+    // Never offered: a sales report counts them missing and refunded.
+    let tally = order.replacement_tally();
+    assert_eq!((tally.unfilled, tally.refunded), (1, 1));
+
+    orders
+        .fulfil_order(ALICE, &order_id, None, None)
+        .await
+        .unwrap();
+}
+
+/// Goods told missing that are all the order holds, taken out by a member
+/// with nothing offered: the order is cancelled whole, its hold given back.
+#[tokio::test]
+async fn missing_goods_that_are_the_whole_order_cancel_it_when_taken_out() {
+    let (orders, catalog) = store().await;
+    let mug = product(&catalog, "Mug", 1250, "EUR").await;
+    let cart_id = cart_with(&orders, &mug, 2).await;
+    let order_id = place(&orders, &cart_id, checkout()).await.order_id;
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Gone.")
+        .await
+        .unwrap();
+    let taken_out = orders
+        .refund_missing(ALICE, &order_id, &mug, None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(taken_out, Declined::Cancelling(CancelPath::Release { .. })),
+        "{taken_out:?}"
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(
+        order.pending_cancellation.as_ref().unwrap().reason,
+        timada_orders::MISSING_GOODS_REASON
+    );
+}

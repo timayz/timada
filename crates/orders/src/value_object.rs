@@ -741,6 +741,11 @@ pub const REPLACEMENT_REFUND_REASON: &str =
 /// replacements in time.
 pub const REPLACEMENT_UNANSWERED_REASON: &str =
     "The shopper did not answer the replacements offered for goods the supplier no longer has.";
+/// Why an order is cancelled when a member took out the goods the supplier
+/// no longer has, nothing being offered in their place, and nothing else
+/// was left in it.
+pub const MISSING_GOODS_REASON: &str =
+    "The supplier no longer has the goods, and nothing was offered in their place.";
 /// Why an order is cancelled when the shopper cancelled it.
 pub const SHOPPER_CANCEL_REASON: &str = "Cancelled by the shopper.";
 /// Why an order is cancelled when its hold was cancelled in the provider's

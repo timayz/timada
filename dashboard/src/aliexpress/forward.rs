@@ -695,7 +695,10 @@ impl Aliexpress {
                 OrderError::OrderCancelled
                 | OrderError::OrderNotFound
                 | OrderError::PaymentNotCaptured
-                | OrderError::CancellationPending,
+                | OrderError::CancellationPending
+                // Goods told missing a moment ago: the merchant's to settle.
+                | OrderError::ReplacementPending
+                | OrderError::GoodsMissing,
             ) => Ok(false),
             Err(err) => Err(err.into()),
         }
@@ -1128,8 +1131,14 @@ impl Aliexpress {
         {
             Ok(()) => done(true, Some(tracking)),
             Err(OrderError::OrderCancelled | OrderError::OrderNotFound) => done(false, None),
-            // Not taken, or being cancelled, after all: read again later.
-            Err(OrderError::PaymentNotCaptured | OrderError::CancellationPending) => {
+            // Not taken, being cancelled, or goods told missing a moment
+            // ago, after all: read again later.
+            Err(
+                OrderError::PaymentNotCaptured
+                | OrderError::CancellationPending
+                | OrderError::ReplacementPending
+                | OrderError::GoodsMissing,
+            ) => {
                 return Ok(CheckResult::Checked { fulfilled: false });
             }
             Err(err) => return Err(err.into()),

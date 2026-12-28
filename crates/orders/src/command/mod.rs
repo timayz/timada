@@ -1647,6 +1647,27 @@ impl OrderState {
             .min()
     }
 
+    /// Whether it may be marked as left, for what its supplier will not
+    /// send: not while the shopper is choosing a replacement
+    /// (`ReplacementPending`), nor while goods are told missing with nothing
+    /// settled for them (`GoodsMissing`). An order that left is one whose
+    /// goods are no longer replaced: the answer would be refused, and the
+    /// refund promised past the time to answer never made. An order whose
+    /// goods are not replaced anyway (settled outside timada) leaves as
+    /// before.
+    pub fn may_leave(&self) -> Result<(), crate::OrderError> {
+        if !self.may_replace() {
+            return Ok(());
+        }
+        if !self.replacement_offers.is_empty() {
+            return Err(crate::OrderError::ReplacementPending);
+        }
+        if !self.unfilled.is_empty() {
+            return Err(crate::OrderError::GoodsMissing);
+        }
+        Ok(())
+    }
+
     /// Whether its goods may be ordered from the supplier at `now` (unix
     /// seconds): the order neither left, nor is cancelled or being so, no
     /// offer of replacements waits for the shopper, and a payment only held

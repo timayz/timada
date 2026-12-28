@@ -1320,6 +1320,11 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     );
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid");
     await expect(page.locator(`[data-order-aliexpress-order="${closing.id}"]`)).toContainText("closed by AliExpress");
+    // Until these goods are settled the order is not marked as fulfilled:
+    // its page says what waits, and offering nothing is a choice too (#1081).
+    await expect(page.locator("[data-order-fulfil-waits]")).toContainText("missing and nothing is settled");
+    await expect(page.getByRole("button", { name: "Mark as fulfilled" })).toHaveCount(0);
+    await expect(card.locator("[data-replacement-drop]")).toBeVisible();
     const refundsBefore = stripe.refunds.length;
     const placedBefore = aliexpress.orders.length;
 
@@ -1330,6 +1335,8 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(card.locator("[data-replacement-offered]")).toContainText(
       "these goods are refunded and the rest of the order goes on",
     );
+    await expect(page.locator("[data-order-fulfil-waits]")).toContainText("choosing a replacement");
+    await expect(page.getByRole("button", { name: "Mark as fulfilled" })).toHaveCount(0);
     expect(stripe.refunds).toHaveLength(refundsBefore);
 
     // The shopper takes the other colour, cheaper: the order stays worth
@@ -1338,6 +1345,8 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await card.getByRole("button", { name: "The shopper takes this one" }).click();
     await expect(page.getByRole("status")).toContainText("Replaced");
     await expect(page.locator('[data-replacement-answer="accepted"]')).toContainText("2.62 € refunded");
+    await expect(page.locator("[data-order-fulfil-waits]")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Mark as fulfilled" })).toBeVisible();
     await expect
       .poll(() => stripe.refunds.at(-1), { timeout: 20_000 })
       .toEqual({ payment_intent: thirdIntent.id, amount: 262 });

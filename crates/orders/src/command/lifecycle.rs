@@ -75,7 +75,11 @@ impl OrderState {
 impl<E: Executor> super::Command<E> {
     /// Records that an order left, with its tracking number if any and the
     /// carrier's page for it when known; already fulfilled is a no-op. The
-    /// money must have been taken first.
+    /// money must have been taken first, and nothing may wait about goods
+    /// the supplier will not send ([`may_leave`](OrderState::may_leave)):
+    /// refused while the shopper is choosing a replacement
+    /// (`ReplacementPending`) and while goods are told missing with nothing
+    /// settled for them (`GoodsMissing`).
     pub async fn fulfil_order(
         &self,
         actor: &str,
@@ -96,6 +100,7 @@ impl<E: Executor> super::Command<E> {
         if order.pending_cancellation.is_some() {
             return Err(OrderError::CancellationPending);
         }
+        order.may_leave()?;
         order
             .write()?
             .routing_key_opt(routing_key)

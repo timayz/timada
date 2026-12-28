@@ -648,6 +648,11 @@ refund in place of a smaller amount taken, and a credit note.
   is the cost of what is sent. The product taken leaves the shop's shelf, as many
   as it replaces, when it is chosen, and comes back if the order is cancelled; what
   it replaces stays counted as the supplier's reads have it.
+- **Nothing offered.** A member may also offer nothing (*Take out of the order* on
+  the card, under the choices, or alone when the shop has nothing to send in their
+  place): the goods leave the order as if the shopper had taken their money back for
+  them (`ReplacementDeclined`, `refund_missing`). An offer standing is answered or
+  taken back first.
 - **After the answer.** A shop that places its orders as they come has the order
   placed again, as it now stands; otherwise the merchant presses *Place on
   AliExpress*. An order that holds nothing bought on AliExpress any more has its
@@ -714,6 +719,15 @@ order changes:
   the order's other AliExpress orders ship is not bought again, and the order is
   fulfilled once every parcel is known, the replacement's with the others. A
   replacement that AliExpress closes in turn is told missing like the first.
+- **Not fulfilled meanwhile.** *Mark as fulfilled* is refused while the shopper is
+  choosing (`replacement_pending`) and while goods are told missing with nothing
+  settled for them (`goods_missing`), and the order's page says which in place of
+  the form: an order that left is one whose goods are no longer replaced, so the
+  choice would be gone and the refund promised past the day never made (#1081). The
+  merchant who shipped the shop's own goods of a mixed order waits for the answer,
+  or settles the missing goods (an offer answered, taken back, or the goods taken
+  out of the order), then marks it. AliExpress's parcels fulfil nothing meanwhile
+  either.
 - **The mail and the shop's page** word it for a paid order (`paid` in the
   *Replacement offered* template): the payment was taken, what is owed back is
   refunded, and without an answer the goods are refunded and the rest goes on. A

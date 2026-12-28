@@ -669,6 +669,9 @@ pub fn describe_error(code: &str) -> &'static str {
         "replacement_pending" => {
             "The shopper is choosing a replacement: wait for their answer, or take the offer back."
         }
+        "goods_missing" => {
+            "Goods of this order are missing and nothing is settled for them: offer the shopper a replacement, or take them out of the order, before it is marked as fulfilled."
+        }
         "replacement_1_not_sold" => {
             "The first choice is no longer on sale in the shop, or not in the order's currency: pick another."
         }
