@@ -379,6 +379,7 @@ impl Refusal {
             "no_replacement_offered" => OrderError::NoReplacementOffered,
             "replacement_expired" => OrderError::ReplacementExpired,
             "replacement_pending" => OrderError::ReplacementPending,
+            "goods_missing" => OrderError::GoodsMissing,
             "cancellation_pending" => OrderError::CancellationPending,
             "shipping_method_not_found" => OrderError::ShippingMethodNotFound,
             "shipping_unavailable" => OrderError::ShippingUnavailable,

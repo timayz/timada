@@ -28,7 +28,7 @@ use crate::aggregator::{
 };
 use crate::error::OrderError;
 use crate::value_object::{
-    MAX_REASON_LEN, MAX_REPLACEMENT_CHOICES, REPLACEMENT_REFUND_REASON,
+    MAX_REASON_LEN, MAX_REPLACEMENT_CHOICES, MISSING_GOODS_REASON, REPLACEMENT_REFUND_REASON,
     REPLACEMENT_UNANSWERED_REASON, ReplacementChoice,
 };
 
@@ -395,6 +395,84 @@ impl<E: Executor> super::Command<E> {
             if whole {
                 write.event(&CancellationRequested {
                     reason: REPLACEMENT_REFUND_REASON.to_owned(),
+                    requested_by: actor.to_owned(),
+                });
+            } else if let Some(refund) = &refund {
+                write.event(refund);
+            }
+            let written = write.tenant(&self.tenant).commit(&self.executor).await;
+            match written {
+                Ok(_) if whole => return Ok(Declined::Cancelling(path)),
+                Ok(_) => return Ok(Declined::Dropped),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// The goods of that product and variant, told missing with nothing
+    /// offered in their place, are taken out of the order by a member:
+    /// settled as a shopper taking their money back for them would have,
+    /// when the shop has nothing to send instead or chooses to offer
+    /// nothing. Told twice, the first stands. Refused for goods nobody said
+    /// were missing (`LineNotFound`), while an offer stands for them
+    /// (`ReplacementPending`: it is answered, or taken back first), once
+    /// goods may no longer be replaced (`NotReplaceable`), and while
+    /// another refund of the order is on its way (`RefundPending`).
+    pub async fn refund_missing(
+        &self,
+        actor: &str,
+        order_id: &str,
+        product_id: &str,
+        variant_id: Option<&str>,
+        routing_key: Option<String>,
+    ) -> Result<Declined, OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            if order.replacement_offer(product_id, variant_id).is_some() {
+                return Err(OrderError::ReplacementPending);
+            }
+            let missing = order.unfilled.iter().any(|line| {
+                line.product_id == product_id && line.variant_id.as_deref() == variant_id
+            });
+            if !missing {
+                // Told twice: they left the order already.
+                let answered = order.replacements.iter().any(|answer| {
+                    answer.product_id == product_id
+                        && answer.variant_id.as_deref() == variant_id
+                        && answer.accepted.is_none()
+                });
+                if !answered {
+                    return Err(OrderError::LineNotFound);
+                }
+                return Ok(
+                    if order.pending_cancellation.is_some()
+                        || order.status == super::OrderStatus::Cancelled
+                    {
+                        Declined::Cancelling(order.cancel_path())
+                    } else {
+                        Declined::Dropped
+                    },
+                );
+            }
+            if !order.may_replace() {
+                return Err(OrderError::NotReplaceable);
+            }
+            let whole = order.is_only(product_id, variant_id);
+            let path = order.cancel_path();
+            let refund = order.replacement_refund(actor, product_id, variant_id, None)?;
+            let mut write = order.write()?;
+            write
+                .routing_key_opt(routing_key.clone())
+                .event(&ReplacementDeclined {
+                    product_id: product_id.to_owned(),
+                    variant_id: variant_id.map(str::to_owned),
+                    declined_by: actor.to_owned(),
+                });
+            if whole {
+                write.event(&CancellationRequested {
+                    reason: MISSING_GOODS_REASON.to_owned(),
                     requested_by: actor.to_owned(),
                 });
             } else if let Some(refund) = &refund {

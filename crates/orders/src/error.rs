@@ -100,6 +100,10 @@ pub enum OrderError {
     ReplacementExpired,
     #[error("the shopper is choosing a replacement: wait for their answer, or take the offer back")]
     ReplacementPending,
+    #[error(
+        "goods of the order are missing and nothing is settled for them: offer a replacement, or take them out of the order"
+    )]
+    GoodsMissing,
     #[error("the refund must be more than nothing and at most what is outstanding")]
     InvalidRefund,
     #[error("the tracking number is at most 200 characters")]
@@ -239,6 +243,7 @@ impl OrderError {
             Self::NoReplacementOffered => "no_replacement_offered",
             Self::ReplacementExpired => "replacement_expired",
             Self::ReplacementPending => "replacement_pending",
+            Self::GoodsMissing => "goods_missing",
             Self::InvalidRefund => "invalid_refund",
             Self::InvalidTracking => "invalid_tracking",
             Self::InvalidTrackingUrl => "invalid_tracking_url",

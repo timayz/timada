@@ -36,7 +36,7 @@ use crate::ui::{format_time, section_card};
 
 #[derive(Deserialize)]
 pub struct ReplacementForm {
-    /// `mark`, `offer`, `withdraw`, `accept` or `refund`.
+    /// `mark`, `offer`, `withdraw`, `accept`, `refund` or `drop`.
     r#do: String,
     /// The goods the supplier no longer has: `product` or
     /// `product:variant`.
@@ -55,9 +55,10 @@ pub struct ReplacementForm {
 /// What a member does about goods the supplier no longer has: says so
 /// (`mark`), offers the shopper other products of the shop (`offer`), takes
 /// the offer back (`withdraw`), or records the answer the shopper gave them
-/// (`accept`, `refund`). An offer is checked first where the products are
-/// sold and where they are bought; an answer moves the order on as the
-/// shopper's own would.
+/// (`accept`, `refund`), or takes goods nothing is offered for out of the
+/// order (`drop`). An offer is checked first where the products are sold
+/// and where they are bought; an answer moves the order on as the shopper's
+/// own would, and so do goods taken out.
 #[route(POST)]
 pub async fn replacement(cx: &Cx, Form(form): Form<ReplacementForm>) -> Result<SeeOther> {
     let access = require_tenant(cx).await?;
@@ -146,11 +147,17 @@ pub async fn replacement(cx: &Cx, Form(form): Form<ReplacementForm>) -> Result<S
                 Err(err) => refused(err),
             }
         }
-        "refund" => {
-            let declined = match gateway
-                .decline_replacement(actor, &order_id, &goods.product_id, variant_id, now)
-                .await
-            {
+        "refund" | "drop" => {
+            let settled = if form.r#do == "drop" {
+                gateway
+                    .refund_missing(actor, &order_id, &goods.product_id, variant_id)
+                    .await
+            } else {
+                gateway
+                    .decline_replacement(actor, &order_id, &goods.product_id, variant_id, now)
+                    .await
+            };
+            let declined = match settled {
                 Ok(declined) => declined,
                 Err(err) => return refused(err),
             };
@@ -383,6 +390,14 @@ impl ReplacementCard {
                 // Settled by the dashboard once the time to answer was over.
                 let unanswered = answer.accepted.is_none()
                     && answer.answered_by == crate::payments::DASHBOARD_ACTOR;
+                // Taken out by a member with nothing ever offered for them.
+                let never_offered = answer.accepted.is_none()
+                    && !answer.by_shopper
+                    && !unanswered
+                    && !order.offered.iter().any(|offered| {
+                        offered.product_id == answer.product_id
+                            && offered.variant_id == answer.variant_id
+                    });
                 let said = match &answer.accepted {
                     Some(taken) => {
                         let mut said = format!(
@@ -401,6 +416,13 @@ impl ReplacementCard {
                     None if unanswered => {
                         format!("{goods}: nobody answered in time, and the order was cancelled")
                     }
+                    None if never_offered && answer.back_cents > 0 => format!(
+                        "{goods}: taken out of the order by a member, nothing being offered in their place; {}",
+                        worth(answer.back_cents)
+                    ),
+                    None if never_offered => format!(
+                        "{goods}: taken out by a member, nothing being offered in their place, and the order was cancelled"
+                    ),
                     None if answer.back_cents > 0 => format!(
                         "{goods}: {who} took the money back; {}",
                         worth(answer.back_cents)
@@ -476,6 +498,28 @@ impl ReplacementCard {
             can_manage,
         }))
     }
+}
+
+/// What a member presses to take goods nothing is offered for out of the
+/// order, with what it does to the shopper's money.
+#[component]
+async fn drop_form(cx: &Cx, action: &str, goods: &str, paid: bool) -> Result<impl View> {
+    Ok(view! {
+        <form method="post" action=(action) class="flex flex-col gap-2" data-replacement-drop="">
+            <input type="hidden" name="do" value="drop">
+            <input type="hidden" name="goods" value=(goods)>
+            <p class="text-sm text-muted-foreground">
+                if paid {
+                    "Or offer nothing: these goods leave the order and what they were charged is refunded. When they are all it holds, the order is cancelled and refunded whole."
+                } else {
+                    "Or offer nothing: these goods leave the order and nothing is taken for them. When they are all it holds, the order is cancelled and the hold on the card given back."
+                }
+            </p>
+            <div>
+                button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Take out of the order")
+            </div>
+        </form>
+    })
 }
 
 /// The card: each of the goods the supplier no longer has with what is
@@ -563,6 +607,9 @@ pub async fn replacement_card(
                             <p class="text-sm text-muted-foreground">"Nothing more is offered for it: the order left, is being cancelled, or the supplier may still hold it with the money only held."</p>
                         } else if row.candidates.is_empty() {
                             <p class="text-sm text-muted-foreground" data-replacement-none="">"Nothing else on sale in its categories is in stock and priced in the order's currency: nothing to offer in its place."</p>
+                            if card.can_manage {
+                                drop_form(action: &action, goods: &row.key, paid: card.paid)
+                            }
                         } else if card.can_manage {
                             <form method="post" action=(action.clone()) class="flex flex-col gap-4" data-replacement-offer="">
                                 <input type="hidden" name="do" value="offer">
@@ -590,6 +637,7 @@ pub async fn replacement_card(
                                     button(attrs: attributes! { type="submit" }, "Offer to the shopper")
                                 </div>
                             </form>
+                            drop_form(action: &action, goods: &row.key, paid: card.paid)
                         } else {
                             <ul class="list-disc pl-5 text-sm">
                                 for (_, wording) in row.candidates.iter().take(3) {
