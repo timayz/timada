@@ -756,7 +756,11 @@ pub struct NewExchange {
     /// What names the exchange among the order's: one credit note and one
     /// invoice per key, however often it is asked for.
     pub key: String,
-    /// What did not go, as the order's invoice names it.
+    /// The keys of the order's exchanges before this one: goods sent in
+    /// place of others then may be what does not go now.
+    pub earlier: Vec<String>,
+    /// What did not go, as the order's invoice names it, or the invoice of
+    /// the earlier exchange they were sent in.
     pub returned: Vec<NewInvoiceLine>,
     /// What goes in its place: worth the same, VAT included.
     pub sent: Vec<NewInvoiceLine>,
@@ -1281,11 +1285,18 @@ impl<E: Executor> Command<E> {
         // goods at its rate under the invoice's regime, the discount spread
         // over the lines to the cent. Goods the invoice says were sent
         // from outside the EU are taxed as it taxed those, and so is what
-        // goes in their place, line for line.
+        // goes in their place, line for line. Goods that were themselves
+        // sent in place of others are named by the invoice of that
+        // exchange, which says how it taxed them.
+        let mut named = vec![invoice.clone()];
+        for key in &exchange.earlier {
+            let id = exchange_invoice_id(&exchange.order_id, key);
+            named.extend(self.load_document(&id).await?);
+        }
         let returned_imported: Vec<bool> = exchange
             .returned
             .iter()
-            .map(|line| invoice.names_imported(line))
+            .map(|line| named.iter().any(|invoice| invoice.names_imported(line)))
             .collect();
         let sent_imported: Vec<bool> = if exchange.sent.len() == returned_imported.len() {
             returned_imported.clone()

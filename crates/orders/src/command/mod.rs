@@ -1513,16 +1513,6 @@ impl OrderState {
         }
     }
 
-    /// What goes back to the shopper of a paid order for goods worth
-    /// `gross_cents` at full price that are not sent: their share of what
-    /// the goods were charged (the order's total less its shipping, so a
-    /// discount code keeps its share of them), and never more than is
-    /// still outstanding.
-    fn back_of(&self, gross_cents: u64) -> u64 {
-        self.back_of_goods(gross_cents)
-            .min(self.outstanding_cents())
-    }
-
     /// What goods worth `gross_cents` at full price were charged, of a paid
     /// order: their share of the order's total less its shipping.
     fn back_of_goods(&self, gross_cents: u64) -> u64 {
@@ -1539,10 +1529,38 @@ impl OrderState {
         share_of(gross_cents, charged, full).min(gross_cents)
     }
 
+    /// What already went back to the shopper for the goods of that product
+    /// and variant the order holds, in the answers they went through once
+    /// its money was taken: the difference refunded when they were taken
+    /// in place of dearer ones, and what went back for those before them.
+    /// Read from the answers, newest first: goods answered for are no
+    /// longer held, so what an earlier answer gave back for goods of the
+    /// same name is not counted against those held now.
+    fn given_back_for(&self, product_id: &str, variant_id: Option<&str>) -> u64 {
+        let mut held = vec![(product_id, variant_id)];
+        let mut back = 0;
+        for answer in self.replacements.iter().rev() {
+            let answered = (answer.product_id.as_str(), answer.variant_id.as_deref());
+            held.retain(|goods| *goods != answered);
+            let taken = answer.accepted.as_ref().is_some_and(|taken| {
+                held.iter()
+                    .any(|(product_id, variant_id)| taken.is(product_id, *variant_id))
+            });
+            if answer.paid && taken {
+                back += answer.back_cents;
+                held.push(answered);
+            }
+        }
+        back
+    }
+
     /// What the shopper of a paid order is owed back when the goods of that
     /// product and variant are settled with `choice` sent in their place
     /// (the difference, for a cheaper one) or with none (what they were
-    /// charged for them): what the answer refunds. Nothing for an order
+    /// charged for them): what the answer refunds. What already went back
+    /// for those goods, when they were themselves taken in place of
+    /// others, is not given back again: all their answers together never
+    /// refund more than the goods were charged. Nothing for an order
     /// whose money is only held, and for goods that are all it holds, which
     /// a cancellation gives back whole.
     pub fn replacement_back_cents(
@@ -1554,21 +1572,23 @@ impl OrderState {
         if !self.is_paid() || (choice.is_none() && self.is_only(product_id, variant_id)) {
             return 0;
         }
-        let gross: u64 = self
-            .lines
-            .iter()
-            .filter(|line| {
+        let lines = || {
+            self.lines.iter().filter(|line| {
                 line.product_id == product_id && line.variant_id.as_deref() == variant_id
             })
-            .map(|line| match choice {
-                Some(choice) => {
-                    (line.unit_amount_cents - choice.unit_for(line.unit_amount_cents))
-                        * u64::from(line.quantity)
-                }
-                None => line.amount_cents(),
-            })
-            .sum();
-        self.back_of(gross)
+        };
+        // At full price: what the goods were sold for, and what is sent in
+        // their place is worth of it.
+        let gross: u64 = lines().map(OrderLine::amount_cents).sum();
+        let kept: u64 = choice.map_or(0, |choice| {
+            lines()
+                .map(|line| choice.unit_for(line.unit_amount_cents) * u64::from(line.quantity))
+                .sum()
+        });
+        self.back_of_goods(gross)
+            .saturating_sub(self.back_of_goods(kept))
+            .saturating_sub(self.given_back_for(product_id, variant_id))
+            .min(self.outstanding_cents())
     }
 
     /// The offer standing for the lines of that product and variant.
