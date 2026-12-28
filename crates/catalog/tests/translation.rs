@@ -280,8 +280,9 @@ async fn a_dropped_translation_frees_its_slug_and_starts_again_empty() {
 }
 
 /// Whether a machine wrote a product's name and its description in a
-/// language is said with the texts, kept by a write that says nothing of
-/// it, and gone with the translation.
+/// language is said with the texts, on a stream of its own (the
+/// translation's is one a storefront built before reads whole), kept by a
+/// write that says nothing of it, and gone with the translation.
 #[tokio::test]
 async fn a_translation_says_which_of_its_texts_a_machine_wrote() {
     let cmd = command().await;
@@ -302,7 +303,8 @@ async fn a_translation_says_which_of_its_texts_a_machine_wrote() {
     assert!(!said.ai_name && !said.ai_description);
     assert_eq!(said.aggregate_version().unwrap(), 1);
 
-    // A machine words both, in the one write of the texts.
+    // A machine words both: the name and the description on the
+    // translation's stream, who wrote them beside it.
     cmd.translate(
         ALICE,
         PRODUCT,
@@ -318,7 +320,7 @@ async fn a_translation_says_which_of_its_texts_a_machine_wrote() {
     .unwrap();
     let said = english().await;
     assert!(said.ai_name && said.ai_description);
-    assert_eq!(said.aggregate_version().unwrap(), 4);
+    assert_eq!(said.aggregate_version().unwrap(), 3);
 
     // A write that says nothing of it keeps the marks; the same again
     // writes nothing.
@@ -363,6 +365,25 @@ async fn a_translation_says_which_of_its_texts_a_machine_wrote() {
     .unwrap();
     let said = english().await;
     assert!(!said.ai_name && said.ai_description);
+    // The marks alone, ticked by hand, leave the translation's stream as
+    // it is.
+    let version = said.aggregate_version().unwrap();
+    cmd.translate(
+        ALICE,
+        PRODUCT,
+        &tree.id,
+        "en",
+        TranslationText {
+            name: "Cat Tree".to_owned(),
+            by_machine: by(true, true),
+            ..kept.clone()
+        },
+    )
+    .await
+    .unwrap();
+    let said = english().await;
+    assert!(said.ai_name && said.ai_description);
+    assert_eq!(said.aggregate_version().unwrap(), version);
 
     // A description left to the main language is not the translation's to
     // answer for, whatever the write says.

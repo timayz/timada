@@ -5,9 +5,11 @@ use timada_core::languages::{
     is_country_language, is_language, is_wording, language_of, language_rank, wording_rank,
 };
 
-use crate::aggregator::{CountriesSet, LanguagesSet};
+use crate::aggregator::{CountriesSet, LanguageCountries, LanguagesSet};
 use crate::error::PageError;
-use crate::value_object::{MAX_LANGUAGE_COUNTRIES, MAX_OTHER_LANGUAGES, languages_id};
+use crate::value_object::{
+    MAX_LANGUAGE_COUNTRIES, MAX_OTHER_LANGUAGES, language_countries_id, languages_id,
+};
 
 /// The languages a storefront is read in, as ISO 639-1 codes from
 /// [`LANGUAGES`](timada_core::languages::LANGUAGES), and the ones it is
@@ -76,7 +78,8 @@ impl ShopLanguages {
 }
 
 /// The write model of the shop's languages, and what a storefront copies of
-/// it.
+/// it. The ones worded for a country are beside it
+/// ([`LanguageCountriesState`]).
 #[evento::projection(id = id, name = "timada-pages/LanguagesState")]
 #[evento::snapshot(none)]
 #[derive(Debug, PartialEq, Eq)]
@@ -84,12 +87,27 @@ pub struct LanguagesState {
     pub id: String,
     pub main: String,
     pub others: Vec<String>,
-    pub countries: Vec<String>,
 }
 
 pub fn languages_projection<E: Executor>() -> evento::Projection<E, LanguagesState> {
     evento::Projection::new::<crate::aggregator::Languages>()
         .handler(on_languages_set())
+        .strict()
+}
+
+/// The write model of the languages the shop is worded in for one country,
+/// and what a storefront copies of it.
+#[evento::projection(id = id, name = "timada-pages/LanguageCountriesState")]
+#[evento::snapshot(none)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct LanguageCountriesState {
+    pub id: String,
+    pub countries: Vec<String>,
+}
+
+pub fn language_countries_projection<E: Executor>() -> evento::Projection<E, LanguageCountriesState>
+{
+    evento::Projection::new::<LanguageCountries>()
         .handler(on_countries_set())
         .strict()
 }
@@ -108,7 +126,7 @@ async fn on_languages_set(
 #[evento::handler]
 async fn on_countries_set(
     event: Event<CountriesSet>,
-    state: &mut LanguagesState,
+    state: &mut LanguageCountriesState,
 ) -> anyhow::Result<()> {
     state.id = event.aggregate_id.to_owned();
     state.countries = event.data.countries.clone();
@@ -146,17 +164,28 @@ impl<E: Executor> super::Command<E> {
             .await
     }
 
+    async fn load_language_countries_state(
+        &self,
+    ) -> anyhow::Result<Option<LanguageCountriesState>> {
+        language_countries_projection()
+            .load(language_countries_id())
+            .tenant(&self.tenant)
+            .execute(&self.executor)
+            .await
+    }
+
     /// The languages the storefront is read in; `None` while the shop never
     /// set them, which leaves it in its storefront's own language.
     pub async fn languages(&self) -> anyhow::Result<Option<ShopLanguages>> {
-        Ok(self
-            .load_languages_state()
-            .await?
-            .map(|state| ShopLanguages {
-                main: state.main,
-                others: state.others,
-                countries: state.countries,
-            }))
+        let Some(state) = self.load_languages_state().await? else {
+            return Ok(None);
+        };
+        let countries = self.load_language_countries_state().await?;
+        Ok(Some(ShopLanguages {
+            main: state.main,
+            others: state.others,
+            countries: countries.map(|state| state.countries).unwrap_or_default(),
+        }))
     }
 }
 
@@ -202,36 +231,53 @@ impl<E: Executor> super::Command<E> {
         let same_languages = state
             .as_ref()
             .is_some_and(|state| state.main == main && state.others == wanted);
-        let same_countries = match &state {
-            Some(state) => state.countries == countries,
+        // The languages first: a shop has countries only once it has
+        // languages. Each write is its own, on its own stream, and the same
+        // call again finishes what a failure left undone.
+        if !same_languages {
+            let mut write = match &state {
+                Some(state) => state.write()?,
+                None => {
+                    let mut write = evento::append(languages_id());
+                    write.original_version(0);
+                    write
+                }
+            };
+            write
+                .routing_key_opt(routing_key.clone())
+                .event(&LanguagesSet {
+                    main,
+                    others: wanted,
+                    set_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await?;
+        }
+        let worded = self.load_language_countries_state().await?;
+        let same_countries = match &worded {
+            Some(worded) => worded.countries == countries,
             None => countries.is_empty(),
         };
-        if same_languages && same_countries {
-            return Ok(());
-        }
-        let mut write = match &state {
-            Some(state) => state.write()?,
-            None => {
-                let mut write = evento::append(languages_id());
-                write.original_version(0);
-                write
-            }
-        };
-        let mut write = write.routing_key_opt(routing_key);
-        if !same_languages {
-            write = write.event(&LanguagesSet {
-                main,
-                others: wanted,
-                set_by: actor.to_owned(),
-            });
-        }
         if !same_countries {
-            write = write.event(&CountriesSet {
-                countries,
-                set_by: actor.to_owned(),
-            });
+            let mut write = match &worded {
+                Some(worded) => worded.write()?,
+                None => {
+                    let mut write = evento::append(language_countries_id());
+                    write.original_version(0);
+                    write
+                }
+            };
+            write
+                .routing_key_opt(routing_key)
+                .event(&CountriesSet {
+                    countries,
+                    set_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await?;
         }
-        write.tenant(&self.tenant).commit(&self.executor).await?;
         Ok(())
     }
 }

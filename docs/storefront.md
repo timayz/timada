@@ -1275,6 +1275,33 @@ the address stops getting them, `false` for a link that does not check out. The
 token carries no address and needs nothing stored. The storefront has
 the page (`storefront/src/app/emails/opt_out/token`).
 
+## What a released storefront reads
+
+A shop is built on the library at a release's tag and is not rebuilt when the
+dashboard is. Its one subscription loads each stream it follows whole, with a projection
+that fails on an event it does not know: one more event on such a stream would stop
+every shop built before it, for good, at that event.
+
+So a stream a storefront's key reads (`catalog_reads()` in
+`dashboard/src/read_only_store.rs`) never gains an event once a release holds it. What
+is new goes in a stream of its own, which an earlier shop never asks for:
+
+| What | Its own stream | Beside |
+|---|---|---|
+| The delivery time to a country | `timada-catalog/CountryDelivery`, `CountryDeliveryDefaults` | `Product`, `DeliveryDefault` |
+| The languages worded for a country (`en-gb`) | `timada-pages/LanguageCountries` | `Languages` |
+| Whether a machine wrote a product's translation | `timada-catalog/TranslationWriting` | `timada-catalog/Translation` |
+| Whether a page's translation is still a seed's placeholder | `timada-pages/TranslationPlaceholder` | `timada-pages/Translation` |
+
+The last two are the back office's and the feeds' business: no storefront reads them.
+A storefront that must learn of the new stream follows it from the release that brings
+it, and the handler of either stream writes the row from both, so the order their
+events arrive in does not matter (`languages.rs`).
+
+`dashboard/tests/storefront_streams.rs` holds the rule: it compares `events.lock` with
+the last release tag's and fails on an event more on an aggregate of `catalog_reads()`
+that the release already had. An aggregate born since the release may still grow.
+
 ## `GET /store/status`
 
 ```json

@@ -7,7 +7,7 @@ use timada_core::{FormerSlug, leave_slug};
 
 use crate::aggregator::translation::{
     AiWritingDeclared, AltsSet, BodyWritten, Claimed, Described, Dropped, Named, Noted,
-    QuestionsSet, SeoSet, SlugLanguages, Translation, TranslationSlug,
+    QuestionsSet, SeoSet, SlugLanguages, Translation, TranslationSlug, TranslationWriting,
 };
 use crate::error::CatalogError;
 use crate::value_object::{
@@ -81,7 +81,11 @@ pub struct TranslationState {
     /// What a product's pictures show, for the ones said in this language.
     pub alts: Vec<ImageAlt>,
     /// Whether a machine wrote the name in this language, which a shopping
-    /// feed in it has to say. A product's only.
+    /// feed in it has to say. A product's only. Said, as the description's
+    /// is, by a stream of its own
+    /// ([`TranslationWriting`](crate::aggregator::translation::TranslationWriting)),
+    /// which [`Command::load_translation`] reads: a state loaded from the
+    /// projection alone, as a storefront's is, says `false` of both.
     pub ai_name: bool,
     /// Whether a machine wrote the description in this language; never
     /// while it has none of its own.
@@ -108,7 +112,6 @@ pub fn translation_projection<E: Executor>() -> Projection<E, TranslationState> 
         .handler(on_seo_set())
         .handler(on_questions_set())
         .handler(on_alts_set())
-        .handler(on_ai_writing_declared())
         .handler(on_dropped())
         .strict()
 }
@@ -180,14 +183,35 @@ async fn on_alts_set(event: Event<AltsSet>, state: &mut TranslationState) -> any
     Ok(())
 }
 
+/// What was last said of who wrote a product's translation.
+#[evento::projection(id = id, name = "timada-catalog/TranslationWritingState")]
+#[evento::snapshot(none)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct TranslationWritingState {
+    pub id: String,
+    /// The product.
+    pub subject_id: String,
+    pub language: String,
+    pub name: bool,
+    pub description: bool,
+}
+
+pub fn translation_writing_projection<E: Executor>() -> Projection<E, TranslationWritingState> {
+    Projection::new::<TranslationWriting>()
+        .handler(on_ai_writing_declared())
+        .strict()
+}
+
 #[evento::handler]
 async fn on_ai_writing_declared(
     event: Event<AiWritingDeclared>,
-    state: &mut TranslationState,
+    state: &mut TranslationWritingState,
 ) -> anyhow::Result<()> {
-    state.ai_name = event.data.name;
-    state.ai_description = event.data.description;
-    state.updated_at = event.timestamp;
+    state.id = event.aggregate_id.to_owned();
+    state.subject_id = event.data.subject_id.to_owned();
+    state.language = event.data.language.to_owned();
+    state.name = event.data.name;
+    state.description = event.data.description;
     Ok(())
 }
 
@@ -202,8 +226,6 @@ async fn on_dropped(event: Event<Dropped>, state: &mut TranslationState) -> anyh
     state.meta_description.clear();
     state.questions.clear();
     state.alts.clear();
-    state.ai_name = false;
-    state.ai_description = false;
     state.dropped = true;
     state.updated_at = event.timestamp;
     Ok(())
@@ -287,13 +309,78 @@ impl<E: Executor> Command<E> {
         subject_id: &str,
         language: &str,
     ) -> anyhow::Result<Option<TranslationState>> {
-        Ok(self
+        let Some(mut translation) = self
             .load_translation_any(kind, subject_id, language)
             .await?
-            .filter(|translation| !translation.dropped))
+            .filter(|translation| !translation.dropped)
+        else {
+            return Ok(None);
+        };
+        if kind == TranslationKind::Product
+            && let Some(writing) = self.load_translation_writing(&translation.id).await?
+        {
+            translation.ai_name = writing.name;
+            translation.ai_description = writing.description;
+        }
+        Ok(Some(translation))
     }
 
-    /// The translation, dropped or not.
+    async fn load_translation_writing(
+        &self,
+        translation_id: &str,
+    ) -> anyhow::Result<Option<TranslationWritingState>> {
+        translation_writing_projection()
+            .load(translation_id)
+            .tenant(&self.tenant)
+            .execute(&self.executor)
+            .await
+    }
+
+    /// Says whether a machine wrote a product's name and description in
+    /// `language`, on the stream that holds it; the same as it says is a
+    /// no-op.
+    async fn declare_translation_writing(
+        &self,
+        actor: &str,
+        subject_id: &str,
+        language: &str,
+        written: MachineWritten,
+        routing_key: Option<String>,
+    ) -> Result<(), CatalogError> {
+        let id = translation_id(TranslationKind::Product, subject_id, language);
+        let said = self.load_translation_writing(&id).await?;
+        let same = match &said {
+            Some(said) => said.name == written.name && said.description == written.description,
+            None => !written.name && !written.description,
+        };
+        if same {
+            return Ok(());
+        }
+        let mut write = match &said {
+            Some(said) => said.write()?,
+            None => {
+                let mut write = evento::append(id);
+                write.original_version(0);
+                write
+            }
+        };
+        write
+            .routing_key_opt(routing_key)
+            .event(&AiWritingDeclared {
+                subject_id: subject_id.to_owned(),
+                language: language.to_owned(),
+                name: written.name,
+                description: written.description,
+                declared_by: actor.to_owned(),
+            })
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(())
+    }
+
+    /// The translation, dropped or not, as its own stream has it: who
+    /// wrote it is not read.
     pub async fn load_translation_any(
         &self,
         kind: TranslationKind,
@@ -666,9 +753,10 @@ impl<E: Executor> Command<E> {
     /// Words a product or a category in `language`, whole: what `text`
     /// leaves empty is read in the main language, and only what changed is
     /// written. Whether a machine wrote a product's name and description
-    /// there is said in the same write (`text.by_machine`), so a text
-    /// never lands without what is known of who wrote it. The thing has to
-    /// be live. A language is one of the list,
+    /// there (`text.by_machine`) is said on a stream of its own, before
+    /// the texts are written: a text never lands without what is known of
+    /// who wrote it, and the same call again finishes what a failure
+    /// between the two left undone. The thing has to be live. A language is one of the list,
     /// whether the shop's storefront is read in it yet or not: a merchant
     /// may word a language before opening it. A language worded for a
     /// country (`en-gb`) says only what differs: its name may stay empty
@@ -803,13 +891,30 @@ impl<E: Executor> Command<E> {
         }
         // A product's only, and of a description only while the language
         // has one of its own: the main language's answers for itself.
-        let said = text.by_machine.unwrap_or_else(|| MachineWritten {
-            name: live.is_some_and(|was| was.ai_name),
-            description: live.is_some_and(|was| was.ai_description),
-        });
         let product = kind == TranslationKind::Product;
-        let ai_name = product && said.name;
-        let ai_description = product && said.description && !description.is_empty();
+        if product {
+            // What a translation that is gone said of its texts is not the
+            // next one's.
+            let was = match live {
+                Some(live) => self.load_translation_writing(&live.id).await?,
+                None => None,
+            };
+            let said = text.by_machine.unwrap_or_else(|| MachineWritten {
+                name: was.as_ref().is_some_and(|was| was.name),
+                description: was.as_ref().is_some_and(|was| was.description),
+            });
+            self.declare_translation_writing(
+                actor,
+                subject_id,
+                &language,
+                MachineWritten {
+                    name: said.name,
+                    description: said.description && !description.is_empty(),
+                },
+                routing_key.clone(),
+            )
+            .await?;
+        }
         let mut write = match &state {
             Some(state) => state.write()?,
             None => {
@@ -872,16 +977,6 @@ impl<E: Executor> Command<E> {
             });
             changed = true;
         }
-        if live.map_or(ai_name || ai_description, |was| {
-            was.ai_name != ai_name || was.ai_description != ai_description
-        }) {
-            write.event(&AiWritingDeclared {
-                name: ai_name,
-                description: ai_description,
-                declared_by: actor.to_owned(),
-            });
-            changed = true;
-        }
         if !changed {
             return Ok(());
         }
@@ -908,6 +1003,18 @@ impl<E: Executor> Command<E> {
         let Some(state) = self.load_translation(kind, subject_id, &language).await? else {
             return Ok(());
         };
+        // What was said of who wrote it goes first: nothing of it is left
+        // for the translation written there next.
+        if state.ai_name || state.ai_description {
+            self.declare_translation_writing(
+                actor,
+                subject_id,
+                &language,
+                MachineWritten::default(),
+                routing_key.clone(),
+            )
+            .await?;
+        }
         state
             .write()?
             .routing_key_opt(routing_key)

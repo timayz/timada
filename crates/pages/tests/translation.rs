@@ -473,6 +473,9 @@ async fn a_placeholder_stays_one_until_its_text_is_written() {
     let marked = held().await.unwrap();
     assert!(marked.placeholder);
     assert_eq!(marked.body, seeded.body);
+    // The mark is on a stream of its own: the translation's, which a
+    // storefront built before the mark reads whole, holds its text alone.
+    assert_eq!(marked.aggregate_version().unwrap(), 1);
     // Marked once.
     let version = marked.aggregate_version().unwrap();
     pages

@@ -37,16 +37,17 @@ use crate::aggregator::country_delivery::{CountryDelivery, CountryDeliveryDefaul
 use crate::aggregator::feed::Feed;
 use crate::aggregator::market::{CountryPrice, Markets};
 use crate::aggregator::stock::StockItem;
-use crate::aggregator::translation::{Translation, Word};
+use crate::aggregator::translation::{Translation, TranslationWriting, Word};
 use crate::aggregator::{DeliveryDefault, Product, ProductCost};
 use crate::command::{
     CategoryState, ProductState, StockState, StockSummary, category_projection,
     delivery_default_projection, feed_projection, product_cost_projection, product_projection,
-    stock_projection, translation_projection, word_projection,
+    stock_projection, translation_projection, translation_writing_projection, word_projection,
 };
 use crate::query::feed::{settle_feed_product, settle_product_costs};
 use crate::query::paths::TRANSLATIONS_KEY;
 use crate::query::{PRODUCTS, refresh_category_counts};
+use crate::value_object::TranslationKind;
 
 /// The cursor identity of the read-model subscription, in the store.
 pub const READ_MODEL_SUBSCRIPTION: &str = "timada-catalog/read-models";
@@ -63,6 +64,7 @@ pub fn read_model_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(on_feed_event())
         .handler(on_product_cost_event())
         .handler(on_translation_event())
+        .handler(on_translation_writing_event())
         .handler(on_word_event())
         .handler(on_markets_event())
         .handler(on_country_price_event())
@@ -149,6 +151,16 @@ async fn on_translation_event<E: Executor>(
         .await?;
         return Ok(());
     }
+    // Who wrote a product's is said beside it, on a stream of its own.
+    let writing = if state.kind == TranslationKind::Product.as_str() {
+        translation_writing_projection()
+            .load(&event.aggregate_id)
+            .tenant(&event.tenant)
+            .execute(context.executor)
+            .await?
+    } else {
+        None
+    };
     db.execute(
         "INSERT INTO catalog_translations
             (tenant_id, kind, subject_id, language, name, slug, description, ai_name,
@@ -165,8 +177,48 @@ async fn on_translation_event<E: Executor>(
             state.name.as_str(),
             state.slug.as_str(),
             state.description.as_str(),
-            state.ai_name,
-            state.ai_description,
+            writing.as_ref().is_some_and(|writing| writing.name),
+            writing.as_ref().is_some_and(|writing| writing.description),
+        ),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Whether a machine wrote a product's translation, on the row of that
+/// translation. One that has no row (not written yet, or dropped) writes
+/// nothing: the translation's own event reads this stream when it makes
+/// the row.
+#[evento::subscription_all]
+async fn on_translation_writing_event<E: Executor>(
+    context: &Context<'_, E>,
+    event: RawEvent<TranslationWriting>,
+) -> anyhow::Result<()> {
+    let db: Db = context.extract();
+    let Some(writing) = translation_writing_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+    else {
+        return Ok(());
+    };
+    if superseded(&event, writing.aggregate_version) {
+        return Ok(());
+    }
+    db.execute(
+        &format!(
+            "UPDATE catalog_translations INDEXED BY {TRANSLATIONS_KEY}
+             SET ai_name = ?4, ai_description = ?5
+             WHERE tenant_id = ?1 AND kind = ?6 AND subject_id = ?2 AND language = ?3"
+        ),
+        (
+            event.tenant.as_str(),
+            writing.subject_id.as_str(),
+            writing.language.as_str(),
+            writing.name,
+            writing.description,
+            TranslationKind::Product.as_str(),
         ),
     )
     .await?;
