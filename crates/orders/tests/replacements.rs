@@ -1,11 +1,14 @@
 mod common;
 
 use common::*;
+use timada_core::page::PageFrom;
 use timada_discounts::{CreateDiscount, DiscountValue};
 use timada_orders::{
     CancelPath, Checkout, Declined, HOLD_USUAL_SECS, ORDERS_WANTING_REPLACEMENTS, OrderError,
-    OrderStatus, REPLACEMENT_ANSWER_MARGIN_SECS, REPLACEMENT_REFUND_REASON, ReplacementChoice,
-    order_by_id, orders_wanting_replacements, read_model_subscription, replacements_due,
+    OrderFilter, OrderStatus, REPLACEMENT_ANSWER_MARGIN_SECS, REPLACEMENT_REFUND_REASON,
+    ReplacementChoice, UNSENT_COUNT, UNSENT_NOTICES_DUE, UNSENT_SINCE, Unsent, count_orders,
+    order_by_id, orders_of_tenant, orders_wanting_replacements, read_model_subscription,
+    replacements_due, unsent_count, unsent_notices_due, unsent_since,
 };
 
 /// The time a shop gives to answer once the money is taken.
@@ -1563,4 +1566,445 @@ async fn missing_goods_that_are_the_whole_order_cancel_it_when_taken_out() {
         order.pending_cancellation.as_ref().unwrap().reason,
         timada_orders::MISSING_GOODS_REASON
     );
+}
+
+/// An order of two mugs a supplier is to send, its money taken at once
+/// (iDEAL and the like): nothing was asked of the supplier yet.
+async fn taken_at_once(orders: &Orders, catalog: &Catalog) -> (String, String) {
+    let mug = product(catalog, "Mug", 1250, "EUR").await;
+    let cart_id = cart_with(orders, &mug, 2).await;
+    let request_id = orders
+        .request_checkout(SHOPPER, &cart_id, checkout())
+        .await
+        .unwrap();
+    let mut pending = orders
+        .pending_payment(&cart_id, &request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    pending.supplier = Some("aliexpress".into());
+    let payment = timada_orders::Payment {
+        provider: timada_orders::PROVIDER_STRIPE.into(),
+        payment_id: format!("pi_{request_id}"),
+        amount_cents: pending.total_cents,
+        currency: pending.currency.clone(),
+        capture_before: None,
+    };
+    orders
+        .record_payment_request(
+            DASHBOARD,
+            &cart_id,
+            pending,
+            timada_orders::OpenedPayment {
+                provider: timada_orders::PROVIDER_STRIPE.into(),
+                payment_id: payment.payment_id.clone(),
+                client_secret: "secret".into(),
+                publishable_key: "pk_test".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let order_id = orders
+        .place_order(DASHBOARD, &cart_id, payment, None)
+        .await
+        .unwrap()
+        .order_id;
+    capture(orders, &order_id).await;
+    (order_id, mug)
+}
+
+/// Goods a supplier closed its order for, on an order whose money was
+/// taken, do not wait for ever for the shop to offer something: past the
+/// time it gives they are refunded, as a shopper taking their money back
+/// would have, and the rest of the order goes on (#1096).
+#[tokio::test]
+async fn goods_nobody_sends_are_refunded_once_the_shop_s_time_is_over() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    let load = async || orders.load_order(&order_id).await.unwrap().unwrap();
+    // Placed and paid, nothing missing: it waits for nothing.
+    assert_eq!(load().await.unsent(), None);
+    assert_eq!(load().await.unsent_notice_due_at(), None);
+
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Closed.")
+        .await
+        .unwrap();
+    let order = load().await;
+    let found_at = order.unfilled[0].found_at;
+    assert_eq!(order.unsent(), Some((Unsent::Goods, found_at)));
+    assert_eq!(
+        order.unsent_due_at(ANSWER_SECS),
+        Some(found_at + ANSWER_SECS)
+    );
+    // The merchants are told at once, and once.
+    assert_eq!(order.unsent_notice_due_at(), Some(found_at));
+    let told = orders
+        .claim_unsent_notice(DASHBOARD, &order_id, found_at)
+        .await
+        .unwrap();
+    assert_eq!(told, Some((Unsent::Goods, found_at)));
+    let again = orders
+        .claim_unsent_notice(DASHBOARD, &order_id, u64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(again, None);
+    // Told again for another reason: missing since it was first told.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Gone.")
+        .await
+        .unwrap();
+    let order = load().await;
+    assert_eq!(order.unfilled[0].reason, "Gone.");
+    assert_eq!(order.unsent(), Some((Unsent::Goods, found_at)));
+    assert_eq!(order.unsent_notice_due_at(), None);
+
+    // Not before its time.
+    let early = orders
+        .expire_missing(
+            DASHBOARD,
+            &order_id,
+            &mug,
+            None,
+            found_at + ANSWER_SECS - 1,
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(early, None);
+
+    // While the shopper is choosing, their answer is what is waited for.
+    orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![choice("cup", "Cup", 1000)],
+            now(),
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(load().await.unsent(), None);
+    let offered = orders
+        .expire_missing(DASHBOARD, &order_id, &mug, None, u64::MAX, ANSWER_SECS)
+        .await
+        .unwrap();
+    assert_eq!(offered, None);
+    // The offer taken back, the shop's time starts over.
+    orders
+        .withdraw_replacement(ALICE, &order_id, &mug, None)
+        .await
+        .unwrap();
+    let order = load().await;
+    let since = order.unfilled[0].waiting_since;
+    assert!(since > found_at, "{since} > {found_at}");
+    assert_eq!(order.unsent(), Some((Unsent::Goods, since)));
+    // Nothing new was found: nobody is told again.
+    assert_eq!(order.unsent_notice_due_at(), None);
+    let early = orders
+        .expire_missing(
+            DASHBOARD,
+            &order_id,
+            &mug,
+            None,
+            found_at + ANSWER_SECS,
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(early, None);
+
+    let expired = orders
+        .expire_missing(
+            DASHBOARD,
+            &order_id,
+            &mug,
+            None,
+            since + ANSWER_SECS,
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(expired, Some(Declined::Dropped));
+    let order = load().await;
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert_eq!(order.lines.len(), 1);
+    assert_eq!(order.pending_refund.as_ref().unwrap().amount_cents, 2250);
+    assert_eq!(order.replacements[0].answered_by, DASHBOARD);
+    assert!(order.pending_cancellation.is_none());
+    // Its supplier has the rest: nothing waits any more.
+    assert_eq!(order.unsent(), None);
+    let again = orders
+        .expire_missing(DASHBOARD, &order_id, &mug, None, u64::MAX, ANSWER_SECS)
+        .await
+        .unwrap();
+    assert_eq!(again, None);
+
+    // An order whose money is only held ends with its hold.
+    let (held_id, held_mug, _) = held(&orders, &catalog).await;
+    orders
+        .record_unfilled_line(DASHBOARD, &held_id, &held_mug, None, "aliexpress", "Gone.")
+        .await
+        .unwrap();
+    let held_order = orders.load_order(&held_id).await.unwrap().unwrap();
+    assert_eq!(held_order.unsent(), None);
+    let not_so = orders
+        .expire_missing(DASHBOARD, &held_id, &held_mug, None, u64::MAX, 0)
+        .await
+        .unwrap();
+    assert_eq!(not_so, None);
+}
+
+/// An order whose money was taken at checkout and whose supplier was never
+/// given it, or refused it, is cancelled and refunded once the shop's time
+/// is over: with a card the hold would have lapsed (#1096).
+#[tokio::test]
+async fn a_paid_order_its_supplier_never_took_is_cancelled_once_the_shop_s_time_is_over() {
+    let (orders, catalog) = store().await;
+    let (order_id, _) = taken_at_once(&orders, &catalog).await;
+    let load = async || orders.load_order(&order_id).await.unwrap().unwrap();
+    let order = load().await;
+    let paid_at = order.paid_at.unwrap();
+    assert_eq!(order.unsent(), Some((Unsent::Order, paid_at)));
+    // A shop that places its orders itself is told after a day only.
+    let later = paid_at + timada_orders::UNSENT_NOTICE_AFTER_SECS;
+    assert_eq!(order.unsent_notice_due_at(), Some(later));
+    let told = orders
+        .claim_unsent_notice(DASHBOARD, &order_id, later - 1)
+        .await
+        .unwrap();
+    assert_eq!(told, None);
+
+    // Being asked of the supplier, or taken by it: the supplier's to send.
+    orders
+        .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", 0)
+        .await
+        .unwrap();
+    assert_eq!(load().await.unsent(), None);
+    let placed = orders
+        .expire_unordered(DASHBOARD, &order_id, u64::MAX, 0)
+        .await
+        .unwrap();
+    assert_eq!(placed, None);
+
+    // Refused: the time counts from the refusal, and the merchants are
+    // told at once.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    orders
+        .record_supplier_refusal(DASHBOARD, &order_id, "aliexpress", "No.")
+        .await
+        .unwrap();
+    let order = load().await;
+    let refused_at = order.supplier_refused_at.unwrap();
+    assert!(refused_at > paid_at);
+    assert_eq!(order.unsent(), Some((Unsent::Order, refused_at)));
+    assert_eq!(order.unsent_notice_due_at(), Some(refused_at));
+    let told = orders
+        .claim_unsent_notice(DASHBOARD, &order_id, refused_at)
+        .await
+        .unwrap();
+    assert_eq!(told, Some((Unsent::Order, refused_at)));
+    assert_eq!(load().await.unsent_notice_due_at(), None);
+
+    let early = orders
+        .expire_unordered(
+            DASHBOARD,
+            &order_id,
+            refused_at + ANSWER_SECS - 1,
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(early, None);
+    let expired = orders
+        .expire_unordered(DASHBOARD, &order_id, refused_at + ANSWER_SECS, ANSWER_SECS)
+        .await
+        .unwrap();
+    assert_eq!(expired, Some(CancelPath::Refund));
+    let order = load().await;
+    assert_eq!(
+        order.pending_cancellation.as_ref().unwrap().reason,
+        timada_orders::NOT_ORDERED_REASON
+    );
+    // Being cancelled: it waits for nothing but its refund.
+    assert_eq!(order.unsent(), None);
+    let again = orders
+        .expire_unordered(DASHBOARD, &order_id, u64::MAX, 0)
+        .await
+        .unwrap();
+    assert_eq!(again, None);
+}
+
+/// Goods the supplier lacked when an order paid at checkout was to be
+/// placed, and that are all it held: past the shop's time the order is
+/// cancelled, its money to be refunded.
+#[tokio::test]
+async fn missing_goods_that_are_a_whole_paid_order_cancel_it_once_the_shop_s_time_is_over() {
+    let (orders, catalog) = store().await;
+    let (order_id, mug) = taken_at_once(&orders, &catalog).await;
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Gone.")
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let found_at = order.unfilled[0].found_at;
+    assert_eq!(order.unsent(), Some((Unsent::Goods, found_at)));
+    // The goods are what is settled, not the order as one nobody placed.
+    let not_so = orders
+        .expire_unordered(DASHBOARD, &order_id, u64::MAX, 0)
+        .await
+        .unwrap();
+    assert_eq!(not_so, None);
+    let expired = orders
+        .expire_missing(
+            DASHBOARD,
+            &order_id,
+            &mug,
+            None,
+            found_at + ANSWER_SECS,
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(expired, Some(Declined::Cancelling(CancelPath::Refund)));
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(
+        order.pending_cancellation.as_ref().unwrap().reason,
+        timada_orders::UNSENT_GOODS_REASON
+    );
+    assert_eq!(order.unsent(), None);
+}
+
+/// The read model names the orders that wait with nothing on its way: for
+/// the sweep that ends them, the one that tells the merchants, and the
+/// list of orders, each read off an index of its own.
+#[tokio::test]
+async fn the_read_model_names_the_orders_nobody_sends() {
+    let (executor, pool) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    let (other_id, _) = taken_at_once(&orders, &catalog).await;
+    let project = async || {
+        read_model_subscription::<evento::Turso>(pool.clone())
+            .run_once(&executor)
+            .await
+            .unwrap();
+    };
+    let ids = |rows: Vec<timada_orders::UnsentOrder>| -> Vec<String> {
+        rows.into_iter().map(|row| row.id).collect()
+    };
+    let waiting = OrderFilter::default().unsent(true);
+    project().await;
+    // Only the one nobody gave its supplier, told about after a day.
+    let far = i64::MAX;
+    assert_eq!(
+        ids(unsent_since(&pool, far, 10).await.unwrap()),
+        std::slice::from_ref(&other_id)
+    );
+    assert!(
+        unsent_notices_due(&pool, now() as i64, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        ids(unsent_notices_due(&pool, far, 10).await.unwrap()),
+        std::slice::from_ref(&other_id)
+    );
+    assert_eq!(unsent_count(&pool, TENANT).await.unwrap(), 1);
+    assert_eq!(unsent_count(&pool, "another").await.unwrap(), 0);
+
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Closed.")
+        .await
+        .unwrap();
+    project().await;
+    assert_eq!(unsent_since(&pool, far, 10).await.unwrap().len(), 2);
+    assert!(unsent_since(&pool, 0, 10).await.unwrap().is_empty());
+    assert_eq!(
+        ids(unsent_notices_due(&pool, now() as i64, 10).await.unwrap()),
+        std::slice::from_ref(&order_id)
+    );
+    assert_eq!(count_orders(&pool, TENANT, &waiting).await.unwrap(), 2);
+    let listed = orders_of_tenant(&pool, TENANT, &waiting, PageFrom::First, 10)
+        .await
+        .unwrap()
+        .rows;
+    let what = |id: &str| {
+        listed
+            .iter()
+            .find(|row| row.id == id)
+            .and_then(|row| row.unsent())
+    };
+    assert_eq!(what(&order_id), Some(Unsent::Goods));
+    assert_eq!(what(&other_id), Some(Unsent::Order));
+    let paid_ones = waiting.status(Some(OrderStatus::Fulfilled));
+    assert_eq!(count_orders(&pool, TENANT, &paid_ones).await.unwrap(), 0);
+
+    // Told, then settled: neither sweep is given it again.
+    let found_at = orders
+        .load_order(&order_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .unfilled[0]
+        .found_at;
+    orders
+        .claim_unsent_notice(DASHBOARD, &order_id, found_at)
+        .await
+        .unwrap()
+        .unwrap();
+    project().await;
+    assert!(
+        unsent_notices_due(&pool, now() as i64, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    orders
+        .expire_missing(DASHBOARD, &order_id, &mug, None, u64::MAX, 0)
+        .await
+        .unwrap()
+        .unwrap();
+    project().await;
+    assert_eq!(
+        ids(unsent_since(&pool, far, 10).await.unwrap()),
+        std::slice::from_ref(&other_id)
+    );
+    assert_eq!(unsent_count(&pool, TENANT).await.unwrap(), 1);
+
+    // Each read off the index written for it: no walk of the table.
+    for (statement, index) in [
+        (UNSENT_SINCE, "orders_orders_unsent_since"),
+        (UNSENT_NOTICES_DUE, "orders_orders_unsent_notice"),
+    ] {
+        let plan: Vec<(i64, i64, i64, String)> = pool
+            .fetch_all(&format!("EXPLAIN QUERY PLAN {statement}"), (far, 10i64))
+            .await
+            .unwrap();
+        let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH") && line.contains(index)),
+            "{plan:?}"
+        );
+        assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
+    }
+    let plan: Vec<(i64, i64, i64, String)> = pool
+        .fetch_all(&format!("EXPLAIN QUERY PLAN {UNSENT_COUNT}"), (TENANT,))
+        .await
+        .unwrap();
+    let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH") && line.contains("orders_orders_unsent")),
+        "{plan:?}"
+    );
+    assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
 }

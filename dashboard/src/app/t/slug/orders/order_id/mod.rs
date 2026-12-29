@@ -33,8 +33,8 @@ use timada_core::MailStatus;
 use timada_invoicing::documents_of_order;
 use timada_orders::{
     MAX_NOTE_LEN, MAX_REASON_LEN, MAX_TRACKING_LEN, MAX_TRACKING_URL_LEN, OrderError, OrderMailRow,
-    OrderState, OrderStatus, ParcelStatus, SupplierOrder, cart_refused_returns, order_mails,
-    order_state, parcel_of_mail,
+    OrderState, OrderStatus, ParcelStatus, SupplierOrder, Unsent, cart_refused_returns,
+    order_mails, order_state, parcel_of_mail,
 };
 use timada_reviews::review_request_mailed_at;
 use timada_tenancy::{
@@ -325,7 +325,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let can_forward =
         connected && open && order.pending_cancellation.is_none() && manages_aliexpress;
     let mut ae = (from_aliexpress || forward.is_some())
-        .then(|| AliexpressCard::of(forward.as_ref(), can_forward, crate::auth::now()));
+        .then(|| AliexpressCard::of(forward.as_ref(), &order, can_forward, crate::auth::now()));
     if let (Some(ae), Some(forward)) = (ae.as_mut(), forward.as_ref()) {
         ae.against = bill_against(forward, &order);
     }
@@ -451,6 +451,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     // Still only held while AliExpress may have the order: the merchant is
     // to take it before the hold lapses, or rule AliExpress out.
     let hold_at_risk = order.hold_at_risk().then(|| order.hold_lapses_at());
+    // Paid, and nothing of it, or of some of its goods, is on its way: when
+    // it ends on its own, the shop doing nothing.
+    let unsent = order.unsent().map(|(what, since)| {
+        let days = u64::from(tenant.replacement_answer_days());
+        (what, since.saturating_add(days * 24 * 60 * 60))
+    });
     let refunded =
         (order.refunded_cents > 0).then(|| format_money(order.refunded_cents, &order.currency));
     let pending_refund = order
@@ -501,6 +507,24 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(href!(super::index, slug: slug.clone()))>"All orders"</a>
             )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
+            if let Some((what, ends_at)) = unsent {
+                alert(
+                    variant: AlertVariant::Warning,
+                    attrs: attributes! { role="status" class="mb-4" data-order-unsent=(what.as_str()) },
+                    icon(data: icons::WARNING)
+                    alert_description(
+                        (match what {
+                            Unsent::Goods => "The shopper paid, and AliExpress will not send some of the goods. Offer other products in their place under Replacements, or take them out of the order: if nothing is offered by ",
+                            Unsent::Order => "The shopper paid, and AliExpress has no order for it. Place it below: if it is still not placed on ",
+                        })
+                        <time datetime=(ends_at)>(format_time(ends_at))</time>
+                        (match what {
+                            Unsent::Goods => ", these goods are refunded, and the order cancelled when they were all it held. The shopper is told nothing in the meantime.",
+                            Unsent::Order => ", the order is cancelled and the shopper refunded. The shopper is told nothing in the meantime.",
+                        })
+                    )
+                )
+            }
             if let Some(lapses_at) = hold_at_risk {
                 alert(
                     variant: AlertVariant::Warning,
@@ -957,7 +981,7 @@ struct AliexpressCard {
 }
 
 impl AliexpressCard {
-    fn of(forward: Option<&ForwardState>, can_forward: bool, now: u64) -> Self {
+    fn of(forward: Option<&ForwardState>, order: &OrderState, can_forward: bool, now: u64) -> Self {
         let Some(forward) = forward else {
             return Self {
                 status: "none",
@@ -1043,9 +1067,20 @@ impl AliexpressCard {
                 if !forward.complete {
                     shown.notes.push("Some items of this order are not from AliExpress: ship them, then mark the order as fulfilled.");
                 }
-                if forward.all_closed() && forward.complete {
+                // What a closure came to is the order's to say: cancelled
+                // while its money was only held, its goods told missing once
+                // it was taken (#1096).
+                let cancelled =
+                    order.status == OrderStatus::Cancelled || order.pending_cancellation.is_some();
+                let waiting = !order.unfilled.is_empty() || !order.replacement_offers.is_empty();
+                let closed = forward.ae_orders.iter().any(|order| order.closed);
+                if forward.all_closed() && forward.complete && cancelled {
                     shown.notes.push("AliExpress closed the order: nothing ships, so the shop's order is cancelled and the shopper's money given back.");
-                } else if forward.ae_orders.iter().any(|order| order.closed) {
+                } else if closed && waiting {
+                    shown.notes.push("AliExpress closed its order for goods of this one: nothing ships of them. They are told missing under Replacements, and wait there for other products to be offered in their place or to be taken out of the order; nothing was cancelled or given back yet.");
+                } else if forward.all_closed() && forward.complete {
+                    shown.notes.push("AliExpress closed the order: nothing ships of what it held. What became of its goods is told under Replacements.");
+                } else if closed {
                     shown.notes.push(
                         "AliExpress closed part of the order: refund or cancel the rest yourself.",
                     );

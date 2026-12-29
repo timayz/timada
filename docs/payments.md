@@ -56,7 +56,10 @@ For such an order:
   sees a debit, then a credit a few days later (up to seven for iDEAL), and the order
   gets a credit note. Stripe does not always return its fee on a refund.
 - Nothing lapses: the week a card holds money, the reminder before it ends and *Take
-  the payment* do not apply.
+  the payment* do not apply. The days the shop gives on its AliExpress page stand in
+  for the week: an order still not placed with its supplier once they are over is
+  cancelled and refunded by the payments sweep, its merchants told before
+  ([aliexpress.md](aliexpress.md#an-order-aliexpress-closes-after-taking-it)).
 
 TWINT needs prices in Swiss francs and Stripe's approval, Bizum Stripe's approval, Swish
 prices in Swedish kronor and Stripe's preview access.
@@ -125,8 +128,9 @@ difference for a cheaper product or what the goods were charged when they take n
 is a refund asked for with their answer (`Order::RefundRequested`, written beside
 `ReplacementAccepted` or `ReplacementDeclined`) and made at once, or by the sweep when
 Stripe does not answer. An offer nobody answers within the shop's days is settled by
-the sweep as the money back for those goods alone (*An order AliExpress closes after
-taking it*).
+the sweep as the money back for those goods alone, and so are goods told missing the
+shop offered nothing for in those days (*An order AliExpress closes after taking
+it*).
 
 Cancelling an order settles the money with Stripe first: the order records the
 cancellation (`Order::CancellationRequested`), then a hold is given back (written with

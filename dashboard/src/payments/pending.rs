@@ -10,7 +10,11 @@
 //! (`Cart::PaymentReturnRequested`) waits the same way. And an order whose
 //! shopper did not answer an offer of replacements in time is cancelled
 //! here, its hold given back, a day before the hold would lapse on its own
-//! (#973). So every node
+//! (#973). An order whose money was taken and that waits with goods
+//! nobody will send (its supplier closed its order for them and the shop
+//! offered nothing, or the supplier was never given the order) is ended
+//! here too, once the days the shop gives are over: the goods refunded, or
+//! the order cancelled and refunded (#1096). So every node
 //! sweeps, on a timer, the orders and carts the read model says are in one
 //! of those states for more than [`ASKED_SECS`], and settles each with the
 //! provider. Two nodes doing it at once ask the provider twice, under the
@@ -28,14 +32,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use timada_orders::{
-    OrderError, OrderStatus, REPLACEMENT_UNANSWERED_REASON, payments_due, replacements_due,
-    returns_due,
+    Declined, OrderError, OrderState, OrderStatus, REPLACEMENT_UNANSWERED_REASON, Unsent,
+    payments_due, replacements_due, returns_due, unsent_since,
 };
 use tokio::task::JoinHandle;
 
 use super::settle::{self, CancelOutcome, CaptureOutcome};
 use super::webhook::{Outcome, reconcile};
-use super::{Account, DASHBOARD_ACTOR, PaymentState, Payments, RECHECK_SECS, capture};
+use super::{
+    Account, DASHBOARD_ACTOR, PaymentState, Payments, RECHECK_SECS, SuppliedGoods, capture,
+};
 use crate::cluster::Executor;
 use crate::db::Db;
 
@@ -45,6 +51,17 @@ pub const ASKED_SECS: u64 = 60;
 
 /// The most orders one sweep looks at, every shop together.
 const ORDERS_PER_SWEEP: i64 = 500;
+
+/// The most orders waiting with goods nobody will send one sweep reads the
+/// rows of, every shop together, the longest waiting first. Only those past
+/// their shop's days are looked at further.
+const UNSENT_PER_SWEEP: i64 = 5_000;
+
+/// The shortest time a shop gives before such an order is ended: a day, the
+/// least its setting takes. An order that waited less is not read at all.
+const SHORTEST_WAIT_SECS: u64 = DAY_SECS;
+
+const DAY_SECS: u64 = 24 * 60 * 60;
 
 /// The guard, poisoned or not: nothing held under this lock is left half
 /// written by a panic.
@@ -68,17 +85,27 @@ pub struct PendingPayments {
     /// and its answer recorded at the version read.
     store: Executor,
     payments: Arc<Payments>,
+    /// Who supplies the shops' goods: an order nobody gave its supplier is
+    /// ended only while a supplier still buys some of what it holds.
+    goods: Arc<dyn SuppliedGoods>,
     /// The orders, and the payments carts give back, the provider did not
     /// answer for, and the unix seconds from which the sweep asks again.
     recheck_at: Mutex<HashMap<String, u64>>,
 }
 
 impl PendingPayments {
-    pub fn new(db: Db, store: Executor, payments: Arc<Payments>) -> Arc<Self> {
+    /// `goods` says who supplies the shops' goods.
+    pub fn new(
+        db: Db,
+        store: Executor,
+        payments: Arc<Payments>,
+        goods: Arc<dyn SuppliedGoods>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             db,
             store,
             payments,
+            goods,
             recheck_at: Mutex::default(),
         })
     }
@@ -103,6 +130,42 @@ impl PendingPayments {
     pub async fn sweep(&self, now: u64) -> anyhow::Result<usize> {
         let asked_before = now.saturating_sub(ASKED_SECS) as i64;
         let mut settled = 0;
+        // Orders whose money was taken and that wait with goods nobody
+        // will send, past the days their shop gives: what ending them asks
+        // of the provider is settled right away, or by the pass below.
+        let waited = now.saturating_sub(SHORTEST_WAIT_SECS) as i64;
+        let unsent = unsent_since(&self.db, waited, UNSENT_PER_SWEEP).await?;
+        let mut waits: HashMap<&str, Option<u64>> = HashMap::new();
+        for row in &unsent {
+            let tenant_id = row.tenant_id.as_str();
+            let wait_secs = match waits.get(tenant_id) {
+                Some(wait_secs) => *wait_secs,
+                None => {
+                    let wait_secs = match self.unsent_wait_secs(tenant_id).await {
+                        Ok(wait_secs) => wait_secs,
+                        Err(err) => {
+                            tracing::error!(%tenant_id, error = %err, "a shop's orders nobody sends not swept");
+                            None
+                        }
+                    };
+                    waits.insert(tenant_id, wait_secs);
+                    wait_secs
+                }
+            };
+            let Some(wait_secs) = wait_secs else {
+                continue;
+            };
+            if (row.unsent_since as u64).saturating_add(wait_secs) > now {
+                continue;
+            }
+            match self.end_unsent(tenant_id, &row.id, now, wait_secs).await {
+                Ok(true) => settled += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::error!(tenant = %tenant_id, order = %row.id, error = %err, "a paid order nobody sends is not ended yet");
+                }
+            }
+        }
         // Offers of replacements nobody answered in time, first: what they
         // cancel is settled with the provider right away, or by the pass
         // below a sweep later.
@@ -138,6 +201,124 @@ impl PendingPayments {
             }
         }
         lock(&self.recheck_at).retain(|_, at| *at > now);
+        Ok(settled)
+    }
+
+    /// How long the shop `tenant_id` lets an order whose money was taken
+    /// wait with goods nobody will send, in seconds: the days it gives to
+    /// answer an offer of replacements on a paid order. `None` for a shop
+    /// that is suspended or gone, whose orders are left as they are.
+    async fn unsent_wait_secs(&self, tenant_id: &str) -> anyhow::Result<Option<u64>> {
+        let tenant = self.payments.active_tenant(&self.store, tenant_id).await?;
+        Ok(tenant.map(|tenant| u64::from(tenant.replacement_answer_days()) * DAY_SECS))
+    }
+
+    /// Ends what the paid order `order_id` waits for with nothing on its
+    /// way, when it did for `wait_secs` at `now`: whether anything was
+    /// ended. The read model named it; the order's own stream decides (an
+    /// offer made, the order placed or taken out a moment ago leaves it
+    /// alone).
+    ///
+    /// Goods its supplier cannot fill, with nothing offered for them, are
+    /// refunded as if the shopper had taken their money back, and the rest
+    /// of the order goes on; being all it held, it is cancelled and
+    /// refunded whole. An order its supplier was never given, or refused,
+    /// is cancelled and refunded whole, as the hold of a card would have
+    /// lapsed, unless no supplier buys any of what it still holds: that
+    /// one is the shop's to send.
+    async fn end_unsent(
+        &self,
+        tenant_id: &str,
+        order_id: &str,
+        now: u64,
+        wait_secs: u64,
+    ) -> anyhow::Result<bool> {
+        let orders = timada_orders::Command::new(self.store.clone(), tenant_id);
+        let Some(order) = orders.load_order(order_id).await? else {
+            return Ok(false);
+        };
+        if !order.unsent_due_at(wait_secs).is_some_and(|due| due <= now) {
+            return Ok(false);
+        }
+        match order.unsent() {
+            Some((Unsent::Goods, _)) => self.refund_unsent(&orders, &order, now, wait_secs).await,
+            Some((Unsent::Order, _)) => {
+                if self
+                    .goods
+                    .supplier_of(tenant_id, &order.lines)
+                    .await?
+                    .is_none()
+                {
+                    return Ok(false);
+                }
+                if orders
+                    .expire_unordered(DASHBOARD_ACTOR, order_id, now, wait_secs)
+                    .await?
+                    .is_none()
+                {
+                    return Ok(false);
+                }
+                tracing::info!(tenant = %tenant_id, order = %order_id, "a paid order was not given to its supplier in time: it is cancelled and refunded");
+                if let Some(account) = self.account(tenant_id).await? {
+                    settle::settle_cancellation(&self.payments, &account, &orders, order_id)
+                        .await?;
+                }
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Settles the goods of the paid order `order` told missing with
+    /// nothing offered for them for `wait_secs` at `now`, as
+    /// [`refund_unanswered`](Self::refund_unanswered) does the offers
+    /// nobody answered. One refund at a time: an order with several such
+    /// goods takes a sweep for each.
+    async fn refund_unsent(
+        &self,
+        orders: &timada_orders::Command<Executor>,
+        order: &OrderState,
+        now: u64,
+        wait_secs: u64,
+    ) -> anyhow::Result<bool> {
+        let tenant_id = orders.tenant();
+        let mut settled = false;
+        for line in &order.unfilled {
+            let expired = orders
+                .expire_missing(
+                    DASHBOARD_ACTOR,
+                    &order.id,
+                    &line.product_id,
+                    line.variant_id.as_deref(),
+                    now,
+                    wait_secs,
+                )
+                .await;
+            let declined = match expired {
+                Ok(Some(declined)) => declined,
+                Ok(None) => continue,
+                // A refund of it is on its way: the next sweep's.
+                Err(OrderError::RefundPending) => break,
+                Err(err) => return Err(err.into()),
+            };
+            tracing::info!(tenant = %tenant_id, order = %order.id, product = %line.product_id, "nothing was offered in time for goods the supplier will not send: they are refunded");
+            settled = true;
+            let Some(account) = self.account(tenant_id).await? else {
+                break;
+            };
+            match declined {
+                Declined::Cancelling(_) => {
+                    settle::settle_cancellation(&self.payments, &account, orders, &order.id)
+                        .await?;
+                    break;
+                }
+                Declined::Dropped => {
+                    if !settle::settle_refund(&self.payments, &account, orders, &order.id).await? {
+                        break;
+                    }
+                }
+            }
+        }
         Ok(settled)
     }
 

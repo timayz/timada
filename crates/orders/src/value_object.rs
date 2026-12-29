@@ -746,6 +746,19 @@ pub const REPLACEMENT_UNANSWERED_REASON: &str =
 /// was left in it.
 pub const MISSING_GOODS_REASON: &str =
     "The supplier no longer has the goods, and nothing was offered in their place.";
+/// Why an order is cancelled when the goods its supplier no longer has
+/// were all it held, and the shop offered nothing in their place in the
+/// time it gives.
+pub const UNSENT_GOODS_REASON: &str =
+    "The supplier no longer has the goods, and nothing was offered in their place in time.";
+/// Why an order whose money was taken is cancelled when its goods were not
+/// ordered from the supplier in the time the shop gives.
+pub const NOT_ORDERED_REASON: &str =
+    "The money was taken and the goods were not ordered from the supplier in time.";
+/// How long an order whose money was taken waits for the shop to give it to
+/// the supplier before its merchants are told: a shop that places its
+/// orders itself is not mailed about each one as it comes.
+pub const UNSENT_NOTICE_AFTER_SECS: u64 = 24 * 60 * 60;
 /// Why an order is cancelled when the shopper cancelled it.
 pub const SHOPPER_CANCEL_REASON: &str = "Cancelled by the shopper.";
 /// Why an order is cancelled when its hold was cancelled in the provider's

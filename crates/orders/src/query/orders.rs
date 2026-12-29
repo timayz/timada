@@ -5,7 +5,7 @@ use timada_core::db::{Db, FromRow, Tally, tenant_fts_query};
 use timada_core::page::{Cursor, Page, PageFrom, Side, read_page};
 
 use crate::command::{
-    GoodsKey, OrderRefund, OrderState, OrderStatus, OutsideSettlement, UnfilledLine,
+    GoodsKey, OrderRefund, OrderState, OrderStatus, OutsideSettlement, UnfilledLine, Unsent,
 };
 use crate::query::Period;
 use crate::value_object::OrderCosts;
@@ -37,6 +37,12 @@ pub struct OrderRecord {
     pub missed: Vec<GoodsKey>,
     #[serde(default)]
     pub offered: Vec<GoodsKey>,
+    #[serde(default)]
+    pub supplier_none_at: Option<u64>,
+    #[serde(default)]
+    pub supplier_refused_at: Option<u64>,
+    #[serde(default)]
+    pub unsent_told_at: Option<u64>,
 }
 
 impl OrderRecord {
@@ -55,6 +61,9 @@ impl OrderRecord {
             unfilled: order.unfilled.clone(),
             missed: order.missed.clone(),
             offered: order.offered.clone(),
+            supplier_none_at: order.supplier_none_at,
+            supplier_refused_at: order.supplier_refused_at,
+            unsent_told_at: order.unsent_told_at,
         }
     }
 
@@ -77,6 +86,9 @@ impl OrderRecord {
             unfilled: self.unfilled,
             missed: self.missed,
             offered: self.offered,
+            supplier_none_at: self.supplier_none_at,
+            supplier_refused_at: self.supplier_refused_at,
+            unsent_told_at: self.unsent_told_at,
             ..self.order
         }
     }
@@ -175,9 +187,19 @@ pub struct OrderRow {
     pub capture_before: Option<i64>,
     /// Unix seconds the money was taken at.
     pub paid_at: Option<i64>,
+    /// What it waits for with nothing on its way, its money taken (`goods`
+    /// or `order`, [`OrderState::unsent`](crate::OrderState::unsent)).
+    pub unsent: Option<String>,
+    /// Unix seconds it waits so since.
+    pub unsent_since: Option<i64>,
 }
 
 impl OrderRow {
+    /// What it waits for with nothing on its way, its money taken.
+    pub fn unsent(&self) -> Option<Unsent> {
+        self.unsent.as_deref().and_then(Unsent::parse)
+    }
+
     pub fn status(&self) -> OrderStatus {
         OrderStatus::parse(&self.status).unwrap_or_default()
     }
@@ -188,16 +210,23 @@ impl OrderRow {
     }
 }
 
-/// Which orders a page lists: one status, and a search over the reference,
-/// the e-mail address and the name it ships to. Both are optional; the
-/// default matches every order of the tenant.
+/// Which orders a page lists: one status, a search over the reference,
+/// the e-mail address and the name it ships to, and only those whose money
+/// was taken and that wait with goods nobody will send. Each is optional;
+/// the default matches every order of the tenant.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OrderFilter<'a> {
     pub status: Option<OrderStatus>,
     pub q: Option<&'a str>,
+    pub unsent: bool,
 }
 
 impl<'a> OrderFilter<'a> {
+    pub fn unsent(mut self, unsent: bool) -> Self {
+        self.unsent = unsent;
+        self
+    }
+
     pub fn status(mut self, status: Option<OrderStatus>) -> Self {
         self.status = status;
         self
@@ -260,9 +289,15 @@ fn orders_statement(
         Some(_) => "status = ?3",
         None => "?3 IS NULL",
     };
+    // The condition of the partial index that lists them.
+    let unsent = if filter.unsent {
+        "AND unsent_since IS NOT NULL"
+    } else {
+        ""
+    };
     format!(
         "{select} FROM orders_orders {index}
-         WHERE tenant_id = ?1 AND {search} AND {status} {tail}"
+         WHERE tenant_id = ?1 AND {search} AND {status} {unsent} {tail}"
     )
 }
 
@@ -290,6 +325,9 @@ pub async fn orders_of_tenant(
     let (search, how) = search_of(tenant_id, filter);
     let index = match (how, filter.status) {
         (Search::Phrase, _) => None,
+        // Few of a shop's orders wait so: its own index holds them alone,
+        // in the list's order, whatever else is asked.
+        _ if filter.unsent => Some("orders_orders_unsent"),
         (_, Some(_)) => Some("orders_orders_status"),
         (_, None) => Some("orders_orders_placed"),
     };
@@ -329,7 +367,7 @@ pub async fn orders_of_tenant(
 const ORDER_COLUMNS: &str = "SELECT tenant_id, id, reference, cart_id, status, email, name,
     country, item_count, total_cents, currency, placed_at, updated_at, payment_id,
     refunded_cents, discount_id, discount_code, discount_cents, supplier, payment_state,
-    capture_before, paid_at";
+    capture_before, paid_at, unsent, unsent_since";
 
 /// How many orders a tenant has, whatever their status: what its home
 /// shows. Kept by the read model as it writes the rows.
@@ -352,7 +390,13 @@ pub async fn count_orders(
 ) -> anyhow::Result<i64> {
     let (search, how) = search_of(tenant_id, filter);
     db.fetch_scalar(
-        &orders_statement("SELECT count(*)", None, how, filter, ""),
+        &orders_statement(
+            "SELECT count(*)",
+            (filter.unsent && how != Search::Phrase).then_some("orders_orders_unsent"),
+            how,
+            filter,
+            "",
+        ),
         (tenant_id, search, filter.status.map(OrderStatus::as_str)),
     )
     .await
@@ -398,7 +442,7 @@ pub async fn orders_of_email(
         "SELECT tenant_id, id, reference, cart_id, status, email, name, country, item_count,
             total_cents, currency, placed_at, updated_at, payment_id, refunded_cents,
             discount_id, discount_code, discount_cents, supplier, payment_state, capture_before,
-            paid_at
+            paid_at, unsent, unsent_since
          FROM orders_orders WHERE tenant_id = ?1 AND email = ?2
          ORDER BY placed_at DESC, id DESC LIMIT ?3",
         (tenant_id, email, limit),
@@ -468,6 +512,59 @@ pub async fn hold_reminders_due(
     )
     .await
 }
+
+/// An order whose money was taken and that waits with goods nobody will
+/// send.
+#[derive(Debug, Clone, FromRow, PartialEq, Eq)]
+pub struct UnsentOrder {
+    pub tenant_id: String,
+    pub id: String,
+    /// Unix seconds it waits so since; from [`unsent_notices_due`], the
+    /// unix seconds its merchants are to be told at.
+    pub unsent_since: i64,
+}
+
+/// The orders of every tenant whose money was taken and that have waited
+/// with goods nobody will send since `since` (unix seconds) or before
+/// ([`unsent`](crate::OrderState::unsent)): the longest waiting first, read
+/// off their index alone. How long a shop lets them wait is the shop's to say, so
+/// the caller asks for those past the shortest time any shop gives and
+/// reads each shop's own off the rows; the write model decides.
+pub async fn unsent_since(db: &Db, since: i64, limit: i64) -> anyhow::Result<Vec<UnsentOrder>> {
+    db.fetch_all(UNSENT_SINCE, (since, limit)).await
+}
+
+/// See [`unsent_since`]. The partial index is read only when named, its
+/// condition repeated.
+pub const UNSENT_SINCE: &str = "SELECT tenant_id, id, unsent_since
+     FROM orders_orders INDEXED BY orders_orders_unsent_since
+     WHERE unsent_since IS NOT NULL AND unsent_since <= ?1
+     ORDER BY unsent_since, tenant_id, id LIMIT ?2";
+
+/// The orders of every tenant whose merchants are to be told at `now`
+/// (unix seconds) that they wait with goods nobody will send
+/// ([`unsent_notice_due_at`](crate::OrderState::unsent_notice_due_at)):
+/// grouped by tenant, the longest due first; the write model decides.
+pub async fn unsent_notices_due(db: &Db, now: i64, limit: i64) -> anyhow::Result<Vec<UnsentOrder>> {
+    db.fetch_all(UNSENT_NOTICES_DUE, (now, limit)).await
+}
+
+/// See [`unsent_notices_due`].
+pub const UNSENT_NOTICES_DUE: &str = "SELECT tenant_id, id, unsent_notice_at AS unsent_since
+     FROM orders_orders INDEXED BY orders_orders_unsent_notice
+     WHERE unsent_notice_at IS NOT NULL AND unsent_notice_at <= ?1
+     ORDER BY tenant_id, unsent_notice_at, id LIMIT ?2";
+
+/// How many orders of a tenant wait so: what the list of orders says above
+/// its rows.
+pub async fn unsent_count(db: &Db, tenant_id: &str) -> anyhow::Result<i64> {
+    db.fetch_scalar(UNSENT_COUNT, (tenant_id,)).await
+}
+
+/// See [`unsent_count`].
+pub const UNSENT_COUNT: &str = "SELECT count(*)
+     FROM orders_orders INDEXED BY orders_orders_unsent
+     WHERE tenant_id = ?1 AND unsent_since IS NOT NULL";
 
 /// An order whose shopper's answer to an offer of replacements is overdue.
 #[derive(Debug, Clone, FromRow, PartialEq, Eq)]
@@ -581,7 +678,7 @@ pub async fn order_by_id(db: &Db, tenant_id: &str, id: &str) -> anyhow::Result<O
         "SELECT tenant_id, id, reference, cart_id, status, email, name, country, item_count,
             total_cents, currency, placed_at, updated_at, payment_id, refunded_cents,
             discount_id, discount_code, discount_cents, supplier, payment_state, capture_before,
-            paid_at
+            paid_at, unsent, unsent_since
          FROM orders_orders WHERE tenant_id = ?1 AND id = ?2",
         (tenant_id, id),
     )

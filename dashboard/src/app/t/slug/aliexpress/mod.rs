@@ -613,7 +613,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         <div class="flex flex-col gap-1">
                             field_label(attrs: attributes! { for="aliexpress-replacement-days" }, "Days to answer an offer of replacements on a paid order")
                             input(attrs: attributes! { id="aliexpress-replacement-days" name="replacement_days" type="number" min="1" max=(timada_tenancy::MAX_REPLACEMENT_ANSWER_DAYS) step="1" inputmode="numeric" class="max-w-24" value=(replacement_days) aria-describedby="aliexpress-replacement-days-help" })
-                            <p id="aliexpress-replacement-days-help" class="text-sm text-muted-foreground">"When AliExpress closes an order it had taken, the shopper is offered other products of the shop for the goods it will not send. Past these days without an answer, those goods are refunded and the rest of the order goes on."</p>
+                            <p id="aliexpress-replacement-days-help" class="text-sm text-muted-foreground">"When AliExpress closes an order it had taken, the shopper is offered other products of the shop for the goods it will not send. Past these days without an answer, those goods are refunded and the rest of the order goes on. The shop has the same days to make that offer, and to place an order whose money was taken at checkout: past them with nothing offered, the goods are refunded, and an order AliExpress was never given is cancelled and refunded."</p>
                         </div>
                         <div>
                             button(size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Save orders settings")

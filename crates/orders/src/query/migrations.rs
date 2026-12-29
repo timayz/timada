@@ -234,6 +234,21 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             "0008_sale_landing",
             "ALTER TABLE orders_sales ADD COLUMN landing TEXT;",
         ),
+        // The orders whose money was taken and that wait with goods nobody
+        // will send: what for and since when, and when their merchants are
+        // to be told.
+        Migration::up(
+            "0009_unsent",
+            "ALTER TABLE orders_orders ADD COLUMN unsent TEXT;
+        ALTER TABLE orders_orders ADD COLUMN unsent_since INTEGER;
+        ALTER TABLE orders_orders ADD COLUMN unsent_notice_at INTEGER;
+        CREATE INDEX orders_orders_unsent ON orders_orders (tenant_id, placed_at, id)
+                WHERE unsent_since IS NOT NULL;
+        CREATE INDEX orders_orders_unsent_since ON orders_orders (unsent_since, tenant_id, id)
+                WHERE unsent_since IS NOT NULL;
+        CREATE INDEX orders_orders_unsent_notice ON orders_orders (unsent_notice_at)
+                WHERE unsent_notice_at IS NOT NULL;",
+        ),
     ],
 );
 
