@@ -293,24 +293,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         variant_id: choice.variant_id.clone().unwrap_or_default(),
                         name: named(&choice.name, choice.variant_label.as_deref()),
                         unit_cents: choice.unit_for(first.unit_amount_cents),
-                        // Once the money is taken: what is refunded, a
-                        // discount code keeping its share.
-                        less_cents: if order.is_paid() {
-                            order.replacement_back_cents(
-                                &offer.product_id,
-                                offer.variant_id.as_deref(),
-                                Some(choice),
-                            )
-                        } else {
-                            lines
-                                .iter()
-                                .map(|line| {
-                                    (line.unit_amount_cents
-                                        - choice.unit_for(line.unit_amount_cents))
-                                        * u64::from(line.quantity)
-                                })
-                                .sum()
-                        },
+                        // What the order is worth less with it, or, once
+                        // the money is taken, what is refunded: a discount
+                        // code keeping its share either way.
+                        less_cents: order.replacement_less_cents(
+                            &offer.product_id,
+                            offer.variant_id.as_deref(),
+                            Some(choice),
+                        ),
                     })
                     .collect(),
             })
