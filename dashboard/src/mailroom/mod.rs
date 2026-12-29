@@ -128,12 +128,13 @@ pub enum Kind {
 
 impl Kind {
     /// The order mails, one per template the shop sends about an order.
-    pub const ORDER_MAILS: [ShopMailKind; 10] = [
+    pub const ORDER_MAILS: [ShopMailKind; 11] = [
         ShopMailKind::OrderConfirmation,
         ShopMailKind::OrderPaid,
         ShopMailKind::OrderShipped,
         ShopMailKind::OrderCancelled,
         ShopMailKind::OrderReplacement,
+        ShopMailKind::OrderGoodsRemoved,
         ShopMailKind::ParcelOutForDelivery,
         ShopMailKind::ParcelToCollect,
         ShopMailKind::ParcelDelivered,
@@ -190,6 +191,7 @@ impl Kind {
             Self::OrderMail(ShopMailKind::OrderShipped) => "order shipping mail",
             Self::OrderMail(ShopMailKind::OrderCancelled) => "order cancellation mail",
             Self::OrderMail(ShopMailKind::OrderReplacement) => "replacement offer mail",
+            Self::OrderMail(ShopMailKind::OrderGoodsRemoved) => "goods taken out mail",
             Self::OrderMail(mail) if mail.is_parcel_mail() => "parcel mail",
             Self::OrderMail(_) => "order confirmation",
             Self::MessageNotice => "message notice",

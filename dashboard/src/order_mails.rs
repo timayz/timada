@@ -4,7 +4,9 @@
 //! is issued (so the page it links to shows it), its shipment with the
 //! parcel number and where to follow it, its cancellation, saying
 //! whether money goes back, and the products offered in place of goods the
-//! supplier no longer has, with until when to choose. Then, unless the shop turned them off, the news
+//! supplier no longer has, with until when to choose, and the goods that
+//! left it with nothing sent in their place when the shopper did not take
+//! them out themselves. Then, unless the shop turned them off, the news
 //! of each parcel as its carrier tells it: out for delivery, waiting at a
 //! pick-up point, delivered, in trouble, each once per parcel, and while it
 //! is on its way its latest steps, at most once a day.
@@ -38,19 +40,20 @@ use evento::{
 use timada_core::Sending;
 use timada_invoicing::aggregator::book::InvoiceIssued;
 use timada_orders::aggregator::{
-    Cancelled, Fulfilled, OrderMail, ParcelFollowed, Placed, ReplacementOffered,
+    Cancelled, Fulfilled, OrderMail, ParcelFollowed, Placed, ReplacementDeclined,
+    ReplacementOffered,
 };
 use timada_orders::{
-    ORDER_MAIL_WINDOW_SECS, PARCEL_UPDATE_EVERY_SECS, ParcelStatus, daily_parcel_mail,
-    order_mail_id, parcel_mail, parcel_of_mail,
+    ORDER_MAIL_WINDOW_SECS, OrderStatus, PARCEL_UPDATE_EVERY_SECS, ParcelStatus, STOREFRONT_ACTOR,
+    daily_parcel_mail, order_mail_id, parcel_mail, parcel_of_mail,
 };
 use timada_tenancy::ShopMailKind;
 use topcoat::context::{Cx, context};
 
 use crate::code_mails::claimant;
 use crate::mail::{
-    send_order_cancelled, send_order_confirmation, send_order_paid, send_order_replacement,
-    send_order_shipped, send_parcel_news,
+    send_order_cancelled, send_order_confirmation, send_order_goods_removed, send_order_paid,
+    send_order_replacement, send_order_shipped, send_parcel_news,
 };
 use crate::mail_fault::{Attempt, attempt};
 use crate::mailroom::{Change, Kind, Mailroom, Outcome, OwedMail};
@@ -74,6 +77,7 @@ pub fn subscription<E: Executor>(room: Arc<Mailroom>) -> SubscriptionBuilder<E> 
         .handler(on_fulfilled())
         .handler(on_cancelled())
         .handler(on_replacement_offered())
+        .handler(on_replacement_declined())
         .handler(on_parcel_followed())
         .handler(on_order_mail_event())
         // A saga: it follows the node's own work group (the executor's default
@@ -199,6 +203,36 @@ async fn on_replacement_offered<E: Executor>(
     .await
 }
 
+/// Goods that leave an order with nothing sent in their place owe their
+/// shopper the mail that says so, unless the shopper took them out
+/// themselves on the shop, where the page told them: a member took them
+/// out, with or without an offer, or the time to offer or to answer ran
+/// out (#1154). One mail per answer, the row keyed by the order and the
+/// version the answer was written at. Whether the order goes on without
+/// them is asked when the mail is about to go: one cancelled whole has its
+/// cancellation's mail.
+#[evento::subscription]
+async fn on_replacement_declined<E: Executor>(
+    context: &Context<'_, E>,
+    event: Event<ReplacementDeclined>,
+) -> anyhow::Result<()> {
+    if event.data.declined_by == STOREFRONT_ACTOR {
+        return Ok(());
+    }
+    let room: Arc<Mailroom> = context.extract();
+    room.record(
+        Kind::OrderMail(ShopMailKind::OrderGoodsRemoved),
+        &event.tenant,
+        &parcel_row(&event.aggregate_id, &event.version.to_string()),
+        Change::Owed {
+            version: event.version,
+            expires_at: event.timestamp + ORDER_MAIL_WINDOW_SECS,
+        },
+        crate::auth::now(),
+    )
+    .await
+}
+
 /// The mail a parcel that far along is worth, if any: nothing is mailed of
 /// a parcel only announced, which the shipping mail said already, and one on
 /// its way is worth its news, at most once a day.
@@ -213,8 +247,9 @@ pub(crate) fn parcel_mail_kind(status: ParcelStatus) -> Option<ShopMailKind> {
     }
 }
 
-/// The table's key for a mail about the parcel `number` of `order_id`, or
-/// about its offer of replacements made at `number` (unix seconds).
+/// The table's key for a mail about the parcel `number` of `order_id`,
+/// about its offer of replacements made at `number` (unix seconds), or
+/// about the goods that left it at the version `number` of its stream.
 fn parcel_row(order_id: &str, number: &str) -> String {
     format!("{order_id}/{number}")
 }
@@ -359,15 +394,20 @@ pub(crate) async fn send(
     now: u64,
 ) -> anyhow::Result<Outcome> {
     let tenant_id = owed.tenant_id.as_str();
-    // A parcel's mail is keyed by its order and its number, and an offer
-    // of replacements by its order and the moment it was made.
-    let numbered = kind.is_parcel_mail() || kind == ShopMailKind::OrderReplacement;
+    // A parcel's mail is keyed by its order and its number, an offer of
+    // replacements by its order and the moment it was made, and goods taken
+    // out by the order and the version they left at.
+    let numbered = kind.is_parcel_mail()
+        || matches!(
+            kind,
+            ShopMailKind::OrderReplacement | ShopMailKind::OrderGoodsRemoved
+        );
     let (order_id, number) = match owed.stream_id.split_once('/') {
         Some((order_id, number)) if numbered => (order_id, Some(number)),
         _ => (owed.stream_id.as_str(), None),
     };
     if numbered && number.is_none() {
-        tracing::error!(tenant = %tenant_id, row = %owed.stream_id, mail = kind.key(), "a mail keyed by a parcel or an offer that names none; dropped");
+        tracing::error!(tenant = %tenant_id, row = %owed.stream_id, mail = kind.key(), "a mail keyed by a parcel, an offer or goods taken out that names none; dropped");
         return Ok(Outcome::Dropped);
     }
     let orders = timada_orders::Command::new(room.store.clone(), tenant_id);
@@ -424,6 +464,27 @@ pub(crate) async fn send(
         .filter(|offer| Some(offer.offered_at) == made_at)
         .collect();
     if kind == ShopMailKind::OrderReplacement && (offers.is_empty() || !order.may_replace()) {
+        return Ok(Outcome::Dropped);
+    }
+    // The goods this mail tells of: those that left at that version, with
+    // nothing sent in their place, on an order that goes on without them.
+    // One cancelled whole (they were all it held, or it was cancelled
+    // since) has its cancellation's mail, which says where the money goes.
+    let removed = number
+        .filter(|_| kind == ShopMailKind::OrderGoodsRemoved)
+        .and_then(|version| version.parse::<u16>().ok())
+        .and_then(|version| {
+            order
+                .replacements
+                .iter()
+                .find(|answer| answer.version == version)
+        })
+        .filter(|answer| answer.accepted.is_none() && !answer.by_shopper);
+    if kind == ShopMailKind::OrderGoodsRemoved
+        && (removed.is_none()
+            || order.pending_cancellation.is_some()
+            || order.status == OrderStatus::Cancelled)
+    {
         return Ok(Outcome::Dropped);
     }
     // The mail's name on the order's mail streams. The news of a parcel on
@@ -506,6 +567,12 @@ pub(crate) async fn send(
             ShopMailKind::OrderReplacement => {
                 send_order_replacement(&cx, &shop, &order, &offers, link).await
             }
+            ShopMailKind::OrderGoodsRemoved => match removed {
+                Some(answer) => send_order_goods_removed(&cx, &shop, &order, answer, link).await,
+                // Dropped above: a mail of this kind with no goods never
+                // gets here.
+                None => Ok(()),
+            },
             _ => send_order_confirmation(&cx, &shop, &order, link).await,
         }
     })
@@ -921,6 +988,177 @@ mod tests {
         assert_eq!(run(&store, &room, now).await, 0);
         assert!(rows(&store).await.is_empty(), "{:?}", rows(&store).await);
         assert_eq!(transport.sent().len(), 1);
+    }
+
+    /// Goods a paid order's supplier will not send leave it when the shop's
+    /// time to offer something is over: the shopper is mailed which, and
+    /// what goes back. Goods they took out themselves on the shop are told
+    /// there, and goods that were all the order held leave it to the
+    /// cancellation's mail.
+    #[tokio::test]
+    async fn goods_taken_out_of_an_order_are_told_to_the_shopper_who_did_not_take_them_out() {
+        use timada_orders::{Declined, OrderLine, ReplacementChoice};
+
+        let store = store().await;
+        let gateway = FakeGateway::new();
+        let transport = MemoryTransport::new();
+        let room = node(&store, transport.clone(), &gateway, "node-a");
+        let shop = shop_with_order(&store, &room, &gateway).await;
+        let evento = Evento::new(store.clone());
+        let orders = timada_orders::Command::new(evento.clone(), &shop.id);
+        // Another order of the shop, of three products a supplier sends.
+        const SENT: &str = "order-2";
+        let line =
+            |product_id: &str, name: &str, unit_amount_cents: u64, quantity: u32| OrderLine {
+                product_id: product_id.to_owned(),
+                name: name.to_owned(),
+                unit_amount_cents,
+                quantity,
+                ..Default::default()
+            };
+        gateway.hold("pi_2", &shop.id, "cart-2", 4100);
+        evento::append(SENT)
+            .tenant(&shop.id)
+            .original_version(0)
+            .event(&Placed {
+                reference: "B3N8-TR5W".to_owned(),
+                cart_id: "cart-2".to_owned(),
+                email: "ada@example.com".to_owned(),
+                shipping: ShippingAddress::default(),
+                note: None,
+                lines: vec![
+                    line("mug", "Mug", 1250, 2),
+                    line("plate", "Plate", 900, 1),
+                    line("bowl", "Bowl", 700, 1),
+                ],
+                currency: "EUR".to_owned(),
+                total_cents: 4100,
+                payment: Payment {
+                    provider: PROVIDER_STRIPE.to_owned(),
+                    payment_id: "pi_2".to_owned(),
+                    amount_cents: 4100,
+                    currency: "EUR".to_owned(),
+                    capture_before: None,
+                },
+                supplier: Some("aliexpress".to_owned()),
+                placed_by: "storefront".to_owned(),
+            })
+            .commit(&evento)
+            .await
+            .unwrap();
+        let dashboard = crate::payments::DASHBOARD_ACTOR;
+        orders
+            .begin_supplier_order(dashboard, SENT, "aliexpress", 0)
+            .await
+            .unwrap();
+        orders.request_capture(dashboard, SENT).await.unwrap();
+        orders
+            .record_payment(dashboard, SENT, "pi_2", 4100)
+            .await
+            .unwrap();
+        let now = crate::auth::now();
+        // The two confirmations.
+        assert_eq!(run(&store, &room, now).await, 2);
+
+        // The supplier closed the mugs, and the shop offered nothing in time.
+        orders
+            .record_unfilled_line(dashboard, SENT, "mug", None, "aliexpress", "Closed.")
+            .await
+            .unwrap();
+        let settled = orders
+            .expire_missing(dashboard, SENT, "mug", None, u64::MAX, 0)
+            .await
+            .unwrap();
+        assert_eq!(settled, Some(Declined::Dropped));
+        assert_eq!(run(&store, &room, now).await, 1);
+        let mails = transport.sent();
+        assert_eq!(mails.len(), 3);
+        assert_eq!(mails[2].to(), [Mailbox::new("ada@example.com").unwrap()]);
+        assert_eq!(
+            mails[2].subject(),
+            "Part of your Acme Tea order B3N8-TR5W cannot be sent"
+        );
+        let body = format!("{:?}", mails[2]);
+        for text in [
+            "Mug",
+            "× 2 is taken out of your order",
+            "€25.00",
+            "on its way back to you",
+        ] {
+            assert!(body.contains(text), "{text}: {body}");
+        }
+        let order = orders.load_order(SENT).await.unwrap().unwrap();
+        let answer = order.replacements.last().unwrap();
+        let mail = parcel_mail("order_goods_removed", &answer.version.to_string());
+        assert_eq!(
+            orders
+                .load_order_mail(SENT, &mail)
+                .await
+                .unwrap()
+                .unwrap()
+                .sending,
+            Sending::Sent
+        );
+        // Seen again (a pass over events read before): told already.
+        pass(&store, &room).await;
+        assert_eq!(run(&store, &room, now).await, 0);
+        assert!(rows(&store).await.is_empty(), "{:?}", rows(&store).await);
+        orders
+            .record_refund(dashboard, SENT, "re_1", 2500)
+            .await
+            .unwrap();
+
+        // The plate is offered a product for, and the shopper takes their
+        // money back on the shop instead: its page told them, and the
+        // offer's mail, answered meanwhile, has nothing left to ask.
+        orders
+            .record_unfilled_line(dashboard, SENT, "plate", None, "aliexpress", "Closed.")
+            .await
+            .unwrap();
+        let choice = ReplacementChoice {
+            product_id: "dish".to_owned(),
+            name: "Dish".to_owned(),
+            unit_amount_cents: 800,
+            ..Default::default()
+        };
+        orders
+            .offer_replacement(
+                "user-alice",
+                SENT,
+                "plate",
+                None,
+                vec![choice],
+                now,
+                DAY_SECS,
+            )
+            .await
+            .unwrap();
+        let declined = orders
+            .decline_replacement(STOREFRONT_ACTOR, SENT, "plate", None, now)
+            .await
+            .unwrap();
+        assert_eq!(declined, Declined::Dropped);
+        assert_eq!(run(&store, &room, now).await, 0);
+        assert!(rows(&store).await.is_empty(), "{:?}", rows(&store).await);
+        orders
+            .record_refund(dashboard, SENT, "re_2", 900)
+            .await
+            .unwrap();
+
+        // The bowl is all the order still holds: a member takes it out, the
+        // order is to be cancelled, and its cancellation's mail will say so.
+        orders
+            .record_unfilled_line(dashboard, SENT, "bowl", None, "aliexpress", "Closed.")
+            .await
+            .unwrap();
+        let whole = orders
+            .refund_missing("user-alice", SENT, "bowl", None)
+            .await
+            .unwrap();
+        assert!(matches!(whole, Declined::Cancelling(_)), "{whole:?}");
+        assert_eq!(run(&store, &room, now).await, 0);
+        assert!(rows(&store).await.is_empty(), "{:?}", rows(&store).await);
+        assert_eq!(transport.sent().len(), 3);
     }
 
     /// A shop that turned a parcel's mails on tells its shopper once per

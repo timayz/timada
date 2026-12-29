@@ -25,10 +25,11 @@ use timada_shoppers::CODE_TTL_SECS;
 use timada_tenancy::{
     AddressVars, AutomationCustomerVars, AutomationDiscountVars, AutomationOrderVars, DeliveryVars,
     DiscountVars, LineVars, MailVars, NewProductVars, NewsletterConfirmationVars, NewsletterVars,
-    OrderCancelledVars, OrderConfirmationVars, OrderPaidVars, OrderReplacementVars,
-    OrderShippedVars, OrderVars, ParcelNewsVars, ParcelStepVars, ParcelVars, RenderedMail,
-    ReplacementChoiceVars, ReplacementVars, ReviewOrderVars, ReviewRequestVars, ShippingMethodVars,
-    ShopMailKind, ShopVars, ShopperCodeVars, TenantState, render, render_text,
+    OrderCancelledVars, OrderConfirmationVars, OrderGoodsRemovedVars, OrderPaidVars,
+    OrderReplacementVars, OrderShippedVars, OrderVars, ParcelNewsVars, ParcelStepVars, ParcelVars,
+    RemovedGoodsVars, RenderedMail, ReplacementChoiceVars, ReplacementVars, ReviewOrderVars,
+    ReviewRequestVars, ShippingMethodVars, ShopMailKind, ShopVars, ShopperCodeVars, TenantState,
+    render, render_text,
 };
 
 use timada_identity::ChallengePurpose;
@@ -896,6 +897,34 @@ pub async fn send_order_replacement(
         replacements,
         answer_before: long_date(answer_before, language),
         paid: order.is_paid(),
+    }));
+    send_order_mail(cx, shop, order, &vars).await
+}
+
+/// Mails the shopper that goods their supplier will not send left their
+/// order (`answer`, how they were settled), and what goes back to them for
+/// it: refunded once the money was taken, never charged while it is only
+/// held. The order shown is the one that goes on.
+pub async fn send_order_goods_removed(
+    cx: &Cx,
+    shop: &TenantState,
+    order: &OrderState,
+    answer: &timada_orders::ReplacementAnswer,
+    link: Option<&str>,
+) -> Result<()> {
+    let language = order_mail_language(shop, ShopMailKind::OrderGoodsRemoved, order);
+    let vars = MailVars::OrderGoodsRemoved(Box::new(OrderGoodsRemovedVars {
+        shop: shop_vars(cx, shop),
+        order: order_vars(order, language),
+        link: link.map(str::to_owned),
+        goods: RemovedGoodsVars {
+            name: answer.name.clone(),
+            variant: answer.variant_label.clone(),
+            quantity: answer.quantity,
+        },
+        back: (answer.back_cents > 0)
+            .then(|| write_money(language, answer.back_cents, &order.currency)),
+        paid: answer.paid,
     }));
     send_order_mail(cx, shop, order, &vars).await
 }
