@@ -193,6 +193,15 @@ impl ForwardState {
         alone.then_some(coming)
     }
 
+    /// Whether AliExpress still waits to be paid for one of its orders: one
+    /// it took and did not close, that it has not said paid since.
+    pub fn unpaid(&self) -> bool {
+        self.status == ForwardStatus::Placed
+            && self.ae_orders.iter().any(|order| {
+                !order.closed && (order.status.is_empty() || order.status == "PLACE_ORDER_SUCCESS")
+            })
+    }
+
     /// When the sweep places it again on its own (unix seconds): after an
     /// attempt that bought nothing, a while after the failure
     /// ([`FORWARD_RETRY_DELAYS_SECS`]), until the tries run out. `None` for
@@ -417,6 +426,28 @@ impl<E: Executor> super::Command<E> {
             actor,
             order_id,
             replacement_forward_id(order_id, answered_at_version),
+            again,
+            routing_key,
+        )
+        .await
+    }
+
+    /// Asks again for the forward `forward_id`, the order's own or one that
+    /// buys a replacement, whichever it is: what the sweep does for one
+    /// whose attempt bought nothing. The forward's id; refused as
+    /// [`request_forward`](Self::request_forward) refuses.
+    pub async fn request_forward_by_id(
+        &self,
+        actor: &str,
+        forward_id: &str,
+        again: bool,
+        routing_key: Option<String>,
+    ) -> Result<String, AliexpressError> {
+        let forward = self.require_forward(forward_id).await?;
+        self.request_forward_as_opt(
+            actor,
+            &forward.order_id,
+            forward.id.clone(),
             again,
             routing_key,
         )

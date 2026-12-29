@@ -252,6 +252,32 @@ pub struct ReplacementCard {
     can_manage: bool,
 }
 
+/// What the forward that buys a replacement came to on AliExpress, for the
+/// merchant: placed there and still to pay, as the order's own card says it
+/// (#1124), bought once AliExpress has its money, or why it was not placed.
+pub(super) fn purchase_words(forward: &timada_aliexpress::ForwardState) -> String {
+    use timada_aliexpress::ForwardStatus;
+    let numbers = forward
+        .ae_orders
+        .iter()
+        .map(|ae_order| ae_order.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    match forward.status {
+        ForwardStatus::Placed | ForwardStatus::Done => match super::pay_note(forward) {
+            Some(pay) => format!("Replacement placed on AliExpress: order {numbers}. {pay}"),
+            None => format!("Replacement bought on AliExpress: order {numbers}."),
+        },
+        ForwardStatus::Failed => format!(
+            "Replacement not placed on AliExpress: {}",
+            forward.last_error.as_deref().unwrap_or("it failed.")
+        ),
+        ForwardStatus::Requested | ForwardStatus::Started => {
+            "Replacement being placed on AliExpress.".to_owned()
+        }
+    }
+}
+
 /// `Name · Label`.
 fn named(name: &str, label: Option<&str>) -> String {
     match label {
@@ -494,28 +520,7 @@ impl ReplacementCard {
         // AliExpress, each bought by a forward of its own.
         let bought =
             timada_aliexpress::replacement_forwards_of_order(db, tenant_id, &order.id).await?;
-        let purchases: Vec<String> = bought
-            .iter()
-            .map(|forward| {
-                let numbers = forward
-                    .ae_orders
-                    .iter()
-                    .map(|ae_order| ae_order.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                match forward.status {
-                    timada_aliexpress::ForwardStatus::Placed
-                    | timada_aliexpress::ForwardStatus::Done => {
-                        format!("Replacement bought on AliExpress: order {numbers}.")
-                    }
-                    timada_aliexpress::ForwardStatus::Failed => format!(
-                        "Replacement not placed on AliExpress: {}",
-                        forward.last_error.as_deref().unwrap_or("it failed.")
-                    ),
-                    _ => "Replacement being placed on AliExpress.".to_owned(),
-                }
-            })
-            .collect();
+        let purchases: Vec<String> = bought.iter().map(purchase_words).collect();
         // Those alone: what the shopper took before the order was placed
         // was bought with it.
         let taken = order
@@ -743,4 +748,65 @@ pub async fn replacement_card(
             </div>
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use timada_aliexpress::{AeOrderState, ForwardState, ForwardStatus};
+
+    use super::purchase_words;
+
+    fn placed(ae_status: &str, pay_requested: bool) -> ForwardState {
+        ForwardState {
+            status: ForwardStatus::Placed,
+            pay_requested,
+            ae_orders: vec![AeOrderState {
+                id: "8100000000000007".to_owned(),
+                status: ae_status.to_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// Placed is not bought: until AliExpress has its money, the line says
+    /// what is left to do, as the order's own card does (#1124).
+    #[test]
+    fn a_replacement_placed_says_it_is_still_to_pay() {
+        assert_eq!(
+            purchase_words(&placed("", false)),
+            "Replacement placed on AliExpress: order 8100000000000007. Pay it in AliExpress."
+        );
+        assert_eq!(
+            purchase_words(&placed("PLACE_ORDER_SUCCESS", true)),
+            "Replacement placed on AliExpress: order 8100000000000007. AliExpress was asked to pay it with the account's saved payment method; if it could not, pay it in AliExpress."
+        );
+        assert_eq!(
+            purchase_words(&placed("WAIT_SELLER_SEND_GOODS", false)),
+            "Replacement bought on AliExpress: order 8100000000000007."
+        );
+        let done = ForwardState {
+            status: ForwardStatus::Done,
+            ..placed("FINISH", false)
+        };
+        assert_eq!(
+            purchase_words(&done),
+            "Replacement bought on AliExpress: order 8100000000000007."
+        );
+    }
+
+    #[test]
+    fn a_replacement_not_placed_says_why() {
+        let failed = ForwardState {
+            status: ForwardStatus::Failed,
+            last_error: Some(
+                "AliExpress did not answer; it is placed again in a while.".to_owned(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            purchase_words(&failed),
+            "Replacement not placed on AliExpress: AliExpress did not answer; it is placed again in a while."
+        );
+    }
 }

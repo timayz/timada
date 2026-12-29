@@ -1053,16 +1053,8 @@ impl AliexpressCard {
                         (order.id.clone(), status.to_owned(), tracking, bill)
                     })
                     .collect();
-                let unpaid = forward.ae_orders.iter().any(|order| {
-                    !order.closed
-                        && (order.status.is_empty() || order.status == "PLACE_ORDER_SUCCESS")
-                });
-                if forward.status == ForwardStatus::Placed && unpaid {
-                    shown.notes.push(if forward.pay_requested {
-                        "AliExpress was asked to pay it with the account's saved payment method; if it could not, pay it in AliExpress."
-                    } else {
-                        "Pay it in AliExpress."
-                    });
+                if let Some(pay) = pay_note(forward) {
+                    shown.notes.push(pay);
                 }
                 if !forward.complete {
                     shown.notes.push("Some items of this order are not from AliExpress: ship them, then mark the order as fulfilled.");
@@ -1089,6 +1081,16 @@ impl AliexpressCard {
         }
         shown
     }
+}
+
+/// What is left to do for a forward AliExpress still waits to be paid for;
+/// `None` once it is paid, or closed.
+fn pay_note(forward: &ForwardState) -> Option<&'static str> {
+    forward.unpaid().then_some(if forward.pay_requested {
+        "AliExpress was asked to pay it with the account's saved payment method; if it could not, pay it in AliExpress."
+    } else {
+        "Pay it in AliExpress."
+    })
 }
 
 /// What AliExpress asks for one of its orders: `asks 13.01 $, of which 5.66 $

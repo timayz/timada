@@ -1370,7 +1370,7 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect.poll(() => aliexpress.orders.length, { timeout: 30_000 }).toBe(placedBefore + 1);
     await expect(async () => {
       await page.reload();
-      await expect(card.locator("[data-replacement-purchases]")).toContainText("Replacement bought on AliExpress");
+      await expect(card.locator("[data-replacement-purchases]")).toContainText("Replacement placed on AliExpress");
     }).toPass({ timeout: 20_000 });
     await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid");
     await expect(page.locator("[data-order-total]")).toContainText("8.62");
