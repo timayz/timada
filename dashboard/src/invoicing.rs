@@ -506,13 +506,7 @@ async fn issue_exchanges<E: Executor>(
     // The exchanges gone through so far: what one sent, a later one may
     // take back.
     let mut earlier = Vec::new();
-    for answer in order.replacements.iter().filter(|answer| answer.paid) {
-        let Some(taken) = &answer.accepted else {
-            continue;
-        };
-        if answer.replaced.is_empty() {
-            continue;
-        }
+    for (answer, taken) in order.exchanges() {
         let key = answer.version.to_string();
         let before = earlier.clone();
         earlier.push(key.clone());

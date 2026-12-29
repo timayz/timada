@@ -150,6 +150,7 @@ Each mail has its own variables, all listed in the editor:
 | Order cancelled | the order confirmation's, with `refunded` instead of `payment_held` |
 | Replacement offered | the order confirmation's, with `replacements` (`name`, `variant`, `quantity`, `choices`: `name`, `variant`, `price`, `back`), `answer_before` and `paid` instead of `payment_held` |
 | Goods taken out | the order confirmation's, with `goods` (`name`, `variant`, `quantity`), `back` and `paid` instead of `payment_held` |
+| New documents | the order confirmation's, with `credit_note`, `invoice`, `goods` (`name`, `variant`, `quantity`) and `sent` instead of `payment_held` |
 | Order shipped | the order confirmation's, with `tracking` and `tracking_url` instead of `payment_held` |
 | Parcel out for delivery, ready to collect, delivered, in trouble, on its way | the order confirmation's, with `parcel.number`, `parcel.news` and `parcel.steps` (`date`, `text`) instead of `payment_held` |
 | Review request | `shop.*`, `order.reference`, `products`, `link`, `valid_days` |
@@ -182,7 +183,11 @@ left unanswered. `goods` is what left, `back` what the order is worth less witho
 them (missing when it is worth as much), and `paid` says the money was taken
 already: `back` is then refunded, and otherwise never charged. `order` is the order
 as it goes on. One mail per product that leaves; goods that were all the order held
-cancel it, and the cancellation mail speaks for them. The shipping mail goes out once the order is fulfilled, by
+cancel it, and the cancellation mail speaks for them. The new-documents mail goes
+out when goods of an order already invoiced were replaced by others, once the two
+documents of the exchange are issued: `credit_note` and `invoice` are their numbers,
+`goods` what did not go, `sent` what goes in its place, and `link` the order's page,
+which lists them as PDF. One mail per exchange. The shipping mail goes out once the order is fulfilled, by
 the merchant or from AliExpress's parcels: `tracking` is the parcel number when one
 was given, `tracking_url` the carrier's page only when the merchant gave one at
 fulfilment (the shop links to no tracking site of its own choosing; the order's page
