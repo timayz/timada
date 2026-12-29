@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Ci dispiace: il nostro fornitore non può più inviare una parte del tuo ordine <strong>{{ order.reference }}</strong> su <strong>{{ shop.name }}</strong>.</p>
+<p><strong>{{ goods.name }}{% if goods.variant %} · {{ goods.variant }}{% endif %}</strong> × {{ goods.quantity }} è stato tolto dal tuo ordine.</p>
+{% if back %}
+<p>{% if paid %}<strong>{{ back }}</strong> sono in corso di rimborso sul metodo di pagamento che hai usato.{% else %}Non ti viene addebitato: il tuo ordine costa <strong>{{ back }}</strong> in meno.{% endif %}</p>
+{% endif %}
+<p>Il resto del tuo ordine prosegue.</p>
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Vedi il tuo ordine</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

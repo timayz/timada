@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Het spijt ons: onze leverancier kan een deel van je bestelling <strong>{{ order.reference }}</strong> bij <strong>{{ shop.name }}</strong> niet meer leveren.</p>
+<p><strong>{{ goods.name }}{% if goods.variant %} · {{ goods.variant }}{% endif %}</strong> × {{ goods.quantity }} is uit je bestelling gehaald.</p>
+{% if back %}
+<p>{% if paid %}<strong>{{ back }}</strong> wordt teruggestort via de betaalmethode die je hebt gebruikt.{% else %}Het wordt je niet aangerekend: je bestelling kost <strong>{{ back }}</strong> minder.{% endif %}</p>
+{% endif %}
+<p>De rest van je bestelling wordt gewoon verzonden.</p>
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Bekijk je bestelling</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

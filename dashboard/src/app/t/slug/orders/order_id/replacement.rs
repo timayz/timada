@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use timada_catalog::{ReplacementCandidate, format_money};
 use timada_orders::{
-    Declined, OrderError, OrderMailRow, OrderState, ReplacementChoice, parcel_of_mail,
+    Declined, OrderError, OrderMailRow, OrderState, OrderStatus, ReplacementChoice, parcel_of_mail,
 };
 use timada_tenancy::{PERMISSION_ORDERS_MANAGE, ShopMailKind};
 use topcoat::{
@@ -219,11 +219,23 @@ struct OfferRow {
     choices: Vec<(String, String)>,
 }
 
+/// How goods the supplier no longer had were settled.
+struct AnswerRow {
+    /// Something is sent in their place.
+    accepted: bool,
+    said: String,
+    answered_at: u64,
+    /// For goods that left an order going on without the shopper taking
+    /// them out themselves on the shop, where the mail that tells them
+    /// stands: when it went, and otherwise why it has not.
+    told: Option<(Option<i64>, String)>,
+}
+
 /// What the card shows of an order.
 pub struct ReplacementCard {
     missing: Vec<MissingRow>,
-    /// The answers given so far, each with whether it was a replacement.
-    answers: Vec<(bool, String, u64)>,
+    /// The answers given so far.
+    answers: Vec<AnswerRow>,
     /// The order's other goods, which a member may say are missing: key
     /// and wording.
     others: Vec<(String, String)>,
@@ -433,7 +445,33 @@ impl ReplacementCard {
                         format!("{goods}: {who} took the money back, and the order was cancelled")
                     }
                 };
-                (answer.accepted.is_some(), said, answer.answered_at)
+                // The mail that tells the shopper of goods they did not take
+                // out themselves is named by the version they left at; an
+                // order cancelled whole has its cancellation's mail instead.
+                let told = (answer.accepted.is_none()
+                    && !answer.by_shopper
+                    && order.pending_cancellation.is_none()
+                    && order.status != OrderStatus::Cancelled)
+                    .then(|| {
+                        let version = answer.version.to_string();
+                        let mail = sent.iter().find(|mail| {
+                            parcel_of_mail(&mail.mail)
+                                == (
+                                    ShopMailKind::OrderGoodsRemoved.key(),
+                                    Some(version.as_str()),
+                                )
+                        });
+                        (
+                            mail.and_then(|mail| mail.sent_at),
+                            super::order_mail_words(mail),
+                        )
+                    });
+                AnswerRow {
+                    accepted: answer.accepted.is_some(),
+                    said,
+                    answered_at: answer.answered_at,
+                    told,
+                }
             })
             .collect();
         // The goods nobody said were missing, once each.
@@ -654,9 +692,19 @@ pub async fn replacement_card(
                 }
                 if !card.answers.is_empty() {
                     <ul class="flex flex-col gap-1 text-sm" data-replacement-answers="">
-                        for (accepted, said, at) in &card.answers {
-                            <li data-replacement-answer=(if *accepted { "accepted" } else { "refunded" })>
-                                (said) " · " <time datetime=(*at)>(format_time(*at))</time>
+                        for answer in &card.answers {
+                            <li data-replacement-answer=(if answer.accepted { "accepted" } else { "refunded" })>
+                                (&answer.said) " · " <time datetime=(answer.answered_at)>(format_time(answer.answered_at))</time>
+                                if let Some((mailed_at, mail)) = &answer.told {
+                                    <span class="text-muted-foreground" data-replacement-told=(if mailed_at.is_some() { "sent" } else { "waiting" })>
+                                        " · The mail that tells the shopper: "
+                                        if let Some(at) = mailed_at {
+                                            "mailed " <time datetime=(*at)>(format_time((*at).max(0) as u64))</time> "."
+                                        } else {
+                                            (mail)
+                                        }
+                                    </span>
+                                }
                             </li>
                         }
                     </ul>

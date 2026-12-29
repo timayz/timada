@@ -652,7 +652,9 @@ refund in place of a smaller amount taken, and a credit note.
   the card, under the choices, or alone when the shop has nothing to send in their
   place): the goods leave the order as if the shopper had taken their money back for
   them (`ReplacementDeclined`, `refund_missing`). An offer standing is answered or
-  taken back first.
+  taken back first. The shopper is mailed which goods left and what goes back for
+  them (the *Goods taken out* mail, [mail.md](mail.md)); the card says where that
+  mail stands beside the answer.
 - **After the answer.** A shop that places its orders as they come has the order
   placed again, as it now stands; otherwise the merchant presses *Place on
   AliExpress*. An order that holds nothing bought on AliExpress any more has its
@@ -717,7 +719,9 @@ order changes:
   those alone), and the members who may manage the orders are mailed once, when the
   goods are found missing, with the goods and the day (`Order::UnsentGoodsTold`,
   written before the mail goes out). The shopper is told nothing while the shop
-  decides.
+  decides; once the goods are settled without them, by the sweep or by a member,
+  they are mailed which goods left and what is refunded (the *Goods taken out*
+  mail, #1154), unless the order is cancelled whole, which its own mail tells.
 - **The documents.** A replacement taken gets a credit note that names what did not
   go and an invoice for what was sent, at the price paid
   ([invoicing.md](invoicing.md#goods-sent-in-place-of-others)), issued by

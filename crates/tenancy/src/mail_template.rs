@@ -53,6 +53,11 @@ pub enum ShopMailKind {
     /// offered other products of the shop in their place, or their money
     /// back for them.
     OrderReplacement,
+    /// Goods the supplier will not send left an order that goes on without
+    /// them, and the shopper did not say so themselves on the shop: a
+    /// member took them out, or nobody offered or answered anything in
+    /// time. Which goods, and what goes back to the shopper for them.
+    OrderGoodsRemoved,
     /// An order left: its parcel number and where to follow it.
     OrderShipped,
     /// A parcel is with the courier who brings it to the door. Like the
@@ -219,6 +224,31 @@ const REPLACEMENT_VARIABLES: [MailVariable; 3] = [
     },
 ];
 
+const GOODS_REMOVED_VARIABLES: [MailVariable; 5] = [
+    MailVariable {
+        name: "goods.name",
+        description: "The product that left the order, as it was sold.",
+    },
+    MailVariable {
+        name: "goods.variant",
+        description: "Its variant, when it has one. Check it with {% if goods.variant %}.",
+    },
+    MailVariable {
+        name: "goods.quantity",
+        description: "How many of it left the order.",
+    },
+    MailVariable {
+        name: "back",
+        description: "What the order is worth less without them, worded with its currency, \
+                      when it is worth less. Check it with {% if back %}.",
+    },
+    MailVariable {
+        name: "paid",
+        description: "Whether the order's money was taken already: `back` is then refunded; \
+                      otherwise it is never charged. Check it with {% if paid %}.",
+    },
+];
+
 const TRACKING_VARIABLES: [MailVariable; 2] = [
     MailVariable {
         name: "tracking",
@@ -311,12 +341,13 @@ const AUTOMATION_CUSTOMER_VARIABLES: [MailVariable; 2] =
     [AUTOMATION_UNSUBSCRIBE, AUTOMATION_DISCOUNT];
 
 impl ShopMailKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::ShopperCode,
         Self::OrderConfirmation,
         Self::OrderPaid,
         Self::OrderCancelled,
         Self::OrderReplacement,
+        Self::OrderGoodsRemoved,
         Self::OrderShipped,
         Self::ParcelOutForDelivery,
         Self::ParcelToCollect,
@@ -350,6 +381,7 @@ impl ShopMailKind {
             Self::OrderPaid => "order_paid",
             Self::OrderCancelled => "order_cancelled",
             Self::OrderReplacement => "order_replacement",
+            Self::OrderGoodsRemoved => "order_goods_removed",
             Self::OrderShipped => "order_shipped",
             Self::ParcelOutForDelivery => "parcel_out_for_delivery",
             Self::ParcelToCollect => "parcel_to_collect",
@@ -375,6 +407,7 @@ impl ShopMailKind {
             Self::OrderPaid => "Payment taken",
             Self::OrderCancelled => "Order cancelled",
             Self::OrderReplacement => "Replacement offered",
+            Self::OrderGoodsRemoved => "Goods taken out",
             Self::OrderShipped => "Order shipped",
             Self::ParcelOutForDelivery => "Parcel out for delivery",
             Self::ParcelToCollect => "Parcel ready to collect",
@@ -399,6 +432,9 @@ impl ShopMailKind {
             }
             Self::OrderReplacement => {
                 "Sent when the supplier no longer has goods of an order: the products offered in their place, or the money back, and until when to choose."
+            }
+            Self::OrderGoodsRemoved => {
+                "Sent when goods the supplier will not send leave an order that goes on without them, unless the shopper took them out themselves: which goods, and what goes back for them."
             }
             Self::OrderShipped => {
                 "Sent once an order leaves, with its parcel number and where to follow it."
@@ -440,6 +476,7 @@ impl ShopMailKind {
             Self::OrderPaid => return order_and(&[]),
             Self::OrderCancelled => return order_and(&[REFUNDED]),
             Self::OrderReplacement => return order_and(&REPLACEMENT_VARIABLES),
+            Self::OrderGoodsRemoved => return order_and(&GOODS_REMOVED_VARIABLES),
             Self::OrderShipped => return order_and(&TRACKING_VARIABLES),
             Self::ParcelOutForDelivery
             | Self::ParcelToCollect
@@ -470,6 +507,7 @@ impl ShopMailKind {
             | Self::OrderPaid
             | Self::OrderCancelled
             | Self::OrderReplacement
+            | Self::OrderGoodsRemoved
             | Self::ParcelOutForDelivery
             | Self::ParcelToCollect
             | Self::ParcelDelivered
@@ -507,6 +545,7 @@ impl ShopMailKind {
                 | Self::OrderPaid
                 | Self::OrderCancelled
                 | Self::OrderReplacement
+                | Self::OrderGoodsRemoved
                 | Self::OrderShipped
                 | Self::ParcelOutForDelivery
                 | Self::ParcelToCollect
@@ -543,6 +582,9 @@ impl ShopMailKind {
             Self::OrderCancelled => "Cancelled: your {{ shop.name }} order {{ order.reference }}",
             Self::OrderReplacement => {
                 "Your choice is needed: your {{ shop.name }} order {{ order.reference }}"
+            }
+            Self::OrderGoodsRemoved => {
+                "Part of your {{ shop.name }} order {{ order.reference }} cannot be sent"
             }
             Self::OrderShipped => "Shipped: your {{ shop.name }} order {{ order.reference }}",
             Self::ParcelOutForDelivery => {
@@ -588,6 +630,9 @@ impl ShopMailKind {
             (Self::OrderReplacement, "fr") => {
                 "Votre choix est attendu : votre commande {{ order.reference }} chez {{ shop.name }}"
             }
+            (Self::OrderGoodsRemoved, "fr") => {
+                "Une partie de votre commande {{ order.reference }} chez {{ shop.name }} ne peut pas être envoyée"
+            }
             (Self::OrderShipped, "fr") => {
                 "Expédiée : votre commande {{ order.reference }} chez {{ shop.name }}"
             }
@@ -624,6 +669,9 @@ impl ShopMailKind {
             }
             (Self::OrderReplacement, "de") => {
                 "Ihre Wahl ist gefragt: Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
+            }
+            (Self::OrderGoodsRemoved, "de") => {
+                "Ein Teil Ihrer Bestellung {{ order.reference }} bei {{ shop.name }} kann nicht geliefert werden"
             }
             (Self::OrderShipped, "de") => {
                 "Versendet: Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
@@ -662,6 +710,9 @@ impl ShopMailKind {
             (Self::OrderReplacement, "nl") => {
                 "Je keuze is nodig: je bestelling {{ order.reference }} bij {{ shop.name }}"
             }
+            (Self::OrderGoodsRemoved, "nl") => {
+                "Een deel van je bestelling {{ order.reference }} bij {{ shop.name }} kan niet worden verzonden"
+            }
             (Self::OrderShipped, "nl") => {
                 "Verzonden: je bestelling {{ order.reference }} bij {{ shop.name }}"
             }
@@ -699,6 +750,9 @@ impl ShopMailKind {
             (Self::OrderReplacement, "it") => {
                 "Serve la tua scelta: il tuo ordine {{ order.reference }} su {{ shop.name }}"
             }
+            (Self::OrderGoodsRemoved, "it") => {
+                "Una parte del tuo ordine {{ order.reference }} su {{ shop.name }} non può essere inviata"
+            }
             (Self::OrderShipped, "it") => {
                 "Spedito: il tuo ordine {{ order.reference }} su {{ shop.name }}"
             }
@@ -733,6 +787,9 @@ impl ShopMailKind {
             }
             (Self::OrderReplacement, "es") => {
                 "Necesitamos tu elección: tu pedido {{ order.reference }} en {{ shop.name }}"
+            }
+            (Self::OrderGoodsRemoved, "es") => {
+                "Una parte de tu pedido {{ order.reference }} en {{ shop.name }} no se puede enviar"
             }
             (Self::OrderShipped, "es") => {
                 "Enviado: tu pedido {{ order.reference }} en {{ shop.name }}"
@@ -781,6 +838,9 @@ impl ShopMailKind {
             (Self::OrderReplacement, "fr") => {
                 include_str!("mail_templates/order_replacement.fr.html")
             }
+            (Self::OrderGoodsRemoved, "fr") => {
+                include_str!("mail_templates/order_goods_removed.fr.html")
+            }
             (Self::OrderShipped, "fr") => {
                 include_str!("mail_templates/order_shipped.fr.html")
             }
@@ -819,6 +879,9 @@ impl ShopMailKind {
             }
             (Self::OrderReplacement, "de") => {
                 include_str!("mail_templates/order_replacement.de.html")
+            }
+            (Self::OrderGoodsRemoved, "de") => {
+                include_str!("mail_templates/order_goods_removed.de.html")
             }
             (Self::OrderShipped, "de") => {
                 include_str!("mail_templates/order_shipped.de.html")
@@ -859,6 +922,9 @@ impl ShopMailKind {
             (Self::OrderReplacement, "nl") => {
                 include_str!("mail_templates/order_replacement.nl.html")
             }
+            (Self::OrderGoodsRemoved, "nl") => {
+                include_str!("mail_templates/order_goods_removed.nl.html")
+            }
             (Self::OrderShipped, "nl") => {
                 include_str!("mail_templates/order_shipped.nl.html")
             }
@@ -897,6 +963,9 @@ impl ShopMailKind {
             }
             (Self::OrderReplacement, "it") => {
                 include_str!("mail_templates/order_replacement.it.html")
+            }
+            (Self::OrderGoodsRemoved, "it") => {
+                include_str!("mail_templates/order_goods_removed.it.html")
             }
             (Self::OrderShipped, "it") => {
                 include_str!("mail_templates/order_shipped.it.html")
@@ -937,6 +1006,9 @@ impl ShopMailKind {
             (Self::OrderReplacement, "es") => {
                 include_str!("mail_templates/order_replacement.es.html")
             }
+            (Self::OrderGoodsRemoved, "es") => {
+                include_str!("mail_templates/order_goods_removed.es.html")
+            }
             (Self::OrderShipped, "es") => {
                 include_str!("mail_templates/order_shipped.es.html")
             }
@@ -972,6 +1044,7 @@ impl ShopMailKind {
             Self::OrderPaid => include_str!("mail_templates/order_paid.html"),
             Self::OrderCancelled => include_str!("mail_templates/order_cancelled.html"),
             Self::OrderReplacement => include_str!("mail_templates/order_replacement.html"),
+            Self::OrderGoodsRemoved => include_str!("mail_templates/order_goods_removed.html"),
             Self::OrderShipped => include_str!("mail_templates/order_shipped.html"),
             Self::ParcelOutForDelivery => {
                 include_str!("mail_templates/parcel_out_for_delivery.html")
@@ -1062,6 +1135,20 @@ impl ShopMailKind {
                 answer_before: "12 November 2026".to_owned(),
                 paid: false,
             })),
+            Self::OrderGoodsRemoved => {
+                MailVars::OrderGoodsRemoved(Box::new(OrderGoodsRemovedVars {
+                    shop,
+                    order: sample_order(full, language),
+                    link: full.then(|| "https://shop.example.com/orders/A1B2C3".to_owned()),
+                    goods: RemovedGoodsVars {
+                        name: "Linen cushion".to_owned(),
+                        variant: full.then(|| "Sand".to_owned()),
+                        quantity: 2,
+                    },
+                    back: full.then(|| euros(4800)),
+                    paid: full,
+                }))
+            }
             Self::OrderShipped => MailVars::OrderShipped(Box::new(OrderShippedVars {
                 shop,
                 order: sample_order(full, language),
@@ -1237,6 +1324,7 @@ pub enum MailVars {
     OrderPaid(Box<OrderPaidVars>),
     OrderCancelled(Box<OrderCancelledVars>),
     OrderReplacement(Box<OrderReplacementVars>),
+    OrderGoodsRemoved(Box<OrderGoodsRemovedVars>),
     OrderShipped(Box<OrderShippedVars>),
     ParcelNews(Box<ParcelNewsVars>),
     ReviewRequest(ReviewRequestVars),
@@ -1255,6 +1343,7 @@ impl MailVars {
             Self::OrderPaid(_) => ShopMailKind::OrderPaid,
             Self::OrderCancelled(_) => ShopMailKind::OrderCancelled,
             Self::OrderReplacement(_) => ShopMailKind::OrderReplacement,
+            Self::OrderGoodsRemoved(_) => ShopMailKind::OrderGoodsRemoved,
             Self::OrderShipped(_) => ShopMailKind::OrderShipped,
             Self::ParcelNews(vars) => vars.kind,
             Self::ReviewRequest(_) => ShopMailKind::ReviewRequest,
@@ -1353,6 +1442,28 @@ pub struct ReplacementChoiceVars {
     /// What the order is worth less with it, all of them together, when it
     /// is cheaper than what it replaces.
     pub back: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OrderGoodsRemovedVars {
+    pub shop: ShopVars,
+    /// The order as it goes on, without the goods.
+    pub order: OrderVars,
+    pub link: Option<String>,
+    pub goods: RemovedGoodsVars,
+    /// What the order is worth less without them, worded with its
+    /// currency; `None` when it is worth as much.
+    pub back: Option<String>,
+    /// The order's money was taken already: `back` is refunded.
+    pub paid: bool,
+}
+
+/// Goods that left an order, as the mail's template sees them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemovedGoodsVars {
+    pub name: String,
+    pub variant: Option<String>,
+    pub quantity: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2181,6 +2292,38 @@ mod tests {
         let released = render_sample(ShopMailKind::OrderCancelled, false);
         assert!(released.html.contains("Nothing was charged"));
         assert!(!released.html.contains("on its way back"));
+
+        let removed = render_sample(ShopMailKind::OrderGoodsRemoved, true);
+        assert_eq!(
+            removed.subject,
+            "Part of your Chez Léa order A1B2C3 cannot be sent"
+        );
+        for text in [
+            "<strong>Linen cushion · Sand</strong> × 2 is taken out of your order.",
+            "<strong>€48.00</strong> is on its way back to you",
+            "The rest of your order goes on its way.",
+        ] {
+            assert!(removed.html.contains(text), "{text}: {}", removed.html);
+        }
+        // Money only held: nothing is charged for them.
+        let mut held = ShopMailKind::OrderGoodsRemoved.sample_with(shop(), true, "en");
+        if let MailVars::OrderGoodsRemoved(vars) = &mut held {
+            vars.paid = false;
+        }
+        let kind = ShopMailKind::OrderGoodsRemoved;
+        let held = render(kind.default_subject(), kind.default_html(), None, &held).unwrap();
+        assert!(
+            held.html.contains(
+                "You are not charged for it: your order is worth <strong>€48.00</strong> less."
+            ),
+            "{}",
+            held.html
+        );
+        assert!(!held.html.contains("on its way back"));
+        // Goods that cost nothing: no word of money.
+        let free = render_sample(ShopMailKind::OrderGoodsRemoved, false);
+        assert!(free.html.contains("<strong>Linen cushion</strong> × 2"));
+        assert!(!free.html.contains("charged"), "{}", free.html);
 
         let shipped = render_sample(ShopMailKind::OrderShipped, true);
         assert_eq!(shipped.subject, "Shipped: your Chez Léa order A1B2C3");

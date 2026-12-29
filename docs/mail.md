@@ -149,6 +149,7 @@ Each mail has its own variables, all listed in the editor:
 | Payment taken | the order confirmation's, without `payment_held` |
 | Order cancelled | the order confirmation's, with `refunded` instead of `payment_held` |
 | Replacement offered | the order confirmation's, with `replacements` (`name`, `variant`, `quantity`, `choices`: `name`, `variant`, `price`, `back`), `answer_before` and `paid` instead of `payment_held` |
+| Goods taken out | the order confirmation's, with `goods` (`name`, `variant`, `quantity`), `back` and `paid` instead of `payment_held` |
 | Order shipped | the order confirmation's, with `tracking` and `tracking_url` instead of `payment_held` |
 | Parcel out for delivery, ready to collect, delivered, in trouble, on its way | the order confirmation's, with `parcel.number`, `parcel.news` and `parcel.steps` (`date`, `text`) instead of `payment_held` |
 | Review request | `shop.*`, `order.reference`, `products`, `link`, `valid_days` |
@@ -173,7 +174,15 @@ choose before, written out in the mail's language, and `link` is their order's p
 where they answer. `paid` says the order's money was taken already (AliExpress closed
 an order it had taken): `back` is then what is refunded, and the default wording says
 the goods are refunded without an answer rather than the order cancelled. One mail per offer: an offer answered or taken back before its mail
-left is told to nobody. The shipping mail goes out once the order is fulfilled, by
+left is told to nobody. The goods-taken-out mail goes out when goods the supplier
+will not send leave an order that goes on without them, and the shopper did not take
+them out themselves on the shop (its page told them then): a member took them out,
+with or without an offer, the shop offered nothing within its days, or an offer was
+left unanswered. `goods` is what left, `back` what the order is worth less without
+them (missing when it is worth as much), and `paid` says the money was taken
+already: `back` is then refunded, and otherwise never charged. `order` is the order
+as it goes on. One mail per product that leaves; goods that were all the order held
+cancel it, and the cancellation mail speaks for them. The shipping mail goes out once the order is fulfilled, by
 the merchant or from AliExpress's parcels: `tracking` is the parcel number when one
 was given, `tracking_url` the carrier's page only when the merchant gave one at
 fulfilment (the shop links to no tracking site of its own choosing; the order's page
