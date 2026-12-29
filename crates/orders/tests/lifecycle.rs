@@ -6,7 +6,7 @@ use timada_orders::aggregator::ParcelTracked;
 use timada_orders::{
     CancelPath, CaptureClaim, Checkpoint, HOLD_EXPIRED_REASON, HOLD_MARGIN_SECS,
     HOLD_REMINDER_BEFORE_SECS, HOLD_USUAL_SECS, OrderError, OrderStatus, ParcelNews, ParcelStatus,
-    ParcelStep, Released, SupplierOrder, shipment_id,
+    ParcelStep, RefundProgress, RefundStanding, Released, SupplierOrder, shipment_id,
 };
 
 async fn held(orders: &Orders, catalog: &Catalog) -> String {
@@ -1344,4 +1344,160 @@ async fn a_journey_recorded_in_the_old_shape_is_still_read() {
     );
     let shipment = orders.load_shipment(&order_id).await.unwrap().unwrap();
     assert_eq!(shipment.parcels[0].status(), ParcelStatus::Exception);
+}
+
+/// A refund the provider takes days to make (iDEAL) is on its way until the
+/// provider says it went through: the money counts as given back, so the
+/// cancellation is not held up and nothing is refunded twice.
+#[tokio::test]
+async fn a_refund_the_provider_holds_is_awaited_until_it_is_made() {
+    let (orders, catalog) = store().await;
+    let order_id = paid(&orders, &catalog).await;
+    orders
+        .request_cancellation(ALICE, &order_id, "Out of stock".into(), false)
+        .await
+        .unwrap();
+    orders.request_refund(ALICE, &order_id, 1250).await.unwrap();
+
+    let written = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 1250, &RefundProgress::Awaited)
+        .await
+        .unwrap();
+    assert!(written);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert!(order.pending_refund.is_none(), "the provider answered");
+    assert_eq!(order.refunded_cents, 1250);
+    assert_eq!(order.outstanding_cents(), 0);
+    let refund = order.refund("re_1").unwrap();
+    assert_eq!(refund.standing, RefundStanding::Awaited);
+    assert_eq!(order.refund_awaited_since(), Some(refund.recorded_at));
+    // The order is over for the shop while the money travels.
+    orders.complete_cancellation(&order_id).await.unwrap();
+
+    // Told again that it is on its way: nothing.
+    let again = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 1250, &RefundProgress::Awaited)
+        .await
+        .unwrap();
+    assert!(!again);
+
+    // Made: no longer awaited, counted once.
+    let made = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 1250, &RefundProgress::Made)
+        .await
+        .unwrap();
+    assert!(made);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Cancelled);
+    assert_eq!(order.refund("re_1").unwrap().standing, RefundStanding::Made);
+    assert_eq!(order.refund_awaited_since(), None);
+    assert_eq!(order.refunded_cents, 1250);
+    assert_eq!(order.refund_ids, vec!["re_1".to_owned()]);
+    // A made refund is never awaited again.
+    let back = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 1250, &RefundProgress::Awaited)
+        .await
+        .unwrap();
+    assert!(!back);
+}
+
+/// A refund that fails, awaited or made (a card's refund the bank sends
+/// back weeks later), stays what the order recorded, marked failed with
+/// the provider's reason; the merchants are told once.
+#[tokio::test]
+async fn a_refund_that_fails_is_marked_and_told_once() {
+    let (orders, catalog) = store().await;
+    let order_id = paid(&orders, &catalog).await;
+    orders.request_refund(ALICE, &order_id, 500).await.unwrap();
+    orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 500, &RefundProgress::Awaited)
+        .await
+        .unwrap();
+    // Not failed yet: nobody to tell.
+    let early = orders
+        .claim_refund_failure_notice(DASHBOARD, &order_id, "re_1")
+        .await
+        .unwrap();
+    assert!(!early);
+
+    let failed = RefundProgress::Failed {
+        reason: Some("expired_or_canceled_card".into()),
+    };
+    let written = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 500, &failed)
+        .await
+        .unwrap();
+    assert!(written);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let refund = order.refund("re_1").unwrap();
+    assert_eq!(refund.standing, RefundStanding::Failed);
+    assert_eq!(refund.failure.as_deref(), Some("expired_or_canceled_card"));
+    assert!(refund.failed_at.is_some());
+    assert_eq!(order.refund_awaited_since(), None);
+    // What was recorded stands: the shop owes it another way.
+    assert_eq!(order.refunded_cents, 500);
+    assert_eq!(order.outstanding_cents(), 750);
+
+    // Failed is the provider's last word.
+    for progress in [
+        RefundProgress::Made,
+        RefundProgress::Awaited,
+        failed.clone(),
+    ] {
+        let again = orders
+            .record_refund_as(DASHBOARD, &order_id, "re_1", 500, &progress)
+            .await
+            .unwrap();
+        assert!(!again, "{progress:?}");
+    }
+
+    // One node tells the merchants.
+    let first = orders
+        .claim_refund_failure_notice(DASHBOARD, &order_id, "re_1")
+        .await
+        .unwrap();
+    let second = orders
+        .claim_refund_failure_notice(DASHBOARD, &order_id, "re_1")
+        .await
+        .unwrap();
+    assert!(first && !second);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert!(order.refund("re_1").unwrap().failure_told_at.is_some());
+
+    // The next refund is asked under a key of its own.
+    let next = orders.request_refund(ALICE, &order_id, 750).await.unwrap();
+    assert!(next.idempotency_key.ends_with("-2"), "{next:?}");
+
+    // A refund made first, then sent back by the bank.
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_2", 750)
+        .await
+        .unwrap();
+    let late = RefundProgress::Failed { reason: None };
+    let written = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_2", 750, &late)
+        .await
+        .unwrap();
+    assert!(written);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(
+        order.refund("re_2").unwrap().standing,
+        RefundStanding::Failed
+    );
+    assert_eq!(order.refund("re_2").unwrap().failure, None);
+    assert_eq!(order.refunded_cents, 1250);
+
+    // One the provider says failed from its first word is recorded so.
+    let other = paid(&orders, &catalog).await;
+    orders.request_refund(ALICE, &other, 1250).await.unwrap();
+    orders
+        .record_refund_as(DASHBOARD, &other, "re_9", 1250, &failed)
+        .await
+        .unwrap();
+    let order = orders.load_order(&other).await.unwrap().unwrap();
+    assert!(order.pending_refund.is_none());
+    assert_eq!(
+        order.refund("re_9").unwrap().standing,
+        RefundStanding::Failed
+    );
 }

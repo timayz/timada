@@ -486,6 +486,19 @@ pub async fn payments_due(
     .await
 }
 
+/// The orders of every tenant that wait for the provider to make a refund
+/// it holds (`RefundAwaited`): what the sweep asks the provider about
+/// again, were its word never to come. The longest waiting first.
+pub async fn refunds_awaited(db: &Db, limit: i64) -> anyhow::Result<Vec<PaymentDue>> {
+    db.fetch_all(
+        "SELECT tenant_id, id FROM orders_orders INDEXED BY orders_orders_refund_awaited
+         WHERE refund_awaited_at IS NOT NULL
+         ORDER BY refund_awaited_at, tenant_id, id LIMIT ?1",
+        (limit,),
+    )
+    .await
+}
+
 /// An order whose merchant is to be reminded that its hold lapses soon.
 #[derive(Debug, Clone, FromRow, PartialEq, Eq)]
 pub struct HoldReminderDue {

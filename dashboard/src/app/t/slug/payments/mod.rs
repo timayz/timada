@@ -237,7 +237,7 @@ fn endpoint_warning(check: &EndpointCheck) -> Option<(&'static str, String)> {
             format!(
                 "The endpoint in Stripe does not send {}. Add {} to it under Developers › Webhooks: \
                  what Stripe does not say reaches this shop late, or never (an order paid with \
-                 iDEAL or Bancontact, a refund made in Stripe).",
+                 iDEAL or Bancontact, a refund made in Stripe, a refund that failed).",
                 events.join(", "),
                 if events.len() == 1 { "it" } else { "them" },
             ),

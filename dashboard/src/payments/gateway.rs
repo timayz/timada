@@ -71,9 +71,42 @@ pub struct RefundRecord {
     pub refund_id: String,
     /// Minor units of the payment's currency.
     pub amount_cents: u64,
-    /// Whether the money is on its way back (as opposed to pending, failed
-    /// or cancelled).
-    pub succeeded: bool,
+    pub state: RefundState,
+    /// The provider's word for why it failed, when it failed and gave one.
+    pub failure_reason: Option<String>,
+}
+
+/// How the provider says a refund stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefundState {
+    /// The provider holds it and has not made it yet: a method that says
+    /// days later whether it went through, or one the shopper must still
+    /// give their bank details for.
+    Pending,
+    /// Made: the money went back.
+    Succeeded,
+    /// Not made, and it will not be (failed, or cancelled): the money is
+    /// back on the shop's balance with the provider.
+    Failed,
+}
+
+impl RefundRecord {
+    /// Whether the provider counts it against what is left to refund: made,
+    /// or still on its way.
+    pub fn stands(&self) -> bool {
+        self.state != RefundState::Failed
+    }
+
+    /// How it stands, as an order records it.
+    pub fn progress(&self) -> timada_orders::RefundProgress {
+        match self.state {
+            RefundState::Pending => timada_orders::RefundProgress::Awaited,
+            RefundState::Succeeded => timada_orders::RefundProgress::Made,
+            RefundState::Failed => timada_orders::RefundProgress::Failed {
+                reason: self.failure_reason.clone(),
+            },
+        }
+    }
 }
 
 /// An address the provider sends its notices to, as the merchant set it up
@@ -218,15 +251,16 @@ pub trait PaymentGateway: Send + Sync {
         secret_key: &str,
         payment_id: &str,
     ) -> anyhow::Result<PaymentStatus>;
-    /// Gives `amount_cents` of the payment back; returns the refund's id.
-    /// The same key refunds once.
+    /// Gives `amount_cents` of the payment back; returns the refund as the
+    /// provider took it: made at once for a card, on its way for a method
+    /// that takes days. The same key refunds once.
     async fn refund(
         &self,
         secret_key: &str,
         payment_id: &str,
         amount_cents: u64,
         idempotency_key: &str,
-    ) -> anyhow::Result<String>;
+    ) -> anyhow::Result<RefundRecord>;
     /// The refunds the provider holds for the payment, the ones made by this
     /// server and the ones made in the provider's own dashboard alike.
     async fn refunds_of(
@@ -341,6 +375,34 @@ fn left_out() -> Vec<PaymentIntentExcludedPaymentMethodTypes> {
         .iter()
         .filter_map(|method| method.parse().ok())
         .collect()
+}
+
+/// The refund as [`RefundRecord`] says it. Stripe's `pending` and
+/// `requires_action` (the shopper is to give their bank details) are both a
+/// refund on its way; `failed` and `canceled` both one that will not be
+/// made. A status Stripe did not give is read again later, as pending.
+fn refund_record(refund: stripe_core::Refund) -> RefundRecord {
+    let state = match refund.status.as_deref() {
+        Some("succeeded") => RefundState::Succeeded,
+        Some("failed") => RefundState::Failed,
+        Some("canceled") => RefundState::Failed,
+        _ => RefundState::Pending,
+    };
+    let failure_reason = match (state, refund.status.as_deref()) {
+        (RefundState::Failed, Some("canceled")) => Some(
+            refund
+                .failure_reason
+                .unwrap_or_else(|| "canceled".to_owned()),
+        ),
+        (RefundState::Failed, _) => refund.failure_reason,
+        _ => None,
+    };
+    RefundRecord {
+        refund_id: refund.id.to_string(),
+        amount_cents: refund.amount.max(0) as u64,
+        state,
+        failure_reason,
+    }
 }
 
 /// The payment as [`PaymentStatus`] says it.
@@ -603,13 +665,13 @@ impl PaymentGateway for StripeGateway {
         payment_id: &str,
         amount_cents: u64,
         idempotency_key: &str,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<RefundRecord> {
         let client = self.client(secret_key)?;
         let request = CreateRefund::new()
             .payment_intent(payment_id)
             .amount(amount_cents as i64);
         let refund = send(&request, Some(idempotent(idempotency_key)?), None, &client).await?;
-        Ok(refund.id.to_string())
+        Ok(refund_record(refund))
     }
 
     async fn refunds_of(
@@ -620,15 +682,7 @@ impl PaymentGateway for StripeGateway {
         let client = self.client(secret_key)?;
         let request = ListRefund::new().payment_intent(payment_id).limit(100);
         let refunds = self.read(&request, &client).await?;
-        Ok(refunds
-            .data
-            .into_iter()
-            .map(|refund| RefundRecord {
-                refund_id: refund.id.to_string(),
-                amount_cents: refund.amount.max(0) as u64,
-                succeeded: refund.status.as_deref() == Some("succeeded"),
-            })
-            .collect())
+        Ok(refunds.data.into_iter().map(refund_record).collect())
     }
 
     /// Stripe cancels a payment only while nobody confirmed it, so its

@@ -13,7 +13,9 @@ use timada_orders::{
     Released,
 };
 
-use super::{Account, CaptureAnswer, DASHBOARD_ACTOR, Payments, ReleaseAnswer};
+use super::{
+    Account, CaptureAnswer, DASHBOARD_ACTOR, Payments, RefundRecord, RefundState, ReleaseAnswer,
+};
 use crate::cluster::Executor;
 
 /// The orders gateway of one tenant.
@@ -222,24 +224,53 @@ pub async fn settle_cancellation(
                 &pending.idempotency_key,
             )
             .await;
-        let refund_id = match refunded {
-            Ok(refund_id) => refund_id,
+        let refund = match refunded {
+            Ok(refund) => refund,
             Err(err) => {
                 tracing::warn!(tenant = %orders.tenant(), order = %order_id, error = %err, "an order's refund could not be made now: tried again later");
                 return Ok(CancelOutcome::Unanswered(err.to_string()));
             }
         };
-        orders
-            .record_refund(DASHBOARD_ACTOR, order_id, &refund_id, pending.amount_cents)
-            .await?;
+        record_refund(orders, order_id, &pending, &refund).await?;
     }
     orders.complete_cancellation(order_id).await?;
     Ok(CancelOutcome::Cancelled)
 }
 
+/// Records the refund the provider took for what `pending` asked, as the
+/// provider says it stands: made, on its way (a method that takes days:
+/// the sweep and the provider's own word follow it from there), or failed
+/// from its first word, which the merchants are told like any failure.
+async fn record_refund(
+    orders: &Orders,
+    order_id: &str,
+    pending: &PendingRefund,
+    refund: &RefundRecord,
+) -> anyhow::Result<()> {
+    orders
+        .record_refund_as(
+            DASHBOARD_ACTOR,
+            order_id,
+            &refund.refund_id,
+            pending.amount_cents,
+            &refund.progress(),
+        )
+        .await?;
+    match refund.state {
+        RefundState::Succeeded => {}
+        RefundState::Pending => {
+            tracing::info!(tenant = %orders.tenant(), order = %order_id, refund = %refund.refund_id, "an order's refund is on its way: the provider says later whether it went through");
+        }
+        RefundState::Failed => {
+            tracing::error!(tenant = %orders.tenant(), order = %order_id, refund = %refund.refund_id, reason = ?refund.failure_reason, "an order's refund failed at the provider: the shop owes it another way");
+        }
+    }
+    Ok(())
+}
+
 /// Makes the refund `pending` asked for (`Order::RefundRequested`) under the
-/// key the order fixed, so asking twice refunds once, and records it; the
-/// refund's id.
+/// key the order fixed, so asking twice refunds once, and records it as the
+/// provider says it stands; the refund's id.
 pub async fn refund(
     payments: &Payments,
     account: &Account,
@@ -247,7 +278,7 @@ pub async fn refund(
     order_id: &str,
     pending: &PendingRefund,
 ) -> anyhow::Result<String> {
-    let refund_id = payments
+    let refund = payments
         .gateway
         .refund(
             &account.secret_key,
@@ -256,10 +287,8 @@ pub async fn refund(
             &pending.idempotency_key,
         )
         .await?;
-    orders
-        .record_refund(DASHBOARD_ACTOR, order_id, &refund_id, pending.amount_cents)
-        .await?;
-    Ok(refund_id)
+    record_refund(orders, order_id, pending, &refund).await?;
+    Ok(refund.refund_id)
 }
 
 /// Makes a refund the order asked for and did not record (no answer from

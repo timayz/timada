@@ -404,6 +404,8 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
       "payment_intent.succeeded",
       "payment_intent.canceled",
       "charge.refunded",
+      "refund.updated",
+      "refund.failed",
     ]) {
       await expect(page.getByText(event, { exact: true })).toBeVisible();
     }
@@ -431,9 +433,13 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     ];
     await page.reload();
     await expect(page.locator('[data-webhook-endpoint="lacks"]')).toContainText(
-      "does not send payment_intent.succeeded.",
+      "does not send payment_intent.succeeded, refund.updated, refund.failed.",
     );
-    stripe.endpoints[0].enabled_events.push("payment_intent.succeeded");
+    stripe.endpoints[0].enabled_events.push(
+      "payment_intent.succeeded",
+      "refund.updated",
+      "refund.failed",
+    );
     await page.reload();
     await expect(page.locator('[data-webhook-endpoint="complete"]')).toBeVisible();
     await expect(page.locator('[data-webhook-endpoint="lacks"]')).toHaveCount(0);

@@ -107,7 +107,7 @@ impl PaymentGateway for FakeGateway {
         _payment_id: &str,
         _amount_cents: u64,
         _idempotency_key: &str,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<RefundRecord> {
         anyhow::bail!("the fake provider refunds nothing")
     }
 

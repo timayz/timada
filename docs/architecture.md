@@ -417,7 +417,9 @@ by construction.
    then gives the hold back (`PaymentReleased` with `Cancelled`), or refunds the money
    taken first (`Order::RefundRequested`, the idempotency key, then Stripe, `Refunded`,
    `Cancelled`); `charge.refunded` reconciles refunds Stripe holds that the order does not
-   know. No subscription handler fails on a Stripe answer, but for the checkout's 409
+   know, and with `refund.updated` and `refund.failed` brings each in step with how Stripe
+   says it stands (`RefundAwaited` while a bank transfer travels, `RefundConfirmed`,
+   `RefundFailed`, which the merchants are mailed about: `refund_failures`). No subscription handler fails on a Stripe answer, but for the checkout's 409
    (Stripe still opening the payment under the same key), which it asks again in a
    moment: what Stripe could not be asked at once (a capture, a cancellation, a refund, a
    payment to give back) is settled by the sweep `payments/pending.rs` a minute later,

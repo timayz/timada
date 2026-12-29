@@ -408,6 +408,10 @@ event timada-orders/Order::Paid { payment_id: String, amount_cents: u64, paid_by
 event timada-orders/Order::PaidWith { method: String, told_by: String }
 event timada-orders/Order::PaymentReleased { payment_id: String, released_by: String }
 event timada-orders/Order::Placed { reference: String, cart_id: String, email: String, shipping: ShippingAddress, note: Option<String>, lines: Vec<OrderLine>, currency: String, total_cents: u64, payment: Payment, supplier: Option<String>, placed_by: String }
+event timada-orders/Order::RefundAwaited { refund_id: String, awaited_by: String }
+event timada-orders/Order::RefundConfirmed { refund_id: String, confirmed_by: String }
+event timada-orders/Order::RefundFailed { refund_id: String, amount_cents: u64, reason: Option<String>, failed_by: String }
+event timada-orders/Order::RefundFailureTold { refund_id: String, told_by: String }
 event timada-orders/Order::RefundRequested { payment_id: String, amount_cents: u64, idempotency_key: String, requested_by: String }
 event timada-orders/Order::Refunded { payment_id: String, refund_id: String, amount_cents: u64, refunded_by: String }
 event timada-orders/Order::ReplacementAccepted { product_id: String, variant_id: Option<String>, choice: ReplacementChoice, accepted_by: String }

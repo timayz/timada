@@ -408,7 +408,11 @@ pub enum Order {
         idempotency_key: String,
         requested_by: String,
     },
-    /// Money went back to the shopper through the provider.
+    /// The provider took a refund of the order's payment: the money is on
+    /// its way back to the shopper, and the credit note is issued. A card's
+    /// refund is made at once; a method that says days later whether it
+    /// went through leaves it awaited (`RefundAwaited`), and any refund may
+    /// still fail (`RefundFailed`).
     Refunded {
         payment_id: String,
         /// The provider's id of the refund.
@@ -416,6 +420,37 @@ pub enum Order {
         amount_cents: u64,
         refunded_by: String,
     },
+    /// The provider holds a refund the order recorded (`Refunded`) and has
+    /// not made it yet: a bank transfer back that takes days. Written with
+    /// the `Refunded` it speaks of, or after it. Ended by `RefundConfirmed`
+    /// or `RefundFailed`. Written by the dashboard, never a shopper.
+    RefundAwaited {
+        refund_id: String,
+        awaited_by: String,
+    },
+    /// The provider made a refund the order awaited (`RefundAwaited`).
+    /// Written by the dashboard, never a shopper.
+    RefundConfirmed {
+        refund_id: String,
+        confirmed_by: String,
+    },
+    /// The provider could not make a refund the order recorded (`Refunded`):
+    /// the money is back on the shop's balance with the provider and the
+    /// shopper has nothing, so the shop owes it to them another way. What
+    /// was recorded stands, the credit note with it. `reason` is the
+    /// provider's word for why, when it gave one. Written by the dashboard,
+    /// never a shopper.
+    RefundFailed {
+        refund_id: String,
+        amount_cents: u64,
+        reason: Option<String>,
+        failed_by: String,
+    },
+    /// The shop's merchants are about to be mailed that a refund failed
+    /// (`RefundFailed`). Written by the node that mails them, before the
+    /// mail goes out, so the others following the tenant leave it be.
+    /// Written by the dashboard, never a shopper.
+    RefundFailureTold { refund_id: String, told_by: String },
     /// The order is billed at another address than its `shipping`, written
     /// with `Placed`; without it, the invoice goes to the shipping address.
     BillingAddressSet {
