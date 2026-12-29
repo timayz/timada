@@ -144,6 +144,23 @@ Stripe took a refund but the recording failed here, or a refund was made by hand
 Stripe's dashboard, the `charge.refunded` webhook records what Stripe holds and the
 order does not know yet, and the credit note follows.
 
+A refund has a state of its own. A card's is made at once. One of a method that says
+days later whether it went through (iDEAL, Bancontact) is recorded **on its way**
+(`Order::Refunded` with `Order::RefundAwaited`): the order counts it as given back, so a
+cancellation is not held up and nothing asks Stripe for the same money twice, and its
+credit note is issued. Stripe then says it was made (`refund.updated`,
+`Order::RefundConfirmed`) or that it failed (`refund.failed`, `Order::RefundFailed`); the
+payments sweep reads a refund still on its way every six hours, were that word never to
+come. Any refund can fail, a card's too, weeks after Stripe said it was made, when the
+bank sends the money back: only Stripe's webhook says so.
+
+A **failed refund** returns to the shop's Stripe balance and Stripe does not send it
+again. The order keeps what it recorded and its credit note stands: the shop owes the
+money to the shopper another way (a bank transfer), and nothing is to be refunded
+again, from the order's page or in Stripe: a second refund would be counted twice. The order's page shows *Refund failed* with Stripe's reason, and the
+members who may manage orders are mailed once per refund. A refund made by hand in
+Stripe that fails before the order ever knew it moved no money and is not recorded.
+
 ## Setting it up
 
 - **Operator.** A `[payments]` section in the dashboard config enables payments.
@@ -173,7 +190,7 @@ order does not know yet, and the credit note follows.
   2. In Stripe (Developers › Webhooks), add an endpoint at the URL the page shows,
      `https://<dashboard>/stripe/webhooks/<tenant id>`, for the events
      `payment_intent.amount_capturable_updated`, `payment_intent.succeeded`,
-     `payment_intent.canceled` and `charge.refunded`.
+     `payment_intent.canceled`, `charge.refunded`, `refund.updated` and `refund.failed`.
   3. Paste that endpoint's signing secret (`whsec_…`).
 
   Once connected, the page reads the account's endpoints from Stripe each time it is

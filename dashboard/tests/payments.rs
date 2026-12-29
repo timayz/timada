@@ -53,10 +53,10 @@ use payments::webhook::{Outcome, receive};
 use payments::{
     ASKED_SECS, Busy, Cancellation, CaptureAnswer, Checkouts, DASHBOARD_ACTOR, EndpointCheck,
     LapsedCheckouts, NewPayment, OpenPayment, PaymentGateway, PaymentState, PaymentStatus,
-    Payments, PendingPayments, RECHECK_SECS, RefundRecord, Refused, ReleaseAnswer, SuppliedGoods,
-    UnansweredCheckouts, WebhookEndpoint, signature,
+    Payments, PendingPayments, RECHECK_SECS, RefundRecord, RefundState, Refused, ReleaseAnswer,
+    SuppliedGoods, UnansweredCheckouts, WebhookEndpoint, signature,
 };
-use timada_orders::{CaptureClaim, HOLD_EXPIRED_REASON, OrderLine, OrderStatus};
+use timada_orders::{CaptureClaim, HOLD_EXPIRED_REASON, OrderLine, OrderStatus, RefundStanding};
 
 const WEBHOOK_SECRET: &str = "whsec_test";
 const SEAL_KEY: &str = "a-test-secret-of-thirty-two-chars!!";
@@ -83,6 +83,11 @@ struct FakeStripe {
     /// it says so.
     method: Mutex<Option<String>>,
     refunds: Mutex<Vec<(String, u64)>>,
+    /// Refunds are taken and not made at once, as a bank transfer's are.
+    refunds_pend: std::sync::atomic::AtomicBool,
+    /// How the refunds that are not simply made stand, by their id, with
+    /// Stripe's word for why one failed.
+    refund_states: Mutex<HashMap<String, (RefundState, Option<String>)>>,
     /// Stripe is down: opening a payment fails.
     down: std::sync::atomic::AtomicBool,
     /// Taking a held payment is refused (the card was cancelled, say).
@@ -170,6 +175,33 @@ impl FakeStripe {
             "Stripe did not answer"
         );
         Ok(())
+    }
+}
+
+impl FakeStripe {
+    /// Stripe says the refund stands so from now on.
+    fn refund_stands(&self, refund_id: &str, state: RefundState, reason: Option<&str>) {
+        self.refund_states
+            .lock()
+            .unwrap()
+            .insert(refund_id.to_owned(), (state, reason.map(str::to_owned)));
+    }
+
+    /// The refund as Stripe holds it: made, unless said otherwise.
+    fn refund_record(&self, refund_id: String, amount_cents: u64) -> RefundRecord {
+        let (state, failure_reason) = self
+            .refund_states
+            .lock()
+            .unwrap()
+            .get(&refund_id)
+            .cloned()
+            .unwrap_or((RefundState::Succeeded, None));
+        RefundRecord {
+            refund_id,
+            amount_cents,
+            state,
+            failure_reason,
+        }
     }
 }
 
@@ -292,7 +324,7 @@ impl PaymentGateway for FakeStripe {
         payment_id: &str,
         amount_cents: u64,
         _idempotency_key: &str,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<RefundRecord> {
         use std::sync::atomic::Ordering::SeqCst;
         self.refund_attempts.fetch_add(1, SeqCst);
         self.reachable()?;
@@ -301,7 +333,11 @@ impl PaymentGateway for FakeStripe {
         }
         let mut refunds = self.refunds.lock().unwrap();
         refunds.push((payment_id.to_owned(), amount_cents));
-        Ok(format!("re_{}", refunds.len()))
+        let refund_id = format!("re_{}", refunds.len());
+        if self.refunds_pend.load(SeqCst) {
+            self.refund_stands(&refund_id, RefundState::Pending, None);
+        }
+        Ok(self.refund_record(refund_id, amount_cents))
     }
 
     async fn refunds_of(
@@ -316,10 +352,8 @@ impl PaymentGateway for FakeStripe {
             .iter()
             .enumerate()
             .filter(|(_, (paid, _))| paid == payment_id)
-            .map(|(index, (_, amount_cents))| RefundRecord {
-                refund_id: format!("re_{}", index + 1),
-                amount_cents: *amount_cents,
-                succeeded: true,
+            .map(|(index, (_, amount_cents))| {
+                self.refund_record(format!("re_{}", index + 1), *amount_cents)
             })
             .collect())
     }
@@ -2089,6 +2123,242 @@ async fn a_refund_made_in_stripe_is_recorded_from_its_webhook() {
     h.finish().await;
 }
 
+/// A refund made by hand in Stripe on a payment whose method takes days
+/// (iDEAL) is pending when `charge.refunded` arrives: the order records it
+/// on its way, so it shows, its credit note is issued and nothing asks for
+/// the same money again; Stripe's `refund.updated` then says it was made
+/// (#1086).
+#[tokio::test]
+async fn a_refund_stripe_has_not_made_yet_is_recorded_on_its_way() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let order_id = h.buy(&acme, checkout(Some(2500))).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let account = h.account(&acme).await;
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let payment_id = order.payment.payment_id.clone();
+
+    // Refunded whole by hand in Stripe, which has not made it yet.
+    h.stripe
+        .refunds
+        .lock()
+        .unwrap()
+        .push((payment_id.clone(), 2500));
+    h.stripe.refund_stands("re_1", RefundState::Pending, None);
+    let refunded = format!(
+        r#"{{"id":"evt_9","type":"charge.refunded","data":{{"object":{{"id":"ch_9","payment_intent":"{payment_id}"}}}}}}"#
+    );
+    assert_eq!(
+        h.webhook(&acme, &refunded, signed(&refunded)).await,
+        Outcome::Reconciled { recorded: 1 }
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 2500);
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::Awaited
+    );
+    let invoicing = timada_invoicing::Command::new(h.store(&acme), &acme.id);
+    let credit =
+        eventually(async || invoicing.load_credit_note_of_refund("re_1").await.unwrap()).await;
+    assert_eq!(credit.total_cents, 2500);
+
+    // Cancelling it now asks Stripe for nothing more: all of it is on its
+    // way back already.
+    orders
+        .request_cancellation("alice", &order_id, "Refunded in Stripe".into(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        payments::settle::settle_cancellation(&h.payments, &account, &orders, &order_id)
+            .await
+            .unwrap(),
+        CancelOutcome::Cancelled
+    );
+    assert_eq!(h.stripe.refunds.lock().unwrap().len(), 1);
+
+    // Stripe says the refund went through.
+    h.stripe.refund_stands("re_1", RefundState::Succeeded, None);
+    let updated = format!(
+        r#"{{"id":"evt_10","type":"refund.updated","data":{{"object":{{"id":"re_1","payment_intent":"{payment_id}"}}}}}}"#
+    );
+    assert_eq!(
+        h.webhook(&acme, &updated, signed(&updated)).await,
+        Outcome::Reconciled { recorded: 1 }
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refund("re_1").unwrap().standing, RefundStanding::Made);
+    assert_eq!(order.refunded_cents, 2500, "counted once");
+    // Told again: nothing.
+    assert_eq!(
+        h.webhook(&acme, &updated, signed(&updated)).await,
+        Outcome::Reconciled { recorded: 0 }
+    );
+    // A refund of no payment is not ours to act on.
+    let bare = r#"{"id":"evt_11","type":"refund.updated","data":{"object":{"id":"re_1"}}}"#;
+    assert_eq!(h.webhook(&acme, bare, signed(bare)).await, Outcome::Ignored);
+    h.finish().await;
+}
+
+/// A refund timada makes that Stripe takes without making it is recorded
+/// on its way, the order cancelled all the same; when Stripe says it failed
+/// (`refund.failed`), the order says so with Stripe's reason, and keeps
+/// what it recorded: the shop owes the money another way (#1086).
+#[tokio::test]
+async fn a_refund_made_here_that_fails_at_stripe_is_marked_failed() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let order_id = h.buy(&acme, checkout(Some(2500))).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let account = h.account(&acme).await;
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let payment_id = order.payment.payment_id.clone();
+
+    h.stripe
+        .refunds_pend
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    orders
+        .request_cancellation("alice", &order_id, "Out of stock".into(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        payments::settle::settle_cancellation(&h.payments, &account, &orders, &order_id)
+            .await
+            .unwrap(),
+        CancelOutcome::Cancelled
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Cancelled);
+    assert_eq!(order.pending_refund, None);
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::Awaited
+    );
+
+    // Still pending: Stripe's word changes nothing.
+    let updated = format!(
+        r#"{{"id":"evt_9","type":"refund.updated","data":{{"object":{{"id":"re_1","payment_intent":"{payment_id}"}}}}}}"#
+    );
+    assert_eq!(
+        h.webhook(&acme, &updated, signed(&updated)).await,
+        Outcome::Reconciled { recorded: 0 }
+    );
+
+    // The shopper's account is closed: the bank sends the money back.
+    h.stripe
+        .refund_stands("re_1", RefundState::Failed, Some("declined"));
+    let failed = format!(
+        r#"{{"id":"evt_10","type":"refund.failed","data":{{"object":{{"id":"re_1","payment_intent":"{payment_id}"}}}}}}"#
+    );
+    assert_eq!(
+        h.webhook(&acme, &failed, signed(&failed)).await,
+        Outcome::Reconciled { recorded: 1 }
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let refund = order.refund("re_1").unwrap();
+    assert_eq!(refund.standing, RefundStanding::Failed);
+    assert_eq!(refund.failure.as_deref(), Some("declined"));
+    assert_eq!(order.refunded_cents, 2500, "what was recorded stands");
+    assert_eq!(order.status, OrderStatus::Cancelled);
+    // Nothing is asked of Stripe again on its own.
+    assert_eq!(h.stripe.refunds.lock().unwrap().len(), 1);
+    assert_eq!(
+        h.webhook(&acme, &failed, signed(&failed)).await,
+        Outcome::Reconciled { recorded: 0 }
+    );
+    h.finish().await;
+}
+
+/// Stripe's word about a refund on its way never comes (the endpoint does
+/// not send `refund.updated`): the sweep reads it at Stripe, and records
+/// that it failed, or was made; then leaves the order alone. A refund that
+/// failed in Stripe without the order ever knowing it moved no money and is
+/// not recorded (#1086).
+#[tokio::test]
+async fn the_sweep_reads_a_refund_on_its_way_again() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let order_id = h.buy(&acme, checkout(Some(2500))).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let sweep = PendingPayments::new(
+        h.db.clone(),
+        h.store(&acme),
+        h.payments.clone(),
+        h.goods.clone(),
+    );
+    let account = h.account(&acme).await;
+    h.stripe
+        .refunds_pend
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let pending = orders
+        .request_refund("alice", &order_id, 1000)
+        .await
+        .unwrap();
+    payments::settle::refund(&h.payments, &account, &orders, &order_id, &pending)
+        .await
+        .unwrap();
+    // One more, made and failed by hand in Stripe: never the order's.
+    let payment_id = pending.payment_id.clone();
+    h.stripe.refunds.lock().unwrap().push((payment_id, 300));
+    h.stripe
+        .refund_stands("re_2", RefundState::Failed, Some("unknown"));
+
+    // Still on its way: read, and nothing changes.
+    let now = now() as u64;
+    timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
+        .run_once(&h.platform.0)
+        .await
+        .unwrap();
+    let waiting = timada_orders::refunds_awaited(&h.db, 10).await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(sweep.sweep(now).await.unwrap(), 0);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::Awaited
+    );
+    assert!(order.refund("re_2").is_none());
+
+    // It fails at Stripe. Read a moment ago: left alone for now.
+    h.stripe
+        .refund_stands("re_1", RefundState::Failed, Some("declined"));
+    assert_eq!(sweep.sweep(now + 60).await.unwrap(), 0);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::Awaited
+    );
+    // Hours later it is read again.
+    let later = now + payments::AWAITED_RECHECK_SECS + 1;
+    assert_eq!(sweep.sweep(later).await.unwrap(), 1);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(
+        order.refund("re_1").unwrap().failure.as_deref(),
+        Some("declined")
+    );
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::Failed
+    );
+    assert!(order.refund("re_2").is_none());
+    assert_eq!(order.refunded_cents, 1000);
+    // Nothing is awaited any more: nothing for the sweep.
+    timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
+        .run_once(&h.platform.0)
+        .await
+        .unwrap();
+    assert!(
+        timada_orders::refunds_awaited(&h.db, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    h.finish().await;
+}
+
 /// A refund made here raises `charge.refunded` too, which may arrive before
 /// the refund is recorded or after: it counts once either way, with one
 /// credit note.
@@ -2116,7 +2386,8 @@ async fn a_refund_made_here_counts_once_whenever_its_webhook_arrives() {
                 &pending.idempotency_key,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .refund_id;
         let body = format!(
             r#"{{"id":"evt_9","type":"charge.refunded","data":{{"object":{{"id":"ch_9","payment_intent":"{}"}}}}}}"#,
             pending.payment_id
@@ -2944,7 +3215,11 @@ async fn the_endpoint_at_stripe_is_checked_for_the_events_the_shop_needs() {
     ])];
     assert_eq!(
         check().await,
-        Some(EndpointCheck::Lacks(vec!["payment_intent.succeeded"]))
+        Some(EndpointCheck::Lacks(vec![
+            "payment_intent.succeeded",
+            "refund.updated",
+            "refund.failed",
+        ]))
     );
     *h.stripe.endpoints.lock().unwrap() = vec![endpoint(&payments::WEBHOOK_EVENTS)];
     assert_eq!(check().await, Some(EndpointCheck::Complete));
@@ -3607,7 +3882,7 @@ async fn the_stripe_client_speaks_stripe() {
         )
         .await
         .unwrap();
-    assert!(refund.starts_with("re_"), "{refund}");
+    assert!(refund.refund_id.starts_with("re_"), "{refund:?}");
 }
 
 /// One checkout through Stripe itself, in test mode, with the operator's own

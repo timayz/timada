@@ -274,6 +274,75 @@ async fn orders_are_counted_by_what_brought_them() {
     assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
 }
 
+/// An order waiting for the provider to make a refund it holds is what the
+/// sweep reads again, until the refund is made or fails.
+#[tokio::test]
+async fn an_order_with_an_awaited_refund_is_looked_at_until_it_settles() {
+    use timada_orders::{RefundProgress, refunds_awaited};
+    let (executor, pool) = executor_with_pool().await;
+    let orders = Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let mug = product(&catalog, "Mug", 1250, "EUR").await;
+    let paid = async || {
+        let cart_id = cart_with(&orders, &mug, 1).await;
+        let order_id = place(&orders, &cart_id, checkout()).await.order_id;
+        capture(&orders, &order_id).await;
+        order_id
+    };
+    let awaited = paid().await;
+    let made = paid().await;
+    orders
+        .record_refund_as(DASHBOARD, &awaited, "re_1", 500, &RefundProgress::Awaited)
+        .await
+        .unwrap();
+    orders
+        .record_refund(DASHBOARD, &made, "re_2", 500)
+        .await
+        .unwrap();
+    let waiting = async || {
+        read_model_subscription::<evento::Turso>(pool.clone())
+            .run_once(&executor)
+            .await
+            .unwrap();
+        refunds_awaited(&pool, 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(waiting().await, std::slice::from_ref(&awaited));
+
+    // Read off its index: no walk of the table.
+    let plan: Vec<(i64, i64, i64, String)> = pool
+        .fetch_all(
+            "EXPLAIN QUERY PLAN SELECT tenant_id, id FROM orders_orders
+             INDEXED BY orders_orders_refund_awaited
+             WHERE refund_awaited_at IS NOT NULL
+             ORDER BY refund_awaited_at, tenant_id, id LIMIT ?1",
+            (10i64,),
+        )
+        .await
+        .unwrap();
+    let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("orders_orders_refund_awaited")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+        "{plan:?}"
+    );
+
+    let failed = RefundProgress::Failed { reason: None };
+    orders
+        .record_refund_as(DASHBOARD, &awaited, "re_1", 500, &failed)
+        .await
+        .unwrap();
+    assert!(waiting().await.is_empty());
+}
+
 #[tokio::test]
 async fn an_order_kept_open_without_its_hold_waits_for_the_merchant() {
     let (executor, pool) = executor_with_pool().await;

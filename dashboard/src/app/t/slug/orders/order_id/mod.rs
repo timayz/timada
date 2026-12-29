@@ -33,8 +33,8 @@ use timada_core::MailStatus;
 use timada_invoicing::documents_of_order;
 use timada_orders::{
     MAX_NOTE_LEN, MAX_REASON_LEN, MAX_TRACKING_LEN, MAX_TRACKING_URL_LEN, OrderError, OrderMailRow,
-    OrderState, OrderStatus, ParcelStatus, SupplierOrder, Unsent, cart_refused_returns,
-    order_mails, order_state, parcel_of_mail,
+    OrderState, OrderStatus, ParcelStatus, RefundStanding, SupplierOrder, Unsent,
+    cart_refused_returns, order_mails, order_state, parcel_of_mail,
 };
 use timada_reviews::review_request_mailed_at;
 use timada_tenancy::{
@@ -459,6 +459,24 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     });
     let refunded =
         (order.refunded_cents > 0).then(|| format_money(order.refunded_cents, &order.currency));
+    // The refunds Stripe holds and has not made, and the ones it could not
+    // make: what the order counts as refunded and the shopper has not got.
+    let refunds_of = |standing| {
+        order
+            .refunds
+            .iter()
+            .filter(|refund| refund.standing == standing)
+            .map(|refund| {
+                (
+                    refund.refund_id.clone(),
+                    format_money(refund.amount_cents, &order.currency),
+                    refund.failure.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let awaited_refunds = refunds_of(RefundStanding::Awaited);
+    let failed_refunds = refunds_of(RefundStanding::Failed);
     let pending_refund = order
         .pending_refund
         .as_ref()
@@ -570,6 +588,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     }
                     if let Some(pending) = &pending_refund {
                         fact(term: "Refund pending", attrs: attributes! { data-order-refund-pending="" }, (pending) " · asked for, not confirmed by Stripe yet")
+                    }
+                    for (refund_id, amount, _) in &awaited_refunds {
+                        fact(term: "Refund on its way", attrs: attributes! { data-order-refund-awaited=(refund_id) }, (amount) " · " (refund_id) " · Stripe has it and has not made it yet: some payment methods take days")
+                    }
+                    for (refund_id, amount, reason) in &failed_refunds {
+                        fact(term: "Refund failed", attrs: attributes! { data-order-refund-failed=(refund_id) }, (amount) " · " (refund_id) if let Some(reason) = reason { " · Stripe said " (reason) } " · the shopper has not received it and the money is back on the shop's Stripe balance: send it to them another way. The order still counts it and the credit note stands: do not refund it again, here or in Stripe.")
                     }
                     for (payment_id, reason) in &not_given_back {
                         fact(term: "Not given back", attrs: attributes! { data-order-not-given-back=(payment_id) }, "another payment of this cart, " (payment_id) ": Stripe said " (reason) " · settle it in Stripe")

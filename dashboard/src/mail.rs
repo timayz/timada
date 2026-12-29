@@ -402,6 +402,41 @@ pub async fn send_hold_lapse_reminder(
     Ok(())
 }
 
+/// Tells a member of `tenant_name` that a refund of `amount` (written out,
+/// with its currency) on order `reference` failed at Stripe, `reason` being
+/// Stripe's word for why when it gave one, and what to do, with a link to
+/// the order. Nothing the shopper wrote travels.
+pub async fn send_refund_failed_notice(
+    cx: &Cx,
+    to: &str,
+    tenant_name: &str,
+    reference: &str,
+    amount: &str,
+    reason: Option<&str>,
+    link: &str,
+) -> Result<()> {
+    let from = context::<MailSender>(cx).0.clone();
+    let subject = format!("Order {reference}: the refund of {amount} did not reach the shopper");
+    let mail = Mail::builder()
+        .from(from)
+        .to([Mailbox::new(to)?])
+        .subject(&subject)
+        .html(
+            cx,
+            view! {
+                <p>"Stripe could not make the refund of " <strong>(amount)</strong> " on order " <strong>(reference)</strong> " for " <strong>(tenant_name)</strong> if let Some(reason) = reason { " (Stripe said: " (reason) ")" } ". The shopper has not received it."</p>
+                <p>"The money is back on the shop's Stripe balance, and Stripe will not send it again on its own. Send it to the shopper another way, a bank transfer for instance: ask them where."</p>
+                <p>"The order still counts the refund, and its credit note stands: do not refund it again, from the order's page or in Stripe, as it would be counted twice."</p>
+                <p><a href=(link)>"Open the order"</a></p>
+                <p>"Or open this address: " (link)</p>
+            },
+        )
+        .await?
+        .build()?;
+    send(cx, mail).await?;
+    Ok(())
+}
+
 /// Tells a member of `tenant_name` that order `reference`, whose money was
 /// taken, waits with goods nobody will send, and that it ends on its own at
 /// `ends_at` (unix seconds), with a link to the order. `goods` names the

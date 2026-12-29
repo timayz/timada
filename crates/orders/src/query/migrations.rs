@@ -257,6 +257,14 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
         CREATE INDEX orders_orders_unsent_notice ON orders_orders (unsent_notice_at)
                 WHERE unsent_notice_at IS NOT NULL;",
         ),
+        // The orders that wait for the provider to make a refund it holds.
+        Migration::up(
+            "0010_refund_awaited",
+            "ALTER TABLE orders_orders ADD COLUMN refund_awaited_at INTEGER;
+        CREATE INDEX orders_orders_refund_awaited
+                ON orders_orders (refund_awaited_at, tenant_id, id)
+                WHERE refund_awaited_at IS NOT NULL;",
+        ),
     ],
 );
 

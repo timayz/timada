@@ -5,18 +5,22 @@
 //! events one by one, and nothing fails when one is left out: Stripe simply
 //! never says it. A shop connected when cards alone were taken had no use
 //! for `payment_intent.succeeded`; one whose shoppers pay with iDEAL waits
-//! on it for every order. So the payments page reads the account's
-//! endpoints and says what the one at the shop's address lacks.
+//! on it for every order, and one connected before refunds were followed to
+//! their end (#1086) never hears that one failed. So the payments page
+//! reads the account's endpoints and says what the one at the shop's
+//! address lacks.
 
 use super::WebhookEndpoint;
 
 /// The events the webhook acts on, as Stripe names them: what the
 /// merchant's endpoint has to send.
-pub const WEBHOOK_EVENTS: [&str; 4] = [
+pub const WEBHOOK_EVENTS: [&str; 6] = [
     "payment_intent.amount_capturable_updated",
     "payment_intent.succeeded",
     "payment_intent.canceled",
     "charge.refunded",
+    "refund.updated",
+    "refund.failed",
 ];
 
 /// What the account's endpoints say about the shop's address.
@@ -102,7 +106,12 @@ mod tests {
         );
         assert_eq!(
             check_endpoint(&[cards], "t1"),
-            EndpointCheck::Lacks(vec!["payment_intent.succeeded", "charge.refunded"])
+            EndpointCheck::Lacks(vec![
+                "payment_intent.succeeded",
+                "charge.refunded",
+                "refund.updated",
+                "refund.failed",
+            ])
         );
     }
 
@@ -137,6 +146,8 @@ mod tests {
                 "payment_intent.amount_capturable_updated",
                 "payment_intent.succeeded",
                 "payment_intent.canceled",
+                "refund.updated",
+                "refund.failed",
             ])
         );
     }

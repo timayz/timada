@@ -1161,6 +1161,18 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     ("merchant notices", Kind::Sharded, |d| {
         crate::merchant_notices::subscription(d.mailroom.clone())
     }),
+    // A refund that failed at the provider is told to the members who
+    // manage the shop's orders.
+    ("refund failures", Kind::Sharded, |d| {
+        crate::refund_failures::subscription(
+            d.db.clone(),
+            d.store.clone(),
+            Arc::new(crate::refund_failures::PlatformMail(
+                d.mailroom.mail.clone(),
+            )),
+            d.mailroom.base_url.clone(),
+        )
+    }),
     ("sales tax notices", Kind::Sharded, |d| {
         crate::sales_tax::subscription(d.mailroom.clone())
     }),

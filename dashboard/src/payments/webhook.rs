@@ -44,6 +44,17 @@
 //! not know yet are recorded, so a refund made by hand, or one whose
 //! recording failed after Stripe took it, reaches the order and its credit
 //! note.
+//!
+//! A refund has a state of its own (#1086). A card's is made at once; one
+//! of a method that says days later whether it went through (iDEAL) is
+//! recorded on its way, and any refund may fail, a card's too, weeks after
+//! Stripe said it was made: the bank sends the money back, and it returns
+//! to the shop's balance. Stripe says so with `refund.updated` and
+//! `refund.failed`, reconciled like `charge.refunded`: the order's refunds
+//! are brought in step with how Stripe says each stands, and a failed one
+//! is told to the merchants ([`refund_failures`](crate::refund_failures)).
+//! The sweep reads the refunds an order still waits for the same way, were
+//! Stripe's word never to come.
 
 use timada_catalog::CatalogError;
 use timada_discounts::{
@@ -86,8 +97,9 @@ pub enum Outcome {
     /// The order's hold was dropped by Stripe while its supplier may have
     /// the goods: recorded, and the order left open for the merchant.
     HoldDropped { order_id: String },
-    /// A `charge.refunded` matched against what the order knows: that many
-    /// refunds Stripe holds were not recorded yet and are now.
+    /// The refunds Stripe holds matched against what the order knows
+    /// (`charge.refunded`, `refund.updated`, `refund.failed`): that many
+    /// were not recorded yet, or not as Stripe says they stand, and are now.
     Reconciled { recorded: usize },
     /// Not ours to act on: another event type, a payment not made through
     /// timada, one the shopper has not confirmed.
@@ -144,12 +156,16 @@ pub async fn receive(
         "payment_intent.amount_capturable_updated"
         | "payment_intent.succeeded"
         | "payment_intent.canceled" => event.data.object.id.clone(),
-        "charge.refunded" => match event.data.object.payment_intent.clone() {
-            Some(payment_id) => payment_id,
-            None => return Ok(Outcome::Ignored),
-        },
+        // A charge, or a refund: either names the payment it belongs to.
+        "charge.refunded" | "refund.updated" | "refund.failed" => {
+            match event.data.object.payment_intent.clone() {
+                Some(payment_id) => payment_id,
+                None => return Ok(Outcome::Ignored),
+            }
+        }
         _ => return Ok(Outcome::Ignored),
     };
+    let about_refunds = !event.type_.starts_with("payment_intent.");
 
     // Stripe's word, not the payload's: the payment as it stands now.
     let status = payments
@@ -160,7 +176,7 @@ pub async fn receive(
     let Some(cart_id) = status.metadata.get(METADATA_CART).filter(|_| ours).cloned() else {
         return Ok(Outcome::Ignored);
     };
-    if event.type_ == "charge.refunded" {
+    if about_refunds {
         return reconcile_refunds(payments, account, tenant_id, store, &cart_id, &payment_id).await;
     }
     reconcile(payments, account, tenant_id, store, &cart_id, &status).await
@@ -523,9 +539,11 @@ async fn release_or_refund(
         .gateway
         .refunds_of(&account.secret_key, &status.payment_id)
         .await?;
+    // One on its way counts as one made: Stripe refuses to refund the same
+    // money while it holds a refund of it.
     let refunded: u64 = refunds
         .iter()
-        .filter(|refund| refund.succeeded)
+        .filter(|refund| refund.stands())
         .map(|refund| refund.amount_cents)
         .sum();
     let left = amount_cents.saturating_sub(refunded);
@@ -533,21 +551,25 @@ async fn release_or_refund(
         return Ok(refunds
             .iter()
             .rev()
-            .find(|refund| refund.succeeded)
+            .find(|refund| refund.stands())
             .map(|refund| refund.refund_id.clone()));
     }
     let key = format!("timada-return-{}-{left}", status.payment_id);
-    let refund_id = payments
+    let refund = payments
         .gateway
         .refund(&account.secret_key, &status.payment_id, left, &key)
         .await?;
-    Ok(Some(refund_id))
+    Ok(Some(refund.refund_id))
 }
 
-/// Records the refunds Stripe holds for `payment_id` that the order made
-/// from `cart_id` does not know yet. No order (the payment never became
-/// one) is nothing to reconcile.
-async fn reconcile_refunds(
+/// Brings the refunds of the order made from `cart_id` in step with the
+/// ones Stripe holds for `payment_id`: one the order does not know yet is
+/// recorded, made or on its way, and one it knows moves to how Stripe says
+/// it stands now (made, or failed). A failed refund the order never knew
+/// (made by hand in Stripe, where the merchant is told) moved no money and
+/// is left out. No order (the payment never became one) is nothing to
+/// reconcile.
+pub(super) async fn reconcile_refunds(
     payments: &Payments,
     account: &Account,
     tenant_id: &str,
@@ -568,21 +590,29 @@ async fn reconcile_refunds(
         .refunds_of(&account.secret_key, payment_id)
         .await?
     {
-        if !refund.succeeded || order.refund_ids.contains(&refund.refund_id) {
+        let known = order.refund_ids.contains(&refund.refund_id);
+        if !known && !refund.stands() {
             continue;
         }
-        orders
-            .record_refund(
+        let written = orders
+            .record_refund_as(
                 DASHBOARD_ACTOR,
                 &order.id,
                 &refund.refund_id,
                 refund.amount_cents,
+                &refund.progress(),
             )
             .await?;
+        if !written {
+            continue;
+        }
         recorded += 1;
+        if known && !refund.stands() {
+            tracing::error!(%tenant_id, order = %order.id, refund = %refund.refund_id, reason = ?refund.failure_reason, "an order's refund failed at Stripe: the shop owes it another way");
+        }
     }
     if recorded > 0 {
-        tracing::info!(%tenant_id, order = %order.id, recorded, "refunds made in Stripe recorded on the order");
+        tracing::info!(%tenant_id, order = %order.id, recorded, "an order's refunds brought in step with Stripe");
     }
     Ok(Outcome::Reconciled { recorded })
 }

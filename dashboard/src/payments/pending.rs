@@ -14,7 +14,10 @@
 //! nobody will send (its supplier closed its order for them and the shop
 //! offered nothing, or the supplier was never given the order) is ended
 //! here too, once the days the shop gives are over: the goods refunded, or
-//! the order cancelled and refunded (#1096). So every node
+//! the order cancelled and refunded (#1096). And a refund the provider
+//! holds without having made it (a method that takes days) is read again
+//! every [`AWAITED_RECHECK_SECS`], were the provider's word that it went
+//! through, or failed, never to come (#1086). So every node
 //! sweeps, on a timer, the orders and carts the read model says are in one
 //! of those states for more than [`ASKED_SECS`], and settles each with the
 //! provider. Two nodes doing it at once ask the provider twice, under the
@@ -33,12 +36,12 @@ use std::time::Duration;
 
 use timada_orders::{
     Declined, OrderError, OrderState, OrderStatus, REPLACEMENT_UNANSWERED_REASON, Unsent,
-    payments_due, replacements_due, returns_due, unsent_since,
+    payments_due, refunds_awaited, replacements_due, returns_due, unsent_since,
 };
 use tokio::task::JoinHandle;
 
 use super::settle::{self, CancelOutcome, CaptureOutcome};
-use super::webhook::{Outcome, reconcile};
+use super::webhook::{Outcome, reconcile, reconcile_refunds};
 use super::{
     Account, DASHBOARD_ACTOR, PaymentState, Payments, RECHECK_SECS, SuppliedGoods, capture,
 };
@@ -51,6 +54,11 @@ pub const ASKED_SECS: u64 = 60;
 
 /// The most orders one sweep looks at, every shop together.
 const ORDERS_PER_SWEEP: i64 = 500;
+
+/// How long the sweep leaves an order alone after reading the refunds it
+/// waits for: the provider says on its own when one is made or fails, and
+/// such a refund takes days, so the sweep only stands in for a word lost.
+pub const AWAITED_RECHECK_SECS: u64 = 6 * 60 * 60;
 
 /// The most orders waiting with goods nobody will send one sweep reads the
 /// rows of, every shop together, the longest waiting first. Only those past
@@ -200,8 +208,54 @@ impl PendingPayments {
                 }
             }
         }
+        // The refunds the provider holds and has not made: how each stands
+        // now, the longest waiting first.
+        for row in refunds_awaited(&self.db, ORDERS_PER_SWEEP).await? {
+            let key = format!("awaited:{}", row.id);
+            if self.left_alone(&key, now) {
+                continue;
+            }
+            match self.read_awaited(&row.tenant_id, &row.id).await {
+                Ok(true) => settled += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::error!(tenant = %row.tenant_id, order = %row.id, error = %err, "an order's awaited refund not read");
+                }
+            }
+            lock(&self.recheck_at).insert(key, now + AWAITED_RECHECK_SECS);
+        }
         lock(&self.recheck_at).retain(|_, at| *at > now);
         Ok(settled)
+    }
+
+    /// Reads at the provider the refunds the order `order_id` waits for,
+    /// and records the ones made or failed since: whether none is awaited
+    /// any more. A shop that is suspended, or took its account away, is
+    /// left as it is.
+    async fn read_awaited(&self, tenant_id: &str, order_id: &str) -> anyhow::Result<bool> {
+        let Some(account) = self.account(tenant_id).await? else {
+            return Ok(false);
+        };
+        let orders = timada_orders::Command::new(self.store.clone(), tenant_id);
+        let Some(order) = orders.load_order(order_id).await? else {
+            return Ok(false);
+        };
+        if order.refund_awaited_since().is_none() {
+            return Ok(false);
+        }
+        reconcile_refunds(
+            &self.payments,
+            &account,
+            tenant_id,
+            self.store.clone(),
+            &order.cart_id,
+            &order.payment.payment_id,
+        )
+        .await?;
+        Ok(orders
+            .load_order(order_id)
+            .await?
+            .is_some_and(|order| order.refund_awaited_since().is_none()))
     }
 
     /// How long the shop `tenant_id` lets an order whose money was taken
