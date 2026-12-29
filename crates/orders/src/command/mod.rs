@@ -44,7 +44,8 @@ use crate::aggregator::{
     LanguageGiven, LanguageSet, LineUnfilled, MailClaimed, MailDeferred, MailFailed, MailSent,
     MailUndeliverable, MethodAdded, MethodChanged, MethodRemoved, NewsletterOptInSet,
     NewsletterOptedIn, OffersGranted, OffersTaken, Owed as MailOwed, Paid, PaidWith,
-    PaymentCancelled, PaymentRefused, PaymentReleased, PaymentRequested, PaymentReturnRefused,
+    PaymentCancelled, PaymentRefused, PaymentReleased, PaymentRequested, PaymentReturnAwaited,
+    PaymentReturnConfirmed, PaymentReturnFailed, PaymentReturnFailureTold, PaymentReturnRefused,
     PaymentReturnRequested, PaymentReturned, PaymentsDisabled, PaymentsEnabled, Placed,
     QuantitySet, RefundAwaited, RefundConfirmed, RefundFailed, RefundFailureTold, RefundRequested,
     Refunded, Released as ReferenceReleased, ReplacementAccepted, ReplacementDeclined,
@@ -184,6 +185,37 @@ pub struct ReturnedPayment {
     pub code: String,
 }
 
+/// The refund a payment of a cart went back by, the money having been
+/// taken, and where it stands with the provider since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnRefund {
+    pub payment_id: String,
+    /// The provider's id of the refund.
+    pub refund_id: String,
+    /// Whether the money went back, is on its way, or never arrived.
+    pub standing: RefundStanding,
+    /// Unix seconds since which the provider holds it without having made
+    /// it, while it does.
+    pub awaited_since: Option<u64>,
+    /// What never arrived, once it failed: minor units of `currency`.
+    pub amount_cents: u64,
+    pub currency: String,
+    /// The provider's word for why it failed, when it failed and gave one.
+    pub failure: Option<String>,
+    /// Unix seconds it was recorded failed.
+    pub failed_at: Option<u64>,
+    /// Unix seconds the shop's merchants were mailed that it failed.
+    pub failure_told_at: Option<u64>,
+}
+
+/// A payment given back whose refund failed, with who is owed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedReturn<'a> {
+    /// The address the shopper asked to pay with.
+    pub email: &'a str,
+    pub refund: &'a ReturnRefund,
+}
+
 /// A payment asked to go back to the shopper and not given back yet.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingReturn {
@@ -250,6 +282,10 @@ pub struct CheckoutRequest {
     /// The provider would not give its payment back, for good: what it
     /// said. The merchant settles it in the provider's own dashboard.
     pub return_refused: Option<String>,
+    /// The refund its payment went back by, when the money had been taken,
+    /// and where it stands. The shop's business, not a storefront's.
+    #[serde(skip)]
+    pub refund: Option<ReturnRefund>,
 }
 
 /// A node that took a request to pay on.
@@ -320,12 +356,14 @@ impl CartState {
     /// Whether the cart may be dropped at `now` (unix seconds): not an
     /// order, not dropped already, no event for `idle_secs`, and nothing
     /// about it that could still move money: no payment open, none on its
-    /// way back, no request to pay waiting for its answer.
+    /// way back, no refund of one the provider still holds, no request to
+    /// pay waiting for its answer.
     pub fn is_idle(&self, now: u64, idle_secs: u64) -> bool {
         !self.is_checked_out()
             && !self.is_expired()
             && !self.is_paying()
             && self.return_requested_at().is_none()
+            && self.refund_awaited_since().is_none()
             && self.unanswered_since().is_none()
             && now.saturating_sub(self.updated_at) >= idle_secs
     }
@@ -430,6 +468,39 @@ impl CartState {
             .collect()
     }
 
+    /// The refund the payment with that provider id went back by, when the
+    /// money had been taken.
+    pub fn return_refund(&self, payment_id: &str) -> Option<&ReturnRefund> {
+        self.requests
+            .iter()
+            .filter_map(|r| r.refund.as_ref())
+            .find(|refund| refund.payment_id == payment_id)
+    }
+
+    /// Unix seconds since which the cart waits for the provider to make a
+    /// refund it gave a payment back by: the longest waiting.
+    pub fn refund_awaited_since(&self) -> Option<u64> {
+        self.requests
+            .iter()
+            .filter_map(|r| r.refund.as_ref()?.awaited_since)
+            .min()
+    }
+
+    /// The payments given back whose refund failed: the shopper paid, has
+    /// no order for it and no money, and the shop owes it another way.
+    pub fn failed_returns(&self) -> Vec<FailedReturn<'_>> {
+        self.requests
+            .iter()
+            .filter_map(|r| {
+                let refund = r.refund.as_ref()?;
+                (refund.standing == RefundStanding::Failed).then_some(FailedReturn {
+                    email: &r.email,
+                    refund,
+                })
+            })
+            .collect()
+    }
+
     /// The payments still open whose checkout holds have lapsed at `now`:
     /// opened `held_secs` or more ago, on a cart that is no order yet, and
     /// not being given back. What the dashboard cancels with the provider.
@@ -482,6 +553,10 @@ pub fn cart_projection<E: Executor>() -> Projection<E, CartState> {
         .handler(on_payment_returned())
         .handler(on_payment_return_requested())
         .handler(on_payment_return_refused())
+        .handler(on_payment_return_awaited())
+        .handler(on_payment_return_confirmed())
+        .handler(on_payment_return_failed())
+        .handler(on_payment_return_failure_told())
         .handler(on_payment_cancelled())
         .handler(on_checkout_claimed())
         .handler(on_discount_applied())
@@ -588,6 +663,7 @@ async fn on_checkout_requested(
         answer: None,
         returning: None,
         return_refused: None,
+        refund: None,
     });
     cart.updated_at = event.timestamp;
     Ok(())
@@ -684,6 +760,93 @@ async fn on_payment_returned(
             code: event.data.code.to_owned(),
         })));
         request.returning = None;
+        // Made, until the provider is known to hold it or to have failed.
+        request.refund = event.data.refund_id.as_ref().map(|refund_id| ReturnRefund {
+            payment_id: event.data.payment_id.to_owned(),
+            refund_id: refund_id.to_owned(),
+            standing: RefundStanding::Made,
+            awaited_since: None,
+            amount_cents: 0,
+            currency: String::new(),
+            failure: None,
+            failed_at: None,
+            failure_told_at: None,
+        });
+    }
+    cart.updated_at = event.timestamp;
+    Ok(())
+}
+
+/// The refund of the request `request_id`, when it is the one named.
+fn refund_named<'a>(
+    cart: &'a mut CartState,
+    request_id: &str,
+    refund_id: &str,
+) -> Option<&'a mut ReturnRefund> {
+    cart.requests
+        .iter_mut()
+        .find(|r| r.request_id == request_id)?
+        .refund
+        .as_mut()
+        .filter(|refund| refund.refund_id == refund_id)
+}
+
+#[evento::handler]
+async fn on_payment_return_awaited(
+    event: Event<PaymentReturnAwaited>,
+    cart: &mut CartState,
+) -> anyhow::Result<()> {
+    if let Some(refund) = refund_named(cart, &event.data.request_id, &event.data.refund_id) {
+        refund.standing = RefundStanding::Awaited;
+        refund.awaited_since = Some(event.timestamp);
+    }
+    cart.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_payment_return_confirmed(
+    event: Event<PaymentReturnConfirmed>,
+    cart: &mut CartState,
+) -> anyhow::Result<()> {
+    if let Some(refund) = refund_named(cart, &event.data.request_id, &event.data.refund_id) {
+        refund.standing = RefundStanding::Made;
+        refund.awaited_since = None;
+    }
+    cart.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_payment_return_failed(
+    event: Event<PaymentReturnFailed>,
+    cart: &mut CartState,
+) -> anyhow::Result<()> {
+    if let Some(refund) = refund_named(cart, &event.data.request_id, &event.data.refund_id) {
+        refund.standing = RefundStanding::Failed;
+        refund.awaited_since = None;
+        refund.amount_cents = event.data.amount_cents;
+        refund.currency = event.data.currency.to_owned();
+        refund.failure = event.data.reason.to_owned();
+        refund.failed_at = Some(event.timestamp);
+    }
+    cart.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_payment_return_failure_told(
+    event: Event<PaymentReturnFailureTold>,
+    cart: &mut CartState,
+) -> anyhow::Result<()> {
+    if let Some(refund) = cart
+        .requests
+        .iter_mut()
+        .find(|r| r.request_id == event.data.request_id)
+        .and_then(|r| r.refund.as_mut())
+        .filter(|refund| refund.payment_id == event.data.payment_id)
+    {
+        refund.failure_told_at = Some(event.timestamp);
     }
     cart.updated_at = event.timestamp;
     Ok(())
@@ -3122,6 +3285,17 @@ impl<E: Executor> Command<E> {
     pub async fn load_shipping_methods(&self) -> anyhow::Result<Option<ShippingMethodsState>> {
         shipping_methods_projection()
             .load(crate::value_object::shipping_methods_id())
+            .tenant(&self.tenant)
+            .execute(&self.executor)
+            .await
+    }
+
+    /// The cart as its stream has it, one dropped for idleness
+    /// ([`CartState::is_expired`]) too: what becomes of a refund it gave a
+    /// payment back by is still its own to record.
+    pub async fn load_cart_even_dropped(&self, cart_id: &str) -> anyhow::Result<Option<CartState>> {
+        cart_projection()
+            .load(cart_id)
             .tenant(&self.tenant)
             .execute(&self.executor)
             .await

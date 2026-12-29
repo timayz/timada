@@ -58,6 +58,78 @@ pub async fn cart_refused_returns(
     })
 }
 
+/// A payment given back from a cart whose refund failed at the provider:
+/// the shopper paid, has no order for it and no money, and the shop owes it
+/// another way.
+#[derive(Debug, Clone, FromRow, PartialEq, Eq)]
+pub struct FailedReturnRow {
+    pub tenant_id: String,
+    pub cart_id: String,
+    pub payment_id: String,
+    pub refund_id: String,
+    /// The order the cart became, paid by another payment, when it did.
+    pub order_id: Option<String>,
+    /// The address the shopper asked to pay with.
+    pub email: String,
+    /// Minor units of `currency`.
+    pub amount_cents: i64,
+    pub currency: String,
+    /// The provider's word for why, when it gave one.
+    pub reason: Option<String>,
+    /// Unix seconds.
+    pub failed_at: i64,
+}
+
+/// The payments given back from the carts of a tenant that never arrived,
+/// the latest to fail first: at most `limit` of them.
+pub async fn failed_returns(
+    db: &Db,
+    tenant_id: &str,
+    limit: i64,
+) -> anyhow::Result<Vec<FailedReturnRow>> {
+    db.fetch_all(
+        "SELECT tenant_id, cart_id, payment_id, refund_id, order_id, email, amount_cents,
+            currency, reason, failed_at
+         FROM orders_failed_returns
+         WHERE tenant_id = ?1
+         ORDER BY failed_at DESC, cart_id, payment_id LIMIT ?2",
+        (tenant_id, limit),
+    )
+    .await
+}
+
+/// The payments given back from one cart that never arrived, the first to
+/// fail first.
+pub async fn cart_failed_returns(
+    db: &Db,
+    tenant_id: &str,
+    cart_id: &str,
+) -> anyhow::Result<Vec<FailedReturnRow>> {
+    db.fetch_all(
+        "SELECT tenant_id, cart_id, payment_id, refund_id, order_id, email, amount_cents,
+            currency, reason, failed_at
+         FROM orders_failed_returns
+         WHERE tenant_id = ?1 AND cart_id = ?2
+         ORDER BY failed_at, payment_id",
+        (tenant_id, cart_id),
+    )
+    .await
+}
+
+/// The carts of every tenant that wait for the provider to make the refund
+/// a payment went back by (`Cart::PaymentReturnAwaited`): what the sweep
+/// asks the provider about again, were its word never to come. The longest
+/// waiting first.
+pub async fn return_refunds_awaited(db: &Db, limit: i64) -> anyhow::Result<Vec<crate::PaymentDue>> {
+    db.fetch_all(
+        "SELECT tenant_id, id FROM orders_carts INDEXED BY orders_carts_refund_awaited
+         WHERE refund_awaited_at IS NOT NULL
+         ORDER BY refund_awaited_at, tenant_id, id LIMIT ?1",
+        (limit,),
+    )
+    .await
+}
+
 /// How many carts [`open_carts`] would list.
 pub async fn count_open_carts(db: &Db, tenant_id: &str) -> anyhow::Result<i64> {
     OPEN_CARTS.read(db, tenant_id).await
@@ -154,8 +226,8 @@ impl From<&IdleCart> for CartCursor {
 
 /// The carts of every tenant last changed at `before` (unix seconds) or
 /// earlier that, as the read model sees them, nothing could still move money
-/// for: no order, no payment open, none on its way back, no request to pay
-/// unanswered. What a look for idle carts may drop; the write model decides
+/// for: no order, no payment open, none on its way back, no refund of one
+/// the provider still holds, no request to pay unanswered. What a look for idle carts may drop; the write model decides
 /// each ([`CartState::is_idle`](crate::CartState::is_idle)). A page of
 /// `limit` rows, the ones after `after` when given, oldest first. Read from
 /// `orders_carts_idle`, so a look walks the idle carts, not every open one.
@@ -172,6 +244,7 @@ pub async fn idle_carts_before(
         "SELECT tenant_id, id, updated_at FROM orders_carts
          WHERE status = 'open' AND updated_at <= ?1
            AND return_requested_at IS NULL AND unanswered_since IS NULL
+           AND refund_awaited_at IS NULL
            AND (updated_at > ?2 OR (updated_at = ?2 AND id > ?3))
          ORDER BY updated_at, id LIMIT ?4",
         (before, after_updated_at, after_id, limit),

@@ -437,6 +437,55 @@ pub async fn send_refund_failed_notice(
     Ok(())
 }
 
+/// Tells a member of `tenant_name` that a payment given back to a shopper
+/// with no order placed for it never arrived: the refund of `amount`
+/// (written out, with its currency) of the payment `payment_id` failed at
+/// Stripe, `reason` being Stripe's word for why when it gave one.
+/// `reference` is the order the cart became, paid by another payment, when
+/// it did; `link` leads to that order, or to the list of orders, where the
+/// shopper's address is. The address itself does not travel.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_return_failed_notice(
+    cx: &Cx,
+    to: &str,
+    tenant_name: &str,
+    amount: &str,
+    payment_id: &str,
+    reference: Option<&str>,
+    reason: Option<&str>,
+    link: &str,
+) -> Result<()> {
+    let from = context::<MailSender>(cx).0.clone();
+    let subject =
+        format!("{tenant_name}: a payment of {amount} given back did not reach the shopper");
+    let mail = Mail::builder()
+        .from(from)
+        .to([Mailbox::new(to)?])
+        .subject(&subject)
+        .html(
+            cx,
+            view! {
+                <p>"A shopper of " <strong>(tenant_name)</strong> " paid " <strong>(amount)</strong> " (payment " (payment_id) ") that bought nothing, and the money was sent back. Stripe could not make that refund" if let Some(reason) = reason { " (Stripe said: " (reason) ")" } ". The shopper has not received it."</p>
+                if let Some(reference) = reference {
+                    <p>"It was a second payment of the cart that became order " <strong>(reference)</strong> ", which another payment paid."</p>
+                } else {
+                    <p>"No order was placed with it: what the shopper wanted was gone when the payment came, or the amount did not match."</p>
+                }
+                <p>"The money is back on the shop's Stripe balance, and Stripe will not send it again on its own. Send it to the shopper another way, a bank transfer for instance: ask them where."</p>
+                if reference.is_some() {
+                    <p><a href=(link)>"Open the order"</a></p>
+                } else {
+                    <p><a href=(link)>"Open the orders"</a> ": the payment is listed there with the shopper's address."</p>
+                }
+                <p>"Or open this address: " (link)</p>
+            },
+        )
+        .await?
+        .build()?;
+    send(cx, mail).await?;
+    Ok(())
+}
+
 /// Tells a member of `tenant_name` that order `reference`, whose money was
 /// taken, waits with goods nobody will send, and that it ends on its own at
 /// `ends_at` (unix seconds), with a link to the order. `goods` names the

@@ -3449,6 +3449,163 @@ async fn second_payment_taken(h: &Harness, tenant: &TenantState) -> (String, Str
     (cart_id, second.payment_id.clone())
 }
 
+/// A second payment of a cart, taken with a method whose refund takes days,
+/// goes back by a refund Stripe holds: the cart records it on its way, and
+/// when Stripe says it failed (`refund.failed`), that it never arrived, with
+/// Stripe's reason and what is owed. The orders page lists it with the
+/// shopper's address (#1163).
+#[tokio::test]
+async fn a_payment_given_back_whose_refund_fails_is_recorded_on_its_cart() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let (cart_id, payment_id) = second_payment_taken(&h, &acme).await;
+    let amount = h.stripe.amount_of(&payment_id);
+    h.stripe
+        .refunds_pend
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let body = succeeded(&payment_id);
+    assert_eq!(
+        h.webhook(&acme, &body, signed(&body)).await,
+        Outcome::Returned {
+            code: "duplicate_payment".into()
+        }
+    );
+    let cart = orders.load_cart(&cart_id).await.unwrap().unwrap();
+    let refund = cart.return_refund(&payment_id).unwrap();
+    assert_eq!(refund.refund_id, "re_1");
+    assert_eq!(refund.standing, RefundStanding::Awaited);
+
+    // Still pending: Stripe's word changes nothing.
+    let updated = format!(
+        r#"{{"id":"evt_9","type":"refund.updated","data":{{"object":{{"id":"re_1","payment_intent":"{payment_id}"}}}}}}"#
+    );
+    assert_eq!(
+        h.webhook(&acme, &updated, signed(&updated)).await,
+        Outcome::Reconciled { recorded: 0 }
+    );
+
+    // The shopper's account is closed: the bank sends the money back.
+    h.stripe
+        .refund_stands("re_1", RefundState::Failed, Some("declined"));
+    let failed = format!(
+        r#"{{"id":"evt_10","type":"refund.failed","data":{{"object":{{"id":"re_1","payment_intent":"{payment_id}"}}}}}}"#
+    );
+    assert_eq!(
+        h.webhook(&acme, &failed, signed(&failed)).await,
+        Outcome::Reconciled { recorded: 1 }
+    );
+    let cart = orders.load_cart(&cart_id).await.unwrap().unwrap();
+    let refund = cart.return_refund(&payment_id).unwrap();
+    assert_eq!(refund.standing, RefundStanding::Failed);
+    assert_eq!(refund.failure.as_deref(), Some("declined"));
+    assert_eq!(
+        (refund.amount_cents, refund.currency.as_str()),
+        (amount, "EUR")
+    );
+    // Nothing is asked of Stripe again on its own, and the payment stays
+    // given back: told again, nothing more.
+    assert_eq!(h.stripe.refunds.lock().unwrap().len(), 1);
+    assert_eq!(
+        h.webhook(&acme, &failed, signed(&failed)).await,
+        Outcome::Reconciled { recorded: 0 }
+    );
+    assert_eq!(
+        h.webhook(&acme, &body, signed(&body)).await,
+        Outcome::Returned {
+            code: "duplicate_payment".into()
+        }
+    );
+    assert_eq!(h.stripe.refunds.lock().unwrap().len(), 1);
+
+    timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
+        .run_once(&h.platform.0)
+        .await
+        .unwrap();
+    let owed = timada_orders::failed_returns(&h.db, &acme.id, 10)
+        .await
+        .unwrap();
+    assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0].payment_id, payment_id);
+    assert_eq!(owed[0].amount_cents as u64, amount);
+    assert_eq!(owed[0].order_id, cart.order_id);
+    assert!(owed[0].order_id.is_some());
+    assert!(!owed[0].email.is_empty());
+    h.finish().await;
+}
+
+/// Stripe's word about the refund a payment went back by never comes: the
+/// sweep reads it at Stripe every few hours, and records that it was made
+/// (#1163).
+#[tokio::test]
+async fn the_sweep_reads_the_refund_a_payment_went_back_by_again() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let sweep = PendingPayments::new(
+        h.db.clone(),
+        h.store(&acme),
+        h.payments.clone(),
+        h.goods.clone(),
+    );
+    let (cart_id, payment_id) = second_payment_taken(&h, &acme).await;
+    h.stripe
+        .refunds_pend
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let body = succeeded(&payment_id);
+    assert!(matches!(
+        h.webhook(&acme, &body, signed(&body)).await,
+        Outcome::Returned { .. }
+    ));
+    let read = async || {
+        timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
+            .run_once(&h.platform.0)
+            .await
+            .unwrap();
+    };
+    let standing = async || {
+        let cart = orders.load_cart(&cart_id).await.unwrap().unwrap();
+        cart.return_refund(&payment_id).unwrap().standing
+    };
+
+    // Still on its way: read, and nothing changes.
+    let now = now() as u64;
+    read().await;
+    let waiting = timada_orders::return_refunds_awaited(&h.db, 10)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].id, cart_id);
+    assert_eq!(sweep.sweep(now).await.unwrap(), 0);
+    assert_eq!(standing().await, RefundStanding::Awaited);
+
+    // Stripe makes it. Read a moment ago: left alone for now.
+    h.stripe.refund_stands("re_1", RefundState::Succeeded, None);
+    assert_eq!(sweep.sweep(now + 60).await.unwrap(), 0);
+    assert_eq!(standing().await, RefundStanding::Awaited);
+    // Hours later it is read again (the same sweep takes the money of the
+    // cart's order, held since: that counts too).
+    let later = now + payments::AWAITED_RECHECK_SECS + 1;
+    assert!(sweep.sweep(later).await.unwrap() >= 1);
+    assert_eq!(standing().await, RefundStanding::Made);
+    read().await;
+    assert!(
+        timada_orders::return_refunds_awaited(&h.db, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        timada_orders::failed_returns(&h.db, &acme.id, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    h.finish().await;
+}
+
 #[tokio::test]
 async fn a_payment_given_back_refunds_what_is_left_or_settles_as_refused() {
     let h = harness().await;

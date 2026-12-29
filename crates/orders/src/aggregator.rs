@@ -251,6 +251,51 @@ pub enum Cart {
         reason: String,
         refused_by: String,
     },
+    /// The provider holds the refund a payment went back by
+    /// (`PaymentReturned` with a `refund_id`) and has not made it yet: a
+    /// bank transfer back that takes days. Ended by
+    /// `PaymentReturnConfirmed` or `PaymentReturnFailed`; meanwhile the cart
+    /// is not dropped for idleness. Written by the dashboard, never a
+    /// shopper.
+    PaymentReturnAwaited {
+        request_id: String,
+        payment_id: String,
+        refund_id: String,
+        awaited_by: String,
+    },
+    /// The provider made a refund the cart awaited (`PaymentReturnAwaited`).
+    /// Written by the dashboard, never a shopper.
+    PaymentReturnConfirmed {
+        request_id: String,
+        payment_id: String,
+        refund_id: String,
+        confirmed_by: String,
+    },
+    /// The provider could not make the refund a payment went back by: the
+    /// money (`amount_cents` of `currency`) is back on the shop's balance
+    /// with the provider and the shopper, who paid and has no order for it,
+    /// has nothing, so the shop owes it to them another way. `reason` is the
+    /// provider's word for why, when it gave one. It may come weeks after
+    /// the return, so a cart dropped since (`Expired`) still takes it, and
+    /// the telling that follows. Written by the dashboard, never a shopper.
+    PaymentReturnFailed {
+        request_id: String,
+        payment_id: String,
+        refund_id: String,
+        amount_cents: u64,
+        currency: String,
+        reason: Option<String>,
+        failed_by: String,
+    },
+    /// The shop's merchants are about to be mailed that a payment given
+    /// back never arrived (`PaymentReturnFailed`). Written by the node that
+    /// mails them, before the mail goes out, so the others following the
+    /// tenant leave it be. Written by the dashboard, never a shopper.
+    PaymentReturnFailureTold {
+        request_id: String,
+        payment_id: String,
+        told_by: String,
+    },
     /// A node took the request on: only `claimant` holds the goods and the
     /// code, opens the payment and answers, so the other nodes following the
     /// tenant leave it alone. Unanswered after
@@ -267,8 +312,9 @@ pub enum Cart {
     /// Final: nobody touched the cart for as long as the dashboard keeps an
     /// idle one, and nothing about it could still move money (no payment
     /// open, none on its way back, no request to pay unanswered), so it is
-    /// dropped. It takes no more changes, and to whoever still names it
-    /// there is no such cart: a storefront starts another. Written by the
+    /// dropped. It takes no more changes but what becomes of a refund it
+    /// gave a payment back by (`PaymentReturnFailed`), and to whoever still
+    /// names it there is no such cart: a storefront starts another. Written by the
     /// dashboard, never a shopper.
     Expired {
         expired_by: String,

@@ -204,6 +204,8 @@ async fn on_cart_event<E: Executor>(
     else {
         return Ok(());
     };
+    // What was given back and never arrived outlives the cart.
+    upsert_failed_returns(&db, &event.tenant, &cart).await?;
     // A dropped cart leaves the table; the load reads the stream to its end,
     // so a replay never puts its row back on the way there.
     if cart.is_expired() {
@@ -247,6 +249,49 @@ async fn delete_cart(db: &Db, tenant_id: &str, cart_id: &str) -> anyhow::Result<
     .await
 }
 
+/// Writes a row per payment of the cart that was given back and whose
+/// refund failed, as the write model sees it: a repeat writes the same
+/// values.
+async fn upsert_failed_returns(db: &Db, tenant_id: &str, cart: &CartState) -> anyhow::Result<()> {
+    let failed = cart.failed_returns();
+    if failed.is_empty() {
+        return Ok(());
+    }
+    let env = (tenant_id, cart, failed);
+    db.write(&env, |tx, (tenant_id, cart, failed)| {
+        Box::pin(async move {
+            for owed in failed {
+                execute(
+                    tx,
+                    "INSERT INTO orders_failed_returns (tenant_id, cart_id, payment_id, refund_id,
+                        order_id, email, amount_cents, currency, reason, failed_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT (tenant_id, cart_id, payment_id) DO UPDATE SET
+                        refund_id = excluded.refund_id, order_id = excluded.order_id,
+                        email = excluded.email, amount_cents = excluded.amount_cents,
+                        currency = excluded.currency, reason = excluded.reason,
+                        failed_at = excluded.failed_at",
+                    (
+                        *tenant_id,
+                        cart.id.as_str(),
+                        owed.refund.payment_id.as_str(),
+                        owed.refund.refund_id.as_str(),
+                        cart.order_id.as_deref(),
+                        owed.email,
+                        owed.refund.amount_cents as i64,
+                        owed.refund.currency.as_str(),
+                        owed.refund.failure.as_deref(),
+                        owed.refund.failed_at.unwrap_or(cart.updated_at) as i64,
+                    ),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// Writes the row of a cart as the write model sees it, and moves the count
 /// of open carts when it opened or closed one.
 pub(crate) async fn upsert_cart(db: &Db, tenant_id: &str, cart: &CartState) -> anyhow::Result<()> {
@@ -259,15 +304,16 @@ pub(crate) async fn upsert_cart(db: &Db, tenant_id: &str, cart: &CartState) -> a
                 tx,
                 "INSERT INTO orders_carts (tenant_id, id, order_id, line_count, item_count,
                     created_at, updated_at, status, return_requested_at, unanswered_since,
-                    refused_returns)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                    refused_returns, refund_awaited_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT (tenant_id, id) DO UPDATE SET
                     order_id = excluded.order_id, line_count = excluded.line_count,
                     status = excluded.status,
                     item_count = excluded.item_count, updated_at = excluded.updated_at,
                     return_requested_at = excluded.return_requested_at,
                     unanswered_since = excluded.unanswered_since,
-                    refused_returns = excluded.refused_returns",
+                    refused_returns = excluded.refused_returns,
+                    refund_awaited_at = excluded.refund_awaited_at",
                 (
                     *tenant_id,
                     cart.id.as_str(),
@@ -280,6 +326,7 @@ pub(crate) async fn upsert_cart(db: &Db, tenant_id: &str, cart: &CartState) -> a
                     cart.return_requested_at().map(|at| at as i64),
                     cart.unanswered_since().map(|at| at as i64),
                     refused_returns.as_str(),
+                    cart.refund_awaited_since().map(|at| at as i64),
                 ),
             )
             .await?;

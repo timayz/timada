@@ -8,8 +8,9 @@ mod common;
 
 use common::*;
 use timada_orders::{
-    Command, OrderError, PaymentAnswer, ReturnedPayment, money_owed, payments_due,
-    read_model_subscription, returns_due,
+    Command, OrderError, PaymentAnswer, RefundProgress, RefundStanding, ReturnedPayment,
+    cart_failed_returns, failed_returns, money_owed, payments_due, read_model_subscription,
+    return_refunds_awaited, returns_due,
 };
 
 #[tokio::test]
@@ -358,4 +359,151 @@ async fn a_return_the_provider_refuses_for_good_is_settled() {
         .await
         .unwrap();
     assert!(returns_due(&db, i64::MAX, 10).await.unwrap().is_empty());
+}
+
+/// A payment given back by a refund is followed to that refund's end: on
+/// its way keeps the cart, made lets it go, and a failure weeks later is
+/// recorded on a cart dropped since, with who is owed the money (#1163).
+#[tokio::test]
+async fn the_refund_a_payment_went_back_by_is_followed_also_on_a_dropped_cart() {
+    let (executor, db) = executor_with_pool().await;
+    let orders = Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let mug = product(&catalog, "Mug", 1250, "EUR").await;
+    let cart_id = cart_with(&orders, &mug, 1).await;
+    let (_, payment) = open_payment(&orders, &cart_id, checkout()).await;
+    let read = async || {
+        read_model_subscription::<evento::Turso>(db.clone())
+            .run_once(&executor)
+            .await
+            .unwrap();
+    };
+    let record = async |refund_id: &str, progress: RefundProgress| {
+        orders
+            .record_return_refund(
+                DASHBOARD,
+                &cart_id,
+                &payment.payment_id,
+                refund_id,
+                1250,
+                "eur",
+                &progress,
+            )
+            .await
+            .unwrap()
+    };
+    let failed = || RefundProgress::Failed {
+        reason: Some("declined".to_owned()),
+    };
+    let later = u64::MAX / 2;
+
+    // Not given back yet: no refund to follow.
+    assert!(!record("re_1", RefundProgress::Awaited).await);
+    orders
+        .request_payment_return(DASHBOARD, &cart_id, &payment.payment_id, "out_of_stock")
+        .await
+        .unwrap()
+        .unwrap();
+    orders
+        .return_payment(
+            DASHBOARD,
+            &cart_id,
+            &payment.payment_id,
+            Some("re_1".into()),
+        )
+        .await
+        .unwrap();
+    let cart = orders.load_cart(&cart_id).await.unwrap().unwrap();
+    let refund = cart.return_refund(&payment.payment_id).unwrap();
+    assert_eq!(refund.refund_id, "re_1");
+    assert_eq!(refund.standing, RefundStanding::Made);
+    // Another refund of the payment, made by hand say, is not the cart's;
+    // one that stands made is not said made again.
+    assert!(!record("re_other", failed()).await);
+    assert!(!record("re_1", RefundProgress::Made).await);
+
+    // On its way: the sweep finds the cart, which is not dropped meanwhile.
+    assert!(record("re_1", RefundProgress::Awaited).await);
+    assert!(!record("re_1", RefundProgress::Awaited).await);
+    read().await;
+    let awaited = return_refunds_awaited(&db, 10).await.unwrap();
+    assert_eq!(awaited.len(), 1);
+    assert_eq!(awaited[0].id, cart_id);
+    assert!(
+        !orders
+            .expire_cart(DASHBOARD, &cart_id, later, 0)
+            .await
+            .unwrap()
+    );
+
+    // Made: nothing waits, and the cart goes once idle.
+    assert!(record("re_1", RefundProgress::Made).await);
+    read().await;
+    assert!(return_refunds_awaited(&db, 10).await.unwrap().is_empty());
+    assert!(failed_returns(&db, TENANT, 10).await.unwrap().is_empty());
+    assert!(
+        orders
+            .expire_cart(DASHBOARD, &cart_id, later, 0)
+            .await
+            .unwrap()
+    );
+    assert!(orders.load_cart(&cart_id).await.unwrap().is_none());
+
+    // The bank sends it back weeks later: the dropped cart still takes it.
+    assert!(
+        !orders
+            .claim_return_failure_notice(DASHBOARD, &cart_id, &payment.payment_id)
+            .await
+            .unwrap()
+    );
+    assert!(record("re_1", failed()).await);
+    assert!(!record("re_1", failed()).await);
+    assert!(!record("re_1", RefundProgress::Made).await);
+    assert!(orders.load_cart(&cart_id).await.unwrap().is_none());
+    let cart = orders
+        .load_cart_even_dropped(&cart_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let refund = cart.return_refund(&payment.payment_id).unwrap();
+    assert_eq!(refund.standing, RefundStanding::Failed);
+    assert_eq!(refund.failure.as_deref(), Some("declined"));
+    assert_eq!(
+        (refund.amount_cents, refund.currency.as_str()),
+        (1250, "EUR")
+    );
+
+    // Listed with who is owed it, the cart's own row being gone.
+    read().await;
+    let owed = failed_returns(&db, TENANT, 10).await.unwrap();
+    assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0].cart_id, cart_id);
+    assert_eq!(owed[0].payment_id, payment.payment_id);
+    assert_eq!(owed[0].refund_id, "re_1");
+    assert_eq!(owed[0].order_id, None);
+    assert_eq!(owed[0].email, "ada@example.org");
+    assert_eq!(
+        (owed[0].amount_cents, owed[0].currency.as_str()),
+        (1250, "EUR")
+    );
+    assert_eq!(owed[0].reason.as_deref(), Some("declined"));
+    assert_eq!(
+        cart_failed_returns(&db, TENANT, &cart_id).await.unwrap(),
+        owed
+    );
+    assert!(failed_returns(&db, "other", 10).await.unwrap().is_empty());
+
+    // The telling is taken once.
+    assert!(
+        orders
+            .claim_return_failure_notice(DASHBOARD, &cart_id, &payment.payment_id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !orders
+            .claim_return_failure_notice(DASHBOARD, &cart_id, &payment.payment_id)
+            .await
+            .unwrap()
+    );
 }
