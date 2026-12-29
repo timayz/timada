@@ -2008,3 +2008,116 @@ async fn the_read_model_names_the_orders_nobody_sends() {
     );
     assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
 }
+
+/// An order of `quantity` of a product at `unit_cents` and a plate at
+/// 9.00, under a code taking `bps` off, its money held.
+async fn held_with_code(
+    executor: &evento::Turso,
+    quantity: u32,
+    unit_cents: u64,
+    bps: u32,
+) -> (Orders, String, String) {
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    timada_discounts::Command::new(executor.clone(), TENANT)
+        .create_discount(
+            ALICE,
+            CreateDiscount {
+                code: "CODE".into(),
+                value: DiscountValue::Percent(bps),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mug = product(&catalog, "Mug", unit_cents, "EUR").await;
+    let plate = product(&catalog, "Plate", 900, "EUR").await;
+    let cart_id = cart_with(&orders, &mug, quantity).await;
+    orders
+        .add_to_cart(SHOPPER, &cart_id, item(&plate, None, 1))
+        .await
+        .unwrap();
+    orders
+        .apply_discount(SHOPPER, &cart_id, "CODE")
+        .await
+        .unwrap();
+    let order_id = place(&orders, &cart_id, checkout()).await.order_id;
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Gone.")
+        .await
+        .unwrap();
+    (orders, order_id, mug)
+}
+
+/// With a discount code on an order whose money is only held, what an offer
+/// tells the shopper a cheaper product takes off is what accepting it then
+/// takes off: the code keeps its share of the goods left.
+#[tokio::test]
+async fn a_held_order_under_a_code_loses_what_the_offer_told() {
+    // Two mugs at 12.50 and a plate at 9.00, 10 % off; a cup at 10.00.
+    // Then one at 50.00 and the plate, 20 % off; one at 30.00.
+    for (quantity, unit_cents, bps, cup_cents, less) in
+        [(2, 1250, 1000, 1000, 450), (1, 5000, 2000, 3000, 1600)]
+    {
+        let (executor, _) = executor_with_pool().await;
+        let (orders, order_id, mug) = held_with_code(&executor, quantity, unit_cents, bps).await;
+        let cup = choice("cup", "Cup", cup_cents);
+        orders
+            .offer_replacement(
+                ALICE,
+                &order_id,
+                &mug,
+                None,
+                vec![cup.clone()],
+                now(),
+                ANSWER_SECS,
+            )
+            .await
+            .unwrap();
+        let before = orders.load_order(&order_id).await.unwrap().unwrap();
+        let told = before.replacement_less_cents(&mug, None, Some(&cup));
+        assert_eq!(told, less);
+        orders
+            .accept_replacement(SHOPPER, &order_id, &mug, None, "cup", None, now())
+            .await
+            .unwrap();
+        let after = orders.load_order(&order_id).await.unwrap().unwrap();
+        assert_eq!(before.total_cents - after.total_cents, told);
+        assert_eq!(after.payment.amount_cents, after.total_cents);
+        assert_eq!(after.replacements[0].back_cents, told);
+    }
+}
+
+/// The same for goods that leave a held order under a code: what is told
+/// is what the order then loses, and nothing for goods that are all of it.
+#[tokio::test]
+async fn goods_leaving_a_held_order_under_a_code_take_off_what_was_told() {
+    let (executor, _) = executor_with_pool().await;
+    let (orders, order_id, mug) = held_with_code(&executor, 2, 1250, 1000).await;
+    orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![choice("cup", "Cup", 1000)],
+            now(),
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    let before = orders.load_order(&order_id).await.unwrap().unwrap();
+    let told = before.replacement_less_cents(&mug, None, None);
+    assert_eq!(told, 2250);
+    orders
+        .decline_replacement(ALICE, &order_id, &mug, None, now())
+        .await
+        .unwrap();
+    let after = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(before.total_cents - after.total_cents, told);
+    // The plate is all that is left: taking it out cancels the order.
+    assert_eq!(
+        after.replacement_less_cents(&after.lines[0].product_id, None, None),
+        0
+    );
+}

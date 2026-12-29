@@ -1891,6 +1891,68 @@ impl OrderState {
             .min(self.outstanding_cents())
     }
 
+    /// What the order is worth, its money only held, once the goods of that
+    /// product and variant are settled with `choice` sent in their place or
+    /// with none: its discount, then its total. The discount keeps its
+    /// share of the goods left, the shipping stays what it was, and the
+    /// order is never worth more than it is: nothing more is held on the
+    /// card.
+    fn held_worth_with(
+        &self,
+        product_id: &str,
+        variant_id: Option<&str>,
+        choice: Option<&ReplacementChoice>,
+    ) -> (u64, u64) {
+        let before = self.subtotal_cents();
+        let after: u64 = self
+            .lines
+            .iter()
+            .filter_map(|line| {
+                if line.product_id != product_id || line.variant_id.as_deref() != variant_id {
+                    return Some(line.amount_cents());
+                }
+                choice.map(|choice| {
+                    choice.unit_for(line.unit_amount_cents) * u64::from(line.quantity)
+                })
+            })
+            .sum();
+        let discount = self.discount.as_ref().map_or(0, |discount| {
+            share_of(discount.amount_cents, after, before).min(after)
+        });
+        let shipping = self
+            .shipping_charge
+            .as_ref()
+            .map_or(0, |shipping| shipping.amount_cents);
+        (
+            discount,
+            (after - discount + shipping).min(self.total_cents),
+        )
+    }
+
+    /// What settling the goods of that product and variant with `choice`
+    /// sent in their place, or with none, takes off what the shopper pays:
+    /// what an offer tells them, in its mail and on their order's page, and
+    /// what the answer then does. While the money is only held, what the
+    /// order is worth less, its discount code keeping its share of the
+    /// goods left; once it is taken, what is refunded
+    /// ([`replacement_back_cents`](Self::replacement_back_cents)). Nothing
+    /// for goods that are all the order holds and leave it: the order is
+    /// cancelled whole.
+    pub fn replacement_less_cents(
+        &self,
+        product_id: &str,
+        variant_id: Option<&str>,
+        choice: Option<&ReplacementChoice>,
+    ) -> u64 {
+        if self.is_paid() {
+            return self.replacement_back_cents(product_id, variant_id, choice);
+        }
+        if choice.is_none() && self.is_only(product_id, variant_id) {
+            return 0;
+        }
+        self.total_cents - self.held_worth_with(product_id, variant_id, choice).1
+    }
+
     /// The offer standing for the lines of that product and variant.
     pub fn replacement_offer(
         &self,
@@ -2775,7 +2837,8 @@ impl OrderState {
             let gross: u64 = answer.replaced.iter().map(OrderLine::amount_cents).sum();
             answer.replaced_discount_cents = gross - self.back_of_goods(gross);
         }
-        let before = self.subtotal_cents();
+        // Worked out on the order as it stands too: what the offer told.
+        let (discount_cents, total) = self.held_worth_with(product_id, variant_id, choice);
         let costed = self
             .costs
             .as_ref()
@@ -2821,18 +2884,10 @@ impl OrderState {
             return;
         }
         let after = self.subtotal_cents();
-        let mut total = after;
         if let Some(discount) = self.discount.as_mut() {
-            discount.amount_cents = share_of(discount.amount_cents, after, before).min(after);
+            discount.amount_cents = discount_cents;
             discount.subtotal_cents = after;
-            total -= discount.amount_cents;
         }
-        total += self
-            .shipping_charge
-            .as_ref()
-            .map_or(0, |shipping| shipping.amount_cents);
-        // Never worth more than it was: nothing more is held on the card.
-        let total = total.min(self.total_cents);
         answer.back_cents = self.total_cents - total;
         self.total_cents = total;
         if !self.is_paid() {
