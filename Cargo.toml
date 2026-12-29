@@ -70,6 +70,8 @@ ciborium = "0.2"
 async-stripe = { version = "=1.0.0-rc.9", default-features = false, features = ["rustls-tls-webpki-roots", "rustls-aws-lc-rs"] }
 async-stripe-core = { version = "=1.0.0-rc.9", features = ["payment_intent", "refund", "balance"] }
 async-stripe-types = { version = "=1.0.0-rc.9" }
+# Names the request a call async-stripe keeps in another crate is built from.
+async-stripe-client-core = { version = "=1.0.0-rc.9" }
 # Only names the `Deserialize` bound of async-stripe's `send`; the dashboard never
 # calls it directly.
 miniserde = "0.1"

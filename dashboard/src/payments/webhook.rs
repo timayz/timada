@@ -138,6 +138,8 @@ pub async fn receive(
     let Ok(event) = serde_json::from_slice::<EventHead>(body) else {
         return Ok(Outcome::Rejected);
     };
+    // The events acted on are the ones the payments page asks the merchant's
+    // endpoint for ([`WEBHOOK_EVENTS`](super::WEBHOOK_EVENTS)).
     let payment_id = match event.type_.as_str() {
         "payment_intent.amount_capturable_updated"
         | "payment_intent.succeeded"
