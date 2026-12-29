@@ -161,6 +161,16 @@ again, from the order's page or in Stripe: a second refund would be counted twic
 members who may manage orders are mailed once per refund. A refund made by hand in
 Stripe that fails before the order ever knew it moved no money and is not recorded.
 
+A **payment given back from a cart** (a second payment of a cart, goods gone when it
+came, an amount that does not match) whose money had been taken goes back by a refund
+too, and that refund is followed the same way: on its way (`Cart::PaymentReturnAwaited`,
+which keeps the cart from being dropped), made (`Cart::PaymentReturnConfirmed`), or
+failed (`Cart::PaymentReturnFailed`, which a cart dropped since still takes). The shopper
+of a failed one paid, has no order for it and no money: the members who may manage
+orders are mailed once, and the list of orders shows it under *Given back, never
+arrived* with the shopper's address, the amount and the payment, as does the page of
+the order the cart became when it did. The mail does not carry the address.
+
 ## Setting it up
 
 - **Operator.** A `[payments]` section in the dashboard config enables payments.

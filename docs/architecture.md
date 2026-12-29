@@ -404,7 +404,10 @@ by construction.
    (`Cart::PaymentReturnRequested`) before Stripe is asked, and that it went
    (`Cart::PaymentReturned`) after, only what Stripe has not refunded yet being refunded
    (a refusal for good settles it too, `Cart::PaymentReturnRefused`, shown on the order
-   for the merchant to settle in Stripe), and money Stripe took for an order cancelled
+   for the merchant to settle in Stripe; the refund it went back by is followed to its
+   end like an order's, `Cart::PaymentReturnAwaited`, `PaymentReturnConfirmed`,
+   `PaymentReturnFailed`, the last listed on the orders page and mailed to the
+   merchants), and money Stripe took for an order cancelled
    meanwhile goes back through the order (`Order::RefundRequested`, then Stripe,
    `Refunded`). The money is taken
    (`payments/settle.rs`) once the order asks for it (`Order::CaptureRequested`): at

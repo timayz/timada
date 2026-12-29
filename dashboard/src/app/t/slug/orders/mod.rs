@@ -12,7 +12,7 @@ pub mod order_id;
 use timada_core::page::{Cursor, PageFrom};
 use timada_orders::{
     Command, OrderFilter, OrderStatus, ParcelStatus, STUCK_AFTER_DAYS, Unsent, count_orders,
-    orders_of_tenant, parcels_to_watch, unsent_count,
+    failed_returns, orders_of_tenant, parcels_to_watch, unsent_count,
 };
 use timada_tenancy::PERMISSION_ORDERS_READ;
 use topcoat::{
@@ -41,6 +41,10 @@ const PAGE_SIZE: i64 = 50;
 
 /// The parcels to look at the page lists at most: the longest silent.
 const WATCH_LIMIT: i64 = 200;
+
+/// The payments given back that never arrived the page lists at most: the
+/// latest to fail.
+const NEVER_ARRIVED_LIMIT: i64 = 50;
 
 /// The value of `parcels` that lists the parcels to look at.
 const WATCH: &str = "watch";
@@ -125,6 +129,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .unsent(unsent);
     // Counted on every showing, like the parcels to look at.
     let waiting = unsent_count(pool, &tenant.id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    // Payments given back whose refund failed at Stripe: money the shop
+    // owes a shopper, who may have no order to find it on.
+    let never_arrived = failed_returns(pool, &tenant.id, NEVER_ARRIVED_LIMIT)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
     let waiting_said = match waiting {
@@ -275,6 +284,45 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     <a class=(LINK) href=(&watch_link)>(&watch_count)</a>
                     ": in trouble, late or with no news for a week."
                 </p>
+            }
+
+            if !watching && !never_arrived.is_empty() {
+                section_card(
+                    title: Some("Given back, never arrived"),
+                    description: Some("Payments that bought nothing and were sent back, whose refund failed at Stripe. The shopper has not received the money, which is back on the shop's Stripe balance: send it to them another way, a bank transfer for instance."),
+                    table(
+                        attrs: attributes! { data-returns-failed=(never_arrived.len()) },
+                        table_header(
+                            table_row(
+                                table_head("Shopper")
+                                table_head(attrs: attributes! { class="text-right" }, "Amount")
+                                table_head("Payment")
+                                table_head("Stripe said")
+                                table_head("Failed")
+                                table_head("Order")
+                            )
+                        )
+                        table_body(
+                            for owed in &never_arrived {
+                                table_row(
+                                    attrs: attributes! { data-return-failed=(&owed.payment_id) },
+                                    table_cell((&owed.email))
+                                    table_cell(attrs: attributes! { class="text-right tabular-nums" }, (timada_core::format_money(owed.amount_cents.max(0) as u64, &owed.currency)))
+                                    table_cell(attrs: attributes! { class="font-mono text-xs" }, (&owed.payment_id) " · " (&owed.refund_id))
+                                    table_cell((owed.reason.as_deref().unwrap_or("—")))
+                                    table_cell(<time datetime=(owed.failed_at)>(format_time(owed.failed_at.max(0) as u64))</time>)
+                                    table_cell(
+                                        if let Some(order_id) = &owed.order_id {
+                                            <a class=(LINK) href=(href!(order_id::index, slug: tenant.slug.clone(), order_id: order_id.clone()))>"Open"</a>
+                                        } else {
+                                            "None placed"
+                                        }
+                                    )
+                                )
+                            }
+                        )
+                    )
+                )
             }
 
             if !watching && waiting > 0 {

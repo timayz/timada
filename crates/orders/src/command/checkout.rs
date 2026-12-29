@@ -12,6 +12,7 @@ use crate::aggregator::{
     CheckoutClaimed, CheckoutRequested, Claimed, CostsKept, CostsReckoned, DiscountGranted,
     Discounted, LanguageGiven, LanguageSet, NewsletterOptInSet, NewsletterOptedIn, OffersGranted,
     OffersTaken, Paid, PaidWith, PaymentCancelled, PaymentRefused, PaymentRequested,
+    PaymentReturnAwaited, PaymentReturnConfirmed, PaymentReturnFailed, PaymentReturnFailureTold,
     PaymentReturnRefused, PaymentReturnRequested, PaymentReturned, Placed, Released,
     ShippingCharged, ShippingGranted, ShippingMethodChosen, SourceGiven, SourceSet, TimeZoneGiven,
     TimeZoneSet,
@@ -26,6 +27,7 @@ use crate::value_object::{
 
 use super::{
     CartItem, CartLine, CartState, CheckoutRequest, OrderDiscount, OrderShipping, OrderState,
+    RefundProgress, RefundStanding,
 };
 
 /// How many fresh references are tried before giving up: with 40 bits each,
@@ -1525,6 +1527,136 @@ impl<E: Executor> super::Command<E> {
             }
         }
         Ok(())
+    }
+
+    /// Brings the refund the payment `payment_id` of the cart went back by
+    /// in step with how the provider says it stands (`progress`): on its
+    /// way (`Cart::PaymentReturnAwaited`), made after having been awaited
+    /// (`Cart::PaymentReturnConfirmed`), or failed
+    /// (`Cart::PaymentReturnFailed`, with the `amount_cents` of `currency`
+    /// that never arrived). Whether anything was written: nothing is for a
+    /// refund that already stands so, for a payment the cart did not give
+    /// back by the refund `refund_id`, or for a cart the shop never had. A
+    /// cart dropped for idleness still takes it: a refund may fail weeks
+    /// after it was made.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_return_refund(
+        &self,
+        actor: &str,
+        cart_id: &str,
+        payment_id: &str,
+        refund_id: &str,
+        amount_cents: u64,
+        currency: &str,
+        progress: &RefundProgress,
+        routing_key: Option<String>,
+    ) -> Result<bool, OrderError> {
+        for attempt in 1..=CART_WRITE_ATTEMPTS {
+            let Some(cart) = self.load_cart_even_dropped(cart_id).await? else {
+                return Ok(false);
+            };
+            let Some((request_id, standing)) = cart.requests.iter().find_map(|request| {
+                request
+                    .refund
+                    .as_ref()
+                    .filter(|refund| {
+                        refund.payment_id == payment_id && refund.refund_id == refund_id
+                    })
+                    .map(|refund| (request.request_id.clone(), refund.standing))
+            }) else {
+                return Ok(false);
+            };
+            let mut write = cart.write()?;
+            write.routing_key_opt(routing_key.clone());
+            match (standing, progress) {
+                (RefundStanding::Made, RefundProgress::Awaited) => {
+                    write.event(&PaymentReturnAwaited {
+                        request_id,
+                        payment_id: payment_id.to_owned(),
+                        refund_id: refund_id.to_owned(),
+                        awaited_by: actor.to_owned(),
+                    });
+                }
+                (RefundStanding::Awaited, RefundProgress::Made) => {
+                    write.event(&PaymentReturnConfirmed {
+                        request_id,
+                        payment_id: payment_id.to_owned(),
+                        refund_id: refund_id.to_owned(),
+                        confirmed_by: actor.to_owned(),
+                    });
+                }
+                (
+                    RefundStanding::Made | RefundStanding::Awaited,
+                    RefundProgress::Failed { reason },
+                ) => {
+                    write.event(&PaymentReturnFailed {
+                        request_id,
+                        payment_id: payment_id.to_owned(),
+                        refund_id: refund_id.to_owned(),
+                        amount_cents,
+                        currency: currency.to_ascii_uppercase(),
+                        reason: reason.clone(),
+                        failed_by: actor.to_owned(),
+                    });
+                }
+                _ => return Ok(false),
+            }
+            match write.tenant(&self.tenant).commit(&self.executor).await {
+                Ok(_) => return Ok(true),
+                Err(WriteError::InvalidOriginalVersion) if attempt < CART_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// Takes the telling of the merchants that the payment `payment_id` of
+    /// the cart, given back, never arrived, before the mail goes out:
+    /// whether this caller took it. `false` when the cart does not hold
+    /// that payment's refund as failed, or the telling was taken already,
+    /// by another node say.
+    pub async fn claim_return_failure_notice(
+        &self,
+        actor: &str,
+        cart_id: &str,
+        payment_id: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, OrderError> {
+        for attempt in 1..=CART_WRITE_ATTEMPTS {
+            let Some(cart) = self.load_cart_even_dropped(cart_id).await? else {
+                return Ok(false);
+            };
+            let Some(request_id) = cart.requests.iter().find_map(|request| {
+                request
+                    .refund
+                    .as_ref()
+                    .filter(|refund| {
+                        refund.payment_id == payment_id
+                            && refund.standing == RefundStanding::Failed
+                            && refund.failure_told_at.is_none()
+                    })
+                    .map(|_| request.request_id.clone())
+            }) else {
+                return Ok(false);
+            };
+            let written = cart
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&PaymentReturnFailureTold {
+                    request_id,
+                    payment_id: payment_id.to_owned(),
+                    told_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(true),
+                Err(WriteError::InvalidOriginalVersion) if attempt < CART_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
     }
 
     /// Records that the payment of a request was cancelled with the provider

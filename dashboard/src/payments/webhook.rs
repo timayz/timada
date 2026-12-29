@@ -55,6 +55,12 @@
 //! is told to the merchants ([`refund_failures`](crate::refund_failures)).
 //! The sweep reads the refunds an order still waits for the same way, were
 //! Stripe's word never to come.
+//!
+//! A payment given back from a cart with money taken went back by a refund
+//! too, and that one is followed the same way (#1163): recorded on its way
+//! when Stripe holds it, made once it is, and failed when Stripe says so,
+//! which is told to the merchants with who is owed the money. The shopper
+//! of such a payment paid and has no order for it.
 
 use timada_catalog::CatalogError;
 use timada_discounts::{
@@ -65,7 +71,7 @@ use timada_orders::{CartState, OrderError, PROVIDER_STRIPE, Payment, Released};
 use super::settle::{self, release_reason};
 use super::{
     Account, DASHBOARD_ACTOR, METADATA_CART, METADATA_TENANT, PaymentState, PaymentStatus,
-    Payments, Refused, ReleaseAnswer, signature,
+    Payments, RefundRecord, RefundState, Refused, ReleaseAnswer, signature,
 };
 use crate::cluster::Executor;
 
@@ -177,7 +183,16 @@ pub async fn receive(
         return Ok(Outcome::Ignored);
     };
     if about_refunds {
-        return reconcile_refunds(payments, account, tenant_id, store, &cart_id, &payment_id).await;
+        return reconcile_refunds(
+            payments,
+            account,
+            tenant_id,
+            store,
+            &cart_id,
+            &payment_id,
+            &status.currency,
+        )
+        .await;
     }
     reconcile(payments, account, tenant_id, store, &cart_id, &status).await
 }
@@ -486,8 +501,8 @@ pub async fn give_payment_back(
             .map_or_else(|| code.to_owned(), |returned| returned.code.clone());
         return Ok(Outcome::Returned { code });
     };
-    let refund_id = match release_or_refund(payments, account, status).await {
-        Ok(refund_id) => refund_id,
+    let refund = match release_or_refund(payments, account, status).await {
+        Ok(refund) => refund,
         // Stripe will not, for good (a disputed charge): the return is
         // settled as refused, for the merchant to settle in Stripe, rather
         // than asked again for ever. Any other refusal (a key that may not
@@ -508,20 +523,38 @@ pub async fn give_payment_back(
         Err(err) => return Err(err),
     };
     orders
-        .return_payment(DASHBOARD_ACTOR, cart_id, &status.payment_id, refund_id)
+        .return_payment(
+            DASHBOARD_ACTOR,
+            cart_id,
+            &status.payment_id,
+            refund.as_ref().map(|refund| refund.refund_id.clone()),
+        )
         .await?;
+    // A refund Stripe holds without having made it (a method that takes
+    // days), or one it could not make, is recorded as it stands: the cart
+    // follows it from there.
+    if let Some(refund) = refund.filter(|refund| refund.state != RefundState::Succeeded) {
+        record_return_refund(
+            orders,
+            cart_id,
+            &status.payment_id,
+            &status.currency,
+            &refund,
+        )
+        .await?;
+    }
     Ok(Outcome::Returned { code: pending.code })
 }
 
 /// Asks Stripe to give a payment back: its hold released, or, had it been
 /// taken, what is not refunded yet (by hand in Stripe's own dashboard, say)
-/// refunded under a key of the payment and that amount. The refund's id,
-/// when there is one.
+/// refunded under a key of the payment and that amount. The refund, as
+/// Stripe took it, when there is one.
 async fn release_or_refund(
     payments: &Payments,
     account: &Account,
     status: &PaymentStatus,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<RefundRecord>> {
     let mut amount_cents = status.amount_received;
     if status.state != PaymentState::Captured {
         match payments
@@ -548,18 +581,77 @@ async fn release_or_refund(
         .sum();
     let left = amount_cents.saturating_sub(refunded);
     if left == 0 {
-        return Ok(refunds
-            .iter()
-            .rev()
-            .find(|refund| refund.stands())
-            .map(|refund| refund.refund_id.clone()));
+        return Ok(refunds.into_iter().rev().find(RefundRecord::stands));
     }
     let key = format!("timada-return-{}-{left}", status.payment_id);
     let refund = payments
         .gateway
         .refund(&account.secret_key, &status.payment_id, left, &key)
         .await?;
-    Ok(Some(refund.refund_id))
+    Ok(Some(refund))
+}
+
+/// Records on the cart how the refund its payment went back by stands at
+/// Stripe: whether anything was written. One that failed is the shop's to
+/// pay another way, and said so loudly.
+async fn record_return_refund(
+    orders: &Orders,
+    cart_id: &str,
+    payment_id: &str,
+    currency: &str,
+    refund: &RefundRecord,
+) -> anyhow::Result<bool> {
+    let written = orders
+        .record_return_refund(
+            DASHBOARD_ACTOR,
+            cart_id,
+            payment_id,
+            &refund.refund_id,
+            refund.amount_cents,
+            currency,
+            &refund.progress(),
+        )
+        .await?;
+    if written && !refund.stands() {
+        tracing::error!(tenant = %orders.tenant(), %cart_id, payment = %payment_id, refund = %refund.refund_id, reason = ?refund.failure_reason, "a payment given back never arrived, its refund failed at Stripe: the shop owes it another way");
+    }
+    Ok(written)
+}
+
+/// Brings the refund the payment `payment_id` of the cart went back by in
+/// step with how Stripe says it stands: how many were recorded (one, or
+/// none). `None` for a payment the cart did not give back by a refund,
+/// which is nothing to reconcile; a cart dropped since is still read.
+pub(super) async fn reconcile_return(
+    payments: &Payments,
+    account: &Account,
+    orders: &Orders,
+    cart_id: &str,
+    payment_id: &str,
+    currency: &str,
+) -> anyhow::Result<Option<usize>> {
+    let Some(cart) = orders.load_cart_even_dropped(cart_id).await? else {
+        return Ok(None);
+    };
+    let Some(known) = cart.return_refund(payment_id) else {
+        return Ok(None);
+    };
+    let mut recorded = 0;
+    for refund in payments
+        .gateway
+        .refunds_of(&account.secret_key, payment_id)
+        .await?
+    {
+        if refund.refund_id == known.refund_id
+            && record_return_refund(orders, cart_id, payment_id, currency, &refund).await?
+        {
+            recorded += 1;
+        }
+    }
+    if recorded > 0 {
+        tracing::info!(tenant = %orders.tenant(), %cart_id, payment = %payment_id, "the refund of a payment given back brought in step with Stripe");
+    }
+    Ok(Some(recorded))
 }
 
 /// Brings the refunds of the order made from `cart_id` in step with the
@@ -567,8 +659,10 @@ async fn release_or_refund(
 /// recorded, made or on its way, and one it knows moves to how Stripe says
 /// it stands now (made, or failed). A failed refund the order never knew
 /// (made by hand in Stripe, where the merchant is told) moved no money and
-/// is left out. No order (the payment never became one) is nothing to
-/// reconcile.
+/// is left out. A payment that never became the cart's order was given
+/// back from the cart, if at all: the refund it went back by is brought in
+/// step the same way ([`reconcile_return`]), `currency` being the
+/// payment's; one that was not given back so is nothing to reconcile.
 pub(super) async fn reconcile_refunds(
     payments: &Payments,
     account: &Account,
@@ -576,14 +670,22 @@ pub(super) async fn reconcile_refunds(
     store: Executor,
     cart_id: &str,
     payment_id: &str,
+    currency: &str,
 ) -> anyhow::Result<Outcome> {
     let orders = timada_orders::Command::new(store, tenant_id);
-    let Some(order) = orders.load_order_of_cart(cart_id).await? else {
-        return Ok(Outcome::Ignored);
+    let order = orders
+        .load_order_of_cart(cart_id)
+        .await?
+        .filter(|order| order.payment.payment_id == payment_id);
+    let Some(order) = order else {
+        let recorded =
+            reconcile_return(payments, account, &orders, cart_id, payment_id, currency).await?;
+        return Ok(
+            recorded.map_or(Outcome::Ignored, |recorded| Outcome::Reconciled {
+                recorded,
+            }),
+        );
     };
-    if order.payment.payment_id != payment_id {
-        return Ok(Outcome::Ignored);
-    }
     let mut recorded = 0;
     for refund in payments
         .gateway

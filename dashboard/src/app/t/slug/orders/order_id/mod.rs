@@ -34,7 +34,7 @@ use timada_invoicing::documents_of_order;
 use timada_orders::{
     MAX_NOTE_LEN, MAX_REASON_LEN, MAX_TRACKING_LEN, MAX_TRACKING_URL_LEN, OrderError, OrderMailRow,
     OrderState, OrderStatus, ParcelStatus, RefundStanding, SupplierOrder, Unsent,
-    cart_refused_returns, order_mails, order_state, parcel_of_mail,
+    cart_failed_returns, cart_refused_returns, order_mails, order_state, parcel_of_mail,
 };
 use timada_reviews::review_request_mailed_at;
 use timada_tenancy::{
@@ -168,6 +168,22 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let not_given_back = cart_refused_returns(db, access.tenant_id(), &order.cart_id)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    // Another payment of its cart that was given back and never arrived,
+    // its refund having failed at Stripe: owed to the shopper another way.
+    let never_arrived: Vec<(String, String, String, Option<String>)> =
+        cart_failed_returns(db, access.tenant_id(), &order.cart_id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?
+            .into_iter()
+            .map(|owed| {
+                (
+                    owed.payment_id,
+                    owed.refund_id,
+                    format_money(owed.amount_cents.max(0) as u64, &owed.currency),
+                    owed.reason,
+                )
+            })
+            .collect();
     // The invoicing read model: issued a moment after the payment (or the
     // refund), they show once the read model has them (a moment later).
     let documents = documents_of_order(db, access.tenant_id(), &order.id)
@@ -597,6 +613,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     }
                     for (payment_id, reason) in &not_given_back {
                         fact(term: "Not given back", attrs: attributes! { data-order-not-given-back=(payment_id) }, "another payment of this cart, " (payment_id) ": Stripe said " (reason) " · settle it in Stripe")
+                    }
+                    for (payment_id, refund_id, amount, reason) in &never_arrived {
+                        fact(term: "Given back, never arrived", attrs: attributes! { data-order-return-failed=(payment_id) }, "another payment of this cart, " (payment_id) ": " (amount) " · " (refund_id) if let Some(reason) = reason { " · Stripe said " (reason) } " · the shopper has not received it and the money is back on the shop's Stripe balance: send it to them another way.")
                     }
                     if let Some(at) = order.fulfilled_at {
                         fact(term: "Fulfilled", <time datetime=(at)>(format_time(at))</time>)

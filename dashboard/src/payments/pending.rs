@@ -17,7 +17,8 @@
 //! the order cancelled and refunded (#1096). And a refund the provider
 //! holds without having made it (a method that takes days) is read again
 //! every [`AWAITED_RECHECK_SECS`], were the provider's word that it went
-//! through, or failed, never to come (#1086). So every node
+//! through, or failed, never to come (#1086), the refund a payment went
+//! back from a cart by among them (#1163). So every node
 //! sweeps, on a timer, the orders and carts the read model says are in one
 //! of those states for more than [`ASKED_SECS`], and settles each with the
 //! provider. Two nodes doing it at once ask the provider twice, under the
@@ -36,12 +37,13 @@ use std::time::Duration;
 
 use timada_orders::{
     Declined, OrderError, OrderState, OrderStatus, REPLACEMENT_UNANSWERED_REASON, Unsent,
-    payments_due, refunds_awaited, replacements_due, returns_due, unsent_since,
+    payments_due, refunds_awaited, replacements_due, return_refunds_awaited, returns_due,
+    unsent_since,
 };
 use tokio::task::JoinHandle;
 
 use super::settle::{self, CancelOutcome, CaptureOutcome};
-use super::webhook::{Outcome, reconcile, reconcile_refunds};
+use super::webhook::{Outcome, reconcile, reconcile_refunds, reconcile_return};
 use super::{
     Account, DASHBOARD_ACTOR, PaymentState, Payments, RECHECK_SECS, SuppliedGoods, capture,
 };
@@ -224,8 +226,68 @@ impl PendingPayments {
             }
             lock(&self.recheck_at).insert(key, now + AWAITED_RECHECK_SECS);
         }
+        // The same for the refunds payments went back from a cart by.
+        for row in return_refunds_awaited(&self.db, ORDERS_PER_SWEEP).await? {
+            let key = format!("awaited-return:{}", row.id);
+            if self.left_alone(&key, now) {
+                continue;
+            }
+            match self.read_awaited_return(&row.tenant_id, &row.id).await {
+                Ok(true) => settled += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::error!(tenant = %row.tenant_id, cart = %row.id, error = %err, "the awaited refund of a payment given back not read");
+                }
+            }
+            lock(&self.recheck_at).insert(key, now + AWAITED_RECHECK_SECS);
+        }
         lock(&self.recheck_at).retain(|_, at| *at > now);
         Ok(settled)
+    }
+
+    /// Reads at the provider the refunds the cart `cart_id` gave payments
+    /// back by and still waits for, and records the ones made or failed
+    /// since: whether none is awaited any more. A shop that is suspended,
+    /// or took its account away, is left as it is.
+    async fn read_awaited_return(&self, tenant_id: &str, cart_id: &str) -> anyhow::Result<bool> {
+        let Some(account) = self.account(tenant_id).await? else {
+            return Ok(false);
+        };
+        let orders = timada_orders::Command::new(self.store.clone(), tenant_id);
+        let Some(cart) = orders.load_cart_even_dropped(cart_id).await? else {
+            return Ok(false);
+        };
+        let awaited: Vec<String> = cart
+            .requests
+            .iter()
+            .filter_map(|request| request.refund.as_ref())
+            .filter(|refund| refund.awaited_since.is_some())
+            .map(|refund| refund.payment_id.clone())
+            .collect();
+        if awaited.is_empty() {
+            return Ok(false);
+        }
+        for payment_id in &awaited {
+            // The payment says what currency the refund is in.
+            let status = self
+                .payments
+                .gateway
+                .payment_status(&account.secret_key, payment_id)
+                .await?;
+            reconcile_return(
+                &self.payments,
+                &account,
+                &orders,
+                cart_id,
+                payment_id,
+                &status.currency,
+            )
+            .await?;
+        }
+        Ok(orders
+            .load_cart_even_dropped(cart_id)
+            .await?
+            .is_some_and(|cart| cart.refund_awaited_since().is_none()))
     }
 
     /// Reads at the provider the refunds the order `order_id` waits for,
@@ -250,6 +312,7 @@ impl PendingPayments {
             self.store.clone(),
             &order.cart_id,
             &order.payment.payment_id,
+            &order.payment.currency,
         )
         .await?;
         Ok(orders

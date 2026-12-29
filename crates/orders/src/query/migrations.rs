@@ -11,6 +11,10 @@ pub const MIGRATION_APP: &str = "orders";
 /// [`OrderRecord`](crate::OrderRecord) JSON); a cart's row, the payments of
 /// it the provider would not give back (`refused_returns`); and
 /// `orders_order_mails` where each mail to the shopper about an order stands.
+/// `orders_failed_returns` holds the payments given back from a cart whose
+/// refund failed at the provider, with who is owed the money: its rows stay
+/// when the cart is dropped, and a cart's `refund_awaited_at` says since
+/// when it waits for the provider to make such a refund.
 /// An order's `search_text` is its reference, e-mail address and name as a
 /// search finds them (`timada_core::db::tenant_search_key`), written once:
 /// none of the three changes after the order is placed. Its `source` is
@@ -265,6 +269,30 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
                 ON orders_orders (refund_awaited_at, tenant_id, id)
                 WHERE refund_awaited_at IS NOT NULL;",
         ),
+        // The carts that wait for the provider to make the refund a payment
+        // went back by, and the payments given back that never arrived.
+        Migration::up(
+            "0011_failed_returns",
+            "ALTER TABLE orders_carts ADD COLUMN refund_awaited_at INTEGER;
+        CREATE INDEX orders_carts_refund_awaited
+                ON orders_carts (refund_awaited_at, tenant_id, id)
+                WHERE refund_awaited_at IS NOT NULL;
+        CREATE TABLE orders_failed_returns (
+                tenant_id TEXT NOT NULL,
+                cart_id TEXT NOT NULL,
+                payment_id TEXT NOT NULL,
+                refund_id TEXT NOT NULL,
+                order_id TEXT,
+                email TEXT NOT NULL,
+                amount_cents INTEGER NOT NULL,
+                currency TEXT NOT NULL,
+                reason TEXT,
+                failed_at INTEGER NOT NULL,
+                PRIMARY KEY (tenant_id, cart_id, payment_id)
+            );
+        CREATE INDEX orders_failed_returns_failed
+                ON orders_failed_returns (tenant_id, failed_at);",
+        ),
     ],
 );
 
@@ -280,4 +308,5 @@ pub const TABLES: &[&str] = &[
     "orders_tallies",
     "orders_export_schedules",
     "orders_parcels",
+    "orders_failed_returns",
 ];
