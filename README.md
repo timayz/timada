@@ -120,6 +120,14 @@ v0.3.2 to the release after it:
   lapses;
 - the choice about training crawlers is not followed.
 
+The same release asks one thing more of the dashboard itself. A paid order that waits
+with goods nobody will send is found through columns the release adds, written at the
+order's next event: one already waiting when the node is upgraded is not marked on the
+list of orders, its merchants are not mailed, and it is not refunded when the shop's
+days are over. So on a store that holds paid orders, after `migrate`, run
+`timada-dashboard rebuild orders` on each node (server stopped, one node at a time,
+the others serving meanwhile).
+
 ## License
 
 Timada is source-available, in two parts:
