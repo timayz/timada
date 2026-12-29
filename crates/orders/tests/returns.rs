@@ -100,6 +100,7 @@ async fn a_payment_goes_back_once_for_the_reason_asked_first() {
         Some(PaymentAnswer::Returned(Box::new(ReturnedPayment {
             payment_id: payment.payment_id.clone(),
             code: "out_of_stock".into(),
+            refunded: false,
         })))
     );
     assert_eq!(cart.pending_return(&payment.payment_id), None);
@@ -152,10 +153,11 @@ async fn a_second_payment_of_an_order_goes_back_and_the_first_never_does() {
         .await
         .unwrap();
     let cart = orders.load_cart(&cart_id).await.unwrap().unwrap();
+    // The cart says the money was taken: a storefront words it so (#1088).
     assert_eq!(
         cart.returned_payment(&second.payment_id)
-            .map(|r| r.code.as_str()),
-        Some("duplicate_payment")
+            .map(|r| (r.code.as_str(), r.refunded)),
+        Some(("duplicate_payment", true))
     );
     assert!(matches!(
         cart.request(&second_request).unwrap().answer,

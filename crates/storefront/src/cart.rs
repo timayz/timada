@@ -1080,10 +1080,11 @@ impl Store {
             PaymentAnswer::Refused(code) => {
                 Some(Err(OrderError::PaymentRefused { code: code.clone() }))
             }
-            // Confirmed too late and its hold given back: nothing to
-            // confirm any more, nothing charged.
+            // Confirmed too late and given back: nothing to confirm any
+            // more. Its hold went back, nothing charged, or the money a
+            // method that cannot hold it took is being refunded.
             PaymentAnswer::Returned(returned) => Some(Err(OrderError::PaymentRefused {
-                code: returned_code(&returned.code),
+                code: given_back_code(returned),
             })),
             // Cancelled once what the checkout held had lapsed: the shopper
             // asks to pay again.
@@ -1434,10 +1435,12 @@ pub async fn order_of_cart(cx: &Cx, cart_id: &str) -> Result<Option<OrderState>>
 
 /// The payment of a request that was confirmed too late and given back:
 /// what the checkout held (the goods, the discount's use) had lapsed and
-/// gone to someone else, so there is no order and the hold went back to the
-/// shopper's card, nothing charged. A page waiting for the order checks this
-/// too, and words [`returned_code`] (`payment_returned_out_of_stock`, ...)
-/// to the shopper.
+/// gone to someone else, so there is no order. The hold went back to the
+/// shopper's card, nothing charged; or the money was taken already (a
+/// method that cannot hold it) and is refunded
+/// ([`ReturnedPayment::refunded`]). A page waiting for the order checks
+/// this too, and words [`given_back_code`] (`payment_returned_out_of_stock`,
+/// `payment_refunded_out_of_stock`, ...) to the shopper.
 pub async fn payment_returned(
     cx: &Cx,
     cart_id: &str,
@@ -1457,10 +1460,29 @@ pub fn returned_code(code: &str) -> String {
     format!("payment_returned_{code}")
 }
 
-/// The shopper cancels their order: possible while its money is only held
-/// for goods the shop has not bought from its supplier yet
+/// The same for a payment whose money had been taken and goes back by a
+/// refund: the reason under the `payment_refunded_` prefix, so the wording
+/// can say the money was taken and comes back, and how long that takes.
+pub fn refunded_code(code: &str) -> String {
+    format!("payment_refunded_{code}")
+}
+
+/// The refusal code a page words for `returned`: [`refunded_code`] when its
+/// money had been taken, [`returned_code`] when a hold went back.
+pub fn given_back_code(returned: &ReturnedPayment) -> String {
+    if returned.refunded {
+        refunded_code(&returned.code)
+    } else {
+        returned_code(&returned.code)
+    }
+}
+
+/// The shopper cancels their order: possible while the shop has not bought
+/// its goods from its supplier yet
 /// ([`OrderState::cancellable_by_shopper`]); the hold goes back, nothing is
-/// charged. The order as it then stands, or the refusal
+/// charged, or what a method that cannot hold money took at checkout is
+/// refunded ([`OrderState::is_paid`]). The order as it then stands, or the
+/// refusal
 /// (`order_in_preparation` once it is too late). Like the order itself,
 /// anyone holding the id may: the host decides who (the browser that placed
 /// it, or the signed-in shopper it went to).
@@ -1524,6 +1546,27 @@ pub async fn accepts_business_buyers(cx: &Cx) -> Result<bool> {
         .accepts_business_buyers()
         .await
         .map_err(into_error)
+}
+
+#[cfg(test)]
+mod given_back_tests {
+    use super::*;
+
+    /// A payment whose money was taken reads as refunded, never as
+    /// « nothing was charged » (#1088); a store that does not say (an
+    /// earlier release) reads as before.
+    #[test]
+    fn a_taken_payment_given_back_is_worded_as_a_refund() {
+        let held: ReturnedPayment =
+            serde_json::from_str(r#"{"payment_id":"pi_1","code":"out_of_stock"}"#).unwrap();
+        assert!(!held.refunded);
+        assert_eq!(given_back_code(&held), "payment_returned_out_of_stock");
+        let taken = ReturnedPayment {
+            refunded: true,
+            ..held
+        };
+        assert_eq!(given_back_code(&taken), "payment_refunded_out_of_stock");
+    }
 }
 
 #[cfg(test)]

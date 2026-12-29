@@ -533,6 +533,8 @@ async function buyRoses(
   webhookUrl: string,
   quantity: number,
   address?: () => Promise<void>,
+  // Paid with a method that cannot hold money (iDEAL): taken as they pay.
+  taken = false,
 ) {
   await fillCheckout(page, quantity);
   await address?.();
@@ -540,9 +542,10 @@ async function buyRoses(
   await expect(page).toHaveURL(/\/checkout\/complete\?.*redirect_status=succeeded/, { timeout: 30_000 });
   const intent = stripe.lastIntent()!;
   stripe.pay(intent.id);
+  if (taken) intent.captured = true;
   const body = JSON.stringify({
     id: `evt_${intent.id}`,
-    type: "payment_intent.amount_capturable_updated",
+    type: taken ? "payment_intent.succeeded" : "payment_intent.amount_capturable_updated",
     data: { object: { id: intent.id, object: "payment_intent" } },
   });
   const paid = await request.post(webhookUrl, {
@@ -705,6 +708,32 @@ test("a shopper cancels their order until the shop places it on AliExpress", asy
     });
     await expect(page.getByRole("button", { name: "Place on AliExpress" })).toHaveCount(0);
     expect(aliexpress.orders).toHaveLength(0);
+
+    // Paid with a method that cannot hold money: taken at checkout, the
+    // order paid from the start. The shopper cancels it all the same, and
+    // is told the money comes back, not that nothing was charged (#1088).
+    await buyRoses(page, request, stripe, webhookUrl, 1, undefined, true);
+    const takenIntent = stripe.lastIntent()!;
+    const takenReference = (await page.locator("[data-order-reference]").textContent()) ?? "";
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "paid");
+    const refundMails = await mailCountOf(request, shopper, "Cancelled: your ");
+    await page.getByText("Annuler ma commande").click();
+    await expect(page.locator("[data-order-cancel]")).toContainText(
+      "votre paiement vous est remboursé en totalité, sous 5 à 10 jours ouvrés selon votre banque",
+    );
+    await page.getByRole("button", { name: "Confirmer l'annulation" }).click();
+    await expect(page.locator("[data-order-cancel-notice]")).toHaveText(
+      "Votre commande est annulée : votre paiement vous est remboursé en totalité. L'argent revient sur votre compte sous 5 à 10 jours ouvrés, selon votre banque.",
+    );
+    await expect(page.locator("[data-order-status]")).toHaveAttribute("data-order-status", "cancelled");
+    await expect(page.locator("[data-order-cancel]")).toHaveCount(0);
+    expect(takenIntent.cancelled).toBe(false);
+    expect(stripe.refunds).toEqual([{ payment_intent: takenIntent.id, amount: takenIntent.amount }]);
+    const refunded = await mailTo(request, shopper, "Cancelled: your ", refundMails);
+    expect(refunded.subject).toContain(takenReference);
+    expect(refunded.html).toContain("The money you paid is on its way back");
+    expect(aliexpress.orders).toHaveLength(0);
+    stripe.refunds.length = 0;
 
     // Placed on AliExpress by the merchant: too late to cancel, and paid.
     const second = await buyRoses(page, request, stripe, webhookUrl, 1);

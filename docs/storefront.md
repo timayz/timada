@@ -1062,11 +1062,21 @@ into the tenant's store whenever the merchant changes the Stripe settings.
   goods the shop holds, its money is taken a moment later (`status` `Paid`). Its
   `reference` (`K7Q4-MZP2`) is what a shopper quotes.
 - `cancel_order(cx, order_id)` is the shopper cancelling it, while
-  `OrderState::cancellable_by_shopper()` holds: its money only held, for goods a supplier
-  buys once the order is placed, and the supplier not asked yet. The hold goes back,
-  nothing is charged, a discount code's use returns. Once the shop is buying the goods
-  the dashboard refuses (`order_in_preparation`). Offer it only on an order the shopper
-  holds, as for reviews.
+  `OrderState::cancellable_by_shopper()` holds: an order of goods a supplier buys once
+  it is placed, and the supplier not asked yet. The hold goes back, nothing is charged,
+  a discount code's use returns. An order paid with a method that cannot hold money
+  (iDEAL, Bancontact) is `Paid` from the start and cancelled the same way: what was
+  taken is refunded, which takes days, so word the button and what follows it by
+  `OrderState::is_paid()`. Once the shop is buying the goods the dashboard refuses
+  (`order_in_preparation`). Offer it only on an order the shopper holds, as for
+  reviews.
+- A payment confirmed after what the checkout held went to someone else makes no
+  order and goes back (`payment_outcome` answers `PaymentOutcome::GivenBack` with a
+  code to word). `payment_returned_*` codes say a hold went back, nothing charged;
+  `payment_refunded_*` codes (`given_back_code`, from `ReturnedPayment::refunded`) say
+  the money had been taken and comes back by a refund, days later: say so, and how
+  long it may take. A storefront built on an earlier library reads those as
+  `payment_returned_*`.
 - `answer_replacement(cx, order_id, &ReplacementReply)` is the shopper answering the
   offer the shop made for goods its supplier no longer has (`OrderState::replacement_offers`,
   each with the goods it is about, up to three `choices` and `answer_before`; show them

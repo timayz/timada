@@ -78,7 +78,10 @@ they stand, and what is left is taken otherwise. When the last of it went to som
 else in between, the cart records that the payment goes back (`Cart::PaymentReturnRequested`),
 the hold is given back, the cart records that it went (`Cart::PaymentReturned`) and the
 storefront tells the shopper (`payment_returned_*` codes) instead of waiting for an
-order that will not come. Nothing is charged. A second payment of a cart that is an
+order that will not come. Nothing is charged. When the money had been taken (a method
+that cannot hold it), it is refunded instead, and the page says so: taken, coming back
+in full, within five to ten working days (`payment_refunded_*` codes, from the refund
+`Cart::PaymentReturned` names). A second payment of a cart that is an
 order already goes back the same way; one Stripe did not answer for is given back by the
 sweep a minute later.
 
@@ -109,8 +112,11 @@ once the shop took its Stripe keys away.
 
 The shopper may cancel an order of goods a supplier buys after the sale until the
 shop asks the supplier for them (`/store/orders/{order_id}/cancel`): its hold goes back,
-nothing is charged, and a discount code's use returns. An own-stock order is paid at once
-and is the merchant's to cancel.
+nothing is charged, and a discount code's use returns. One whose money was taken
+already, by a method that cannot hold it or by the merchant with *Take the payment*,
+is cancelled the same way and refunded in full, with the credit note every refund
+gets; its page tells the shopper the money comes back within five to ten working days.
+An own-stock order is paid at once and is the merchant's to cancel.
 
 Goods the supplier no longer has may be replaced by other products of the shop while
 the money is only held (`docs/aliexpress.md`, *Goods AliExpress no longer has*). The

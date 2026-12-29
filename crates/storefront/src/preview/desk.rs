@@ -365,7 +365,8 @@ impl Store {
                 ok(&documents)
             }
             // Settled at once, where a dashboard asks the payment provider
-            // first: a hold is given back, and the order is cancelled.
+            // first: a hold is given back, or money taken at checkout is
+            // refunded, and the order is cancelled.
             ["cancel"] if post => {
                 match orders.request_shopper_cancellation(order_id).await {
                     Ok(CancelPath::Release { payment_id }) => {
@@ -386,7 +387,27 @@ impl Store {
                             .commit(self.local())
                             .await?;
                     }
-                    Ok(_) => {}
+                    Ok(CancelPath::Refund) => {
+                        let order = orders
+                            .load_order(order_id)
+                            .await?
+                            .ok_or(OrderError::OrderNotFound)?;
+                        let outstanding = order.outstanding_cents();
+                        if outstanding > 0 || order.pending_refund.is_some() {
+                            let pending =
+                                orders.request_refund(ACTOR, order_id, outstanding).await?;
+                            orders
+                                .record_refund(
+                                    ACTOR,
+                                    order_id,
+                                    &format!("re_preview_{order_id}"),
+                                    pending.amount_cents,
+                                )
+                                .await?;
+                        }
+                        orders.complete_cancellation(order_id).await?;
+                    }
+                    Ok(CancelPath::Done) => {}
                     Err(err) => return refused(err),
                 }
                 match orders.load_order(order_id).await? {

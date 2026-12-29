@@ -725,13 +725,15 @@ async fn a_hold_about_to_lapse_is_not_ordered_from_the_supplier() {
     assert!(matches!(left, Err(OrderError::OrderFulfilled)), "{left:?}");
 }
 
-/// The shopper cancels a held order of goods a supplier buys, until the
-/// supplier may have it; asked twice, nothing more.
+/// The shopper cancels an order of goods a supplier buys, until the
+/// supplier may have it; asked twice, nothing more. Its hold goes back, or
+/// its money is refunded when a method that cannot hold it took it at
+/// checkout (#1088).
 #[tokio::test]
 async fn the_shopper_cancels_until_the_supplier_may_have_the_order() {
     let (orders, catalog) = store().await;
     let mug = product(&catalog, "Mug", 1250, "EUR").await;
-    let supplied = async || {
+    let placed = async |taken: bool| {
         let cart_id = cart_with(&orders, &mug, 1).await;
         let request_id = orders
             .request_checkout(SHOPPER, &cart_id, checkout())
@@ -764,12 +766,16 @@ async fn the_shopper_cancels_until_the_supplier_may_have_the_order() {
             )
             .await
             .unwrap();
-        orders
-            .place_order(DASHBOARD, &cart_id, payment, None)
-            .await
-            .unwrap()
-            .order_id
+        let placed = if taken {
+            orders
+                .place_paid_order(DASHBOARD, &cart_id, payment, Some("ideal"))
+                .await
+        } else {
+            orders.place_order(DASHBOARD, &cart_id, payment, None).await
+        };
+        placed.unwrap().order_id
     };
+    let supplied = async || placed(false).await;
 
     let order_id = supplied().await;
     let order = orders.load_order(&order_id).await.unwrap().unwrap();
@@ -809,6 +815,50 @@ async fn the_shopper_cancels_until_the_supplier_may_have_the_order() {
         .request_shopper_cancellation(&order_id)
         .await
         .unwrap();
+
+    // Paid at checkout by a method that cannot hold money: the shopper
+    // cancels it all the same, and what was taken is refunded.
+    let order_id = placed(true).await;
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, timada_orders::OrderStatus::Paid);
+    assert!(order.cancellable_by_shopper());
+    let path = orders
+        .request_shopper_cancellation(&order_id)
+        .await
+        .unwrap();
+    assert_eq!(path, CancelPath::Refund);
+    let again = orders
+        .request_shopper_cancellation(&order_id)
+        .await
+        .unwrap();
+    assert_eq!(again, CancelPath::Refund);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert!(!order.cancellable_by_shopper());
+    assert_eq!(order.pending_cancellation.unwrap().requested_by, SHOPPER);
+    let pending = orders
+        .request_refund(SHOPPER, &order_id, order.total_cents)
+        .await
+        .unwrap();
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_shopper", pending.amount_cents)
+        .await
+        .unwrap();
+    orders.complete_cancellation(&order_id).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, timada_orders::OrderStatus::Cancelled);
+    assert_eq!(order.refunded_cents, order.total_cents);
+
+    // Paid so and being placed with the supplier: too late, as for a card.
+    let order_id = placed(true).await;
+    orders
+        .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", 0)
+        .await
+        .unwrap();
+    let late = orders.request_shopper_cancellation(&order_id).await;
+    assert!(
+        matches!(late, Err(OrderError::OrderInPreparation)),
+        "{late:?}"
+    );
 
     // Goods the shop holds are paid for at once: no shopper's cancel.
     let own = held(&orders, &catalog).await;

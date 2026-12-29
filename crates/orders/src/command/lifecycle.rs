@@ -384,7 +384,8 @@ impl<E: Executor> super::Command<E> {
     }
 
     /// The shopper asks for their order to be cancelled, before the provider
-    /// gives the hold back; returns what is left to do. Only while
+    /// gives the hold back, or refunds what a method that cannot hold money
+    /// took at checkout; returns what is left to do. Only while
     /// [`cancellable_by_shopper`](OrderState::cancellable_by_shopper) holds:
     /// once the supplier may have it, or its money is being taken, the shop
     /// is preparing it (`OrderInPreparation`); a fulfilled order is
