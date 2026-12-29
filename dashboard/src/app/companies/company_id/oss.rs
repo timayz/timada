@@ -3,7 +3,9 @@
 //! consumers by every tenant of it, by country and rate, credit notes
 //! deducted. From the shared read model.
 
-use timada_invoicing::{format_amount_fr, format_rate_fr, oss_return, quarter_bounds, quarter_of};
+use timada_invoicing::{
+    format_rate_fr, format_signed_amount_fr, oss_return, quarter_bounds, quarter_of,
+};
 use topcoat::{
     Result,
     context::{Cx, context},
@@ -53,6 +55,9 @@ pub async fn oss(cx: &Cx) -> Result<impl View> {
     let rows = oss_return(context::<Db>(cx), &company.id, from, to)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    let corrects = rows
+        .iter()
+        .any(|row| row.base_cents < 0 || row.vat_cents < 0);
     let id = company.id.clone();
     let link = |quarter: String| {
         href!(oss, company_id: id.clone())
@@ -99,14 +104,27 @@ pub async fn oss(cx: &Cx) -> Result<impl View> {
                         for row in &rows {
                             table_row(
                                 attrs: attributes! { data-oss-row=(format!("{}-{}", row.country, row.rate_bps)) },
-                                table_cell((&row.country))
+                                table_cell(
+                                    (&row.country)
+                                    if row.base_cents < 0 || row.vat_cents < 0 {
+                                        <span class="ml-2 text-xs text-muted-foreground" data-oss-correction="">"correction"</span>
+                                    }
+                                )
                                 table_cell((format_rate_fr(row.rate_bps.max(0) as u32)))
-                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (format_amount_fr(row.base_cents.max(0) as u64, &row.currency)))
-                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-oss-vat="" }, (format_amount_fr(row.vat_cents.max(0) as u64, &row.currency)))
+                                // Signed: a quarter whose credit notes
+                                // come to more than its sales in a country
+                                // is a correction of an earlier one.
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" }, (format_signed_amount_fr(row.base_cents, &row.currency)))
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-oss-vat="" }, (format_signed_amount_fr(row.vat_cents, &row.currency)))
                             )
                         }
                     )
                 )
+                if corrects {
+                    <p class="mt-4 text-sm text-muted-foreground" data-oss-corrections="">
+                        "A negative figure is a correction of an earlier quarter: the credit notes issued this quarter for sales to that country declared before come to more than the quarter's sales there. The scheme takes it by country and by the period the sale was declared in: enter it among the return's corrections of earlier periods, not as a negative sale."
+                    </p>
+                }
             )
         )
     })

@@ -10,7 +10,7 @@
 
 use timada_core::civil::{civil_date, unix_of_date};
 use timada_invoicing::rates::POUND;
-use timada_invoicing::{format_amount_fr, format_rate_fr};
+use timada_invoicing::{format_rate_fr, format_signed_amount_fr};
 use topcoat::{
     Result,
     context::{Cx, context},
@@ -140,7 +140,12 @@ pub async fn uk_vat_return(cx: &Cx) -> Result<impl View> {
     let rows = timada_invoicing::uk_vat_return(context::<Db>(cx), &company.id, from, to)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
-    let pounds = |pence: i64| format_amount_fr(pence.max(0) as u64, POUND);
+    // Signed: three months whose credit notes come to more than their
+    // sales at a rate are written as what they are.
+    let pounds = |pence: i64| format_signed_amount_fr(pence, POUND);
+    let corrects = rows
+        .iter()
+        .any(|row| row.base_pence < 0 || row.vat_pence < 0);
     let sales: i64 = rows.iter().map(|row| row.base_pence).sum();
     let vat: i64 = rows.iter().map(|row| row.vat_pence).sum();
     let id = company.id.clone();
@@ -223,13 +228,23 @@ pub async fn uk_vat_return(cx: &Cx) -> Result<impl View> {
                         for row in &rows {
                             table_row(
                                 attrs: attributes! { data-uk-vat-row=(row.rate_bps) },
-                                table_cell((format_rate_fr(row.rate_bps.max(0) as u32)))
+                                table_cell(
+                                    (format_rate_fr(row.rate_bps.max(0) as u32))
+                                    if row.base_pence < 0 || row.vat_pence < 0 {
+                                        <span class="ml-2 text-xs text-muted-foreground" data-uk-vat-correction="">"correction"</span>
+                                    }
+                                )
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" }, (pounds(row.base_pence)))
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" }, (pounds(row.vat_pence)))
                             )
                         }
                     )
                 )
+                if corrects {
+                    <p class="mt-4 text-sm text-muted-foreground" data-uk-vat-corrections="">
+                        "A negative figure is a correction of an earlier period: the credit notes issued in these three months for sales declared before come to more than the period's sales at that rate. A VAT return takes a credit note in the period it is issued in, so the boxes above count it; a box may be negative."
+                    </p>
+                }
             )
         )
     })

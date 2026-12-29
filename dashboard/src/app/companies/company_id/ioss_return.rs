@@ -9,7 +9,7 @@
 
 use timada_core::civil::{civil_date, unix_of_date};
 use timada_invoicing::rates::EURO;
-use timada_invoicing::{format_amount_fr, format_rate_fr};
+use timada_invoicing::{format_rate_fr, format_signed_amount_fr};
 use topcoat::{
     Result,
     context::{Cx, context},
@@ -136,7 +136,12 @@ pub async fn ioss_return(cx: &Cx) -> Result<impl View> {
     let rows = timada_invoicing::ioss_return(context::<Db>(cx), &company.id, from, to)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
-    let euros = |cents: i64| format_amount_fr(cents.max(0) as u64, EURO);
+    // Signed: a month whose credit notes come to more than its sales in a
+    // country is a correction of an earlier one, and is written as one.
+    let euros = |cents: i64| format_signed_amount_fr(cents, EURO);
+    let corrects = rows
+        .iter()
+        .any(|row| row.base_eur_cents < 0 || row.vat_eur_cents < 0);
     let sales: i64 = rows.iter().map(|row| row.base_eur_cents).sum();
     let vat: i64 = rows.iter().map(|row| row.vat_eur_cents).sum();
     let id = company.id.clone();
@@ -211,7 +216,12 @@ pub async fn ioss_return(cx: &Cx) -> Result<impl View> {
                         for row in &rows {
                             table_row(
                                 attrs: attributes! { data-ioss-row=(format!("{}:{}", row.country, row.rate_bps)) },
-                                table_cell((country_name(&row.country)))
+                                table_cell(
+                                    (country_name(&row.country))
+                                    if row.base_eur_cents < 0 || row.vat_eur_cents < 0 {
+                                        <span class="ml-2 text-xs text-muted-foreground" data-ioss-correction="">"correction"</span>
+                                    }
+                                )
                                 table_cell((format_rate_fr(row.rate_bps.max(0) as u32)))
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" }, (euros(row.base_eur_cents)))
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" }, (euros(row.vat_eur_cents)))
@@ -219,6 +229,11 @@ pub async fn ioss_return(cx: &Cx) -> Result<impl View> {
                         }
                     )
                 )
+                if corrects {
+                    <p class="mt-4 text-sm text-muted-foreground" data-ioss-corrections="">
+                        "A negative figure is a correction of an earlier month: the credit notes issued this month for sales to that country declared before come to more than the month's sales there. The scheme takes it by country and by the period the sale was declared in: enter it among the return's corrections of earlier periods, not as a negative sale. The totals above count it."
+                    </p>
+                }
             )
         )
     })

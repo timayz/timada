@@ -804,6 +804,18 @@ pub fn format_amount_fr(cents: u64, currency: &str) -> String {
     format!("{grouped},{:02}\u{a0}{symbol}", cents % 100)
 }
 
+/// The same for a figure that may be negative, as a return's is when the
+/// credit notes of a period come to more than its sales: `-4167` as
+/// `−41,67 €`, with a true minus sign.
+pub fn format_signed_amount_fr(cents: i64, currency: &str) -> String {
+    let amount = format_amount_fr(cents.unsigned_abs(), currency);
+    if cents < 0 {
+        format!("\u{2212}{amount}")
+    } else {
+        amount
+    }
+}
+
 /// `2000` as `20 %`, `550` as `5,5 %`.
 pub fn format_rate_fr(rate_bps: u32) -> String {
     let whole = rate_bps / 100;
@@ -913,6 +925,17 @@ mod tests {
     fn numbers_money_and_dates_read_the_french_way() {
         assert_eq!(document_label("F2026", 42), "F2026-000042");
         assert_eq!(format_amount_fr(1250, "EUR"), "12,50\u{a0}€");
+        // A return's figure may be negative, and is written as one.
+        assert_eq!(format_signed_amount_fr(4167, "EUR"), "41,67\u{a0}€");
+        assert_eq!(format_signed_amount_fr(0, "EUR"), "0,00\u{a0}€");
+        assert_eq!(
+            format_signed_amount_fr(-4167, "EUR"),
+            "\u{2212}41,67\u{a0}€"
+        );
+        assert_eq!(
+            format_signed_amount_fr(-123_456, "GBP"),
+            "\u{2212}1\u{a0}234,56\u{a0}£"
+        );
         assert_eq!(
             format_amount_fr(123_456_789, "EUR"),
             "1\u{a0}234\u{a0}567,89\u{a0}€"
