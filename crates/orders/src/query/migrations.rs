@@ -36,6 +36,14 @@ pub const MIGRATION_APP: &str = "orders";
 /// path of the shop its shopper last arrived on, `NULL` when the storefront
 /// did not say, or on a row written before it was kept:
 /// [`sales_by_landing`](crate::sales_by_landing) sums a channel's sales by it.
+/// An order's `unsent`, `unsent_since` and `unsent_notice_at` say what it
+/// waits for with nothing on its way (`goods` or `order`,
+/// [`OrderState::unsent`](crate::OrderState::unsent)), since when, and when
+/// its merchants are to be told:
+/// the list of orders, the notice and the payments sweep find it by them. They
+/// are `NULL` on a row written before they were kept, so an order that was
+/// already waiting is not ended until the read model is rebuilt (the README,
+/// *Upgrading*).
 pub const MIGRATIONS: Migrations<'static> = Migrations::new(
     MIGRATION_APP,
     &[

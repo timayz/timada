@@ -722,6 +722,12 @@ order changes:
   decides; once the goods are settled without them, by the sweep or by a member,
   they are mailed which goods left and what is refunded (the *Goods taken out*
   mail, #1154), unless the order is cancelled whole, which its own mail tells.
+  The list, the mail and the sweep find such an order through columns of its row
+  (`unsent`, `unsent_since`, `unsent_notice_at`), written at its next event: on a
+  store that held paid orders before them, run `timada-dashboard rebuild orders`
+  (server stopped, one node at a time) once the release is taken, or an order
+  already waiting is neither listed, mailed about nor refunded past its days
+  (#1156). Its own page reads the order's stream and is right either way.
 - **The documents.** A replacement taken gets a credit note that names what did not
   go and an invoice for what was sent, at the price paid
   ([invoicing.md](invoicing.md#goods-sent-in-place-of-others)), issued by
