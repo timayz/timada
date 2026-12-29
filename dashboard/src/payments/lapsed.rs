@@ -8,11 +8,13 @@
 //! payment is still open past the hold, and cancels the payment with the
 //! provider while nobody confirmed it (`Cart::PaymentCancelled`): the
 //! shopper asks to pay again, and nothing was charged. A payment the
-//! provider is settling, or paid already, is left to the webhook. One the
-//! shopper confirmed, its money held, is what the webhook turns into the
-//! order: the sweep does it in the webhook's place ([`webhook::reconcile`]),
-//! so an order is placed even when the webhook was lost, or the merchant's
-//! endpoint does not send that event.
+//! provider is settling is left to the webhook. One the shopper confirmed,
+//! its money held on a card or taken at once by a method that cannot hold
+//! it (iDEAL, Bancontact), is what the webhook turns into the order: the
+//! sweep does it in the webhook's place ([`webhook::reconcile`]), so an
+//! order is placed, or the money given back when its goods or its code went
+//! meanwhile, even when the webhook was lost, or the merchant's endpoint
+//! does not send that event.
 //!
 //! The sweep goes shop by shop, a page of carts each, and the next sweep
 //! goes on where a page stopped: a shop with many such carts delays its own
@@ -41,9 +43,8 @@ use crate::cluster::Executor;
 /// sweep, which goes on after them.
 const CARTS_PER_TENANT: i64 = 200;
 
-/// How long a payment the sweep left alone (paid, its webhook to come; being
-/// settled by the provider) waits before the sweep asks the provider about
-/// it again.
+/// How long a payment the sweep left alone (being settled by the provider)
+/// waits before the sweep asks the provider about it again.
 pub const RECHECK_SECS: u64 = 600;
 
 /// Unix seconds now.
@@ -192,8 +193,10 @@ impl LapsedCheckouts {
                     }
                     // Confirmed, its webhook not come: the order is placed
                     // from here, as the webhook would (a second placing is
-                    // the same order).
-                    Cancellation::Authorized => {
+                    // the same order), its money held, or taken already by
+                    // a method that cannot hold it. Goods or a code that
+                    // went meanwhile give the money back instead.
+                    Cancellation::Authorized | Cancellation::Paid => {
                         let status = self
                             .payments
                             .gateway
@@ -212,8 +215,8 @@ impl LapsedCheckouts {
                     }
                     // The webhook settles it; asked about again later if
                     // still open.
-                    Cancellation::Confirming | Cancellation::Paid => {
-                        tracing::debug!(%tenant_id, cart = %cart.id, payment = %payment_id, ?answer, "a lapsed checkout's payment is left to the shopper");
+                    Cancellation::Confirming => {
+                        tracing::debug!(%tenant_id, cart = %cart.id, payment = %payment_id, "a lapsed checkout's payment is left to the provider, which is settling it");
                         lock(&self.recheck_at).insert(payment_id.to_owned(), now + RECHECK_SECS);
                     }
                 }

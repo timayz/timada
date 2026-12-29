@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::{
     Cancellation, CaptureAnswer, METADATA_CART, METADATA_TENANT, NewPayment, OpenPayment,
     PaymentGateway, PaymentState, PaymentStatus, RefundRecord, Refused, ReleaseAnswer,
+    WebhookEndpoint,
 };
 
 #[derive(Default)]
@@ -141,5 +142,10 @@ impl PaymentGateway for FakeGateway {
         _payment_id: &str,
     ) -> anyhow::Result<ReleaseAnswer> {
         anyhow::bail!("the fake provider releases nothing")
+    }
+
+    async fn webhook_endpoints(&self, _secret_key: &str) -> anyhow::Result<Vec<WebhookEndpoint>> {
+        self.reachable()?;
+        Ok(Vec::new())
     }
 }

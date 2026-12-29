@@ -20,6 +20,7 @@
 //! `[payments]` section no tenant takes payments.
 
 mod capture;
+mod endpoint;
 #[cfg(test)]
 pub mod fake;
 mod gateway;
@@ -36,6 +37,7 @@ pub mod webhook;
 use std::sync::Arc;
 
 pub use capture::*;
+pub use endpoint::*;
 pub use gateway::*;
 pub use goods::*;
 pub use lapsed::*;
@@ -48,6 +50,10 @@ use timada_orders::{OrderState, PROVIDER_STRIPE};
 use timada_tenancy::{CompanyState, TenantState};
 
 use crate::seal::Sealer;
+
+/// How long the payments page waits for Stripe to list the account's
+/// endpoints before it is shown without that check.
+pub const ENDPOINT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Who the dashboard's own payment events say did them.
 pub const DASHBOARD_ACTOR: &str = "timada-dashboard";
@@ -185,6 +191,29 @@ impl Payments {
                 OrderPayment::Gone
             }
         })
+    }
+
+    /// What the account's endpoints at Stripe say about `tenant_id`'s
+    /// address, for its payments page; `None` when Stripe could not say in
+    /// [`ENDPOINT_CHECK_TIMEOUT`] (down, or a restricted key that may not
+    /// read them): the page then says nothing rather than wait.
+    pub async fn endpoint_check(
+        &self,
+        account: &Account,
+        tenant_id: &str,
+    ) -> Option<EndpointCheck> {
+        let asked = self.gateway.webhook_endpoints(&account.secret_key);
+        match tokio::time::timeout(ENDPOINT_CHECK_TIMEOUT, asked).await {
+            Ok(Ok(endpoints)) => Some(check_endpoint(&endpoints, tenant_id)),
+            Ok(Err(err)) => {
+                tracing::debug!(tenant = %tenant_id, %err, "the endpoints at Stripe could not be read");
+                None
+            }
+            Err(_) => {
+                tracing::debug!(tenant = %tenant_id, "Stripe did not list its endpoints in time");
+                None
+            }
+        }
     }
 
     /// The tenant's Stripe account, opened; `None` when it set up none or

@@ -86,7 +86,12 @@ challenge left open included; the storefront reads it as `payment_expired` and t
 shopper asks to pay again, nothing having been charged. A payment Stripe is settling is
 left alone and asked about again later. One the shopper confirmed whose webhook never
 came (lost, or the endpoint does not send that event) is turned into its order by the
-sweep, as the webhook would.
+sweep, as the webhook would: its money held on a card, or taken already by a method
+that cannot hold it, the order then paid from its first write. When its goods or its
+code went to someone else meanwhile, the hold is given back, or the money refunded. So
+a shopper who paid with iDEAL through an endpoint that does not send
+`payment_intent.succeeded` waits half an hour on the return page instead of a moment:
+the payments page says when the endpoint lacks an event (*Setting it up*).
 
 A card holds the money for a week. Stripe drops a hold nobody took
 (`payment_intent.canceled`): the order is cancelled, nothing taken, its goods back on
@@ -166,6 +171,16 @@ order does not know yet, and the credit note follows.
      `payment_intent.amount_capturable_updated`, `payment_intent.succeeded`,
      `payment_intent.canceled` and `charge.refunded`.
   3. Paste that endpoint's signing secret (`whsec_…`).
+
+  Once connected, the page reads the account's endpoints from Stripe each time it is
+  shown and warns when the one at that address does not send one of those events
+  (`payments::WEBHOOK_EVENTS`), is disabled, or does not exist: an endpoint set up when
+  cards alone were taken may lack `payment_intent.succeeded`, and nothing else ever
+  says so. The endpoint is told by the end of its address, `/stripe/webhooks/<tenant
+  id>`. The page says nothing when Stripe does not answer within three seconds or the
+  key may not read endpoints (a restricted key without *Webhook Endpoints: Read*), and
+  events forwarded by `stripe listen` belong to no endpoint, so a local shop is told it
+  has none.
 
   "Stop taking payments" stops new checkouts at once: storefronts stop offering the card
   form and new requests to pay are refused. The keys stay, sealed, while anything is held

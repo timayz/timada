@@ -416,6 +416,27 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     await expect(page.locator("[data-publishable-key]")).toHaveText(
       "pk_test_e2e",
     );
+    // The page asks Stripe what the endpoint at that address sends: the
+    // account has none yet, then one set up for cards alone, then all of it.
+    await expect(page.locator('[data-webhook-endpoint="none"]')).toBeVisible();
+    stripe.endpoints = [
+      {
+        url: webhookUrl,
+        enabled_events: [
+          "payment_intent.amount_capturable_updated",
+          "payment_intent.canceled",
+          "charge.refunded",
+        ],
+      },
+    ];
+    await page.reload();
+    await expect(page.locator('[data-webhook-endpoint="lacks"]')).toContainText(
+      "does not send payment_intent.succeeded.",
+    );
+    stripe.endpoints[0].enabled_events.push("payment_intent.succeeded");
+    await page.reload();
+    await expect(page.locator('[data-webhook-endpoint="complete"]')).toBeVisible();
+    await expect(page.locator('[data-webhook-endpoint="lacks"]')).toHaveCount(0);
 
     const key = await mintKey(page, slug, true);
     await app.start(request, key, 2);

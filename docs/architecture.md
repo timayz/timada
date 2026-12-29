@@ -421,7 +421,11 @@ by construction.
    (Stripe still opening the payment under the same key), which it asks again in a
    moment: what Stripe could not be asked at once (a capture, a cancellation, a refund, a
    payment to give back) is settled by the sweep `payments/pending.rs` a minute later,
-   and a request to pay nobody answered is refused by `payments/unanswered.rs`. All of it
+   and a request to pay nobody answered is refused by `payments/unanswered.rs`. A card
+   form left open past the checkout's holds is closed by `payments/lapsed.rs`, which
+   also stands in for a webhook that never came: a payment it finds confirmed, its money
+   held, or taken at once by a method that cannot hold it, is brought in step as the
+   webhook would have (the order placed, or the money given back). All of it
    needs the tenant's keys, so stopping payments (`Tenant::PaymentsStopped`) stops new
    checkouts at once but keeps the keys, sealed, until the merchant forgets them
    (`Tenant::PaymentsForgotten`): never before the stop is eight days old (past a card's

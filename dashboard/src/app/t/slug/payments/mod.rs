@@ -28,7 +28,7 @@ use crate::components::field::{field, field_label};
 use crate::components::input::input;
 use crate::config::Config;
 use crate::db::Db;
-use crate::payments::Payments;
+use crate::payments::{EndpointCheck, Payments, WEBHOOK_EVENTS};
 use crate::ui::{
     Shell, Tone, document, fact, facts, format_time, icons, notice, page_header, section_card,
     status_badge,
@@ -98,6 +98,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         }),
         None => None,
     };
+    // What the account's endpoint at Stripe sends, asked of Stripe itself:
+    // an event it lacks is never an error anywhere, only a notice that does
+    // not come.
+    let payments = context::<Arc<Payments>>(cx);
+    let endpoint = match payments
+        .account_of(&tenant)
+        .map_err(topcoat::Error::from_anyhow)?
+    {
+        Some(account) => payments.endpoint_check(&account, &tenant.id).await,
+        None => None,
+    };
+    let endpoint_warning = endpoint.as_ref().and_then(endpoint_warning);
     let title = format!("Payments · {}", tenant.name);
 
     Ok(view! {
@@ -129,9 +141,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             fact(term: "Publishable key", <code data-publishable-key="">(&settings.publishable_key)</code>)
                             fact(term: "Secret key", "Saved, never shown again")
                             fact(term: "Webhook signing secret", "Saved, never shown again")
+                            if endpoint == Some(EndpointCheck::Complete) {
+                                fact(term: "Endpoint at Stripe", <span data-webhook-endpoint="complete">"Sends every event this shop needs"</span>)
+                            }
                             fact(term: "Since", <time datetime=(settings.configured_at)>(format_time(settings.configured_at))</time>)
                         )
                     </div>
+                    if let Some((kind, warning)) = &endpoint_warning {
+                        alert(
+                            variant: AlertVariant::Warning,
+                            attrs: attributes! { class="mb-4" data-webhook-endpoint=(*kind) },
+                            icon(data: icons::WARNING)
+                            alert_description((warning))
+                        )
+                    }
                     if let Some(stopped) = &stopped {
                         <p class="mb-4 text-sm text-muted-foreground" data-payments-forgetting="">
                             "Payments stopped. The keys stay until you forget them, to settle what is still held. "
@@ -165,10 +188,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         "Under Developers › Webhooks, add an endpoint at "
                         <code class="text-foreground" data-webhook-url="">(&webhook)</code>
                         " for the events "
-                        <code class="text-foreground">"payment_intent.amount_capturable_updated"</code>", "
-                        <code class="text-foreground">"payment_intent.succeeded"</code>", "
-                        <code class="text-foreground">"payment_intent.canceled"</code>" and "
-                        <code class="text-foreground">"charge.refunded"</code>
+                        for (index, event) in WEBHOOK_EVENTS.iter().enumerate() {
+                            (match index {
+                                0 => "",
+                                last if last + 1 == WEBHOOK_EVENTS.len() => " and ",
+                                _ => ", ",
+                            })
+                            <code class="text-foreground">(*event)</code>
+                        }
                         ", and copy its signing secret."
                     </li>
                 </ol>
@@ -198,6 +225,37 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             )
         )
     })
+}
+
+/// What the page warns of when the endpoint at Stripe does not send all the
+/// shop needs, under the name its markup carries; `None` when it does.
+fn endpoint_warning(check: &EndpointCheck) -> Option<(&'static str, String)> {
+    match check {
+        EndpointCheck::Complete => None,
+        EndpointCheck::Lacks(events) => Some((
+            "lacks",
+            format!(
+                "The endpoint in Stripe does not send {}. Add {} to it under Developers › Webhooks: \
+                 what Stripe does not say reaches this shop late, or never (an order paid with \
+                 iDEAL or Bancontact, a refund made in Stripe).",
+                events.join(", "),
+                if events.len() == 1 { "it" } else { "them" },
+            ),
+        )),
+        EndpointCheck::Disabled => Some((
+            "disabled",
+            "The endpoint in Stripe is disabled: Stripe tells this shop nothing. Enable it under \
+             Developers › Webhooks."
+                .to_owned(),
+        )),
+        EndpointCheck::NotFound => Some((
+            "none",
+            "This Stripe account has no endpoint at the address below: Stripe tells this shop \
+             nothing, unless its events are forwarded by other means (the Stripe CLI). Add one \
+             under Developers › Webhooks."
+                .to_owned(),
+        )),
+    }
 }
 
 /// A tenant that stopped taking payments, as its page tells it.

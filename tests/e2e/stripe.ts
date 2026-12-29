@@ -41,6 +41,9 @@ export class FakeStripe {
   readonly intents = new Map<string, Intent>();
   private readonly byKey = new Map<string, string>();
   readonly refunds: { payment_intent: string; amount: number }[] = [];
+  /// The endpoints the merchant added in Stripe's dashboard: where its
+  /// webhooks go, and the events each is sent.
+  endpoints: { url: string; enabled_events: string[]; status?: string }[] = [];
   private server?: http.Server;
 
   async start() {
@@ -95,6 +98,16 @@ export class FakeStripe {
 
   private async handle(req: http.IncomingMessage, body: string) {
     const path = (req.url ?? "").split("?")[0];
+    // stripe-mock lists an endpoint of its own making: the list is kept here.
+    if (req.method === "GET" && path === "/v1/webhook_endpoints") {
+      const data = this.endpoints.map((endpoint, index) => ({
+        id: `we_${index}`,
+        object: "webhook_endpoint",
+        status: "enabled",
+        ...endpoint,
+      }));
+      return { status: 200, json: { object: "list", url: path, has_more: false, data } };
+    }
     const answer = await this.forward(req, body);
     if (req.method === "POST" && path === "/v1/payment_intents") {
       const form = new URLSearchParams(body);

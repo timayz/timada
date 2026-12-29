@@ -51,10 +51,10 @@ use cluster::Cluster;
 use payments::settle::{CancelOutcome, CaptureOutcome};
 use payments::webhook::{Outcome, receive};
 use payments::{
-    ASKED_SECS, Busy, Cancellation, CaptureAnswer, Checkouts, DASHBOARD_ACTOR, LapsedCheckouts,
-    NewPayment, OpenPayment, PaymentGateway, PaymentState, PaymentStatus, Payments,
-    PendingPayments, RECHECK_SECS, RefundRecord, Refused, ReleaseAnswer, SuppliedGoods,
-    UnansweredCheckouts, signature,
+    ASKED_SECS, Busy, Cancellation, CaptureAnswer, Checkouts, DASHBOARD_ACTOR, EndpointCheck,
+    LapsedCheckouts, NewPayment, OpenPayment, PaymentGateway, PaymentState, PaymentStatus,
+    Payments, PendingPayments, RECHECK_SECS, RefundRecord, Refused, ReleaseAnswer, SuppliedGoods,
+    UnansweredCheckouts, WebhookEndpoint, signature,
 };
 use timada_orders::{CaptureClaim, HOLD_EXPIRED_REASON, OrderLine, OrderStatus};
 
@@ -107,6 +107,8 @@ struct FakeStripe {
     refund_refusal: Mutex<Option<Refused>>,
     /// Calls to refund, whatever their answer.
     refund_attempts: std::sync::atomic::AtomicUsize,
+    /// The endpoints the merchant added in Stripe's dashboard.
+    endpoints: Mutex<Vec<WebhookEndpoint>>,
 }
 
 impl FakeStripe {
@@ -387,6 +389,11 @@ impl PaymentGateway for FakeStripe {
                 ReleaseAnswer::Released
             }
         })
+    }
+
+    async fn webhook_endpoints(&self, _secret_key: &str) -> anyhow::Result<Vec<WebhookEndpoint>> {
+        self.reachable()?;
+        Ok(self.endpoints.lock().unwrap().clone())
     }
 }
 
@@ -2789,6 +2796,158 @@ async fn a_payment_taken_when_the_shopper_pays_places_the_order_paid() {
         vec![(payment.payment_id.clone(), 2500)]
     );
     assert!(h.stripe.cancelled.lock().unwrap().is_empty());
+    h.finish().await;
+}
+
+/// A payment taken when the shopper pays whose webhook never comes (lost,
+/// or the endpoint at Stripe does not send `payment_intent.succeeded`,
+/// which cards never needed) is settled by the sweep of lapsed checkouts as
+/// the webhook would have: the order placed, paid, or the money refunded
+/// when its goods went to someone else meanwhile (#1087).
+#[tokio::test]
+async fn a_payment_taken_at_once_whose_webhook_never_came_is_settled_by_the_sweep() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let store = h.store(&acme);
+    let orders = timada_orders::Command::new(store.clone(), &acme.id);
+    let catalog = timada_catalog::Command::new(store, &acme.id);
+    let sweep = LapsedCheckouts::new(h.db.clone(), h.store(&acme), h.payments.clone());
+    h.stripe.pays_with("ideal");
+
+    // Erin pays with iDEAL: her bank is debited.
+    let (erin_cart, _) = h.cart(&acme).await;
+    let PaymentAnswer::Requested(erin) = h.ask(&acme, &erin_cart, Some(2500)).await else {
+        panic!("a payment is opened");
+    };
+    h.stripe.take(&erin.payment_id);
+    // Frank does too, for the last two mugs: by the time anything looks,
+    // their hold lapsed and they went to someone else.
+    let (frank_cart, mug) = h.cart(&acme).await;
+    catalog.set_stock("alice", &mug, None, 2).await.unwrap();
+    let PaymentAnswer::Requested(frank) = h.ask(&acme, &frank_cart, None).await else {
+        panic!("a payment is opened");
+    };
+    catalog
+        .release_stock(
+            DASHBOARD_ACTOR,
+            &frank_cart,
+            &[StockLine {
+                product_id: mug.clone(),
+                variant_id: None,
+                quantity: 2,
+            }],
+        )
+        .await
+        .unwrap();
+    catalog.set_stock("alice", &mug, None, 0).await.unwrap();
+    h.stripe.take(&frank.payment_id);
+    timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
+        .run_once(&h.platform.0)
+        .await
+        .unwrap();
+    let now = now() as u64;
+
+    // No webhook comes. While the holds stand the sweep asks nothing.
+    assert_eq!(sweep.sweep(now).await.unwrap(), 0);
+    assert!(
+        orders
+            .load_order_of_cart(&erin_cart)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Once they lapsed: Erin's payment, found taken, becomes her order,
+    // paid from its first write.
+    let later = now + RESERVATION_SECS;
+    assert_eq!(sweep.sweep(later).await.unwrap(), 0, "nothing is cancelled");
+    let order = orders
+        .load_order_of_cart(&erin_cart)
+        .await
+        .unwrap()
+        .expect("the sweep placed the order of a payment taken at once");
+    assert_eq!(order.payment.payment_id, erin.payment_id);
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert_eq!(order.paid_cents, 2500);
+    assert_eq!(order.paid_with.as_deref(), Some("ideal"));
+    assert_eq!(order.paid_at, Some(order.placed_at));
+    // Frank's bought nothing: no order, and his money goes back.
+    assert!(
+        orders
+            .load_order_of_cart(&frank_cart)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let cart = orders.load_cart(&frank_cart).await.unwrap().unwrap();
+    assert_eq!(
+        cart.returned_payment(&frank.payment_id)
+            .map(|returned| returned.code.as_str()),
+        Some("out_of_stock")
+    );
+    assert_eq!(
+        *h.stripe.refunds.lock().unwrap(),
+        vec![(frank.payment_id.clone(), 2500)]
+    );
+    assert!(h.stripe.cancelled.lock().unwrap().is_empty());
+
+    // Swept again: nothing more, nobody refunded twice.
+    assert_eq!(sweep.sweep(later + RECHECK_SECS).await.unwrap(), 0);
+    assert_eq!(h.stripe.refunds.lock().unwrap().len(), 1);
+    // The webhooks land after all: the same order, the same return.
+    let body = succeeded(&erin.payment_id);
+    assert_eq!(
+        h.webhook(&acme, &body, signed(&body)).await,
+        Outcome::Paid {
+            order_id: order.id.clone()
+        }
+    );
+    let body = succeeded(&frank.payment_id);
+    assert_eq!(
+        h.webhook(&acme, &body, signed(&body)).await,
+        Outcome::Returned {
+            code: "out_of_stock".into()
+        }
+    );
+    assert_eq!(h.stripe.refunds.lock().unwrap().len(), 1);
+    h.finish().await;
+}
+
+/// The payments page asks Stripe what the endpoint at the shop's address
+/// sends: an event it lacks fails nowhere, Stripe only never says it.
+#[tokio::test]
+async fn the_endpoint_at_stripe_is_checked_for_the_events_the_shop_needs() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let account = h.account(&acme).await;
+    let check = async || h.payments.endpoint_check(&account, &acme.id).await;
+    let endpoint = |events: &[&str]| WebhookEndpoint {
+        url: format!("https://timada.example/stripe/webhooks/{}", acme.id),
+        enabled: true,
+        events: events.iter().map(|event| (*event).to_owned()).collect(),
+    };
+
+    // The merchant added none.
+    assert_eq!(check().await, Some(EndpointCheck::NotFound));
+    // One set up when cards alone were taken.
+    *h.stripe.endpoints.lock().unwrap() = vec![endpoint(&[
+        "payment_intent.amount_capturable_updated",
+        "payment_intent.canceled",
+        "charge.refunded",
+    ])];
+    assert_eq!(
+        check().await,
+        Some(EndpointCheck::Lacks(vec!["payment_intent.succeeded"]))
+    );
+    *h.stripe.endpoints.lock().unwrap() = vec![endpoint(&payments::WEBHOOK_EVENTS)];
+    assert_eq!(check().await, Some(EndpointCheck::Complete));
+    // Stripe does not answer: nothing is said, rather than a false alarm.
+    h.stripe
+        .unreachable
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(check().await, None);
     h.finish().await;
 }
 

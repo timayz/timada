@@ -29,6 +29,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use stripe::{ClientBuilder, IdempotencyKey, RequestStrategy, StripeError, StripeRequest};
+use stripe_client_core::{RequestBuilder, StripeMethod};
 use stripe_core::balance::RetrieveForMyAccountBalance;
 use stripe_core::payment_intent::{
     self as intent, CancelPaymentIntent, CancelPaymentIntentCancellationReason,
@@ -73,6 +74,18 @@ pub struct RefundRecord {
     /// Whether the money is on its way back (as opposed to pending, failed
     /// or cancelled).
     pub succeeded: bool,
+}
+
+/// An address the provider sends its notices to, as the merchant set it up
+/// in the provider's own dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookEndpoint {
+    pub url: String,
+    /// Whether the provider sends to it (as opposed to one switched off).
+    pub enabled: bool,
+    /// The events it is sent, as the provider names them; `*` is all of
+    /// them.
+    pub events: Vec<String>,
 }
 
 /// Where a payment stands with the provider.
@@ -126,9 +139,12 @@ pub enum Cancellation {
     /// challenge included, is not this: it is cancelled.
     Confirming,
     /// The shopper confirmed it and the money is held on their card: the
-    /// webhook turns it into the order, or releases it.
+    /// webhook turns it into the order, or releases it, and the sweep does
+    /// when the webhook did not come.
     Authorized,
-    /// The money was taken: the webhook settles it.
+    /// The money was taken, at once by a method that cannot hold it: the
+    /// webhook turns it into the order, or refunds it, and the sweep does
+    /// when the webhook did not come.
     Paid,
 }
 
@@ -243,6 +259,10 @@ pub trait PaymentGateway: Send + Sync {
         secret_key: &str,
         payment_id: &str,
     ) -> anyhow::Result<ReleaseAnswer>;
+    /// The addresses the account sends its notices to. An error is a
+    /// provider that could not be reached, or a key that may not read them
+    /// (a restricted one).
+    async fn webhook_endpoints(&self, secret_key: &str) -> anyhow::Result<Vec<WebhookEndpoint>>;
 }
 
 /// Reads [`Cancellation`] off a payment's status, for one the shopper may
@@ -430,6 +450,32 @@ impl StripeGateway {
         R::Output: miniserde::Deserialize + 'static,
     {
         send(request, None, Some(self.read_timeout), client)
+    }
+}
+
+/// Stripe's list of an account's webhook endpoints. async-stripe has the
+/// call in a crate of its own; the three fields read here do not need it.
+struct ListWebhookEndpoints;
+
+#[derive(miniserde::Deserialize)]
+struct EndpointList {
+    data: Vec<EndpointData>,
+}
+
+#[derive(miniserde::Deserialize)]
+struct EndpointData {
+    url: String,
+    /// `enabled` or `disabled`.
+    status: String,
+    enabled_events: Vec<String>,
+}
+
+impl StripeRequest for ListWebhookEndpoints {
+    type Output = EndpointList;
+
+    fn build(&self) -> RequestBuilder {
+        // An account has sixteen at most.
+        RequestBuilder::new(StripeMethod::Get, "/webhook_endpoints").query(&[("limit", 100)])
     }
 }
 
@@ -674,6 +720,20 @@ impl PaymentGateway for StripeGateway {
         };
         answer(self.payment_status(secret_key, payment_id).await?).ok_or(refused)
     }
+
+    async fn webhook_endpoints(&self, secret_key: &str) -> anyhow::Result<Vec<WebhookEndpoint>> {
+        let client = self.client(secret_key)?;
+        let list = self.read(&ListWebhookEndpoints, &client).await?;
+        Ok(list
+            .data
+            .into_iter()
+            .map(|endpoint| WebhookEndpoint {
+                url: endpoint.url,
+                enabled: endpoint.status != "disabled",
+                events: endpoint.enabled_events,
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -732,6 +792,47 @@ mod tests {
             receipt_email: None,
             description: None,
         }
+    }
+
+    /// Stripe's list of endpoints, as its API documents it.
+    #[tokio::test]
+    async fn the_endpoints_of_an_account_are_read_from_stripe() {
+        let stripe = StripeGateway::new(Some(
+            stand_in(
+                "200 OK",
+                r#"{"object":"list","url":"/v1/webhook_endpoints","has_more":false,"data":[
+                    {"id":"we_1","object":"webhook_endpoint","api_version":null,"application":null,"created":1700000000,"description":null,"enabled_events":["payment_intent.canceled","charge.refunded"],"livemode":false,"metadata":{},"status":"enabled","url":"https://timada.example/stripe/webhooks/t1"},
+                    {"id":"we_2","object":"webhook_endpoint","created":1700000000,"enabled_events":["*"],"livemode":false,"metadata":{},"status":"disabled","url":"https://example.com/hooks"}
+                ]}"#,
+            )
+            .await,
+        ));
+        assert_eq!(
+            stripe.webhook_endpoints("sk_test_123").await.unwrap(),
+            vec![
+                WebhookEndpoint {
+                    url: "https://timada.example/stripe/webhooks/t1".into(),
+                    enabled: true,
+                    events: vec!["payment_intent.canceled".into(), "charge.refunded".into()],
+                },
+                WebhookEndpoint {
+                    url: "https://example.com/hooks".into(),
+                    enabled: false,
+                    events: vec!["*".into()],
+                },
+            ]
+        );
+
+        // A restricted key that may not read them is Stripe's refusal.
+        let refused = StripeGateway::new(Some(
+            stand_in(
+                "403 Forbidden",
+                r#"{"error":{"type":"invalid_request_error","message":"The provided key does not have the required permissions for this endpoint."}}"#,
+            )
+            .await,
+        ));
+        let err = refused.webhook_endpoints("rk_test_123").await.unwrap_err();
+        assert!(refusal(&err).is_some(), "{err:#}");
     }
 
     #[tokio::test]
