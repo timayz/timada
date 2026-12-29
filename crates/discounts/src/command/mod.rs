@@ -200,8 +200,8 @@ impl DiscountState {
     /// when it cannot be used now, or is an amount worth nothing in that
     /// currency (neither its own, nor one an amount was worked out or typed
     /// for).
-    /// Never more than leaves the smallest charge of `currency` to pay
-    /// ([`min_charge_cents`]).
+    /// Never more than leaves an amount a card payment takes in `currency`
+    /// to pay ([`min_charge_cents`]).
     pub fn amount_off(
         &self,
         subtotal_cents: u64,
