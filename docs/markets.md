@@ -250,8 +250,12 @@ where each amount comes from and a field to type one.
 
 A cart in a currency the discount has no amount for (no rate published and
 nothing typed, or a market opened a moment ago) refuses the code with
-`discount_currency`, as before. What is taken off never leaves less than
-the currency's smallest card charge (`min_charge_cents`).
+`discount_currency`, as before. What is taken off never leaves less than a
+card payment takes (`min_charge_cents`): about 0.70 € in every currency
+(0.60 £, 7.50 kr in Sweden), which is more than the payment service's
+smallest charge in each. A charge converted to the currency the shop is
+paid out in must meet that currency's smallest charge too, so thirty pence
+would be refused by a shop paid out in euros.
 
 ## A checkout offer in a country
 

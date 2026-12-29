@@ -118,8 +118,9 @@ async fn what_a_code_takes_off() {
         all.amount_off(1000, "EUR", 0).unwrap(),
         1000 - min_charge_cents("EUR")
     );
-    // A krona order keeps the three kronor its payment takes at least.
-    assert_eq!(all.amount_off(1000, "SEK", 0).unwrap(), 700);
+    // A krona order keeps more than the three kronor a payment in kronor
+    // takes: enough for a shop paid out in another currency.
+    assert_eq!(all.amount_off(1000, "SEK", 0).unwrap(), 250);
 }
 
 #[tokio::test]
