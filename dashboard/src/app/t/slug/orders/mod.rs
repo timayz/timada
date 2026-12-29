@@ -3,15 +3,16 @@
 //! move them along on an order's own page. The list comes from the shared
 //! read model (a moment behind), an order's page reads its stream.
 //! `?parcels=watch` lists instead the parcels to look at: not delivered,
-//! and in trouble, late or with no news for a week.
+//! and in trouble, late or with no news for a week. `?unsent=1` keeps the
+//! orders whose money was taken and that wait with goods nobody will send.
 
 pub mod export;
 pub mod order_id;
 
 use timada_core::page::{Cursor, PageFrom};
 use timada_orders::{
-    Command, OrderFilter, OrderStatus, ParcelStatus, STUCK_AFTER_DAYS, count_orders,
-    orders_of_tenant, parcels_to_watch,
+    Command, OrderFilter, OrderStatus, ParcelStatus, STUCK_AFTER_DAYS, Unsent, count_orders,
+    orders_of_tenant, parcels_to_watch, unsent_count,
 };
 use timada_tenancy::PERMISSION_ORDERS_READ;
 use topcoat::{
@@ -44,6 +45,9 @@ const WATCH_LIMIT: i64 = 200;
 /// The value of `parcels` that lists the parcels to look at.
 const WATCH: &str = "watch";
 
+/// The value of `unsent` the page's own links and form set.
+const UNSENT: &str = "1";
+
 #[topcoat::router::query_params(error = bad_request)]
 struct OrdersQuery {
     /// One of the stored status values; anything else lists every order.
@@ -52,6 +56,9 @@ struct OrdersQuery {
     q: Option<String>,
     /// `watch` lists the parcels to look at instead of the orders.
     parcels: Option<String>,
+    /// Set, only the orders whose money was taken and that wait with goods
+    /// nobody will send.
+    unsent: Option<String>,
     /// The cursor of the row the page starts after (older orders).
     after: Option<String>,
     /// The cursor of the row the page ends before (newer orders).
@@ -69,6 +76,8 @@ struct OrdersLink<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     parcels: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    unsent: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     after: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<&'a str>,
@@ -81,6 +90,7 @@ pub fn orders_of_email_url(cx: &Cx, slug: &str, email: &str) -> String {
             status: None,
             q: Some(email),
             parcels: None,
+            unsent: None,
             after: None,
             before: None,
         })
@@ -108,7 +118,29 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let schedule = schedule_view(cx, &access, timada_orders::ExportKind::Orders).await?;
     let TenantAccess { tenant, .. } = access;
     let pool = context::<Db>(cx);
-    let filter = OrderFilter::default().status(status).search(q);
+    let unsent = query.unsent.as_deref().is_some_and(|set| !set.is_empty());
+    let filter = OrderFilter::default()
+        .status(status)
+        .search(q)
+        .unsent(unsent);
+    // Counted on every showing, like the parcels to look at.
+    let waiting = unsent_count(pool, &tenant.id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
+    let waiting_said = match waiting {
+        1 => "1 paid order waits with goods nobody will send".to_owned(),
+        n => format!("{n} paid orders wait with goods nobody will send"),
+    };
+    let waiting_link = href!(index, slug: tenant.slug.clone())
+        .query(OrdersLink {
+            status: None,
+            q: None,
+            parcels: None,
+            unsent: Some(UNSENT),
+            after: None,
+            before: None,
+        })
+        .resolve(cx);
     let total = count_orders(pool, &tenant.id, &filter)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
@@ -132,6 +164,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             status: None,
             q: None,
             parcels: Some(WATCH),
+            unsent: None,
             after: None,
             before: None,
         })
@@ -164,6 +197,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     status: status.map(OrderStatus::as_str),
                     q,
                     parcels: None,
+                    unsent: unsent.then_some(UNSENT),
                     after,
                     before,
                 })
@@ -243,6 +277,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 </p>
             }
 
+            if !watching && waiting > 0 {
+                <p class="mb-4 text-sm" data-orders-unsent=(waiting)>
+                    <a class=(LINK) href=(&waiting_link)>(&waiting_said)</a>
+                    ": AliExpress will not send them, or was never given the order. Left alone, they are refunded once the days the shop gives are over."
+                </p>
+            }
+
             if !watching {
             section_card(
                 filter_bar(
@@ -259,6 +300,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             <option value=(option.as_str()) selected=(status == Some(option))>(option.label())</option>
                         }
                     )
+                    <label class="flex items-center gap-2 text-sm" for="orders-unsent">
+                        <input type="checkbox" id="orders-unsent" name="unsent" value=(UNSENT) checked=(unsent)>
+                        "Goods nobody sends"
+                    </label>
                     button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Filter")
                 )
                 table(
@@ -274,7 +319,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     )
                     table_body(
                         if rows.is_empty() {
-                            empty_row(colspan: 6, text: "No order yet.")
+                            empty_row(colspan: 6, text: if unsent { "No paid order waits with goods nobody will send." } else { "No order yet." })
                         }
                         for row in &rows {
                             table_row(
@@ -289,7 +334,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 )
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" }, (row.item_count))
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" data-order-total="" }, (row.total_label()))
-                                table_cell(status_badge(tone: order_tone(row.status()), (row.status().label())))
+                                table_cell(
+                                    status_badge(tone: order_tone(row.status()), (row.status().label()))
+                                    if let Some(what) = row.unsent() {
+                                        <span class="ml-1" data-order-unsent=(what.as_str())>status_badge(tone: Tone::Danger, (unsent_label(what)))</span>
+                                    }
+                                )
                             )
                         }
                     )
@@ -319,6 +369,14 @@ pub(crate) fn parcel_label(status: ParcelStatus) -> &'static str {
         ParcelStatus::Delivered => "Delivered",
         ParcelStatus::FailedAttempt => "Delivery attempted, without success",
         ParcelStatus::Exception => "In trouble",
+    }
+}
+
+/// What a paid order waits for with nothing on its way, in a word.
+pub(crate) fn unsent_label(what: Unsent) -> &'static str {
+    match what {
+        Unsent::Goods => "Goods missing",
+        Unsent::Order => "Not placed",
     }
 }
 

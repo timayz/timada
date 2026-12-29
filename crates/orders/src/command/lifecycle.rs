@@ -4,7 +4,7 @@ use crate::aggregator::{
     CancellationRequested, Cancelled, CaptureFailed, CaptureRequested, Fulfilled,
     HoldLapseReminded, InvoicingFailed, InvoicingRequested, Paid, PaymentReleased, RefundRequested,
     Refunded, SettledOutside, SupplierOrderRefused, SupplierOrderRuledOut, SupplierOrderStarted,
-    SupplierOrderUncertain,
+    SupplierOrderUncertain, UnsentGoodsTold,
 };
 use crate::error::OrderError;
 use crate::value_object::{
@@ -12,7 +12,7 @@ use crate::value_object::{
     normalize_tracking, normalize_tracking_url,
 };
 
-use super::{OrderState, OrderStatus, PendingCapture, PendingRefund, SupplierOrder};
+use super::{OrderState, OrderStatus, PendingCapture, PendingRefund, SupplierOrder, Unsent};
 
 /// How many times a write to an order is tried again when another one
 /// landed at the same moment.
@@ -658,6 +658,44 @@ impl<E: Executor> super::Command<E> {
                 .await;
             match written {
                 Ok(_) => return Ok(true),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// Takes the telling of the merchants that the order, its money taken,
+    /// waits with goods nobody will send, before the mail goes out: what it
+    /// waits for and since when, when this caller took it. `None` when it
+    /// is not due at `now` (unix seconds;
+    /// [`unsent_notice_due_at`](OrderState::unsent_notice_due_at)), no
+    /// longer called for (something was offered, the order placed or
+    /// cancelled), or taken already, by another node say.
+    pub async fn claim_unsent_notice(
+        &self,
+        actor: &str,
+        order_id: &str,
+        now: u64,
+        routing_key: Option<String>,
+    ) -> Result<Option<(Unsent, u64)>, OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            if !order.unsent_notice_due_at().is_some_and(|due| due <= now) {
+                return Ok(None);
+            }
+            let unsent = order.unsent();
+            let written = order
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&UnsentGoodsTold {
+                    told_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(unsent),
                 Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
                 Err(err) => return Err(err.into()),
             }

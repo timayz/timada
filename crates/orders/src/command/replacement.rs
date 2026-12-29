@@ -28,11 +28,12 @@ use crate::aggregator::{
 };
 use crate::error::OrderError;
 use crate::value_object::{
-    MAX_REASON_LEN, MAX_REPLACEMENT_CHOICES, MISSING_GOODS_REASON, REPLACEMENT_REFUND_REASON,
-    REPLACEMENT_UNANSWERED_REASON, ReplacementChoice,
+    MAX_REASON_LEN, MAX_REPLACEMENT_CHOICES, MISSING_GOODS_REASON, NOT_ORDERED_REASON,
+    REPLACEMENT_REFUND_REASON, REPLACEMENT_UNANSWERED_REASON, ReplacementChoice,
+    UNSENT_GOODS_REASON,
 };
 
-use super::{CancelPath, OrderState};
+use super::{CancelPath, OrderState, Unsent};
 
 /// How many times a write to an order is tried again when another one
 /// landed at the same moment.
@@ -539,6 +540,112 @@ impl<E: Executor> super::Command<E> {
             match written {
                 Ok(_) if whole => return Ok(Some(Declined::Cancelling(path))),
                 Ok(_) => return Ok(Some(Declined::Dropped)),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// The shop's time to offer something for the goods of that product
+    /// and variant, told missing on an order whose money was taken, is over
+    /// at `now` (`wait_secs` after nothing was offered for them): they are
+    /// settled as if the shopper had taken their money back for them, and
+    /// the rest of the order goes on. What it came to, or `None` when
+    /// there is nothing to settle so: the goods are not missing, an offer
+    /// stands for them (the shopper's answer is waited for instead), the
+    /// time is not over, or the order is not one whose money was taken.
+    /// Refused while another refund of the order is on its way
+    /// (`RefundPending`): asked again once that one is settled.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn expire_missing(
+        &self,
+        actor: &str,
+        order_id: &str,
+        product_id: &str,
+        variant_id: Option<&str>,
+        now: u64,
+        wait_secs: u64,
+        routing_key: Option<String>,
+    ) -> Result<Option<Declined>, OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            let overdue = order.replacement_offer(product_id, variant_id).is_none()
+                && order.unfilled.iter().any(|line| {
+                    line.product_id == product_id
+                        && line.variant_id.as_deref() == variant_id
+                        && line.waiting_since.saturating_add(wait_secs) <= now
+                });
+            if !overdue || !order.replaces_paid() || !order.may_replace() {
+                return Ok(None);
+            }
+            let whole = order.is_only(product_id, variant_id);
+            let path = order.cancel_path();
+            let refund = order.replacement_refund(actor, product_id, variant_id, None)?;
+            let mut write = order.write()?;
+            write
+                .routing_key_opt(routing_key.clone())
+                .event(&ReplacementDeclined {
+                    product_id: product_id.to_owned(),
+                    variant_id: variant_id.map(str::to_owned),
+                    declined_by: actor.to_owned(),
+                });
+            if whole {
+                write.event(&CancellationRequested {
+                    reason: UNSENT_GOODS_REASON.to_owned(),
+                    requested_by: actor.to_owned(),
+                });
+            } else if let Some(refund) = &refund {
+                write.event(refund);
+            }
+            let written = write.tenant(&self.tenant).commit(&self.executor).await;
+            match written {
+                Ok(_) if whole => return Ok(Some(Declined::Cancelling(path))),
+                Ok(_) => return Ok(Some(Declined::Dropped)),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// The shop's time to give the order to its supplier is over at `now`
+    /// (`wait_secs` after its money was taken, the supplier last said no,
+    /// or the shopper last answered an offer): its cancellation is asked
+    /// for, and what it still needs comes back, the money to be refunded.
+    /// `None` when there is nothing to cancel so: the order does not wait
+    /// for its supplier to be given it ([`Unsent::Order`]: it was placed
+    /// since, left, goods of it are missing or offered), or the time is not
+    /// over.
+    pub async fn expire_unordered(
+        &self,
+        actor: &str,
+        order_id: &str,
+        now: u64,
+        wait_secs: u64,
+        routing_key: Option<String>,
+    ) -> Result<Option<CancelPath>, OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            let overdue = matches!(
+                order.unsent(),
+                Some((Unsent::Order, since)) if since.saturating_add(wait_secs) <= now
+            );
+            if !overdue {
+                return Ok(None);
+            }
+            let written = order
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&CancellationRequested {
+                    reason: NOT_ORDERED_REASON.to_owned(),
+                    requested_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(Some(order.cancel_path())),
                 Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
                 Err(err) => return Err(err.into()),
             }

@@ -708,6 +708,16 @@ order changes:
   refunded and the rest of the order goes on. Only an order they were all of is
   cancelled. An order settles one refund at a time, so an answer that asks for one
   while another is on its way is refused for that moment (`refund_pending`).
+- **No offer.** The shop has the same days to offer something, counted from the
+  moment the goods were told missing (or the offer made for them taken back). Past
+  them the sweep settles the goods as it does an offer nobody answered
+  (`expire_missing`): refunded, and the order cancelled when they were all it held
+  (#1096). Until then the order's page says the day at its top, the list of orders
+  marks it *Goods missing* and counts it above its rows (*Goods nobody sends* keeps
+  those alone), and the members who may manage the orders are mailed once, when the
+  goods are found missing, with the goods and the day (`Order::UnsentGoodsTold`,
+  written before the mail goes out). The shopper is told nothing while the shop
+  decides.
 - **The documents.** A replacement taken gets a credit note that names what did not
   go and an invoice for what was sent, at the price paid
   ([invoicing.md](invoicing.md#goods-sent-in-place-of-others)), issued by
@@ -732,6 +742,18 @@ order changes:
   *Replacement offered* template): the payment was taken, what is owed back is
   refunded, and without an answer the goods are refunded and the rest goes on. A
   template a shop rewrote keeps its own wording.
+
+An order whose money was taken while AliExpress has no order for it waits the same
+way (#1096): paid with a method that takes the money at checkout and not placed yet,
+or refused by AliExpress; or a card's money taken by hand before the order was
+placed. A card's hold would have lapsed within the week and cancelled the order;
+here the shop's days stand in for it, counted from the money being taken, AliExpress
+last refusing the order, or the shopper's last answer to an offer, whichever came
+last. Past them the order is cancelled and refunded whole (`expire_unordered`). Its
+page says the day, the list marks it *Not placed*, and the members who manage the
+orders are mailed at once when AliExpress refused it, after a day when nobody placed
+it. Placing it ends the wait. An order of which AliExpress buys nothing any more
+(its AliExpress goods were taken out) is the shop's to send, and left alone.
 
 An order whose money the merchant collected outside timada has nothing to refund
 through Stripe: its goods are not replaced here. One whose every AliExpress order

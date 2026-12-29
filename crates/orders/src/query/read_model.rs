@@ -309,11 +309,15 @@ pub(crate) async fn upsert_order(
                     refunded_cents, discount_id, discount_code, discount_cents, supplier,
                     payment_state, capture_before, capture_requested_at, cancel_requested_at,
                     paid_at, refund_requested_at, hold_reminder_at, state, search_text, source,
-                    replacement_due_at, replacements_wanted)
+                    replacement_due_at, replacements_wanted, unsent, unsent_since,
+                    unsent_notice_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                    ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)
+                    ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33,
+                    ?34)
                  ON CONFLICT (tenant_id, id) DO UPDATE SET
                     status = excluded.status, updated_at = excluded.updated_at,
+                    unsent = excluded.unsent, unsent_since = excluded.unsent_since,
+                    unsent_notice_at = excluded.unsent_notice_at,
                     item_count = excluded.item_count, total_cents = excluded.total_cents,
                     replacement_due_at = excluded.replacement_due_at,
                     replacements_wanted = excluded.replacements_wanted,
@@ -383,6 +387,9 @@ pub(crate) async fn upsert_order(
                     Value::from(order.source.as_ref().map(|source| source.channel())),
                     Value::from(order.replacement_due_at().map(|at| at as i64)),
                     Value::from(i64::from(order.replacements_wanted())),
+                    Value::from(order.unsent().map(|(what, _)| what.as_str())),
+                    Value::from(order.unsent().map(|(_, since)| since as i64)),
+                    Value::from(order.unsent_notice_due_at().map(|at| at as i64)),
                 ]),
             )
             .await?;

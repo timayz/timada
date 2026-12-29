@@ -212,14 +212,16 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
     );
     // The requests to pay are answered off the payments subscription's
     // cursor too, a lane per cart, several carts at once (#467).
-    let checkouts = crate::payments::Checkouts::new(
-        payments.clone(),
-        euro_rates.clone(),
+    let supplied_goods: Arc<dyn crate::payments::SuppliedGoods> =
         Arc::new(crate::aliexpress::payment_reads::AliexpressGoods::new(
             aliexpress.clone(),
             db.clone(),
             local.0.clone(),
-        )),
+        ));
+    let checkouts = crate::payments::Checkouts::new(
+        payments.clone(),
+        euro_rates.clone(),
+        supplied_goods.clone(),
         local.0.clone(),
         cluster::node_name(&cluster),
     );
@@ -457,9 +459,13 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
     let lapsed_checkouts =
         crate::payments::LapsedCheckouts::new(db.clone(), local.0.clone(), payments.clone())
             .start(payments_every);
-    let pending_payments =
-        crate::payments::PendingPayments::new(db.clone(), local.0.clone(), payments.clone())
-            .start(payments_every);
+    let pending_payments = crate::payments::PendingPayments::new(
+        db.clone(),
+        local.0.clone(),
+        payments.clone(),
+        supplied_goods,
+    )
+    .start(payments_every);
     let unanswered_checkouts =
         crate::payments::UnansweredCheckouts::new(db.clone(), local.0.clone())
             .start(payments_every);
@@ -470,6 +476,16 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
         db.clone(),
         local.0.clone(),
         crate::hold_reminders::PlatformMail(background_mail.clone()),
+        url.clone(),
+    )
+    .start(payments_every);
+    // The members who manage orders are told of an order whose money was
+    // taken and that waits with goods nobody will send, with the day it
+    // ends on its own.
+    let unsent_notices = crate::unsent_notices::UnsentNotices::new(
+        db.clone(),
+        local.0.clone(),
+        crate::unsent_notices::PlatformMail(background_mail.clone()),
         url.clone(),
     )
     .start(payments_every);
@@ -730,6 +746,7 @@ pub async fn serve(config: Config, host: Option<String>, port: Option<u16>) -> R
     pending_payments.abort();
     unanswered_checkouts.abort();
     hold_reminders.abort();
+    unsent_notices.abort();
     scheduled_exports.abort();
     search_passes.abort();
     ads_passes.abort();

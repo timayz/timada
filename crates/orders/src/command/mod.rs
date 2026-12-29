@@ -50,7 +50,7 @@ use crate::aggregator::{
     ReplacementDeclined, ReplacementOffered, ReplacementWithdrawn, SettledOutside, ShippingCharged,
     ShippingGranted, ShippingMethodChosen, SourceGiven, SourceSet, StorefrontAddressCleared,
     StorefrontAddressSet, SupplierOrderRefused, SupplierOrderRuledOut, SupplierOrderStarted,
-    SupplierOrderUncertain, TimeZoneGiven, TimeZoneSet,
+    SupplierOrderUncertain, TimeZoneGiven, TimeZoneSet, UnsentGoodsTold,
 };
 use crate::value_object::{
     Browser, OrderCosts, OrderLine, OrderSource, Payment, ReplacementChoice, ShippingAddress,
@@ -1103,6 +1103,21 @@ pub struct OrderState {
     /// supplier was never asked. The shop's business, not a storefront's.
     #[serde(skip)]
     pub supplier_order_version: Option<u16>,
+    /// Unix seconds the supplier was last known to hold no order for it: it
+    /// surely refused the one it was asked for, or the merchant ruled out
+    /// one that never said how it went. `None` when neither happened. The
+    /// shop's business, not a storefront's.
+    #[serde(skip)]
+    pub supplier_none_at: Option<u64>,
+    /// Unix seconds the supplier surely refused the order begun last;
+    /// `None` once it is asked again. The shop's business.
+    #[serde(skip)]
+    pub supplier_refused_at: Option<u64>,
+    /// Unix seconds the merchants were last told that the order waits with
+    /// goods nobody will send ([`unsent`](Self::unsent)). The shop's
+    /// business, not a storefront's.
+    #[serde(skip)]
+    pub unsent_told_at: Option<u64>,
     /// The discount code it was paid with, if any.
     pub discount: Option<OrderDiscount>,
     /// The shipping it was paid with; `None` when shipping was included.
@@ -1248,8 +1263,40 @@ pub struct UnfilledLine {
     pub variant_id: Option<String>,
     /// Why, as the supplier's side told it; empty when a member said so.
     pub reason: String,
-    /// Unix seconds.
+    /// Unix seconds they were first told missing.
     pub found_at: u64,
+    /// Unix seconds since which nothing is offered for them: when they were
+    /// found, or when the offer made for them was taken back. What the time
+    /// the shop has to offer something is counted from.
+    #[serde(default)]
+    pub waiting_since: u64,
+}
+
+/// What a paid order waits for with nothing on its way
+/// ([`OrderState::unsent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsent {
+    /// Goods its supplier cannot fill, with nothing offered in their place.
+    Goods,
+    /// The order itself: its supplier was never given it, or refused it.
+    Order,
+}
+
+impl Unsent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Goods => "goods",
+            Self::Order => "order",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "goods" => Some(Self::Goods),
+            "order" => Some(Self::Order),
+            _ => None,
+        }
+    }
 }
 
 /// What a shopper is offered in place of goods the supplier no longer has.
@@ -1665,6 +1712,91 @@ impl OrderState {
             .min()
     }
 
+    /// What the order waits for with nothing on its way, its money taken,
+    /// and since when (unix seconds): `None` for any other order. The
+    /// shopper paid and nobody is sending them anything, so it does not
+    /// stay so for ever: past the time the shop gives, counted from then,
+    /// the money goes back ([`unsent_due_at`](Self::unsent_due_at)).
+    ///
+    /// Either goods its supplier cannot fill have nothing offered in their
+    /// place ([`Unsent::Goods`]), since the first of them was found, or its
+    /// offer taken back. Or, nothing of it being missing or offered, its
+    /// supplier holds no order for it ([`Unsent::Order`]: never asked, or
+    /// it refused), since the money was taken, the supplier last said no,
+    /// or the shopper last answered an offer, whichever came last. An order
+    /// whose shopper is choosing waits on their answer instead
+    /// ([`replacement_due_at`](Self::replacement_due_at)), and one the
+    /// supplier may have is the supplier's to send.
+    ///
+    /// Only an order whose goods are replaced as a paid order's are
+    /// ([`replaces_paid`](Self::replaces_paid)): one whose money is only
+    /// held ends with its hold, and one settled outside timada has nothing
+    /// to give back through the provider.
+    pub fn unsent(&self) -> Option<(Unsent, u64)> {
+        if !self.replaces_paid() || !self.may_replace() {
+            return None;
+        }
+        let goods = self
+            .unfilled
+            .iter()
+            .filter(|line| {
+                self.replacement_offer(&line.product_id, line.variant_id.as_deref())
+                    .is_none()
+            })
+            .map(|line| line.waiting_since)
+            .min();
+        if let Some(since) = goods {
+            return Some((Unsent::Goods, since));
+        }
+        if !self.unfilled.is_empty()
+            || !self.replacement_offers.is_empty()
+            || self.supplier_order == SupplierOrder::Started
+        {
+            return None;
+        }
+        let since = self
+            .paid_at?
+            .max(self.supplier_none_at.unwrap_or(0))
+            .max(self.replacements.last().map_or(0, |last| last.answered_at));
+        Some((Unsent::Order, since))
+    }
+
+    /// Unix seconds an order that waits with nothing on its way
+    /// ([`unsent`](Self::unsent)) is settled at on its own, the shop giving
+    /// `wait_secs` to do something about it: the goods nobody sends are
+    /// refunded, or the order cancelled and refunded when nothing of it was
+    /// ordered. `None` for an order that does not wait so.
+    pub fn unsent_due_at(&self, wait_secs: u64) -> Option<u64> {
+        self.unsent()
+            .map(|(_, since)| since.saturating_add(wait_secs))
+    }
+
+    /// Unix seconds the merchants are to be told at that the order waits
+    /// with nothing on its way, while it does and they were not told of it
+    /// yet; `None` otherwise. Goods found missing and an order the supplier
+    /// refused are told at once, and again when more goods are found
+    /// missing; an order nobody gave the supplier is told once it waited
+    /// [`UNSENT_NOTICE_AFTER_SECS`](crate::UNSENT_NOTICE_AFTER_SECS), the
+    /// time a shop that places its orders itself is left to do it.
+    pub fn unsent_notice_due_at(&self) -> Option<u64> {
+        let at = match self.unsent()? {
+            (Unsent::Goods, _) => self
+                .unfilled
+                .iter()
+                .filter(|line| {
+                    self.replacement_offer(&line.product_id, line.variant_id.as_deref())
+                        .is_none()
+                })
+                .map(|line| line.found_at)
+                .max()?,
+            (Unsent::Order, since) if self.supplier_refused_at.is_some() => since,
+            (Unsent::Order, since) => since.saturating_add(crate::UNSENT_NOTICE_AFTER_SECS),
+        };
+        self.unsent_told_at
+            .is_none_or(|told| told < at)
+            .then_some(at)
+    }
+
     /// Whether it may be marked as left, for what its supplier will not
     /// send: not while the shopper is choosing a replacement
     /// (`ReplacementPending`), nor while goods are told missing with nothing
@@ -1788,6 +1920,7 @@ pub fn order_projection<E: Executor>() -> Projection<E, OrderState> {
         .handler(on_replacement_withdrawn())
         .handler(on_replacement_accepted())
         .handler(on_replacement_declined())
+        .handler(on_unsent_goods_told())
         .strict()
 }
 
@@ -1889,6 +2022,7 @@ async fn on_supplier_order_started(
     order.supplier_order = SupplierOrder::Started;
     order.supplier_attempt_open = true;
     order.supplier_order_version = Some(event.version);
+    order.supplier_refused_at = None;
     order.updated_at = event.timestamp;
     Ok(())
 }
@@ -1901,6 +2035,8 @@ async fn on_supplier_order_refused(
     // An earlier order that may have gone through keeps the fence.
     if !order.supplier_uncertain {
         order.supplier_order = SupplierOrder::Refused;
+        order.supplier_none_at = Some(event.timestamp);
+        order.supplier_refused_at = Some(event.timestamp);
     }
     order.supplier_attempt_open = false;
     order.updated_at = event.timestamp;
@@ -1926,6 +2062,7 @@ async fn on_supplier_order_ruled_out(
     order: &mut OrderState,
 ) -> anyhow::Result<()> {
     order.supplier_order = SupplierOrder::Refused;
+    order.supplier_none_at = Some(event.timestamp);
     order.supplier_uncertain = false;
     order.supplier_uncertain_at = None;
     order.updated_at = event.timestamp;
@@ -2135,6 +2272,15 @@ async fn on_line_unfilled(
     order: &mut OrderState,
 ) -> anyhow::Result<()> {
     let variant_id = event.data.variant_id.as_deref();
+    // Told again, for another reason: missing since it was first told.
+    let since = order
+        .unfilled
+        .iter()
+        .find(|line| {
+            line.product_id == event.data.product_id && line.variant_id.as_deref() == variant_id
+        })
+        .map(|line| (line.found_at, line.waiting_since));
+    let (found_at, waiting_since) = since.unwrap_or((event.timestamp, event.timestamp));
     order.unfilled.retain(|line| {
         !(line.product_id == event.data.product_id && line.variant_id.as_deref() == variant_id)
     });
@@ -2142,7 +2288,8 @@ async fn on_line_unfilled(
         product_id: event.data.product_id.to_owned(),
         variant_id: event.data.variant_id.to_owned(),
         reason: event.data.reason.to_owned(),
-        found_at: event.timestamp,
+        found_at,
+        waiting_since,
     });
     GoodsKey::keep(&mut order.missed, &event.data.product_id, variant_id);
     order.updated_at = event.timestamp;
@@ -2176,6 +2323,7 @@ async fn on_replacement_offered(
             variant_id: event.data.variant_id.to_owned(),
             reason: String::new(),
             found_at: event.timestamp,
+            waiting_since: event.timestamp,
         });
     }
     order.updated_at = event.timestamp;
@@ -2191,6 +2339,23 @@ async fn on_replacement_withdrawn(
     order.replacement_offers.retain(|offer| {
         !(offer.product_id == event.data.product_id && offer.variant_id.as_deref() == variant_id)
     });
+    // Nothing is offered for them again: the shop's time to offer
+    // something starts over.
+    for line in order.unfilled.iter_mut().filter(|line| {
+        line.product_id == event.data.product_id && line.variant_id.as_deref() == variant_id
+    }) {
+        line.waiting_since = event.timestamp;
+    }
+    order.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_unsent_goods_told(
+    event: Event<UnsentGoodsTold>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    order.unsent_told_at = Some(event.timestamp);
     order.updated_at = event.timestamp;
     Ok(())
 }

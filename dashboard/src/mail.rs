@@ -401,6 +401,58 @@ pub async fn send_hold_lapse_reminder(
     Ok(())
 }
 
+/// Tells a member of `tenant_name` that order `reference`, whose money was
+/// taken, waits with goods nobody will send, and that it ends on its own at
+/// `ends_at` (unix seconds), with a link to the order. `goods` names the
+/// goods AliExpress will not send with nothing offered in their place
+/// (`Mug × 2`); empty, the order itself was never taken by AliExpress.
+/// Nothing the shopper wrote travels.
+pub async fn send_unsent_notice(
+    cx: &Cx,
+    to: &str,
+    tenant_name: &str,
+    reference: &str,
+    goods: &[String],
+    ends_at: u64,
+    link: &str,
+) -> Result<()> {
+    let from = context::<MailSender>(cx).0.clone();
+    let until = timada_core::civil::format_time(ends_at);
+    let subject = if goods.is_empty() {
+        format!("Order {reference}: paid, and not placed on AliExpress")
+    } else {
+        format!("Order {reference}: paid, and AliExpress will not send some of its goods")
+    };
+    let mail = Mail::builder()
+        .from(from)
+        .to([Mailbox::new(to)?])
+        .subject(&subject)
+        .html(
+            cx,
+            view! {
+                if goods.is_empty() {
+                    <p>"The shopper paid order " <strong>(reference)</strong> " for " <strong>(tenant_name)</strong> ", and AliExpress has no order for it: it was not placed there, or AliExpress refused it."</p>
+                    <p>"Place it from the order's page. If it is still not placed on " <strong>(&until)</strong> ", the order is cancelled and the shopper refunded."</p>
+                } else {
+                    <p>"The shopper paid order " <strong>(reference)</strong> " for " <strong>(tenant_name)</strong> ", and AliExpress will not send these goods:"</p>
+                    <ul>
+                        for named in goods {
+                            <li>(named)</li>
+                        }
+                    </ul>
+                    <p>"Offer the shopper other products in their place from the order's page, or take the goods out of the order. If nothing is offered by " <strong>(&until)</strong> ", the goods are refunded, and the order cancelled when they were all it held."</p>
+                }
+                <p>"The shopper is told nothing in the meantime."</p>
+                <p><a href=(link)>"Open the order"</a></p>
+                <p>"Or open this address: " (link)</p>
+            },
+        )
+        .await?
+        .build()?;
+    send(cx, mail).await?;
+    Ok(())
+}
+
 /// Tells `to` that the scheduled export of `what` ("orders") of shop
 /// `tenant_name` is ready for the days `first_day` to `last_day`, with a
 /// link to it. The file does not travel: the link opens it for a member

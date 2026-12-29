@@ -2685,7 +2685,12 @@ async fn a_payment_stripe_did_not_give_back_is_given_back_by_the_sweep() {
     let acme = h.create("acme").await;
     let acme = h.connect_stripe(&acme).await;
     let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
-    let sweep = PendingPayments::new(h.db.clone(), h.store(&acme), h.payments.clone());
+    let sweep = PendingPayments::new(
+        h.db.clone(),
+        h.store(&acme),
+        h.payments.clone(),
+        h.goods.clone(),
+    );
     let (cart_id, payment_id) = late_payment_stripe_cannot_give_back(&h, &acme).await;
     timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
         .run_once(&h.platform.0)
@@ -2957,7 +2962,12 @@ async fn money_taken_for_a_cancelled_order_is_refunded_through_it() {
     let acme = h.create("acme").await;
     let acme = h.connect_stripe(&acme).await;
     let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
-    let sweep = PendingPayments::new(h.db.clone(), h.store(&acme), h.payments.clone());
+    let sweep = PendingPayments::new(
+        h.db.clone(),
+        h.store(&acme),
+        h.payments.clone(),
+        h.goods.clone(),
+    );
     let account = h.account(&acme).await;
     // Goods a supplier buys: the money stays held. The merchant cancels.
     *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
@@ -3032,7 +3042,12 @@ async fn stopped_payments_keep_their_keys_to_settle_until_forgotten() {
     let acme = h.create("acme").await;
     let acme = h.connect_stripe(&acme).await;
     let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
-    let sweep = PendingPayments::new(h.db.clone(), h.store(&acme), h.payments.clone());
+    let sweep = PendingPayments::new(
+        h.db.clone(),
+        h.store(&acme),
+        h.payments.clone(),
+        h.goods.clone(),
+    );
     let read = async || {
         timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
             .run_once(&h.platform.0)
@@ -4276,7 +4291,7 @@ async fn a_replaced_order_is_charged_what_it_is_worth_and_invoiced_as_sent() {
     let orders = timada_orders::Command::new(store.clone(), &acme.id);
     let catalog = timada_catalog::Command::new(store.clone(), &acme.id);
     let invoicing = timada_invoicing::Command::new(store.clone(), &acme.id);
-    let sweep = PendingPayments::new(h.db.clone(), store, h.payments.clone());
+    let sweep = PendingPayments::new(h.db.clone(), store, h.payments.clone(), h.goods.clone());
     *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
     // A cup the shop sells at 10.00 €, as it would be offered.
     let cup = catalog
@@ -4400,7 +4415,7 @@ async fn goods_replaced_on_a_paid_order_are_refunded_the_difference_and_document
     let orders = timada_orders::Command::new(store.clone(), &acme.id);
     let catalog = timada_catalog::Command::new(store.clone(), &acme.id);
     let invoicing = timada_invoicing::Command::new(store.clone(), &acme.id);
-    let sweep = PendingPayments::new(h.db.clone(), store, h.payments.clone());
+    let sweep = PendingPayments::new(h.db.clone(), store, h.payments.clone(), h.goods.clone());
     let account = h.account(&acme).await;
     *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
     let cup = catalog
@@ -4570,6 +4585,167 @@ async fn goods_replaced_on_a_paid_order_are_refunded_the_difference_and_document
     h.finish().await;
 }
 
+/// An order whose money was taken and that waits with goods nobody will
+/// send does not keep the shopper's money for ever (#1096). Paid at
+/// checkout and never given to the supplier, it is cancelled and refunded
+/// once the days the shop gives are over, as a card's hold would have
+/// lapsed; goods the supplier closed its order for, with nothing offered
+/// in their place, are refunded the same way. An order no supplier buys
+/// anything of any more is the shop's to send, and left alone.
+#[tokio::test]
+async fn a_paid_order_nobody_sends_is_refunded_once_the_shop_s_days_are_over() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let store = h.store(&acme);
+    let orders = timada_orders::Command::new(store.clone(), &acme.id);
+    let account = h.account(&acme).await;
+    let sweep = PendingPayments::new(h.db.clone(), store, h.payments.clone(), h.goods.clone());
+    *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
+    // The seven days a shop gives when it set none.
+    let days = 7 * 86_400;
+    let read = async || {
+        timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
+            .run_once(&h.platform.0)
+            .await
+            .unwrap();
+    };
+    // Paid when the shopper pays (iDEAL): the supplier has nothing yet.
+    let taken_at_once = async || {
+        let (cart_id, _) = h.cart(&acme).await;
+        let PaymentAnswer::Requested(payment) = h.ask(&acme, &cart_id, Some(2500)).await else {
+            panic!("a payment is opened");
+        };
+        h.stripe.pays_with("ideal");
+        h.stripe.take(&payment.payment_id);
+        let body = succeeded(&payment.payment_id);
+        let Outcome::Paid { order_id } = h.webhook(&acme, &body, signed(&body)).await else {
+            panic!("the order is placed, paid");
+        };
+        (order_id, payment.payment_id)
+    };
+
+    let (order_id, payment_id) = taken_at_once().await;
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let paid_at = order.paid_at.unwrap();
+    assert_eq!(
+        order.unsent(),
+        Some((timada_orders::Unsent::Order, paid_at))
+    );
+    read().await;
+    // Not before the shop's days are over.
+    sweep.sweep(paid_at + days - 1).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert!(order.pending_cancellation.is_none());
+    sweep.sweep(paid_at + days).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Cancelled);
+    assert_eq!(
+        order.cancel_reason.as_deref(),
+        Some(timada_orders::NOT_ORDERED_REASON)
+    );
+    assert_eq!(order.refunded_cents, 2500);
+    assert!(
+        h.stripe
+            .refunds
+            .lock()
+            .unwrap()
+            .contains(&(payment_id, 2500))
+    );
+
+    // Placed with the supplier, its money taken, then closed there: the
+    // goods are told missing, and nothing is offered in their place.
+    let (cart_id, mug) = h.cart(&acme).await;
+    let PaymentAnswer::Requested(payment) = h.ask(&acme, &cart_id, Some(2500)).await else {
+        panic!("a payment is opened");
+    };
+    h.stripe.pays_with("card");
+    h.stripe.authorize(&payment.payment_id);
+    let body = authorized(&payment.payment_id);
+    let Outcome::Placed { order_id } = h.webhook(&acme, &body, signed(&body)).await else {
+        panic!("the order is placed");
+    };
+    orders
+        .begin_supplier_order("timada-aliexpress", &order_id, "aliexpress", now() as u64)
+        .await
+        .unwrap();
+    orders
+        .request_capture("timada-aliexpress", &order_id)
+        .await
+        .unwrap();
+    payments::settle::capture(&h.payments, &account, &orders, &order_id)
+        .await
+        .unwrap();
+    h.paid(&acme, &order_id).await;
+    orders
+        .record_unfilled_line(
+            "timada-aliexpress",
+            &order_id,
+            &mug,
+            None,
+            "aliexpress",
+            "Closed.",
+        )
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let found_at = order.unfilled[0].found_at;
+    read().await;
+    sweep.sweep(found_at + days - 1).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert_eq!(order.refunded_cents, 0);
+    // They were all it held: cancelled and refunded whole.
+    sweep.sweep(found_at + days).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Cancelled);
+    assert_eq!(
+        order.cancel_reason.as_deref(),
+        Some(timada_orders::UNSENT_GOODS_REASON)
+    );
+    assert_eq!(order.refunded_cents, 2500);
+    assert!(
+        h.stripe
+            .refunds
+            .lock()
+            .unwrap()
+            .contains(&(payment.payment_id.clone(), 2500))
+    );
+
+    // A shop that gives thirty days is given them.
+    let acme_id = acme.id.clone();
+    h.platform
+        .set_aliexpress_replacement_days("alice", &acme_id, 30)
+        .await
+        .unwrap();
+    let (order_id, _) = taken_at_once().await;
+    let paid_at = orders
+        .load_order(&order_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .paid_at
+        .unwrap();
+    read().await;
+    sweep.sweep(paid_at + days).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert!(order.pending_cancellation.is_none());
+    // No supplier buys anything of it any more: the shop's to send.
+    *h.goods.supplier.lock().unwrap() = None;
+    sweep.sweep(paid_at + 30 * 86_400).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Paid);
+    assert!(order.pending_cancellation.is_none());
+    *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
+    sweep.sweep(paid_at + 30 * 86_400).await.unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Cancelled);
+    assert_eq!(order.refunded_cents, 2500);
+    h.finish().await;
+}
+
 /// A hold nobody took within its time is dropped by Stripe: the order is
 /// cancelled when Stripe says so.
 #[tokio::test]
@@ -4612,7 +4788,12 @@ async fn a_dropped_hold_leaves_an_order_aliexpress_may_have_to_the_merchant() {
     let acme = h.create("acme").await;
     let acme = h.connect_stripe(&acme).await;
     let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
-    let sweep = PendingPayments::new(h.db.clone(), h.store(&acme), h.payments.clone());
+    let sweep = PendingPayments::new(
+        h.db.clone(),
+        h.store(&acme),
+        h.payments.clone(),
+        h.goods.clone(),
+    );
     let account = h.account(&acme).await;
     *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
     let order_id = h.place(&acme, checkout(Some(2500))).await;
@@ -4709,7 +4890,12 @@ async fn an_order_kept_open_is_settled_outside_timada_and_invoiced() {
     let acme = h.create("acme").await;
     let acme = h.connect_stripe(&acme).await;
     let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
-    let sweep = PendingPayments::new(h.db.clone(), h.store(&acme), h.payments.clone());
+    let sweep = PendingPayments::new(
+        h.db.clone(),
+        h.store(&acme),
+        h.payments.clone(),
+        h.goods.clone(),
+    );
     *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
     let order_id = h.place(&acme, checkout(Some(2500))).await;
     orders
@@ -4779,7 +4965,12 @@ async fn an_order_kept_open_without_its_hold_is_cancelled_without_the_shops_keys
     let acme = h.create("acme").await;
     let acme = h.connect_stripe(&acme).await;
     let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
-    let sweep = PendingPayments::new(h.db.clone(), h.store(&acme), h.payments.clone());
+    let sweep = PendingPayments::new(
+        h.db.clone(),
+        h.store(&acme),
+        h.payments.clone(),
+        h.goods.clone(),
+    );
     *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
     let order_id = h.place(&acme, checkout(Some(2500))).await;
     orders
@@ -4840,7 +5031,12 @@ async fn what_stripe_did_not_answer_is_settled_by_the_sweep() {
     let acme = h.create("acme").await;
     let acme = h.connect_stripe(&acme).await;
     let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
-    let sweep = PendingPayments::new(h.db.clone(), h.store(&acme), h.payments.clone());
+    let sweep = PendingPayments::new(
+        h.db.clone(),
+        h.store(&acme),
+        h.payments.clone(),
+        h.goods.clone(),
+    );
     let account = h.account(&acme).await;
     let unreachable = |down: bool| {
         h.stripe

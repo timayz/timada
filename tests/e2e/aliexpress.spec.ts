@@ -1325,6 +1325,22 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     await expect(page.locator("[data-order-fulfil-waits]")).toContainText("missing and nothing is settled");
     await expect(page.getByRole("button", { name: "Mark as fulfilled" })).toHaveCount(0);
     await expect(card.locator("[data-replacement-drop]")).toBeVisible();
+    // The shopper paid and nothing is on its way: the page says the day the
+    // goods are refunded on their own, the AliExpress card no longer says
+    // the order was cancelled, and the list marks and counts it (#1096).
+    await expect(page.locator('[data-order-unsent="goods"]')).toContainText("these goods are refunded");
+    await expect(page.locator("[data-order-aliexpress]")).toContainText("told missing under Replacements");
+    await expect(page.locator("[data-order-aliexpress]")).not.toContainText("the shopper's money given back");
+    await expect(async () => {
+      await page.goto(`/t/${slug}/orders?unsent=1`);
+      await expect(page.locator("[data-order]")).toHaveCount(1);
+    }).toPass({ timeout: 20_000 });
+    await expect(page.locator("[data-orders-unsent]")).toHaveAttribute("data-orders-unsent", "1");
+    await expect(page.locator("[data-order-unsent]")).toHaveAttribute("data-order-unsent", "goods");
+    await expect(page.getByLabel("Goods nobody sends")).toBeChecked();
+    await page.goto(`/t/${slug}/orders`);
+    await expect(page.locator("[data-order-unsent]")).toHaveCount(1);
+    await page.goto(third);
     const refundsBefore = stripe.refunds.length;
     const placedBefore = aliexpress.orders.length;
 

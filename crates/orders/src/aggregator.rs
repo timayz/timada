@@ -473,6 +473,13 @@ pub enum Order {
         payment_id: String,
         reminded_by: String,
     },
+    /// The merchants were told that the order, whose money was taken, waits
+    /// with goods nobody will send: its supplier cannot fill some, with
+    /// nothing offered in their place, or was never given the order. Written
+    /// by the node that mails them, before the mail goes out, so the others
+    /// following the tenant leave it be; once for each time it comes to
+    /// that. Written by the dashboard, never a shopper.
+    UnsentGoodsTold { told_by: String },
     /// The merchant collected the money outside timada (by bank transfer,
     /// say) for an order kept open once its hold lapsed while the supplier
     /// may have it: the order is paid, nothing taken through the provider,
