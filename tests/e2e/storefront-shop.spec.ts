@@ -2226,11 +2226,17 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
     }).toPass({ timeout: 20_000 });
     await app.start(request, await mintKey(page, slug, true), 1);
 
-    // A visitor who chose no country reads the shop's own price.
-    await page.goto(`${SHOP}/p/blue-mug`);
-    await expect(page.locator("[data-price]").first()).toHaveText("49,90€");
+    // A visitor who chose no country reads the shop's own price. The shop
+    // copies the product before the country priced apart, and the chooser is
+    // drawn only once it has both: the page is opened until it is there.
     const chooser = page.locator("[data-country-chooser]");
-    await expect(chooser).toHaveAttribute("data-country-chooser", "");
+    await expect(async () => {
+      await page.goto(`${SHOP}/p/blue-mug`);
+      await expect(chooser).toHaveAttribute("data-country-chooser", "", {
+        timeout: 1000,
+      });
+    }).toPass({ timeout: 20_000 });
+    await expect(page.locator("[data-price]").first()).toHaveText("49,90€");
     // At that price the mug is under the band from 50 to 70 €.
     await page.goto(`${SHOP}/boutique?min_price=50&max_price=70`);
     await expect(page.locator("ul.catalog [data-product]")).toHaveCount(0);
