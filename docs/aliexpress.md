@@ -735,7 +735,12 @@ order changes:
   order's page with the others. Goods refunded get the refund's credit note alone.
 - **What is bought.** Only the replacement: a forward of its own, one per answer,
   asked for when the shop places its orders as they come and otherwise by *Place
-  the replacements on AliExpress* on the card, which lists what each came to. What
+  the replacements on AliExpress* on the card, which lists what each came to:
+  placed and still to pay in AliExpress, as the order's own card says, bought once
+  AliExpress has its money, or why it was not placed. One whose attempt bought
+  nothing is placed again on its own as an order's is (the sweep asks for that
+  forward, #1124); one AliExpress refused, or may have taken, waits for the
+  merchant's button, and a later answer on the order does not ask for it again. What
   the order's other AliExpress orders ship is not bought again, and the order is
   fulfilled once every parcel is known, the replacement's with the others. A
   replacement that AliExpress closes in turn is told missing like the first.

@@ -1245,8 +1245,13 @@ async fn tell_lost<E: evento::Executor + Clone>(
 /// goods AliExpress closed its order for to be bought there, each by a
 /// forward of its own, once the order itself was placed: how many were
 /// asked for. One already asked for, placed or being placed is left as it
-/// is; one that failed is asked for again. A replacement the shop does not
-/// buy on AliExpress has nothing to place.
+/// is. One that failed is asked for again when a member asks (`actor`),
+/// who looked at why; never on the dashboard's own account
+/// ([`ALIEXPRESS_ACTOR`], the next answer on the order): an attempt that
+/// bought nothing is the sweep's to place again in its time, and one
+/// AliExpress may have taken, or refused, is the merchant's to decide
+/// (#1124). A replacement the shop does not buy on AliExpress has nothing
+/// to place.
 ///
 /// Only what was taken after the order was placed
 /// ([`answered_since_ordered`](OrderState::answered_since_ordered)): a
@@ -1285,7 +1290,7 @@ pub async fn request_replacements<E: evento::Executor + Clone>(
         }
         let again = match forwards.load_forward_by_id(&id).await? {
             None => true,
-            Some(forward) => forward.status == ForwardStatus::Failed,
+            Some(forward) => forward.status == ForwardStatus::Failed && actor != ALIEXPRESS_ACTOR,
         };
         if !again {
             continue;

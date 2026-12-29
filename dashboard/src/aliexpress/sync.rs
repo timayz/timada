@@ -345,7 +345,8 @@ impl AliexpressSync {
     /// nothing and whose wait is over; how many. The forward's own state
     /// decides ([`timada_aliexpress::ForwardState::retry_at`]); the read
     /// model only says which to look at. The forward subscription places
-    /// each, as any order asked for.
+    /// each, as any order asked for. The forward that failed is the one
+    /// asked for: the order's own, or one that buys a replacement (#1124).
     pub async fn retry_failed(&self, now: u64) -> anyhow::Result<usize> {
         let due =
             forwards_to_retry(&self.db, now as i64, self.aliexpress.share(), SWEEP_LIMIT).await?;
@@ -365,13 +366,14 @@ impl AliexpressSync {
                 continue;
             };
             match forwards
-                .request_forward(ALIEXPRESS_ACTOR, &forward.order_id, false)
+                .request_forward_by_id(ALIEXPRESS_ACTOR, &forward.id, false)
                 .await
             {
                 Ok(_) => {
                     tracing::info!(tenant = %row.tenant_id, order = %forward.order_id, forward = %row.id, failures = forward.failures, reason = ?forward.last_error, "AliExpress order placed again on its own");
                     asked += 1;
                 }
+                // Another node, or a member, asked meanwhile.
                 Err(AliexpressError::AlreadyForwarded | AliexpressError::Forwarding) => {}
                 Err(err) => {
                     tracing::error!(tenant = %row.tenant_id, forward = %row.id, error = %err, "an AliExpress order not placed again");

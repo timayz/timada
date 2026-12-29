@@ -3398,6 +3398,145 @@ async fn a_replacement_the_orders_own_forward_bought_is_told_missing_when_closed
     assert_eq!(asked, 1);
 }
 
+/// A paid order AliExpress took, then closed, whose shopper took the item's
+/// other combination: the forward that buys it, asked for and not taken on.
+async fn replacement_to_place(shop: &Shop) -> String {
+    let own = shop.order_to_place().await;
+    assert!(matches!(
+        shop.forward_on(&shop.store, &own).await,
+        super::forward::ForwardResult::Placed(_)
+    ));
+    shop.push(PLACED_AE_ORDER, timada_aliexpress::ORDER_CLOSED)
+        .await;
+    shop.follow_pushes().await;
+    takes_the_other(shop, "an-order").await;
+    let order = shop.order().await;
+    assert_eq!(
+        super::forward::request_replacements(&shop.store, &shop.tenant.id, &order, ALICE)
+            .await
+            .unwrap(),
+        1
+    );
+    timada_aliexpress::replacement_forward_id("an-order", order.replacements[0].version)
+}
+
+/// AliExpress does not answer while a replacement is being placed: the
+/// sweep asks for that forward again once its wait is over, as it does for
+/// an order's own, and it is bought then (#1124).
+#[tokio::test]
+async fn a_replacement_aliexpress_did_not_answer_for_is_placed_again_on_its_own() {
+    let shop = Shop::new().await;
+    let sweep = AliexpressSync::new(
+        shop.db.clone(),
+        shop.store.clone(),
+        shop.aliexpress.clone(),
+        shop.payments.clone(),
+        media(),
+        SWEEP_EVERY,
+    );
+    let more = replacement_to_place(&shop).await;
+    let placed_before = shop.placed();
+    shop.stand_in.down.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        shop.forward_on(&shop.store, &more).await,
+        super::forward::ForwardResult::Failed(_)
+    ));
+    let failed = shop.forward(&more).await;
+    assert!(failed.retry, "{:?}", failed.last_error);
+    let retry_at = failed.retry_at().expect("tried again on its own");
+    shop.follow_read_models().await;
+
+    // The next answer on the order leaves it to the sweep, in its time.
+    let order = shop.order().await;
+    assert_eq!(
+        super::forward::request_replacements(
+            &shop.store,
+            &shop.tenant.id,
+            &order,
+            ALIEXPRESS_ACTOR
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        sweep.retry_failed(retry_at - 1).await.unwrap(),
+        0,
+        "not yet"
+    );
+    assert_eq!(sweep.retry_failed(retry_at).await.unwrap(), 1);
+    let asked = shop.forward(&more).await;
+    assert_eq!(asked.status, timada_aliexpress::ForwardStatus::Requested);
+    assert_eq!(asked.failures, 1, "the dashboard's own request counts on");
+
+    // AliExpress is back: the forward subscription buys the replacement.
+    shop.stand_in.down.store(false, Ordering::SeqCst);
+    let placed = shop.forward_on(&shop.store, &more).await;
+    assert!(
+        matches!(placed, super::forward::ForwardResult::Placed(_)),
+        "{placed:?}"
+    );
+    assert_eq!(shop.placed(), placed_before + 1);
+}
+
+/// A replacement AliExpress may have taken (the attempt never said how it
+/// went) is the merchant's to place again, once they looked there: neither
+/// the sweep nor the next answer on the order asks for it (#1124).
+#[tokio::test]
+async fn a_replacement_aliexpress_may_have_taken_waits_for_the_merchant() {
+    let shop = Shop::new().await;
+    let sweep = AliexpressSync::new(
+        shop.db.clone(),
+        shop.store.clone(),
+        shop.aliexpress.clone(),
+        shop.payments.clone(),
+        media(),
+        SWEEP_EVERY,
+    );
+    let more = replacement_to_place(&shop).await;
+    shop.links()
+        .record_forward_failure(
+            ALIEXPRESS_ACTOR,
+            &more,
+            super::forward::MAY_HAVE_PLACED,
+            false,
+        )
+        .await
+        .unwrap();
+    shop.follow_read_models().await;
+    let order = shop.order().await;
+    assert_eq!(
+        super::forward::request_replacements(
+            &shop.store,
+            &shop.tenant.id,
+            &order,
+            ALIEXPRESS_ACTOR
+        )
+        .await
+        .unwrap(),
+        0,
+        "bought a second time, perhaps"
+    );
+    let later = crate::auth::now() + 2 * 86_400;
+    assert_eq!(sweep.retry_failed(later).await.unwrap(), 0);
+    assert_eq!(
+        shop.forward(&more).await.status,
+        timada_aliexpress::ForwardStatus::Failed
+    );
+
+    // The merchant looked, and asks.
+    assert_eq!(
+        super::forward::request_replacements(&shop.store, &shop.tenant.id, &order, ALICE)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        shop.forward(&more).await.status,
+        timada_aliexpress::ForwardStatus::Requested
+    );
+}
+
 /// An order paid in a country the shop prices apart is offered what that
 /// country buys: at the country's price, in its currency, what has no
 /// price there left out, and the cost kept is turned into the currency the
