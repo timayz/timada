@@ -183,6 +183,12 @@ pub struct ReturnedPayment {
     /// Why: what was gone (`out_of_stock`, `discount_exhausted`,
     /// `discount_already_used`), or `duplicate_payment`, `amount_mismatch`.
     pub code: String,
+    /// The money had been taken (a method that cannot hold it, #971): it
+    /// goes back by a refund, which the shopper sees as a debit, then a
+    /// credit days later. `false` when a hold was given back, nothing
+    /// charged.
+    #[serde(default)]
+    pub refunded: bool,
 }
 
 /// The refund a payment of a cart went back by, the money having been
@@ -758,6 +764,7 @@ async fn on_payment_returned(
         request.answer = Some(PaymentAnswer::Returned(Box::new(ReturnedPayment {
             payment_id: event.data.payment_id.to_owned(),
             code: event.data.code.to_owned(),
+            refunded: event.data.refund_id.is_some(),
         })));
         request.returning = None;
         // Made, until the provider is known to hold it or to have failed.
@@ -1733,11 +1740,15 @@ impl OrderState {
         })
     }
 
-    /// Whether the shopper may still cancel it: its money only held, waiting
-    /// for goods a supplier buys once it is placed, nothing asked of the
-    /// supplier (or it surely refused), and nothing asked of the provider.
+    /// Whether the shopper may still cancel it: an order of goods a supplier
+    /// buys once it is placed, nothing asked of the supplier (or it surely
+    /// refused), and nothing asked of the provider. Its money is only held,
+    /// and the hold goes back; or it was taken already through the provider
+    /// (a method that cannot hold money takes it when the shopper pays,
+    /// #971), and it is refunded. One whose hold went back, settled outside
+    /// timada or not, has nothing to give back through the provider.
     pub fn cancellable_by_shopper(&self) -> bool {
-        self.status == OrderStatus::Authorized
+        matches!(self.status, OrderStatus::Authorized | OrderStatus::Paid)
             && self.supplier.is_some()
             && self.supplier_order != SupplierOrder::Started
             && self.pending_capture.is_none()

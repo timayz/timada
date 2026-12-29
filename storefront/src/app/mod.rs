@@ -843,6 +843,13 @@ pub fn say(code: &str) -> Worded<'static> {
         "payment_returned_discount_already_used" => {
             t!(error_payment_returned_discount_already_used)
         }
+        // Its money had been taken: it comes back by a refund, in days.
+        "payment_refunded_out_of_stock" => t!(error_payment_refunded_out_of_stock),
+        "payment_refunded_discount_exhausted" => t!(error_payment_refunded_discount_exhausted),
+        "payment_refunded_discount_already_used" => {
+            t!(error_payment_refunded_discount_already_used)
+        }
+        code if code.starts_with("payment_refunded_") => t!(error_payment_refunded),
         "invalid_email" => t!(error_invalid_email),
         "invalid_vat_number" => t!(error_invalid_vat_number),
         "shipping_unavailable" => t!(error_shipping_unavailable),

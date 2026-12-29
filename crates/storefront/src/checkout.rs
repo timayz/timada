@@ -15,8 +15,8 @@ use crate::browser::{
 };
 use crate::{
     CartView, Checkout, OrderError, OrderStatus, ShippingOption, Shopper, accepts_business_buyers,
-    cart_mark, checkout_browser, countries_for, country_of_dial, meta_pixel, order_of_cart,
-    payment_returned, pixel_allowed, request_time_zone, returned_code, save_address,
+    cart_mark, checkout_browser, countries_for, country_of_dial, given_back_code, meta_pixel,
+    order_of_cart, payment_returned, pixel_allowed, request_time_zone, save_address,
     shopper_language, start_payment,
 };
 
@@ -291,7 +291,8 @@ pub enum PaymentOutcome {
     /// the sale, once.
     Placed(String),
     /// The payment came too late for what the checkout held and was given
-    /// back: the refusal's code, for the checkout to word.
+    /// back: the refusal's code, for the checkout to word (its hold gone
+    /// back, or the money taken and being refunded).
     GivenBack(String),
     /// Nothing yet. `seen` is what the page is drawn with, for
     /// [`payment_moves`](crate::payment_moves) to say when it moved.
@@ -336,7 +337,7 @@ pub async fn payment_outcome(cx: &Cx) -> Result<PaymentOutcome> {
     }
     if let Some(returned) = payment_returned(cx, &progress.cart_id, &progress.request_id).await? {
         forget_payment(cx);
-        return Ok(PaymentOutcome::GivenBack(returned_code(&returned.code)));
+        return Ok(PaymentOutcome::GivenBack(given_back_code(&returned)));
     }
     Ok(PaymentOutcome::Awaited { seen })
 }

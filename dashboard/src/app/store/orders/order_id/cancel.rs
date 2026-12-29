@@ -1,10 +1,12 @@
 //! `POST /store/orders/{order_id}/cancel`: the shopper cancels their order,
 //! while the shop has not bought its goods from the supplier yet. The
 //! storefront vouches that the shopper holds the order, as for the order
-//! itself. The hold goes back with Stripe at once; 200 with the order (an
-//! `OrderState`): cancelled, nothing charged, or still cancelling while
-//! Stripe did not answer (the payments sweep settles it); 404 for an id the
-//! tenant has no order under; 422 `order_in_preparation` once it is too late.
+//! itself. The hold goes back with Stripe at once, or what a method that
+//! cannot hold money took at checkout is refunded (#1088); 200 with the
+//! order (an `OrderState`): cancelled, nothing charged or the refund
+//! recorded, or still cancelling while Stripe did not answer (the payments
+//! sweep settles it); 404 for an id the tenant has no order under; 422
+//! `order_in_preparation` once it is too late.
 
 use std::sync::Arc;
 

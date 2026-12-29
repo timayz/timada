@@ -260,6 +260,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .as_ref()
         .map(|_| match query.error.as_deref() {
             Some(code) => (true, say(code)),
+            // Taken at checkout by a method that cannot hold money: it
+            // comes back by a refund, in days.
+            None if paid => (false, t!(order_cancelled_notice_paid)),
             None => (false, t!(order_cancelled_notice)),
         });
     // What they are offered in place of goods the supplier no longer has.
@@ -364,7 +367,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 if cancellable {
                     <details class="order-cancel" data-order-cancel="">
                         <summary>(t!(order_cancel))</summary>
-                        <p>(t!(order_cancel_text))</p>
+                        if paid {
+                            <p>(t!(order_cancel_text_paid))</p>
+                        } else {
+                            <p>(t!(order_cancel_text))</p>
+                        }
                         <form method="post" action=(href!(cancel::cancel, order_id: order_key.clone()))>
                             <button>(t!(order_cancel_confirm))</button>
                         </form>
