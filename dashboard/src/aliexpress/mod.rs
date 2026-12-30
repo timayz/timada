@@ -1156,7 +1156,11 @@ impl Aliexpress {
     /// read with (#970). In a market that starts from the supplier's
     /// cost, the shop's price rule then makes a price of each
     /// combination's cost there, and the market's rule turns it into the
-    /// country's ([`crate::country_prices::work_out_from_cost`]).
+    /// country's ([`crate::country_prices::work_out_from_cost`]); a
+    /// variant no combination fills starts from the shop's own price,
+    /// and a product nothing can be priced for from the cost (no
+    /// delivery there, no price rule, the country the shop buys for)
+    /// goes back to the shop's price (#1105).
     ///
     /// `paced` waits for the products' lane before each country, as the
     /// sweep does; a member who asked is not kept waiting. A country
@@ -1183,7 +1187,10 @@ impl Aliexpress {
         let markets = catalog.load_markets().await?;
         let cost_based = catalog.load_cost_based_markets().await?;
         let countries = crate::country_reads::read_apart(store, tenant).await?;
-        if countries.is_empty() {
+        let buys_for_one = cost_based
+            .iter()
+            .any(|country| country.eq_ignore_ascii_case(&settings.ship_to_country));
+        if countries.is_empty() && !buys_for_one {
             return Ok(done);
         }
         let links = timada_aliexpress::Command::new(store.clone(), &tenant.id);
@@ -1206,11 +1213,29 @@ impl Aliexpress {
             return Ok(done);
         };
         let quoted_in = product.currency().unwrap_or(&settings.currency).to_owned();
+        // The country the shop buys for is not read apart: its own price
+        // comes from the cost there already. Prices a read worked out for
+        // it while the shop bought for another go back to the shop's.
+        if buys_for_one {
+            self.price_from_shop(store, &tenant.id, product_id, &settings.ship_to_country)
+                .await;
+        }
         let Some(client) = self.client_of(store, company)? else {
             return Ok(done);
         };
         let pricing = link.pricing.as_ref().or(tenant.aliexpress_pricing.as_ref());
         let own = catalog.load_product_costs(product_id).await?;
+        // What prices the product where a market starts from the cost:
+        // none for a shop that prices by hand.
+        let supplied = crate::country_prices::Supplied::of(&link, tenant);
+        let shop_amounts = product.shop_amounts();
+        // A member's read follows the rule to the cent, as it does for
+        // the shop's own prices; the sweep's leaves a price within the
+        // shop's tolerance of what it came from.
+        let exactly = crate::country_prices::Exactly::Within(match paced {
+            true => tenant.aliexpress_price_tolerance_bps,
+            false => 0,
+        });
         for country in &countries {
             if paced && self.budget().spends() {
                 self.budget()
@@ -1235,16 +1260,24 @@ impl Aliexpress {
             let product = match read.await {
                 Ok(Some(product)) => product,
                 Ok(None) => {
-                    tracing::debug!(tenant = %tenant.id, link = %link.id, country = %country, "AliExpress no longer sells the item: its costs and its delivery time there are forgotten, its prices there stay");
+                    tracing::debug!(tenant = %tenant.id, link = %link.id, country = %country, "AliExpress no longer sells the item: its costs and its delivery time there are forgotten, its prices there are the shop's again");
                     crate::country_reads::forget(store, &tenant.id, product_id, country).await?;
+                    if cost_based.contains(country) {
+                        self.price_from_shop(store, &tenant.id, product_id, country)
+                            .await;
+                    }
                     continue;
                 }
                 // No delivery there is an answer, as an item no longer
                 // sold is: the supplier's cost and days for the country
                 // are nobody's any more.
                 Err(err) if err.no_delivery() => {
-                    tracing::debug!(tenant = %tenant.id, link = %link.id, country = %country, answer = %err.message, "AliExpress delivers the item to this country by nothing an order could ship with: its costs and its delivery time there are forgotten");
+                    tracing::debug!(tenant = %tenant.id, link = %link.id, country = %country, answer = %err.message, "AliExpress delivers the item to this country by nothing an order could ship with: its costs and its delivery time there are forgotten, its prices there are the shop's again");
                     crate::country_reads::forget(store, &tenant.id, product_id, country).await?;
+                    if cost_based.contains(country) {
+                        self.price_from_shop(store, &tenant.id, product_id, country)
+                            .await;
+                    }
                     continue;
                 }
                 Err(err) => {
@@ -1294,10 +1327,7 @@ impl Aliexpress {
             else {
                 continue;
             };
-            if pricing.is_none() {
-                continue;
-            }
-            let amounts = timada_aliexpress::cost_amounts(
+            let from_cost = timada_aliexpress::cost_amounts(
                 &link,
                 &product,
                 &quoted_in,
@@ -1307,9 +1337,19 @@ impl Aliexpress {
                 },
                 &own,
             );
-            if amounts.is_empty() {
+            // Each thing a combination fills at what the rule makes of its
+            // cost there, each thing none does (a variant added by hand)
+            // at the shop's own price. Nothing from the cost (a shop that
+            // prices by hand, quotes in another currency): the shop's
+            // price is all there is, and the product goes back to it.
+            let Some(amounts) = supplied
+                .as_ref()
+                .and_then(|supplied| supplied.amounts(&from_cost, &shop_amounts))
+            else {
+                self.price_from_shop(store, &tenant.id, product_id, country)
+                    .await;
                 continue;
-            }
+            };
             if crate::country_prices::work_out_from_cost(
                 store,
                 self.euro_rates.as_ref(),
@@ -1319,6 +1359,7 @@ impl Aliexpress {
                 &quoted_in,
                 amounts,
                 crate::auth::now(),
+                exactly,
             )
             .await?
             {
@@ -1326,6 +1367,33 @@ impl Aliexpress {
             }
         }
         Ok(done)
+    }
+
+    /// Prices `product_id` in `country` from the shop's own price, by the
+    /// market's rule, when no read of the supplier can price it there
+    /// (#1105): the prices a read worked out before would stay as they
+    /// were while the shop's go on moving. A failure waits for the next
+    /// read, or for the shop's price to move.
+    async fn price_from_shop<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        tenant_id: &str,
+        product_id: &str,
+        country: &str,
+    ) {
+        if let Err(err) = crate::country_prices::work_out(
+            store,
+            self.euro_rates.as_ref(),
+            tenant_id,
+            product_id,
+            Some(&country.to_ascii_uppercase()),
+            crate::auth::now(),
+            None,
+        )
+        .await
+        {
+            tracing::warn!(tenant = %tenant_id, product = %product_id, country = %country, error = %err, "a country's prices are not back at the shop's price");
+        }
     }
 }
 

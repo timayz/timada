@@ -11,6 +11,16 @@
 //! same prices in either order. A market that opens walks the shop's
 //! products off the read model, a page at a time: a product made in the
 //! second before is found by its own price instead.
+//!
+//! In a market that starts from the supplier's cost, a product linked to
+//! an item of the supplier's is priced by the supplier's reads
+//! ([`work_out_from_cost`]), and what each price started from is kept
+//! beside it. The saga works from that between two reads (#1105): a new
+//! rule of the market is applied to the amounts kept, a variant no
+//! combination of the supplier's fills takes the shop's price by the
+//! country's rule, and a product no read can price there any more (its
+//! link ended, the shop has no price rule, the shop buys for that country)
+//! goes back to the shop's price ([`Supplied`]).
 
 use std::sync::Arc;
 
@@ -18,6 +28,8 @@ use evento::{
     metadata::Event,
     subscription::{Context, SubscriptionBuilder},
 };
+use timada_aliexpress::LinkState;
+use timada_aliexpress::aggregator::Unlinked;
 use timada_catalog::aggregator::market::{MarketCostBasisSet, MarketOpened};
 use timada_catalog::aggregator::{
     CompareAtSet, Priced, VariantCompareAtSet, VariantDefined, VariantPriced, VariantRemoved,
@@ -25,6 +37,7 @@ use timada_catalog::aggregator::{
 };
 use timada_catalog::{CountryAmount, Market, PriceBasis, WorkedPrices, product_ids_after};
 use timada_core::db::Db;
+use timada_tenancy::TenantState;
 
 use crate::cluster::Executor;
 use crate::ecb::EuroRates;
@@ -35,14 +48,123 @@ pub const SUBSCRIPTION: &str = "timada-dashboard/country-prices";
 pub const WORKER: &str = "timada-dashboard";
 /// How many products of a shop a market that opens reads at a time.
 const PAGE: i64 = 200;
-/// Whether the product is linked to an item of the supplier's, as the read
-/// model has it.
-async fn is_linked(db: &Db, tenant_id: &str, product_id: &str) -> anyhow::Result<bool> {
-    Ok(
-        timada_aliexpress::link_of_product(db, tenant_id, product_id)
+/// The supplier's item behind a product, when its reads can price the
+/// product in a market that starts from the supplier's cost: the product
+/// is linked to it, and the shop has a rule to make a price of a cost.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Supplied {
+    /// What each combination of the item fills: the product itself when it
+    /// is sold as is (`None`), or one of its variants.
+    pub things: Vec<Option<String>>,
+    /// The country the shop buys for: the shop's own price comes from the
+    /// cost there already, and no read is made apart for it.
+    pub buys_for: String,
+}
+
+impl Supplied {
+    /// What `link` says of the product it filled for a shop set up as
+    /// `tenant`; `None` when no read prices it: the link is over, the shop
+    /// is not set up to buy, or it prices by hand.
+    pub fn of(link: &LinkState, tenant: &TenantState) -> Option<Self> {
+        let settings = tenant.aliexpress.as_ref()?;
+        if !link.is_linked()
+            || link
+                .pricing
+                .as_ref()
+                .or(tenant.aliexpress_pricing.as_ref())
+                .is_none()
+        {
+            return None;
+        }
+        Some(Self {
+            things: link.skus.iter().map(|sku| sku.variant_id.clone()).collect(),
+            buys_for: settings.ship_to_country.to_ascii_uppercase(),
+        })
+    }
+
+    /// Whether a read of the supplier prices the product in `country`.
+    pub fn prices_in(&self, country: &str) -> bool {
+        !self.buys_for.eq_ignore_ascii_case(country)
+    }
+
+    /// What a market that starts from the supplier's cost starts from for
+    /// each thing the product sells (`shop`, at the shop's own prices):
+    /// the amount `from_cost` has for a thing a combination of the
+    /// supplier's fills, and the shop's own for one none does (a variant
+    /// the merchant added by hand). A thing the supplier fills and does
+    /// not quote for the country has none, and is not on sale there.
+    /// `None` when nothing comes from the supplier's cost: the shop's
+    /// price is then all there is to start from.
+    pub fn amounts(
+        &self,
+        from_cost: &[CountryAmount],
+        shop: &[CountryAmount],
+    ) -> Option<Vec<CountryAmount>> {
+        let mut any = false;
+        let amounts = shop
+            .iter()
+            .filter_map(|own| {
+                if !self.things.contains(&own.variant_id) {
+                    return Some(own.clone());
+                }
+                let there = from_cost
+                    .iter()
+                    .find(|amount| amount.variant_id == own.variant_id)?;
+                any = true;
+                Some(there.clone())
+            })
+            .collect();
+        any.then_some(amounts)
+    }
+}
+
+/// Finds the supplier's item behind each product of one shop, loading the
+/// shop once.
+struct Suppliers<'a> {
+    store: &'a Executor,
+    db: &'a Db,
+    tenant_id: &'a str,
+    tenant: Option<Option<TenantState>>,
+}
+
+impl<'a> Suppliers<'a> {
+    fn new(store: &'a Executor, db: &'a Db, tenant_id: &'a str) -> Self {
+        Self {
+            store,
+            db,
+            tenant_id,
+            tenant: None,
+        }
+    }
+
+    /// [`Supplied::of`] for `product_id`. The read model says which link
+    /// to look at; the link's own stream and the shop's say the rest, so a
+    /// link that just ended is over here too.
+    async fn of(&mut self, product_id: &str) -> anyhow::Result<Option<Supplied>> {
+        let Some(row) =
+            timada_aliexpress::link_of_product(self.db, self.tenant_id, product_id).await?
+        else {
+            return Ok(None);
+        };
+        let Some(link) = timada_aliexpress::Command::new(self.store.clone(), self.tenant_id)
+            .load_link_by_id(&row.id)
             .await?
-            .is_some(),
-    )
+        else {
+            return Ok(None);
+        };
+        if self.tenant.is_none() {
+            self.tenant = Some(
+                timada_tenancy::Command(self.store.clone())
+                    .load_tenant(self.tenant_id)
+                    .await?,
+            );
+        }
+        Ok(self
+            .tenant
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(|tenant| Supplied::of(&link, tenant)))
+    }
 }
 
 /// Works out what the product costs in each of the shop's markets, or in
@@ -50,24 +172,29 @@ async fn is_linked(db: &Db, tenant_id: &str, product_id: &str) -> anyhow::Result
 /// rule. An error is the store's, or the rates being out of reach: the
 /// pass is run again.
 ///
-/// The product is `linked` to an item of the supplier's or not. A linked one's prices in a market that starts from
-/// the supplier's cost are the supplier's reads' to work out
-/// ([`work_out_from_cost`]): once one did, they are left alone here,
-/// whatever the shop's own price does.
-pub async fn work_out(
-    store: &Executor,
+/// `supplied` is the supplier's item behind the product, when its reads
+/// can price it ([`Supplied`]). In a market that starts from the
+/// supplier's cost, the prices a read worked out
+/// ([`work_out_from_cost`]) are then kept as the read's, whatever the
+/// shop's own price does, and worked out again here from the amounts they
+/// started from when the market's rule changed, or when a thing no
+/// combination of the supplier's fills was added, priced or removed.
+/// Without it, or in the country the shop buys for, every market starts
+/// from the shop's price, also one a read priced before.
+pub async fn work_out<E: evento::Executor + Clone>(
+    store: &E,
     rates: &dyn EuroRates,
     tenant_id: &str,
     product_id: &str,
     only: Option<&str>,
     now: u64,
-    linked: bool,
+    supplied: Option<&Supplied>,
 ) -> anyhow::Result<()> {
     let catalog = timada_catalog::Command::new(store.clone(), tenant_id);
     let markets = catalog.load_markets().await?;
-    let cost_based = match linked {
-        true => catalog.load_cost_based_markets().await?,
-        false => Vec::new(),
+    let cost_based = match supplied {
+        Some(_) => catalog.load_cost_based_markets().await?,
+        None => Vec::new(),
     };
     let markets: Vec<&Market> = markets
         .iter()
@@ -96,17 +223,41 @@ pub async fn work_out(
             rate_micros: SAME,
             rate_day: String::new(),
         };
-        // Worked out from the same already: no rate to read. From the
-        // supplier's cost for the country: not this rule's to move.
         let held = catalog.load_market_price(product_id, market).await?;
-        if held.as_ref().is_some_and(|held| held.from_cost) {
-            if cost_based.contains(&market.country) {
-                continue;
-            }
-        } else if held
-            .and_then(|held| held.basis)
-            .is_some_and(|held| held.same_source(&basis))
-        {
+        // A read of the supplier priced it here, and its reads still do:
+        // the amounts it started from stand, by the market's rule of now,
+        // with the shop's own for what the supplier does not fill.
+        let from_cost = supplied
+            .filter(|supplied| {
+                cost_based.contains(&market.country) && supplied.prices_in(&market.country)
+            })
+            .zip(held.as_ref().filter(|held| held.from_cost))
+            .and_then(|(supplied, held)| {
+                let kept = held
+                    .basis
+                    .as_ref()
+                    .filter(|kept| kept.currency == currency)?;
+                supplied.amounts(&kept.amounts, &shop)
+            });
+        if let Some(amounts) = from_cost {
+            work_out_from_cost(
+                store,
+                rates,
+                tenant_id,
+                product_id,
+                market,
+                currency,
+                amounts,
+                now,
+                Exactly::FailingWithoutRates,
+            )
+            .await?;
+            continue;
+        }
+        // Worked out from the same already: no rate to read.
+        if held.is_some_and(|held| {
+            !held.from_cost && held.basis.is_some_and(|held| held.same_source(&basis))
+        }) {
             continue;
         }
         let rate = match cross(rates, currency, &market.currency, &day).await {
@@ -153,14 +304,31 @@ pub async fn work_out(
     Ok(())
 }
 
+/// How near what a read gives must be to what the prices held started
+/// from for them to stand, and what rates out of reach come to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exactly {
+    /// A read of the supplier: within this many hundredths of a percent
+    /// the prices stand (the shop's price tolerance, which holds for the
+    /// shop's own prices the same way). Rates out of reach leave the
+    /// prices as they are until the next read.
+    Within(u32),
+    /// The saga's own working, from amounts already kept: the very same
+    /// amounts and rule, or the prices are worked out again; rates out of
+    /// reach fail the pass, which is run again.
+    FailingWithoutRates,
+}
+
 /// Keeps what a product linked to an item of the supplier's costs in
 /// `market`, a market that starts from the supplier's cost: `amounts` are
 /// what the shop's price rule makes of the item delivered to the country,
 /// in `currency`, and the market's rule turns them into the country's as
 /// it does the shop's own prices. Whether anything was written: nothing
-/// while the prices held came from the same amounts and the same rule. An
-/// error is the store's; rates out of reach leave the prices as they are
-/// until the next read.
+/// while the prices held came from the same rule and from amounts as near
+/// as `exactly` asks, so a cost that moves by a cent does not move the
+/// country's prices, at that day's rate, where the shop's own would
+/// stand. An error is the store's, or rates out of reach for the saga's
+/// own working.
 #[allow(clippy::too_many_arguments)]
 pub async fn work_out_from_cost<E: evento::Executor + Clone>(
     store: &E,
@@ -171,6 +339,7 @@ pub async fn work_out_from_cost<E: evento::Executor + Clone>(
     currency: &str,
     amounts: Vec<CountryAmount>,
     now: u64,
+    exactly: Exactly,
 ) -> anyhow::Result<bool> {
     let catalog = timada_catalog::Command::new(store.clone(), tenant_id);
     let mut basis = PriceBasis {
@@ -181,9 +350,16 @@ pub async fn work_out_from_cost<E: evento::Executor + Clone>(
         rate_micros: SAME,
         rate_day: String::new(),
     };
+    let tolerance_bps = match exactly {
+        Exactly::Within(tolerance_bps) => tolerance_bps,
+        Exactly::FailingWithoutRates => 0,
+    };
     let held = catalog.load_market_price(product_id, market).await?;
     if held.is_some_and(|held| {
-        held.from_cost && held.basis.is_some_and(|held| held.same_source(&basis))
+        held.from_cost
+            && held
+                .basis
+                .is_some_and(|held| held.stands_for(&basis, tolerance_bps))
     }) {
         return Ok(false);
     }
@@ -193,6 +369,9 @@ pub async fn work_out_from_cost<E: evento::Executor + Clone>(
         Err(NoCross::NoSuchCurrency(without)) => {
             tracing::warn!(tenant = %tenant_id, product = %product_id, country = %market.country, currency = %without, "no euro reference rate for this currency: the country's prices are left to be typed");
             return Ok(false);
+        }
+        Err(NoCross::Unavailable(reason)) if exactly == Exactly::FailingWithoutRates => {
+            anyhow::bail!("the euro reference rates could not be read: {reason}");
         }
         Err(NoCross::Unavailable(reason)) => {
             tracing::warn!(tenant = %tenant_id, product = %product_id, country = %market.country, %reason, "the euro reference rates could not be read: the country's prices stay until the next read of the supplier");
@@ -237,6 +416,7 @@ pub async fn work_out_market(
     country: &str,
     now: u64,
 ) -> anyhow::Result<()> {
+    let mut suppliers = Suppliers::new(store, db, tenant_id);
     let mut after = String::new();
     loop {
         let ids = product_ids_after(db, tenant_id, &after, PAGE).await?;
@@ -244,8 +424,17 @@ pub async fn work_out_market(
             return Ok(());
         };
         for id in &ids {
-            let linked = is_linked(db, tenant_id, id).await?;
-            work_out(store, rates, tenant_id, id, Some(country), now, linked).await?;
+            let supplied = suppliers.of(id).await?;
+            work_out(
+                store,
+                rates,
+                tenant_id,
+                id,
+                Some(country),
+                now,
+                supplied.as_ref(),
+            )
+            .await?;
         }
         after = last;
     }
@@ -278,6 +467,7 @@ pub fn subscription<E: evento::Executor>(
         .handler(on_variant_compare_at_set())
         .handler(on_market_opened())
         .handler(on_market_cost_basis_set())
+        .handler(on_unlinked())
         .retry(5)
 }
 
@@ -290,7 +480,9 @@ async fn on_moved<E: evento::Executor>(
     product_id: &str,
 ) -> anyhow::Result<()> {
     let parts: Parts = context.extract();
-    let linked = is_linked(&parts.db, tenant_id, product_id).await?;
+    let supplied = Suppliers::new(&parts.store, &parts.db, tenant_id)
+        .of(product_id)
+        .await?;
     work_out(
         &parts.store,
         parts.rates.as_ref(),
@@ -298,7 +490,37 @@ async fn on_moved<E: evento::Executor>(
         product_id,
         None,
         crate::auth::now(),
-        linked,
+        supplied.as_ref(),
+    )
+    .await
+}
+
+/// The link to the supplier's item ended: no read prices the product any
+/// more, so where its prices started from the supplier's cost they go
+/// back to the shop's price, and move with it again.
+#[evento::subscription]
+async fn on_unlinked<E: evento::Executor>(
+    context: &Context<'_, E>,
+    event: Event<Unlinked>,
+) -> anyhow::Result<()> {
+    let parts: Parts = context.extract();
+    let link = timada_aliexpress::Command::new(parts.store.clone(), &event.tenant)
+        .load_link_by_id(&event.aggregate_id)
+        .await?;
+    let Some(product_id) = link
+        .filter(|link| !link.is_linked())
+        .and_then(|link| link.product_id)
+    else {
+        return Ok(());
+    };
+    work_out(
+        &parts.store,
+        parts.rates.as_ref(),
+        &event.tenant,
+        &product_id,
+        None,
+        crate::auth::now(),
+        None,
     )
     .await
 }

@@ -126,22 +126,47 @@ For such a market and a linked product (`Aliexpress::read_countries`):
    product's stream for the country.
 
 The prices stand while the cost there and the market's rule do: they do
-not follow the rate, and the shop's own price moving does not move them
-(the saga leaves a linked product alone in such a market once the
-supplier was read for it). A typed price still stands before them. A
-combination AliExpress does not quote for the country has no price there,
-and is not on sale there.
+not follow the rate, and the shop's own price moving does not move them.
+A typed price still stands before them. A combination AliExpress does not
+quote for the country has no price there, and is not on sale there.
 
 This happens after each read of the product by the sweep, at the pace of
-the supplier's call budget, and when a member asks for a read
-(see [AliExpress](aliexpress.md#a-country-priced-from-its-own-cost)). So a
+the supplier's call budget, when a member asks for a read, and when a
+member adds a combination found (see
+[AliExpress](aliexpress.md#a-country-priced-from-its-own-cost)). So a
 market that turns to the supplier's cost keeps its prices until its
 products are next read. One that goes back to the shop's price is worked
-out again at once. What stays from the shop's price: a product that is not
-linked, a shop that prices by hand (no rule to price a cost with), the
-country the shop buys for (its own price already comes from that cost),
-and a country AliExpress does not deliver the item to or did not answer
-for.
+out again at once.
+
+Between two reads the saga works from what the last one kept
+(`PriceBasis`, beside the prices; `Supplied` in `country_prices.rs`,
+#1105):
+
+- **A new multiplier or ending is applied at once** to the amounts kept,
+  at the day's rate: the page's « every product is priced there again by
+  the new rule » holds for imported products too.
+- **A variant no combination of the supplier's fills** (one the merchant
+  added by hand to an imported product) starts from the shop's own price,
+  by the country's rule, and follows it; the combinations beside it keep
+  what their cost gave.
+- **The shop's price tolerance holds here too.** A read leaves the
+  country's prices alone while what the shop's rule gives is within the
+  tolerance of what they came from (`PriceBasis::stands_for`), so a cost
+  that moves by a cent does not move them, at that day's rate, where the
+  shop's own price would stand. A member's read follows the rule to the
+  cent, as it does at home.
+- **When no read can price the product there any more, it goes back to
+  the shop's price**, and moves with it again: the link ended, the shop
+  has no price rule left (it prices by hand), the shop now buys for that
+  country, AliExpress no longer sells the item or delivers it there, or
+  quotes it in another currency than the product's. The link ending is
+  heard at once; the others are met at the product's next read.
+
+What starts from the shop's price, then: a product that is not linked, a
+shop that prices by hand, the country the shop buys for (its own price
+already comes from that cost), a country AliExpress does not deliver the
+item to, and a country it did not answer for yet (which keeps what it
+had).
 
 ## What a shopper sees and pays
 

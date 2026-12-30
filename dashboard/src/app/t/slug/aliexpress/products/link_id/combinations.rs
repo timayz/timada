@@ -38,6 +38,31 @@ pub async fn combinations(cx: &Cx, Form(form): Form<CombinationForm>) -> Result<
         )
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    // A combination just added has no price yet in a country priced from
+    // the supplier's cost: read it for those now, not at the sweep's next
+    // turn, without keeping the member waiting (#1105).
+    if matches!(&result, AddResult::Added { added, .. } if *added > 0) {
+        let (aliexpress, store, tenant_id) =
+            (aliexpress.clone(), store.clone(), access.tenant.id.clone());
+        let link_id = link_id.clone();
+        tokio::spawn(async move {
+            let read = async {
+                let Some((tenant, company)) = aliexpress
+                    .connected_shop(&store, &tenant_id, crate::auth::now())
+                    .await?
+                else {
+                    return Ok(());
+                };
+                aliexpress
+                    .read_countries(&store, &tenant, &company, &link_id, false)
+                    .await
+                    .map(|_| ())
+            };
+            if let Err::<(), anyhow::Error>(err) = read.await {
+                tracing::warn!(tenant = %tenant_id, link = %link_id, error = %err, "AliExpress product not read by country after a combination was added");
+            }
+        });
+    }
     Ok(match result {
         AddResult::Added { added: 0, warnings } => {
             let message = warnings

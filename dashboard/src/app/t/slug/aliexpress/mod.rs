@@ -778,7 +778,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         field(
                             field_label(attrs: attributes! { for="aliexpress-tolerance" }, "Price tolerance (%)")
                             input(attrs: attributes! { id="aliexpress-tolerance" name="price_tolerance" inputmode="decimal" placeholder="0" class="w-24" value=(&price_tolerance) aria-describedby="aliexpress-tolerance-help" })
-                            <p class="text-sm text-muted-foreground" id="aliexpress-tolerance-help">"A read leaves a price alone while what the rule gives is within this much of it, so a small move in the cost neither changes the price nor stops a shopper at checkout. Blank: every price follows its rule. Sync now always follows it."</p>
+                            <p class="text-sm text-muted-foreground" id="aliexpress-tolerance-help">"A read leaves a price alone while what the rule gives is within this much of it, so a small move in the cost neither changes the price nor stops a shopper at checkout. It holds the same way for the prices of a country priced from the supplier's cost there. Blank: every price follows its rule. Sync now always follows it."</p>
                         )
                         <div class="flex flex-col gap-1">
                             <label class="flex items-center gap-2 text-sm">
