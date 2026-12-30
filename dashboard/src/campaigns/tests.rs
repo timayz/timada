@@ -998,19 +998,24 @@ async fn a_campaign_seen_showing_ads_is_recorded_as_running() {
     rig.settle(&id).await;
     let created_at = rig.campaign(CAMPAIGN_SHOPPING).await.unwrap().created_at;
     // Another campaign of the account showed ads: not this one.
-    let other = BTreeMap::from([("11".to_owned(), "2999-01-01".to_owned())]);
-    note_shown(&rig.store, &rig.shop, ACCOUNT, &other)
+    let other = BTreeMap::from([("11".to_owned(), vec!["2999-01-01".to_owned()])]);
+    note_shown(&rig.store, &rig.shop, (ACCOUNT, "Europe/Paris"), &other)
         .await
         .unwrap();
     assert_eq!(rig.campaign(CAMPAIGN_SHOPPING).await.unwrap().live_at, None);
     // Another account's read says nothing of it either.
-    let shown = BTreeMap::from([("501".to_owned(), "2999-01-01".to_owned())]);
-    note_shown(&rig.store, &rig.shop, "9876543210", &shown)
-        .await
-        .unwrap();
+    let shown = BTreeMap::from([("501".to_owned(), vec!["2999-01-01".to_owned()])]);
+    note_shown(
+        &rig.store,
+        &rig.shop,
+        ("9876543210", "Europe/Paris"),
+        &shown,
+    )
+    .await
+    .unwrap();
     assert_eq!(rig.campaign(CAMPAIGN_SHOPPING).await.unwrap().live_at, None);
 
-    note_shown(&rig.store, &rig.shop, ACCOUNT, &shown)
+    note_shown(&rig.store, &rig.shop, (ACCOUNT, "Europe/Paris"), &shown)
         .await
         .unwrap();
     let live_at = rig
@@ -1025,8 +1030,8 @@ async fn a_campaign_seen_showing_ads_is_recorded_as_running() {
     );
     assert!(live_at > created_at);
     // The first day stands.
-    let later = BTreeMap::from([("501".to_owned(), "2999-02-01".to_owned())]);
-    note_shown(&rig.store, &rig.shop, ACCOUNT, &later)
+    let later = BTreeMap::from([("501".to_owned(), vec!["2999-02-01".to_owned()])]);
+    note_shown(&rig.store, &rig.shop, (ACCOUNT, "Europe/Paris"), &later)
         .await
         .unwrap();
     assert_eq!(
@@ -1542,4 +1547,61 @@ async fn a_name_taken_by_another_campaign_is_told() {
         proposal.note
     );
     assert!(rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.is_none());
+}
+
+/// A campaign paused by a member stays paused when the daily read tells
+/// of the days before the pause, on which it was still shown; one set
+/// running at Google Ads after the pause is still noticed.
+#[tokio::test]
+async fn a_campaign_paused_from_the_page_stays_paused_the_next_day() {
+    let rig = Rig::new().await;
+    let germany = rig.approved(Rig::shopping_in("DE", START_LIVE), &[]).await;
+    rig.settle(&germany).await;
+    let connections = connections(rig.store.clone());
+    let campaign = rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.unwrap();
+    connections
+        .request_pause(ALICE, &campaign.id)
+        .await
+        .unwrap();
+    set_paused(&rig.store, &rig.google, &campaign.id)
+        .await
+        .unwrap();
+    let paused = rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.unwrap();
+    assert!(paused.is_held_paused());
+    let paused_at = paused.last_paused_at.unwrap();
+
+    // The next read asks the last fourteen days again: the campaign was
+    // shown yesterday, and today before it was paused.
+    let day = |at: u64| timada_core::civil::format_date(at);
+    let before = vec![day(paused_at - 86_400), day(paused_at)];
+    let read = async |days: &[String]| {
+        note_shown(
+            &rig.store,
+            &rig.shop,
+            (ACCOUNT, "UTC"),
+            &BTreeMap::from([(campaign.campaign_id.clone(), days.to_vec())]),
+        )
+        .await
+        .unwrap();
+        rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.unwrap()
+    };
+    let after = read(&before).await;
+    assert_eq!(after.live_at, None);
+    assert!(after.is_held_paused());
+
+    // A member asked for it to run and Google Ads refused: the days
+    // before the pause still say nothing.
+    connections.request_live(ALICE, &campaign.id).await.unwrap();
+    connections
+        .record_live_failure(GOOGLE_ACTOR, &campaign.id, "Billing is not set up.")
+        .await
+        .unwrap();
+    assert_eq!(read(&before).await.live_at, None);
+
+    // Set running at Google Ads itself, the day after the pause.
+    let tomorrow = day(paused_at + 86_400);
+    let shown = [before, vec![tomorrow.clone()]].concat();
+    let running = read(&shown).await;
+    assert_eq!(running.live_at, timada_core::civil::parse_date(&tomorrow));
+    assert!(!running.is_held_paused());
 }
