@@ -7,7 +7,7 @@ pub mod drawer;
 pub mod quantity;
 pub mod remove;
 
-use timada_storefront::{CartLineView, current_cart, drawer_url, menu};
+use timada_storefront::{CartLineView, Unsold, current_cart, drawer_url, menu};
 use topcoat::{
     Result,
     context::Cx,
@@ -96,9 +96,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                         if let Some(days) = line.delivery_days {
                                             <div><small class="delivery-note" data-line-delivery=(delivery_days(days))>(t!(cart_line_delivery, days: delivery_days(days).resolve(cx)))</small></div>
                                         }
-                                        if line.unit_amount_cents.is_none() {
-                                            <div><small>(t!(cart_line_off_sale))</small></div>
-                                            <div><small><a data-line-nearest="" href=(crate::app::p::slug::retire::retire_href(cx, &line.product_id))>(t!(cart_line_nearest))</a></small></div>
+                                        if let Some(unsold) = line.unsold {
+                                            <div><small data-line-unsold=(unsold.as_str())>(unsold_text(unsold))</small></div>
+                                            // Only where it leads somewhere: a product off sale
+                                            // goes by its id, one whose shelf is empty by its slug.
+                                            if unsold.has_nearest() {
+                                                <div><small><a data-line-nearest="" href=(crate::app::p::slug::retire::retire_href(cx, line.slug.as_deref().unwrap_or(&line.product_id)))>(t!(cart_line_nearest))</a></small></div>
+                                            }
                                         }
                                     </td>
                                     <td>
@@ -168,6 +172,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     })
 }
 
+/// What a line the cart cannot sell says of itself: why, and what to do
+/// about it to order the rest.
+pub fn unsold_text(unsold: Unsold) -> crate::app::words::Worded<'static> {
+    match unsold {
+        Unsold::SoldOut => t!(cart_line_sold_out),
+        Unsold::ShortOfStock => t!(cart_line_short_of_stock),
+        Unsold::OffSale | Unsold::NotThisWay => t!(cart_line_off_sale),
+    }
+}
+
 /// One line of a cart beside the checkout or in the drawer: the picture,
 /// the name, a −/+ stepper and the amount with a remove button. Each button
 /// is its own small form, so it works without the page's script; `back` and
@@ -228,8 +242,8 @@ pub async fn summary_line(
                             <button aria-label=(t!(cart_one_more, name: &line.name)) disabled=(line.quantity >= 99)>"+"</button>
                         </form>
                     </span>
-                } else {
-                    <small class="off-sale">(t!(cart_line_off_sale))</small>
+                } else if let Some(unsold) = line.unsold {
+                    <small class="off-sale" data-line-unsold=(unsold.as_str())>(unsold_text(unsold))</small>
                 }
             </span>
             <span class="amount">

@@ -134,6 +134,10 @@ pub enum Addressed {
     /// The product that goes by this slug, filed under no live category:
     /// it has no path, and where it is is the host's.
     Unfiled(String),
+    /// A product that goes by this slug and is no longer on sale, with
+    /// products near it that still are: the host's page for a product
+    /// says where they are, as it does asked by the slug alone.
+    OffSale(String),
 }
 
 /// What `path` names, if anything: its last part is a category's slug or a
@@ -165,7 +169,13 @@ pub async fn resolve_path(cx: &Cx, paths: &Paths, path: &str) -> Result<Option<A
     }
 
     let Some(product) = product_by_slug(cx, last).await? else {
-        return Ok(None);
+        // Off sale since: the address it was sold at, under its category,
+        // is the one cards, the sitemap, the feeds and search engines
+        // hold (#1134). With nothing near it, it names nothing any more.
+        let near = crate::nearest_on_sale(cx, last, 1).await?;
+        return Ok(near
+            .filter(|near| !near.is_empty())
+            .map(|_| Addressed::OffSale(last.to_owned())));
     };
     if product.slug == last
         && let Some(category_id) = paths.at(above)

@@ -161,6 +161,43 @@ pub struct CartLineView {
     pub amount_cents: Option<u64>,
     /// The offer one unit of the line is priced at, if any.
     pub offer: Option<LineOfferView>,
+    /// Why the cart cannot sell the line; `None` on one it prices.
+    pub unsold: Option<Unsold>,
+}
+
+/// Why a cart cannot sell one of its lines: what a page tells the shopper
+/// of it, and whether the nearest products still on sale are worth a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsold {
+    /// None is left of it: the product is on sale, its shelf is empty.
+    SoldOut,
+    /// Fewer are left than the line holds.
+    ShortOfStock,
+    /// The product is no longer on sale.
+    OffSale,
+    /// The product is on sale, not as the line holds it: its option is
+    /// gone, or it has no price in the shopper's country.
+    NotThisWay,
+}
+
+impl Unsold {
+    /// A word for it, for a page's markup: `sold_out`, `short_of_stock`,
+    /// `off_sale`, `not_this_way`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SoldOut => "sold_out",
+            Self::ShortOfStock => "short_of_stock",
+            Self::OffSale => "off_sale",
+            Self::NotThisWay => "not_this_way",
+        }
+    }
+
+    /// Whether the nearest products still on sale stand in for it: for a
+    /// product that went off sale or whose shelf is empty. One there are
+    /// too few of, or that is sold another way, has its own page to go to.
+    pub fn has_nearest(self) -> bool {
+        matches!(self, Self::SoldOut | Self::OffSale)
+    }
 }
 
 /// The offer one unit of a cart line is priced at.
@@ -791,6 +828,7 @@ impl Store {
                     offer_id: offer.offer_id.clone(),
                     unit_amount_cents: line.unit_amount_cents,
                 }),
+                unsold: None,
             });
         }
         // Where else these goods go, at other prices: what the shop's own
@@ -837,6 +875,20 @@ impl Store {
             .iter()
             .map(|line: &CartLine| {
                 let local = product(&line.product_id);
+                // The quote says which lines the shelf is short for; the
+                // copy, whether the product is still on sale and whether
+                // its shelf is empty.
+                let short = quote.out_of_stock.iter().any(|short| {
+                    short.product_id == line.product_id && short.variant_id == line.variant_id
+                });
+                let unsold = match local {
+                    Some(product) if short && product.is_sold_out(line.variant_id.as_deref()) => {
+                        Unsold::SoldOut
+                    }
+                    _ if short => Unsold::ShortOfStock,
+                    Some(_) => Unsold::NotThisWay,
+                    None => Unsold::OffSale,
+                };
                 CartLineView {
                     product_id: line.product_id.clone(),
                     variant_id: line.variant_id.clone(),
@@ -852,6 +904,7 @@ impl Store {
                     unit_amount_cents: None,
                     amount_cents: None,
                     offer: None,
+                    unsold: Some(unsold),
                 }
             })
             .collect();

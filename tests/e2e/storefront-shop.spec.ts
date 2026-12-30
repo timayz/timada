@@ -802,6 +802,135 @@ test("a counted product sells no more than is left, and a cancelled order puts i
   }
 });
 
+test("a cart line the shop cannot sell says why, and leads to the nearest products when it is gone", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  await registerWithEmail(page, uniqueEmail("merchant"));
+  const { name, slug } = uniqueTenant("Shelf Shop");
+  await createTenant(page, name);
+  await page.goto(`/t/${slug}/categories`);
+  await page.getByLabel("Name").fill("Mugs");
+  await page.getByRole("button", { name: "Create category" }).click();
+  await expect(page.getByRole("status")).toContainText("Category created.");
+  await publishProduct(page, slug, "Other Mug", "12", "Mugs");
+  const goneUrl = await publishProduct(page, slug, "Gone Mug", "11", "Mugs");
+  const lastUrl = await publishProduct(page, slug, "Last Mug", "10", "Mugs");
+  const shelf = async (count: string) => {
+    await page.goto(lastUrl);
+    await page.getByLabel("On the shelf").fill(count);
+    await page.getByRole("button", { name: "Set stock" }).click();
+    await expect(page.getByRole("status")).toContainText("Stock set.");
+  };
+  await shelf("2");
+  await app.start(request, await mintKey(page, slug, true), 3);
+
+  // Two of the last mugs and a mug that will go, in the cart.
+  await expect(async () => {
+    await page.goto(`${SHOP}/p/last-mug`);
+    await expect(page.locator("p.stock")).toHaveAttribute("data-stock", "2", {
+      timeout: 1000,
+    });
+  }).toPass({ timeout: 15_000 });
+  // The product's own button: its page shows the other mugs with theirs.
+  const add = async () => {
+    await page.locator("button[data-add]").click();
+    await expect(
+      page.locator("[data-cart-drawer].open .drawer-panel"),
+    ).toBeVisible();
+  };
+  await page.getByLabel("Quantité").fill("2");
+  await add();
+  await page.goto(`${SHOP}/p/gone-mug`);
+  await add();
+
+  // One left on the shelf: the line says there are too few, not that the
+  // mug is off sale, and offers no other product in its place (#1134).
+  await shelf("1");
+  const last = page.locator('[data-cart-line="Last Mug"]');
+  await expect(async () => {
+    await page.goto(`${SHOP}/cart`);
+    await expect(last.locator("[data-line-unsold]")).toHaveAttribute(
+      "data-line-unsold",
+      "short_of_stock",
+      { timeout: 1000 },
+    );
+  }).toPass({ timeout: 15_000 });
+  await expect(last.locator("[data-line-unsold]")).toContainText(
+    "Il n'en reste pas assez",
+  );
+  await expect(last.locator("[data-line-nearest]")).toHaveCount(0);
+
+  // None left: out of stock, and the link leads to the mugs that can be
+  // bought, the page saying why.
+  await shelf("0");
+  await expect(async () => {
+    await page.goto(`${SHOP}/cart`);
+    await expect(last.locator("[data-line-unsold]")).toHaveAttribute(
+      "data-line-unsold",
+      "sold_out",
+      { timeout: 1000 },
+    );
+  }).toPass({ timeout: 15_000 });
+  await expect(last.locator("[data-line-unsold]")).toContainText(
+    "En rupture de stock",
+  );
+  await last.locator("[data-line-nearest]").click();
+  await expect(page).toHaveURL(`${SHOP}/p/last-mug/retire`);
+  await expect(page.locator("[data-off-sale]")).toHaveAttribute(
+    "data-off-sale",
+    "sold_out",
+  );
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Ce produit est en rupture de stock",
+  );
+  await expect(
+    page.locator("[data-off-sale-nearest] [data-product=other-mug]"),
+  ).toBeVisible();
+  await expect(
+    page.locator("[data-off-sale-nearest] [data-product=last-mug]"),
+  ).toHaveCount(0);
+
+  // The other mug is taken off sale: its line says so, and its link, by
+  // the product's id, shows the nearest still on sale.
+  await page.goto(goneUrl);
+  await page.getByRole("button", { name: "Unpublish" }).click();
+  await expect(page.getByRole("status")).toContainText("Product unpublished.");
+  const gone = page.locator('[data-line-unsold="off_sale"]');
+  await expect(async () => {
+    await page.goto(`${SHOP}/cart`);
+    await expect(gone).toHaveCount(1, { timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(gone).toContainText("Plus en vente");
+  await page
+    .locator('tr[data-available="false"]', { has: gone })
+    .locator("[data-line-nearest]")
+    .click();
+  await expect(page).toHaveURL(/\/p\/[^/]+\/retire$/);
+  await expect(page.locator("[data-off-sale]")).toHaveAttribute(
+    "data-off-sale",
+    "off_sale",
+  );
+  await expect(
+    page.locator("[data-off-sale-nearest] [data-product=other-mug]"),
+  ).toBeVisible();
+
+  // The address it was sold at, under its category, is the one cards and
+  // search engines hold: it leads to the same page, where its own route
+  // already did.
+  for (const address of [`${SHOP}/mugs/gone-mug`, `${SHOP}/p/gone-mug`]) {
+    await page.goto(address);
+    await expect(page).toHaveURL(`${SHOP}/p/gone-mug/retire`);
+    await expect(page.locator("[data-off-sale]")).toHaveAttribute(
+      "data-off-sale",
+      "off_sale",
+    );
+  }
+  // A product the shop never had is still a 404 there.
+  expect((await request.get(`${SHOP}/mugs/never-was`)).status()).toBe(404);
+});
+
 test("the cart drawer: changed in place, with offers, a code and express pay", async ({
   page,
   browser,

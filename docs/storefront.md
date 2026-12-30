@@ -586,8 +586,20 @@ near. `key` is the slug it was asked by, or its id, which a cart line of it stil
 holds. `None` means the shop has no such product off sale (unknown, or on sale: its own
 page shows it); an empty list, that nothing near it is on sale. The template sends a
 product address that went off sale to `/p/{slug}/retire`, a page kept out of search
-engines that shows them (a 404 as before when there is nothing near), and a cart line
-that is off sale links there. Whether a product was ever on sale is not kept: the
+engines that shows them (a 404 as before when there is nothing near): the address under
+its category (`/mugs/gone-mug`, the one cards, the sitemap and the feeds give) as well
+as `/p/gone-mug`, since `resolve_path` names such a path `Addressed::OffSale` and
+`Addresses` hands it to the product's route.
+
+A cart line the cart cannot sell says why (`CartLineView::unsold`, an `Unsold`):
+`SoldOut` (the product is on sale, none is left), `ShortOfStock` (fewer are left than
+the line holds), `OffSale`, or `NotThisWay` (its option is gone, or it has no price in
+the shopper's country). The template words the first two apart from « no longer on
+sale », and links the nearest products only where the link leads somewhere
+(`Unsold::has_nearest`): for a product off sale, by its id, and for one whose shelf is
+empty, by its slug, where `/p/{slug}/retire` says it is out of stock and shows the
+products filed with it that can be bought. A product that can be bought sends that
+address back to its own page. Whether a product was ever on sale is not kept: the
 address of a draft answers the same way, naming nothing of it.
 
 `ProductSort::BestSelling` (`best_selling`) lists what sells best first: the dashboard
