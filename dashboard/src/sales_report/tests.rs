@@ -1237,7 +1237,7 @@ async fn a_file_says_the_days_whose_ad_spend_is_not_read_yet() {
     assert_eq!(lines[1], "total,,,EUR,1,1,100.00,0.00,40.00,,,,,,,,");
     let channel = lines
         .iter()
-        .find(|line| line.starts_with("channel,google_ads,"))
+        .find(|line| line.starts_with("channel,google-ads,"))
         .unwrap();
     assert!(
         channel.ends_with(",EUR,1,,100.00,0.00,40.00,,,,,,,,"),
