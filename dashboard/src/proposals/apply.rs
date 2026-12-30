@@ -12,6 +12,15 @@
 //! value was changed in between: nothing is written over it and the
 //! proposal ends as out of date.
 //!
+//! Several of them are made outside, where no step can be passed over
+//! for being made already while another node is still making it: a
+//! campaign at Google Ads takes a second or more to create, and the nodes
+//! hear the approval within the same one. So one node makes the changes
+//! of an approval: the one that writes the claim on it first
+//! (`Applying::ApplyClaimed`). The others wait for its word on the
+//! proposal, and take the changes over should its claim lapse with
+//! nothing said, which is when the steps above being made once matters.
+//!
 //! A campaign to create is made at Google Ads, which knows it by its name:
 //! one found there under the approved name is recorded in place of making
 //! a second ([`crate::campaigns::create`]).
@@ -65,32 +74,40 @@ pub const SUBSCRIPTION: &str = "timada-dashboard/proposal-changes";
 /// was made.
 const SUSPENDED: &str = "The shop is suspended.";
 
+/// How long a node waits between two looks at an approval another node is
+/// making the changes of.
+const CLAIM_LOOK: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// What the member reads of a kind nothing applies yet.
 const NO_APPLIER: &str = "Nothing applies this kind of change yet.";
 
-/// The store, to write with, Google, where a campaign is created, and
+/// The store, to write with, Google, where a campaign is created,
 /// AliExpress, where what replaces an order's goods is checked before it
-/// is offered.
+/// is offered, and the node's name, which its claims are made under.
 #[derive(Clone)]
 struct Store(
     Executor,
     Google,
     Option<Arc<Aliexpress>>,
     Option<Arc<Media>>,
+    String,
 );
 
 /// `aliexpress` is the node's AliExpress app; without one, an approved
 /// offer of replacements fails the pass and waits for a node that has it.
 /// `media` is where the node keeps the shops' pictures: a Demand Gen
-/// campaign's ad is signed with the shop's logo, read from there.
+/// campaign's ad is signed with the shop's logo, read from there. `node`
+/// names this node among the ones that hear the same approvals
+/// ([`crate::cluster::node_name`]).
 pub fn subscription<E: evento::Executor>(
     store: Executor,
     google: Google,
     aliexpress: Option<Arc<Aliexpress>>,
     media: Option<Arc<Media>>,
+    node: String,
 ) -> SubscriptionBuilder<E> {
     SubscriptionBuilder::new(SUBSCRIPTION)
-        .data(Store(store, google, aliexpress, media))
+        .data(Store(store, google, aliexpress, media, node))
         .handler(on_approved())
         // A saga: it follows the node's own work group (the executor's
         // default routing key).
@@ -304,10 +321,11 @@ async fn on_approved<E: evento::Executor>(
     event: Event<Approved>,
 ) -> anyhow::Result<()> {
     let store: Store = context.extract();
-    settle_with(
+    settle_as(
         &store.0,
         &store.1,
         (store.2.as_deref(), store.3.as_deref()),
+        &store.4,
         &event.tenant,
         &event.aggregate_id,
     )
@@ -333,23 +351,75 @@ pub(crate) async fn settle(
     .await
 }
 
-/// Applies the proposal `proposal_id` of the shop `tenant_id` if it is
-/// approved and not settled yet, and records how it went.
+/// [`settle_as`] on the one node of a test.
+#[cfg(test)]
 pub(crate) async fn settle_with(
     store: &Executor,
     google: &Google,
+    parts: (Option<&Aliexpress>, Option<&Media>),
+    tenant_id: &str,
+    proposal_id: &str,
+) -> anyhow::Result<()> {
+    Box::pin(settle_as(
+        store,
+        google,
+        parts,
+        "node-0",
+        tenant_id,
+        proposal_id,
+    ))
+    .await
+}
+
+/// The proposal `proposal_id` once its changes are this node's to make:
+/// approved, not settled, and claimed by `node`. `None` once it is
+/// settled, by this node before or by another. While another node holds
+/// the claim, its word on the proposal is waited for; a claim that lapses
+/// with nothing said is taken over.
+async fn claimed(
+    proposals: &Proposals,
+    node: &str,
+    proposal_id: &str,
+) -> anyhow::Result<Option<ProposalState>> {
+    loop {
+        let Some(proposal) = proposals.load_proposal(proposal_id).await? else {
+            return Ok(None);
+        };
+        if proposal.status != ProposalStatus::Approved {
+            return Ok(None);
+        }
+        let claimant = timada_core::Claimant {
+            node,
+            now: crate::auth::now(),
+        };
+        if proposals.claim_apply(proposal_id, claimant).await? {
+            // Read again: the node whose claim lapsed may have said how
+            // it went between the read above and this claim.
+            return Ok(proposals
+                .load_proposal(proposal_id)
+                .await?
+                .filter(|proposal| proposal.status == ProposalStatus::Approved));
+        }
+        tokio::time::sleep(CLAIM_LOOK).await;
+    }
+}
+
+/// Applies the proposal `proposal_id` of the shop `tenant_id` if it is
+/// approved and not settled yet, and records how it went. `node` is this
+/// node's name: the changes are made by the node that claims them first.
+pub(crate) async fn settle_as(
+    store: &Executor,
+    google: &Google,
     (aliexpress, media): (Option<&Aliexpress>, Option<&Media>),
+    node: &str,
     tenant_id: &str,
     proposal_id: &str,
 ) -> anyhow::Result<()> {
     let proposals = Proposals::new(store.clone(), tenant_id);
-    let Some(proposal) = proposals.load_proposal(proposal_id).await? else {
+    // Settled already, or another node's to make.
+    let Some(proposal) = claimed(&proposals, node, proposal_id).await? else {
         return Ok(());
     };
-    // Another node settled it.
-    if proposal.status != ProposalStatus::Approved {
-        return Ok(());
-    }
     let fail = async |reason: &str| -> anyhow::Result<()> {
         tracing::info!(tenant = %tenant_id, proposal = %proposal_id, %reason, "an approved change was not made");
         proposals
@@ -653,6 +723,7 @@ mod tests {
             Google::new(None, &Default::default()),
             None,
             None,
+            "node-0".to_owned(),
         )
         .retry(0)
         .run_once(store)

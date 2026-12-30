@@ -1027,6 +1027,7 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
             d.google.clone(),
             Some(d.aliexpress.clone()),
             Some(d.media.clone()),
+            d.mailroom.node.clone(),
         )
     }),
     // A paused campaign a member asked to run is set running at Google
@@ -1190,7 +1191,12 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     // A country's market is checked as a shopper there finds it, when a
     // member or an agent asks.
     ("market checks", Kind::Sharded, |d| {
-        crate::market_check::subscription(d.store.clone(), d.db.clone(), d.market_checks.clone())
+        crate::market_check::subscription(
+            d.store.clone(),
+            d.db.clone(),
+            d.market_checks.clone(),
+            d.mailroom.node.clone(),
+        )
     }),
     // What a product costs in a country the shop prices apart, worked out
     // when the shop's price or the market's rule moves.

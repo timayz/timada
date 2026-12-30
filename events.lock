@@ -321,6 +321,7 @@ event timada-launch/Launch::StepConfirmed { step: String, confirmed_by: String }
 event timada-launch/Launch::StepUnconfirmed { step: String, unconfirmed_by: String }
 event timada-launch/Launch::TargetSet { monthly_profit_cents: u64, currency: String, by_day: String, set_by: String }
 event timada-launch/Launch::ThresholdsSet { thresholds: Vec<Figure>, set_by: String }
+event timada-launch/MarketChecking::CheckClaimed { country: String, by: String, until: u64 }
 event timada-launch/Notice::MailClaimed { by: String, until: u64 }
 event timada-launch/Notice::MailDeferred { retry_at: u64, attempts: u32, reason: String }
 event timada-launch/Notice::MailFailed { reason: String, attempts: u32 }
@@ -508,6 +509,7 @@ event timada-pages/Translation::SeoSet { meta_title: String, meta_description: S
 event timada-pages/Translation::Written { kind: String, subject_id: String, language: String, title: String, slug: String, summary: String, body: String, written_by: String }
 event timada-pages/TranslationPlaceholder::Marked { version: u16, marked_by: String }
 event timada-pages/TranslationSlug::Claimed { subject_id: String, version: u16 }
+event timada-proposals/Applying::ApplyClaimed { by: String, until: u64 }
 event timada-proposals/Notice::MailClaimed { by: String, until: u64 }
 event timada-proposals/Notice::MailDeferred { retry_at: u64, attempts: u32, reason: String }
 event timada-proposals/Notice::MailFailed { reason: String, attempts: u32 }

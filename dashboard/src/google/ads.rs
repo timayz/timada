@@ -187,6 +187,12 @@ fn open_ads(status: u16, body: &[u8]) -> Result<Vec<Value>, GoogleFault> {
     Err(ads_refusal(status, body))
 }
 
+/// Whether Google Ads refused a campaign for its name: « the name is
+/// already assigned to another active or paused campaign ».
+pub(crate) fn name_is_taken(fault: &GoogleFault) -> bool {
+    matches!(fault, GoogleFault::Refused(why) if why.contains("DUPLICATE_CAMPAIGN_NAME"))
+}
+
 /// Why Google Ads refused, in its words.
 fn ads_refusal(status: u16, body: &[u8]) -> GoogleFault {
     let said: Value = serde_json::from_slice(body).unwrap_or_default();
@@ -215,8 +221,13 @@ fn ads_refusal(status: u16, body: &[u8]) -> GoogleFault {
         .or(error["message"].as_str())
         .filter(|message| !message.is_empty())
         .map_or_else(|| format!("HTTP {status}"), str::to_owned);
+    // The code is read back ([`name_is_taken`]): a long message is cut
+    // before it, not through it.
     let message = match code {
-        Some((_, which)) if !which.is_empty() => format!("{message} ({which})"),
+        Some((_, which)) if !which.is_empty() => {
+            let message: String = message.chars().take(200).collect();
+            format!("{message} ({which})")
+        }
         _ => message,
     };
     match (status, code) {

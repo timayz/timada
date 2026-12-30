@@ -11,7 +11,10 @@
 //! command loads the proposal again and decides again ([`WRITE_ATTEMPTS`]
 //! times).
 
+mod applying;
 mod notice;
+
+pub use applying::*;
 
 use std::ops::Deref;
 

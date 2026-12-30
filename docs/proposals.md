@@ -91,6 +91,15 @@ Prepared ──► Approved ──► Applied
   the command the product or category page uses, under the name of the
   member who approved. So an approved change meets the checks a typed one
   does, and the product's own history names a person.
+  One node makes the changes of an approval: the one that writes the
+  claim on it first (`Applying::ApplyClaimed`, a stream of its own beside
+  the proposal's). The others wait for what it says on the proposal, and
+  do nothing more once it is settled. The claim lapses after five minutes
+  with nothing said (a node that died half-way): the next node takes the
+  changes over, and each step made already is passed over. Much of what
+  an approval asks for is made outside timada (a campaign at Google Ads,
+  an offer checked at AliExpress), where « is it there already? » does
+  not keep two nodes from making it at the same moment.
 - **Out of date.** Before a change is made, each field is read again. One
   that holds neither `before` nor `after` was changed since the proposal
   was prepared: nothing is written over it and the proposal ends. The same

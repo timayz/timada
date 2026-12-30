@@ -506,6 +506,12 @@ pub fn notice_id(day: &str) -> String {
     evento::hash_ids(vec!["proposal-notice", day])
 }
 
+/// The id of the claim on the changes of the proposal `proposal_id`
+/// ([`Applying`](crate::aggregator::Applying)).
+pub fn applying_id(proposal_id: &str) -> String {
+    evento::hash_ids(vec!["proposal-applying", proposal_id])
+}
+
 /// A short text: trimmed, at most `max` characters.
 pub(crate) fn checked(
     value: &str,
