@@ -69,6 +69,23 @@ A typed price stands before the one worked out
 is shown against; worked out, it is the shop's by the same rule, kept while
 it stays above the price.
 
+**What is crossed out is never above what the country was shown until
+then** (`Market::work_out_after`, `CountryPriceState::shown_before`,
+#1106). The price and the one it is reduced from are both worked out at
+the day's rate and by today's rule, so a rate or a multiplier that moved
+since the country's prices were last worked out would cross out a price
+nobody there was ever asked: sold 548.90 kr at 11.00 kr a euro, a product
+reduced from 49.90 € to 39.90 € on a day at 11.50 would show 573.90 kr
+crossed out. It shows 548.90 kr: the lower of what the rule gives and what
+the country was shown, which is the price crossed out there while a
+reduction was already on, else the price itself. A reduction in the
+European Union is told against the lowest price of the thirty days before
+(directive 98/6/EC, art. 6a); the shop's own price is held to that by its
+`PriceTrail`, and this keeps a worked-out one from saying more than the
+shop's does. A country shown nothing yet (a market that opens, a new
+product) starts from what the rule gives. A price typed by hand is the
+merchant's to answer for.
+
 Every event names the country's currency. A market that changes currency
 leaves the stream as it is: prices in another currency than the market's
 are read by nobody (`load_market_price`), and the first event in the new
@@ -438,7 +455,11 @@ what a sale there costs. Every other country is read as the shop's usual.
   together), the payment fee (a share and an amount), and what turning the
   payment into the shop's currency costs. A field left empty is the shop's
   usual (`ShopCosts::in_country`, `SaleCostsState::costs_in`). The amounts
-  are in the currency of the shop's costs, which are said first.
+  are in the currency of the shop's costs, which are said first. Costs
+  told in another currency forget the amounts each country said in the
+  one left (`CountryCosts::in_another_currency`: 4.00 € is not 4.00 $),
+  and the page names the countries; shares, and an amount that is
+  nothing, stay.
 - **What the supplier asks for a product delivered there** is read from
   AliExpress for that destination, after an import and at each sync, for a
   linked product and each country read apart but the one the shop buys

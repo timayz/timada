@@ -126,13 +126,37 @@ impl Market {
         amounts: &[CountryAmount],
         convert: impl Fn(u64) -> Option<u64>,
     ) -> Option<Vec<CountryAmount>> {
+        self.work_out_after(amounts, |_| None, convert)
+    }
+
+    /// [`Self::work_out`] in a country that was shown prices before:
+    /// `shown` answers, for a thing, the most its reduced price may be
+    /// said to come down from there ([`CountryPriceState::shown_before`]),
+    /// and nothing for a thing the country was never shown.
+    ///
+    /// The price and the one it is reduced from are both worked out at
+    /// today's rate and by today's rule. When either moved since the
+    /// country's prices were last worked out, the second is a price
+    /// nobody there was ever asked: at 11.00 kr a euro a product is sold
+    /// 548.90 kr, and reduced on a day at 11.50 it would show 573.90 kr
+    /// crossed out. So what is crossed out is never above what the
+    /// country was shown until then (#1106).
+    pub fn work_out_after(
+        &self,
+        amounts: &[CountryAmount],
+        shown: impl Fn(Option<&str>) -> Option<u64>,
+        convert: impl Fn(u64) -> Option<u64>,
+    ) -> Option<Vec<CountryAmount>> {
         amounts
             .iter()
             .map(|amount| {
                 let amount_cents = self.price(convert(amount.amount_cents)?);
                 let compare_at_cents = match amount.compare_at_cents {
-                    Some(compare_at) => Some(self.price(convert(compare_at)?))
-                        .filter(|worked| *worked > amount_cents),
+                    Some(compare_at) => {
+                        let worked = self.price(convert(compare_at)?);
+                        let most = shown(amount.variant_id.as_deref()).unwrap_or(worked);
+                        Some(worked.min(most)).filter(|from| *from > amount_cents)
+                    }
                     None => None,
                 };
                 Some(CountryAmount {
@@ -390,6 +414,60 @@ mod tests {
         let mut more = basis(1000);
         more.amounts.push(more.amounts[0].clone());
         assert!(!kept.stands_for(&more, 200));
+    }
+
+    /// #1106, Sweden: sold 548.90 kr at 11.00 kr a euro, then reduced at
+    /// home from 49.90 € to 39.90 € on a day at 11.50.
+    #[test]
+    fn what_is_crossed_out_is_never_above_what_the_country_was_shown() {
+        let sweden = Market {
+            country: "SE".into(),
+            currency: "SEK".into(),
+            multiplier_bps: SAME_PRICE_BPS,
+            ending: PriceEnding::Ninety,
+        };
+        let at = |rate: u64| move |cents: u64| Some(cents * rate / 100);
+        let before = sweden
+            .work_out(
+                &[CountryAmount {
+                    variant_id: None,
+                    amount_cents: 4990,
+                    compare_at_cents: None,
+                }],
+                at(1100),
+            )
+            .unwrap();
+        assert_eq!(before[0].amount_cents, 54_890);
+
+        let reduced = [CountryAmount {
+            variant_id: None,
+            amount_cents: 3990,
+            compare_at_cents: Some(4990),
+        }];
+        // Worked out alone, the day's rate crosses out 573.90 kr.
+        let alone = sweden.work_out(&reduced, at(1150)).unwrap();
+        assert_eq!(
+            (alone[0].amount_cents, alone[0].compare_at_cents),
+            (45_890, Some(57_390))
+        );
+        // After what Sweden was shown: 548.90 kr, the price it paid.
+        let after = sweden
+            .work_out_after(&reduced, |_| Some(54_890), at(1150))
+            .unwrap();
+        assert_eq!(
+            (after[0].amount_cents, after[0].compare_at_cents),
+            (45_890, Some(54_890))
+        );
+        // A krona that rose instead: the lower of the two still.
+        let after = sweden
+            .work_out_after(&reduced, |_| Some(54_890), at(1050))
+            .unwrap();
+        assert_eq!(after[0].compare_at_cents, Some(52_490));
+        // Shown a price at or under the new one: nothing to cross out.
+        let after = sweden
+            .work_out_after(&reduced, |_| Some(45_890), at(1150))
+            .unwrap();
+        assert_eq!(after[0].compare_at_cents, None);
     }
 
     #[test]

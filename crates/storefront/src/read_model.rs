@@ -270,8 +270,8 @@ async fn on_delivery_default_event<E: Executor>(
 }
 
 /// Drops every row of a deleted product (its own, its options, its category
-/// memberships and its stock) and takes it out of the counts and the pages
-/// that listed it. Nothing to drop is fine: delivery may repeat.
+/// memberships, its stock, and what it cost and took to deliver in each
+/// country) and takes it out of the counts and the pages that listed it. Nothing to drop is fine: delivery may repeat.
 async fn delete_product_rows(db: &Db, product_id: &str) -> anyhow::Result<()> {
     db.write(product_id, |tx, product_id| {
         Box::pin(async move {
@@ -298,6 +298,8 @@ async fn delete_product_rows(db: &Db, product_id: &str) -> anyhow::Result<()> {
                 "DELETE FROM storefront_product_categories WHERE product_id = ?1",
                 "DELETE FROM storefront_product_options WHERE product_id = ?1",
                 "DELETE FROM storefront_stock WHERE product_id = ?1",
+                "DELETE FROM storefront_country_prices WHERE product_id = ?1",
+                "DELETE FROM storefront_country_delivery WHERE product_id = ?1",
                 "DELETE FROM storefront_products WHERE id = ?1",
             ] {
                 execute(tx, statement, (product_id,)).await?;

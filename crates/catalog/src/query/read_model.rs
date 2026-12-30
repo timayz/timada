@@ -676,6 +676,7 @@ pub(crate) async fn delete_product_rows(
                 "DELETE FROM catalog_product_costs WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_country_costs WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_country_delivery WHERE tenant_id = ?1 AND product_id = ?2",
+                "DELETE FROM catalog_country_prices WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_products WHERE tenant_id = ?1 AND id = ?2",
             ] {
                 execute(tx, statement, (*tenant_id, *product_id)).await?;

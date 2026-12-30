@@ -480,6 +480,84 @@ async fn a_shop_says_what_a_sale_costs_it_and_grades_its_margins() {
 
 /// A shop may grade its margins before it said any cost: the stream's
 /// first event is either.
+/// #1106: the shop's costs told in another currency. What a country said
+/// as an amount was in the one left: 4.00 € is not 4.00 $. It is
+/// forgotten, the shop's usual counts for it; a share, and an amount that
+/// is nothing, are the same in any currency and stay.
+#[tokio::test]
+async fn costs_told_in_another_currency_forget_the_amounts_each_country_said() {
+    let cmd = command().await;
+    let shop = ShopCosts {
+        currency: "EUR".into(),
+        shipping_cents: 400,
+        import_cents: 500,
+        payment_fee_bps: 150,
+        payment_fee_cents: 25,
+        ..ShopCosts::default()
+    };
+    cmd.set_sale_costs(ALICE, shop.clone()).await.unwrap();
+    let britain = CountryCosts {
+        shipping_cents: Some(400),
+        import_cents: Some(0),
+        payment_fee_bps: Some(325),
+        conversion_bps: 200,
+        ..CountryCosts::default()
+    };
+    cmd.set_country_costs(ALICE, "GB", britain).await.unwrap();
+    // Germany says an amount and nothing else.
+    let germany = CountryCosts {
+        shipping_cents: Some(250),
+        ..CountryCosts::default()
+    };
+    cmd.set_country_costs(ALICE, "DE", germany).await.unwrap();
+    let known = cmd.load_sale_costs().await.unwrap();
+    assert!(known.countries_told_in_another("eur").is_empty());
+    assert_eq!(known.countries_told_in_another("USD"), ["DE", "GB"]);
+
+    // A change within the currency leaves every country as it said.
+    cmd.set_sale_costs(
+        ALICE,
+        ShopCosts {
+            shipping_cents: 450,
+            ..shop.clone()
+        },
+    )
+    .await
+    .unwrap();
+    let known = cmd.load_sale_costs().await.unwrap();
+    assert_eq!(known.countries.get("GB"), Some(&britain));
+    assert_eq!(known.countries.get("DE"), Some(&germany));
+
+    cmd.set_sale_costs(
+        ALICE,
+        ShopCosts {
+            currency: "USD".into(),
+            ..shop.clone()
+        },
+    )
+    .await
+    .unwrap();
+    let known = cmd.load_sale_costs().await.unwrap();
+    // The United Kingdom keeps its shares and its border of nothing; a
+    // parcel sent there costs the shop's usual again, in dollars.
+    assert_eq!(
+        known.countries.get("GB"),
+        Some(&CountryCosts {
+            shipping_cents: None,
+            ..britain
+        })
+    );
+    let there = known.costs_in("GB").unwrap();
+    assert_eq!(
+        (there.currency.as_str(), there.shipping_cents),
+        ("USD", 400)
+    );
+    assert_eq!((there.import_cents, there.payment_fee_bps), (0, 325));
+    // Germany said nothing else: it is the shop's usual again.
+    assert_eq!(known.countries.get("DE"), None);
+    assert!(known.countries_told_in_another("EUR").is_empty());
+}
+
 /// A country says what a sale there costs where that is not the shop's
 /// usual (#970): one event a country, whole; nothing said forgets it.
 #[tokio::test]

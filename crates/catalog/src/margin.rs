@@ -349,6 +349,21 @@ impl CountryCosts {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    /// What the country still says once the shop's costs are told in
+    /// another currency: its shares, and the amounts that are nothing.
+    /// Any other amount was in the currency left, and 4.00 € is not
+    /// 4.00 $: it is forgotten, and the shop's usual counts for it until
+    /// it is said again (#1106).
+    pub fn in_another_currency(self) -> Self {
+        let nothing = |cents: Option<u64>| cents.filter(|cents| *cents == 0);
+        Self {
+            shipping_cents: nothing(self.shipping_cents),
+            import_cents: nothing(self.import_cents),
+            payment_fee_cents: nothing(self.payment_fee_cents),
+            ..self
+        }
+    }
 }
 
 /// The most countries a shop says the costs of apart.

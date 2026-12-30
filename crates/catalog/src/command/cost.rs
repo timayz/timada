@@ -161,6 +161,24 @@ pub struct SaleCostsState {
 }
 
 impl SaleCostsState {
+    /// The countries that would have an amount forgotten were the shop's
+    /// costs told in `currency`: those that said one in the currency the
+    /// costs are in today ([`CountryCosts::in_another_currency`]).
+    pub fn countries_told_in_another(&self, currency: &str) -> Vec<&str> {
+        if self
+            .costs
+            .as_ref()
+            .is_none_or(|costs| costs.currency.eq_ignore_ascii_case(currency.trim()))
+        {
+            return Vec::new();
+        }
+        self.countries
+            .iter()
+            .filter(|(_, costs)| costs.in_another_currency() != **costs)
+            .map(|(country, _)| country.as_str())
+            .collect()
+    }
+
     /// What a sale to `country` costs the shop beyond the goods: what the
     /// country said where it said, the shop's usual for the rest and for a
     /// country that said nothing. `None` while the shop said nothing.
@@ -207,6 +225,19 @@ async fn on_sale_costs_set(
     state: &mut SaleCostsState,
 ) -> anyhow::Result<()> {
     state.id = event.aggregate_id.to_owned();
+    // Costs told in another currency: what each country said as an amount
+    // was in the one left, and is forgotten.
+    if state
+        .costs
+        .as_ref()
+        .is_some_and(|costs| costs.currency != event.data.currency)
+    {
+        state.countries = std::mem::take(&mut state.countries)
+            .into_iter()
+            .map(|(country, costs)| (country, costs.in_another_currency()))
+            .filter(|(_, costs)| !costs.is_empty())
+            .collect();
+    }
     state.costs = Some(ShopCosts {
         currency: event.data.currency.to_owned(),
         shipping_cents: event.data.shipping_cents,
