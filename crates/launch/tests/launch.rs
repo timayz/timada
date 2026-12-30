@@ -498,3 +498,66 @@ async fn a_countrys_market_is_checked_when_asked_and_answered_once() {
         .await
         .unwrap();
 }
+
+/// One node takes the check of a country's market; the others leave it to
+/// it while its claim holds, and take it once it lapsed. The node that
+/// holds it has it for as long again each time it asks.
+#[tokio::test]
+async fn the_check_of_a_market_is_one_nodes_until_its_claim_lapses() {
+    use timada_core::Claimant;
+    use timada_launch::MARKET_CHECK_PATIENCE_SECS;
+
+    let launches = command().await;
+    let at = |node: &'static str, now: u64| Claimant { node, now };
+    assert!(launches.load_market_checking("DE").await.unwrap().is_none());
+    assert!(
+        launches
+            .claim_market_check("de", at("node-a", NOW))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !launches
+            .claim_market_check("DE", at("node-b", NOW))
+            .await
+            .unwrap()
+    );
+    // Another country's check is its own.
+    assert!(
+        launches
+            .claim_market_check("NL", at("node-b", NOW))
+            .await
+            .unwrap()
+    );
+    // Asked again a minute later: the node that holds it goes on, from then.
+    assert!(
+        launches
+            .claim_market_check("DE", at("node-a", NOW + 60))
+            .await
+            .unwrap()
+    );
+    let claim = launches.load_market_checking("DE").await.unwrap().unwrap();
+    assert_eq!(
+        (claim.by.as_str(), claim.until),
+        ("node-a", NOW + 60 + MARKET_CHECK_PATIENCE_SECS)
+    );
+    assert!(
+        !launches
+            .claim_market_check("DE", at("node-b", NOW + MARKET_CHECK_PATIENCE_SECS))
+            .await
+            .unwrap()
+    );
+    // The node died: the next that looks takes it.
+    assert!(
+        launches
+            .claim_market_check("DE", at("node-b", NOW + 60 + MARKET_CHECK_PATIENCE_SECS))
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        launches
+            .claim_market_check("germany", at("node-b", NOW))
+            .await,
+        Err(LaunchError::InvalidCountry)
+    ));
+}

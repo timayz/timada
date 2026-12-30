@@ -136,6 +136,12 @@ pub fn country_launch_id(country: &str) -> String {
     evento::hash_ids(vec!["launch", country])
 }
 
+/// The id of the claim on the check of the market of `country`
+/// ([`MarketChecking`](crate::aggregator::MarketChecking)).
+pub fn market_checking_id(country: &str) -> String {
+    evento::hash_ids(vec!["market-checking", country])
+}
+
 /// A country as a stream is named by: two letters, upper case.
 pub fn normalize_country(country: &str) -> Option<String> {
     let country = country.trim();

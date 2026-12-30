@@ -424,6 +424,32 @@ export class FakeGoogle {
         });
         return;
       }
+      // A name is one campaign's: Google Ads refuses a second of the same,
+      // « already assigned to another active or paused campaign ».
+      const taken = operations.some((operation) => {
+        const name = operation.campaignOperation?.create?.name;
+        return name !== undefined && this.adsCampaigns.some((c) => c.customer === mutate[1] && c.name === name);
+      });
+      if (taken) {
+        send(400, {
+          error: {
+            code: 400,
+            message: "Request contains an invalid argument.",
+            status: "INVALID_ARGUMENT",
+            details: [
+              {
+                errors: [
+                  {
+                    errorCode: { campaignError: "DUPLICATE_CAMPAIGN_NAME" },
+                    message: "The name is already assigned to another active or paused campaign.",
+                  },
+                ],
+              },
+            ],
+          },
+        });
+        return;
+      }
       this.adsMutations.push(operations);
       // All or none, each answered in its place; what is created gets a
       // number of Google's own.

@@ -19,7 +19,10 @@
 //! A member, or an agent's key, asks for it (`Launch::MarketCheckRequested`
 //! on the country's stream); a saga does the reading, which fetches the
 //! merchant's storefront, and records what it found
-//! (`Launch::MarketChecked`). The country's path shows it, and holds the
+//! (`Launch::MarketChecked`). The asking is heard by every node of the
+//! work group: the one that claims the check first makes it
+//! (`MarketChecking::CheckClaimed`), so the storefront is read once, and
+//! the others wait for its answer. The country's path shows it, and holds the
 //! country's campaign back until it passed
 //! (`crate::launch_path::country`).
 
@@ -54,6 +57,10 @@ const PAGE: i64 = 200;
 /// How many addresses a check fetches at most: past it, the rest is said
 /// to be left out rather than read for an hour.
 const MAX_ADDRESSES: usize = 5_000;
+
+/// How long a node waits between two looks at a check another node is
+/// making.
+const CLAIM_LOOK: Duration = Duration::from_millis(250);
 
 /// How many addresses are fetched at once.
 const AT_ONCE: usize = 8;
@@ -477,23 +484,33 @@ pub async fn check(
     Ok(vec![feed, currency, delivery, payments, reached, prices])
 }
 
-/// The store, the read models and what fetches the storefronts.
+/// The store, the read models, what fetches the storefronts and the
+/// node's name, which its claims are made under.
 #[derive(Clone)]
 struct Parts {
     store: Executor,
     db: Db,
     checker: Arc<Checker>,
+    node: String,
 }
 
 /// Checks a country's market when it is asked for, and records what was
 /// found. A saga: it follows the node's own work group, in every shop.
+/// `node` names this node among the ones that hear the same askings
+/// ([`crate::cluster::node_name`]).
 pub fn subscription<E: evento::Executor>(
     store: Executor,
     db: Db,
     checker: Arc<Checker>,
+    node: String,
 ) -> SubscriptionBuilder<E> {
     SubscriptionBuilder::new(SUBSCRIPTION)
-        .data(Parts { store, db, checker })
+        .data(Parts {
+            store,
+            db,
+            checker,
+            node,
+        })
         .handler(on_market_check_requested())
         .retry(5)
 }
@@ -507,7 +524,7 @@ async fn on_market_check_requested<E: evento::Executor>(
     run(
         &parts.store,
         &parts.db,
-        &parts.checker,
+        (&parts.checker, &parts.node),
         &event.tenant,
         &event.data.country,
     )
@@ -515,22 +532,41 @@ async fn on_market_check_requested<E: evento::Executor>(
 }
 
 /// Answers the check asked for of `country` in the shop `tenant_id`, when
-/// it is still waited on.
+/// it is still waited on and this node (`node`) is the one that claimed
+/// it. While another node holds the claim, its answer is waited for; a
+/// claim that lapses with nothing recorded is taken over.
 pub(crate) async fn run(
     store: &Executor,
     db: &Db,
-    checker: &Checker,
+    (checker, node): (&Checker, &str),
     tenant_id: &str,
     country: &str,
 ) -> anyhow::Result<()> {
     let launches = timada_launch::Command::new(store.clone(), tenant_id);
-    // Answered already, by this node before a retry or by another.
-    let waited = launches
-        .load_country_launch(country)
-        .await?
-        .is_some_and(|launch| launch.market_asked.is_some());
-    if !waited {
-        return Ok(());
+    let waited = async || -> anyhow::Result<bool> {
+        Ok(launches
+            .load_country_launch(country)
+            .await?
+            .is_some_and(|launch| launch.market_asked.is_some()))
+    };
+    loop {
+        // Answered already, by this node before a retry or by another.
+        if !waited().await? {
+            return Ok(());
+        }
+        let claimant = timada_core::Claimant {
+            node,
+            now: crate::auth::now(),
+        };
+        if launches.claim_market_check(country, claimant).await? {
+            // Read again: the node whose claim lapsed may have answered
+            // between the read above and this claim.
+            if !waited().await? {
+                return Ok(());
+            }
+            break;
+        }
+        tokio::time::sleep(CLAIM_LOOK).await;
     }
     let Some(tenant) = timada_tenancy::Command(store.clone())
         .load_tenant(tenant_id)

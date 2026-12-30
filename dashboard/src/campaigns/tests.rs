@@ -95,6 +95,27 @@ fn answer(held: &Mutex<Held>, request: &Request) -> (u16, String) {
         return held.refusals.remove(0);
     }
     let operations = body["mutateOperations"].as_array().unwrap().clone();
+    // A name is one campaign's: a second of the same is refused whole.
+    let taken = operations.iter().any(|operation| {
+        operation["campaignOperation"]["create"]["name"]
+            .as_str()
+            .is_some_and(|name| held.campaigns.iter().any(|(held, ..)| held == name))
+    });
+    if taken {
+        return (
+            400,
+            json!({"error": {
+                "code": 400,
+                "message": "Request contains an invalid argument.",
+                "status": "INVALID_ARGUMENT",
+                "details": [{"errors": [{
+                    "errorCode": {"campaignError": "DUPLICATE_CAMPAIGN_NAME"},
+                    "message": "The name is already assigned to another active or paused campaign.",
+                }]}],
+            }})
+            .to_string(),
+        );
+    }
     let mut answers = Vec::new();
     let mut groups = Vec::new();
     let number = format!("{}", 501 + held.campaigns.len());
@@ -293,6 +314,31 @@ impl Rig {
         settle(&self.store, &self.google, &self.shop, id)
             .await
             .unwrap();
+    }
+
+    /// The approval as the node `node` of several hears it.
+    async fn settle_as(&self, node: &str, id: &str) {
+        crate::proposals::apply::settle_as(
+            &self.store,
+            &self.google,
+            (None, None),
+            node,
+            &self.shop,
+            id,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The campaigns the stand-in's Google Ads holds, each as a line.
+    fn at_google(&self) -> Vec<String> {
+        self.held
+            .lock()
+            .unwrap()
+            .campaigns
+            .iter()
+            .map(|(name, id, running, _)| format!("{name}, number {id}, running: {running}"))
+            .collect()
     }
 
     async fn campaign(&self, kind: &str) -> Option<CampaignState> {
@@ -1382,4 +1428,118 @@ fn a_brand_ad_leads_to_the_countrys_own_pages_when_the_shop_has_them() {
         brand_address("https://shop.example/", Some(&british), "en", "IE"),
         "https://shop.example/"
     );
+}
+
+/// The nodes of a cluster each hear the approval, within the same second:
+/// one of them makes the campaign, and the others wait for its word.
+#[tokio::test]
+async fn three_nodes_that_hear_an_approval_at_once_create_one_campaign() {
+    let rig = Rig::new().await;
+    let id = rig.approved(Rig::shopping_in("DE", START_LIVE), &[]).await;
+    tokio::join!(
+        rig.settle_as("node-0", &id),
+        rig.settle_as("node-1", &id),
+        rig.settle_as("node-2", &id),
+    );
+    assert_eq!(
+        rig.at_google(),
+        ["Shopping · Acme · DE, number 501, running: true"]
+    );
+    let recorded = rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.unwrap();
+    assert_eq!(recorded.campaign_id, "501");
+    assert_eq!(rig.proposal(&id).await.status, ProposalStatus::Applied);
+    // One request to create it was sent.
+    assert_eq!(rig.held.lock().unwrap().mutations.len(), 1);
+}
+
+/// While a node holds the claim on an approval, another makes nothing of
+/// it: it waits for the first to say how it went.
+#[tokio::test]
+async fn a_node_waits_for_the_one_that_claimed_the_approval() {
+    let rig = Rig::new().await;
+    let id = rig.approved(Rig::shopping_in("DE", START_LIVE), &[]).await;
+    let proposals = Proposals::new(rig.store.clone(), &rig.shop);
+    let first = timada_core::Claimant {
+        node: "node-0",
+        now: now(),
+    };
+    assert!(proposals.claim_apply(&id, first).await.unwrap());
+    let second = rig.settle_as("node-1", &id);
+    tokio::pin!(second);
+    let waited = tokio::time::timeout(std::time::Duration::from_millis(600), &mut second).await;
+    assert!(waited.is_err(), "the second node went on");
+    assert!(rig.at_google().is_empty());
+    assert_eq!(rig.proposal(&id).await.status, ProposalStatus::Approved);
+
+    rig.settle_as("node-0", &id).await;
+    second.await;
+    assert_eq!(rig.at_google().len(), 1);
+    assert_eq!(rig.held.lock().unwrap().mutations.len(), 1);
+    assert_eq!(rig.proposal(&id).await.status, ProposalStatus::Applied);
+}
+
+/// A node that died after its claim: once the claim lapsed, the next node
+/// makes the campaign.
+#[tokio::test]
+async fn a_claim_that_lapsed_is_taken_over() {
+    let rig = Rig::new().await;
+    let id = rig.approved(Rig::shopping_in("DE", START_LIVE), &[]).await;
+    let proposals = Proposals::new(rig.store.clone(), &rig.shop);
+    let dead = timada_core::Claimant {
+        node: "node-0",
+        now: now() - timada_core::LEASE_SECS,
+    };
+    assert!(proposals.claim_apply(&id, dead).await.unwrap());
+    rig.settle_as("node-1", &id).await;
+    assert_eq!(rig.at_google().len(), 1);
+    assert_eq!(rig.proposal(&id).await.status, ProposalStatus::Applied);
+}
+
+/// Google Ads refuses the second campaign of a name. Two nodes got to
+/// create it all the same (a claim that lapsed while Google Ads was
+/// answering): the one refused finds the campaign and records it, and
+/// does not say of the proposal that nothing was made.
+#[tokio::test]
+async fn a_campaign_refused_for_its_name_is_found_and_recorded() {
+    let rig = Rig::new().await;
+    let id = rig.approved(Rig::shopping_in("DE", START_LIVE), &[]).await;
+    let proposal = rig.proposal(&id).await;
+    let create = || create(&rig.store, (&rig.google, None), &rig.shop, &proposal);
+    let (a, b, c) = tokio::join!(create(), create(), create());
+    assert_eq!(
+        [a.unwrap(), b.unwrap(), c.unwrap()],
+        [Made::Done, Made::Done, Made::Done]
+    );
+    assert_eq!(
+        rig.at_google(),
+        ["Shopping · Acme · DE, number 501, running: true"]
+    );
+    let recorded = rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.unwrap();
+    assert_eq!(recorded.campaign_id, "501");
+    assert_eq!(recorded.ad_groups.len(), 2);
+}
+
+/// A name taken by a campaign that is not this one (other ad groups) is
+/// still told as it is.
+#[tokio::test]
+async fn a_name_taken_by_another_campaign_is_told() {
+    let rig = Rig::new().await;
+    let id = rig.approved(Rig::shopping_in("DE", START_LIVE), &[]).await;
+    // Created at Google Ads by hand between the look and the request: the
+    // look finds nothing (no ad group yet), the request is refused.
+    rig.held.lock().unwrap().campaigns.push((
+        "Shopping · Acme · DE".to_owned(),
+        "777".to_owned(),
+        false,
+        Vec::new(),
+    ));
+    rig.settle(&id).await;
+    let proposal = rig.proposal(&id).await;
+    assert_eq!(proposal.status, ProposalStatus::Failed);
+    assert!(
+        proposal.note.contains("DUPLICATE_CAMPAIGN_NAME"),
+        "{}",
+        proposal.note
+    );
+    assert!(rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.is_none());
 }

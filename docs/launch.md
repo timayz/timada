@@ -269,6 +269,13 @@ a saga (`timada-dashboard/market-checks`) reads, and records what it found
 (`Launch::MarketChecked`), each line with a sentence. A check asked for is
 not asked again for ten minutes, unless it was answered.
 
+Every node of the work group hears the asking. One of them checks: the one
+that writes the claim on the country's check first
+(`MarketChecking::CheckClaimed`, a stream of its own), so the storefront is
+read once and not once a node. The others wait for its answer. The claim
+lapses after the same ten minutes with nothing recorded (a node that died
+while it read): the next node that looks takes the check over.
+
 The addresses are fetched from the merchant's storefront, eight at a time,
 each waited on fifteen seconds, five thousand at most. Each is asked for
 as a browser going to the page asks (`Sec-Fetch-Mode: navigate`, an

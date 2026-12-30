@@ -136,3 +136,15 @@ pub enum Notice {
     /// no retry is left.
     MailFailed { reason: String, attempts: u32 },
 }
+
+/// The making of a proposal's approved changes, taken by one node. The
+/// approval is heard by every node of the work group; the one that writes
+/// the claim first makes the changes, and says how it went on the
+/// proposal's own stream. Its id is made of the proposal's
+/// ([`applying_id`](crate::applying_id)).
+#[evento::aggregate(name = "timada-proposals/Applying")]
+pub enum Applying {
+    /// Node `by` took the changes of the proposal, until `until` (unix
+    /// seconds) should it never say how they went.
+    ApplyClaimed { by: String, until: u64 },
+}

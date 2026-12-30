@@ -261,17 +261,22 @@ async fn a_check_asked_for_is_answered_once_and_shows_on_the_countrys_path() {
         .await
         .unwrap();
     assert!(step().await.detail.starts_with("Being checked"));
-    let run = async || {
-        subscription::<evento::Turso>(store.clone(), db.clone(), checker.clone())
+    let run_as = async |node: &str| {
+        subscription::<evento::Turso>(store.clone(), db.clone(), checker.clone(), node.to_owned())
             .ephemeral()
             .no_retry()
             .run_once(&turso)
             .await
             .unwrap();
     };
-    run().await;
+    let run = async || run_as("node-0").await;
+    // The nodes of a cluster each hear the asking: one of them reads the
+    // storefront, and the others wait for its answer.
+    tokio::join!(run_as("node-0"), run_as("node-1"), run_as("node-2"));
     let fetched = storefront.lines().len();
     assert_eq!(fetched, 2);
+    let claim = launches.load_market_checking("DE").await.unwrap().unwrap();
+    assert!(claim.by.starts_with("node-"), "{}", claim.by);
     let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
     assert_eq!(germany.market_asked, None);
     let market = germany.market.unwrap();

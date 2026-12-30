@@ -464,8 +464,15 @@ the rule.
    this one, made by an attempt that did not get to record it, and is
    recorded. Otherwise the campaign is sent as one request, which Google
    Ads takes whole or not at all, and recorded on the shop
-   (`CampaignCreated`). So an approval seen by two nodes ends with one
-   campaign.
+   (`CampaignCreated`). The nodes of a work group each hear the approval,
+   within the same second, and a campaign takes longer than that to
+   create: the look alone would let each of them make one. So one node
+   makes it, the one that claimed the approval first
+   ([proposals](proposals.md)), and the others wait for its word. Should
+   a second node get here all the same (a claim that lapsed while Google
+   Ads was answering), Google Ads refuses its campaign for its name
+   (`DUPLICATE_CAMPAIGN_NAME`): the campaign is then looked for again and
+   recorded, not told as a failure.
 4. **Refused.** What Google Ads refuses (Merchant Center not linked to the
    account, a name taken by another campaign, billing) ends the proposal as
    not applied, with Google's words. Nothing was created; it is prepared

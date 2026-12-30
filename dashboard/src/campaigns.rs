@@ -21,8 +21,14 @@
 //! Google Ads takes a campaign whole or not at all (one request), and
 //! knows it by its name: before creating, [`create`] looks for a campaign
 //! of that name in the account, and records the one it finds in place of
-//! making a second. So an approval seen by two nodes, or by one that
-//! stopped between Google's answer and the record, ends with one campaign.
+//! making a second. So an approval a node stopped on between Google's
+//! answer and the record ends with one campaign. The look does not keep
+//! two nodes that hear the approval at once from each creating one: only
+//! one of them is here, the one that claimed the approval
+//! ([`crate::proposals::apply`]). Should two get here all the same (a
+//! claim that lapsed while Google Ads was answering), Google Ads refuses
+//! the second for its name, and that refusal is read as « it is there »:
+//! the campaign is looked for again and recorded.
 //!
 //! A country whose Shopping campaign runs may have a Demand Gen campaign
 //! beside it: the same feed, shown by Google where people are not
@@ -1239,21 +1245,23 @@ pub async fn create(
     }
     // A campaign of that name already there is this one, created by an
     // attempt that did not get to record it, or it is someone else's.
-    let found = asked(google, store, &connection, |access| {
-        let (account, name) = (&account, plan.name.as_str());
-        async move { google.ads_find_campaign(&access, account, name).await }
-    })
-    .await;
-    let (campaign_id, ad_groups) = match found {
+    let find = || {
+        asked(google, store, &connection, |access| {
+            let (account, name) = (&account, plan.name.as_str());
+            async move { google.ads_find_campaign(&access, account, name).await }
+        })
+    };
+    let not_this_one = || {
+        refused(format!(
+            "The account already has a campaign named « {} » that is not this one: prepare it again under another name.",
+            plan.name
+        ))
+    };
+    let (campaign_id, ad_groups) = match find().await {
         Err(fault) => return refused(said(&fault)),
         Ok(Some(found)) => match adopted(&plan, &found) {
             Some(ad_groups) => (found.campaign_id, ad_groups),
-            None => {
-                return refused(format!(
-                    "The account already has a campaign named « {} » that is not this one: prepare it again under another name.",
-                    plan.name
-                ));
-            }
+            None => return not_this_one(),
         },
         Ok(None) => {
             let created = asked(google, store, &connection, |access| {
@@ -1265,32 +1273,45 @@ pub async fn create(
                 }
             })
             .await;
-            let created = match created {
-                Ok(created) => created,
+            match created {
+                Ok(created) => {
+                    let ad_groups = if kind == CAMPAIGN_SHOPPING {
+                        plan.ad_groups
+                            .iter()
+                            .zip(&created.ad_group_ids)
+                            .map(|(group, ad_group_id)| CampaignAdGroup {
+                                ad_group_id: ad_group_id.clone(),
+                                category_id: group.category_id.clone(),
+                                name: group.name.clone(),
+                            })
+                            .collect()
+                    } else {
+                        created
+                            .ad_group_ids
+                            .iter()
+                            .map(|ad_group_id| CampaignAdGroup {
+                                ad_group_id: ad_group_id.clone(),
+                                category_id: String::new(),
+                                name: plan.name.clone(),
+                            })
+                            .collect()
+                    };
+                    (created.campaign_id, ad_groups)
+                }
+                // The name was taken since the look above: by a node whose
+                // claim on this approval lapsed while Google Ads was still
+                // answering it, or by an earlier try whose answer was lost.
+                // The campaign is looked for again, and taken as this one.
+                Err(fault) if crate::google::name_is_taken(&fault) => match find().await {
+                    Ok(Some(found)) => match adopted(&plan, &found) {
+                        Some(ad_groups) => (found.campaign_id, ad_groups),
+                        None => return not_this_one(),
+                    },
+                    Ok(None) => return refused(said(&fault)),
+                    Err(fault) => return refused(said(&fault)),
+                },
                 Err(fault) => return refused(said(&fault)),
-            };
-            let ad_groups = if kind == CAMPAIGN_SHOPPING {
-                plan.ad_groups
-                    .iter()
-                    .zip(&created.ad_group_ids)
-                    .map(|(group, ad_group_id)| CampaignAdGroup {
-                        ad_group_id: ad_group_id.clone(),
-                        category_id: group.category_id.clone(),
-                        name: group.name.clone(),
-                    })
-                    .collect()
-            } else {
-                created
-                    .ad_group_ids
-                    .iter()
-                    .map(|ad_group_id| CampaignAdGroup {
-                        ad_group_id: ad_group_id.clone(),
-                        category_id: String::new(),
-                        name: plan.name.clone(),
-                    })
-                    .collect()
-            };
-            (created.campaign_id, ad_groups)
+            }
         }
     };
     let recorded = connections

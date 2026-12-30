@@ -155,3 +155,20 @@ pub enum Notice {
     /// Given up on after `attempts` tries.
     MailFailed { reason: String, attempts: u32 },
 }
+
+/// The check of a country's market, taken by one node. The asking is heard
+/// by every node of the work group; the one that writes the claim first
+/// reads the feed and the storefront, and records what it found on the
+/// country's launch. Its id is made of the country
+/// ([`market_checking_id`](crate::market_checking_id)).
+#[evento::aggregate(name = "timada-launch/MarketChecking")]
+pub enum MarketChecking {
+    /// Node `by` took the check of the market of `country` (two letters,
+    /// upper case), until `until` (unix seconds) should it never record
+    /// what it found.
+    CheckClaimed {
+        country: String,
+        by: String,
+        until: u64,
+    },
+}

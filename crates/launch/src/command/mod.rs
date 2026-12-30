@@ -10,7 +10,10 @@
 //! lost to another is no verdict: every command loads the launch again
 //! and decides again ([`WRITE_ATTEMPTS`] times).
 
+mod checking;
 mod notice;
+
+pub use checking::*;
 
 use std::ops::Deref;
 
