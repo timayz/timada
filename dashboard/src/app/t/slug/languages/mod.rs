@@ -84,10 +84,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let title = format!("Languages · {}", tenant.name);
     let for_countries = languages.countries;
     let country_limit = format!(
-        "Up to {MAX_LANGUAGE_COUNTRIES}. Each has its own addresses, which search engines are told are that country's, and shows the country's prices where you price it apart. It says only what the country says differently: the rest is read from its language, whether your storefront is read in that one alone or not."
+        "Up to {MAX_LANGUAGE_COUNTRIES}. Each has its own addresses, which search engines are told are that country's, and shows the country's prices where you price it apart. It says only what the country says differently: the rest is read from its language, whether your storefront is read in that one alone or not. Taken off, its addresses lead to the same pages in its language, still at the country's prices."
     );
     let limit = format!(
-        "Up to {MAX_OTHER_LANGUAGES}. A language taken off keeps its translations for the day it comes back."
+        "Up to {MAX_OTHER_LANGUAGES}. A language taken off keeps its translations for the day it comes back; until then its addresses lead to the same products and categories in the main language."
     );
 
     Ok(view! {

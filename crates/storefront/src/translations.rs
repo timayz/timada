@@ -119,6 +119,40 @@ pub async fn translated_slug(
     Ok(row.map(|(id,)| id))
 }
 
+/// Whether the copy holds anything worded in `language` (`en`, `en-gb`): a
+/// product, a category, a page or an article. A language the merchant took
+/// off keeps its translations, so this tells one the shop was read in from
+/// one it never had.
+pub(crate) async fn was_worded(db: &Db, language: &str) -> anyhow::Result<bool> {
+    for kind in ["product", "category"] {
+        let found: Option<(String,)> = db
+            .fetch_optional(
+                "SELECT subject_id FROM storefront_translations
+                    INDEXED BY storefront_translations_slug
+                 WHERE kind = ?1 AND language = ?2 LIMIT 1",
+                (kind, language),
+            )
+            .await?;
+        if found.is_some() {
+            return Ok(true);
+        }
+    }
+    for kind in ["page", "article"] {
+        let found: Option<(String,)> = db
+            .fetch_optional(
+                "SELECT subject_id FROM storefront_text_translations
+                    INDEXED BY storefront_text_translations_slug
+                 WHERE kind = ?1 AND language = ?2 LIMIT 1",
+                (kind, language),
+            )
+            .await?;
+        if found.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// What a row of `storefront_translations` is written from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Worded {

@@ -2423,10 +2423,12 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
     await expect(page.locator("ul.catalog [data-product]")).toHaveCount(0);
     await page.goto(`${SHOP}/p/blue-mug`);
 
-    // Germany chosen at the foot of the page: its price, kept from then on.
+    // Germany chosen at the foot of a sorted listing: its price, kept from
+    // then on, and the rest of the address stays (#1120).
+    await page.goto(`${SHOP}/boutique?sort=price_asc`);
     await chooser.getByLabel("Pays de livraison").selectOption("DE");
     await chooser.getByRole("button", { name: "Choisir" }).click();
-    await expect(page).toHaveURL(/[?&]country=DE/);
+    await expect(page).toHaveURL(`${SHOP}/boutique?sort=price_asc&country=DE`);
     await expect(async () => {
       await page.goto(`${SHOP}/p/blue-mug`);
       await expect(page.locator("[data-price]").first()).toHaveText("55,00€");

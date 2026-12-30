@@ -494,9 +494,21 @@ The storefront does this in one layer (the library's `MovedAddress`): a `GET` or
 that ends in a 404 is looked up in the merchant's list, then as an article's address
 (`/blog/{slug}`) or one of its own pages, then by its last part as a slug a product or a
 category left, whatever is before it, and answered with a 308 to where the thing is
-now. Each old address
+now, with the query it was asked with: the country an ad's link names
+(`?country=GB`), the variant it shows and the click it counts arrive too. Each old address
 goes to its own page, never all of them to the home, and they are kept for as long as
 the product or the page is.
+
+The same layer answers the addresses of a language the shop is no longer read in
+(`Languages::left`), with a 307, as the language may be back. A country's own address
+whose language stayed leads to the same page in it, still priced for the country
+(`/en-gb/cats/collar` to `/en/cats/collar?country=GB`). A language that went whole
+leads to the main language: to the product or the category its last part named, by the
+slug its translation kept (the copy keeps a language's rows once it is taken off), else
+to the same path, which the pages every language has answer (`/en/shop` to
+`/boutique`). An address that names nothing there either is a 404 one step later. A
+language the shop was never worded in stays a 404: the copy holds nothing in it
+(`was_worded`), which is how it tells a language the shop left from one nobody chose.
 
 ## Addresses
 
@@ -876,6 +888,12 @@ that differ, and none is needed.
 
 A country's address is priced for that country ([markets](markets.md)): one address,
 one price, whatever the browser kept. `Speaking::country()` gives it.
+
+A link a merchant writes with its language in a text (`/en/shop` in an English page)
+is left an address: at `/en-gb/…`, which reads the same text, it stays under the
+country's (`/en-gb/shop`), and a link under another language of the shop leads where it
+says. Every other path of a text is the base language's, turned as the page's own links
+are.
 
 ## Announcements
 

@@ -692,11 +692,17 @@ mod tests {
         let range = mug.price_range().unwrap();
         assert_eq!((range.min_cents, range.max_cents), (4390, 4390));
         assert_eq!(range.currency, "GBP");
+        assert!(!mug.is_unpriced());
 
         // Nothing worked out there yet: no price, rather than the shop's
-        // own in a country that pays in pounds.
+        // own in a country that pays in pounds. A page then offers no
+        // way to put it in a cart (#1120).
         let mut mug = product(Vec::new());
         price_product(&mut mug, &pounds(), &[]);
+        assert!(mug.is_unpriced());
+        // A product priced by its combinations has no price of its own
+        // and is priced all the same, with or without options to show.
+        assert!(!product(vec![variant("beige", 1990)]).is_unpriced());
         assert_eq!(mug.amount_cents, None);
         assert_eq!(mug.compare_at_cents, None);
         assert_eq!(mug.price_range(), None);

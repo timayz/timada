@@ -468,6 +468,7 @@ pub async fn site_footer(
             .collect()
     };
     chooser.sort_by(|a, b| a.1.cmp(&b.1));
+    let kept_query = timada_storefront::query_but(cx, timada_storefront::browser::COUNTRY_PARAM);
     Ok(view! {
         <footer class="sitefooter">
             <div class="wrap">
@@ -528,6 +529,11 @@ pub async fn site_footer(
                 // and the browser keeps it; a country that has an address
                 // of its own is answered from there.
                 <form class="country-chooser" id="country-chooser" method="get" data-country-chooser=(chosen_country.as_deref().unwrap_or_default())>
+                    // The rest of the address stays: a search, a filter, a
+                    // page, a variant.
+                    for (name, value) in &kept_query {
+                        <input type="hidden" name=(name) value=(value)>
+                    }
                     <label for="chosen-country">(t!(footer_country))</label>
                     <select id="chosen-country" name="country" autocomplete="country">
                         if chosen_country.is_none() {
@@ -594,7 +600,10 @@ pub async fn product_card(
                     </p>
                 }
                 <div class="card-act">
-                    if simple {
+                    if product.is_unpriced() {
+                        // Not sold in the visitor's country: nothing to add.
+                        <button class="btn" disabled="" data-not-sold="">(t!(product_not_sold_here))</button>
+                    } else if simple {
                         <form method="post" action=(href!(cart::add::add))>
                             <input type="hidden" name="slug" value=(&product.slug)>
                             <input type="hidden" name="quantity" value="1">

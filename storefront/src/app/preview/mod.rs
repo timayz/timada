@@ -1243,6 +1243,69 @@ mod tests {
         store.shutdown().await;
     }
 
+    /// The addresses of a country's wording the shop is not read in lead
+    /// to the same page in its language (#1120): the sample shop has
+    /// neither `en-us` nor `fr-be`. Portuguese, which it was never worded
+    /// in, stays a 404.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_address_of_a_language_the_shop_left_leads_somewhere() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let store = Store::preview(pages(Preview::at(&url))).await.unwrap();
+        let service = RouterService::new(crate::app::router(
+            store.clone(),
+            Key::generate(),
+            Vec::new(),
+        ));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(topcoat::serve_until(listener, service, async {
+            let _ = stopped.await;
+        }));
+        let browser = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let leads = async |path: &str| {
+            let answer = browser.get(format!("{url}{path}")).send().await.unwrap();
+            let to = answer
+                .headers()
+                .get("location")
+                .map(|to| to.to_str().unwrap().to_owned());
+            (answer.status().as_u16(), to)
+        };
+        for (asked, to) in [
+            // A country's own, its language still there: the same page in
+            // it, at the country's prices, the rest of the query kept.
+            ("/en-us/shop?page=2", "/en/shop?country=US&page=2"),
+            ("/en-us", "/en?country=US"),
+            ("/fr-be/boutique", "/boutique?country=BE"),
+            // Unless the address asks for another country itself.
+            ("/en-us/shop?country=none", "/en/shop?country=none"),
+        ] {
+            let (status, there) = leads(asked).await;
+            assert_eq!((status, there.as_deref()), (307, Some(to)), "{asked}");
+        }
+        // Where they lead answers.
+        for there in ["/en/shop?country=US&page=2", "/boutique?country=BE"] {
+            assert_eq!(leads(there).await.0, 200, "{there}");
+        }
+        // A language the shop is read in, one it never had, and a path
+        // that names no language.
+        assert_eq!(leads("/en/shop").await, (200, None));
+        for never in [
+            "/pt",
+            "/pt/boutique?q=bougie",
+            "/pt-br/boutique",
+            "/zz/boutique",
+        ] {
+            assert_eq!(leads(never).await.0, 404, "{never}");
+        }
+
+        let _ = stop.send(());
+        server.await.unwrap().unwrap();
+        store.shutdown().await;
+    }
+
     #[test]
     fn every_starting_text_has_a_title_and_a_body() {
         for (slug, text) in OWN_PAGES {

@@ -27,7 +27,7 @@ use topcoat_core::{
 use topcoat_core_macro::memoize;
 use topcoat_router::{
     Body, HeaderValue, Layer, LayerFuture, Method, Next, Path, StatusCode,
-    error::{NotFoundError, redirect_permanent, rewrite},
+    error::{NotFoundError, redirect, redirect_permanent, rewrite},
     header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER},
     request::{headers, method, original_uri, uri},
 };
@@ -243,7 +243,9 @@ pub async fn product_elsewhere(cx: &Cx, product: &Product) -> Result<Vec<(&'stat
 /// article's former slug, the one a translation left in its language, and
 /// an archived product, sent to its category. Only an address nothing
 /// answers is looked up: a slug something else took since shows that
-/// thing.
+/// thing. The query of the address goes along. An address under a
+/// language the shop is no longer read in answers with a redirect too,
+/// not for good ([`left_to`]).
 ///
 /// Wraps every request; register it on the router with no path.
 pub struct MovedAddress;
@@ -260,8 +262,20 @@ impl Layer for MovedAddress {
             if !missing || !matches!(*method(cx), Method::GET | Method::HEAD) {
                 return result;
             }
-            match moved_to(cx).await {
-                Ok(Some(to)) => Err(redirect_permanent(to).into()),
+            // The query goes along: the country an ad's link names, the
+            // variant it shows and the click it counts are in it (#1120).
+            let found = async {
+                if let Some(to) = moved_to(cx).await? {
+                    return Ok(Some(redirect_permanent(carrying_query(cx, to))));
+                }
+                // Not for good: the language may be back.
+                Ok(left_to(cx)
+                    .await?
+                    .map(|to| redirect(carrying_query(cx, to))))
+            };
+            let found: Result<_> = found.await;
+            match found {
+                Ok(Some(to)) => Err(to.into()),
                 Ok(None) => result,
                 Err(err) => {
                     // The 404 stands: a lookup that failed is no reason to
@@ -272,6 +286,128 @@ impl Layer for MovedAddress {
             }
         })
     }
+}
+
+/// `to` with the query of the request after its own, ahead of its
+/// fragment: what a redirect answers with for the visitor to arrive as
+/// they were sent.
+fn carrying_query(cx: &Cx, to: String) -> String {
+    match uri(cx).query() {
+        Some(query) => with_more_query(&to, query),
+        None => to,
+    }
+}
+
+/// `to` with `query` (no `?`) after its own query, ahead of its fragment.
+fn with_more_query(to: &str, query: &str) -> String {
+    if query.is_empty() {
+        return to.to_owned();
+    }
+    let (address, fragment) = match to.find('#') {
+        Some(at) => to.split_at(at),
+        None => (to, ""),
+    };
+    let joint = if address.contains('?') { '&' } else { '?' };
+    format!("{address}{joint}{query}{fragment}")
+}
+
+/// Where an address under a language the shop is no longer read in leads
+/// (#1120): what search engines indexed and what running ads link does not
+/// die the day a merchant takes a language, or a country's wording of one,
+/// off the list.
+///
+/// A country's address whose language stayed leads to the same page there,
+/// still priced for the country (`/en-gb/cats/collar` to
+/// `/en/cats/collar?country=GB`). A language that went whole leads to the
+/// main language: the product or the category its last part named there,
+/// by the slug its translation kept, else the same path, which the pages
+/// every language shares answer (`/en/shop` to `/boutique`). What names
+/// nothing there either is a 404 one step later, as it was.
+///
+/// A language the shop was never worded in has no address to lead from:
+/// its paths stay a 404. The copy keeps no list of the languages a shop
+/// left; it keeps their translations, which is what tells one from a
+/// language nobody chose.
+async fn left_to(cx: &Cx) -> Result<Option<String>> {
+    let languages = languages(cx).await;
+    let Some(left) = languages.left(original_uri(cx).path()) else {
+        return Ok(None);
+    };
+    let to = match &left.same_page {
+        Some(same) => same.clone(),
+        None => {
+            let worded = crate::translations::was_worded(crate::store(cx).db(), &left.code)
+                .await
+                .map_err(topcoat_core::error::Error::from_anyhow)?;
+            if !worded {
+                return Ok(None);
+            }
+            in_main_language(cx, &left).await?
+        }
+    };
+    // A country's address was priced for it: so is where it leads, unless
+    // the address asks for another.
+    let asks = uri(cx).query().is_some_and(|query| {
+        query
+            .split('&')
+            .any(|pair| pair.split('=').next() == Some(crate::browser::COUNTRY_PARAM))
+    });
+    Ok(Some(match &left.country {
+        Some(country) if !asks => {
+            with_more_query(&to, &format!("{}={country}", crate::browser::COUNTRY_PARAM))
+        }
+        _ => to,
+    }))
+}
+
+/// The main language's address of what `left` named.
+async fn in_main_language(cx: &Cx, left: &crate::LeftAddress) -> Result<String> {
+    let Some(last) = left.internal.trim_matches('/').rsplit('/').next() else {
+        return Ok(left.internal.clone());
+    };
+    if last.is_empty() {
+        return Ok(left.internal.clone());
+    }
+    let db = crate::store(cx).db();
+    let paths = shop_paths(cx).await?;
+    // A country's wording goes by its language's slugs, kept under both.
+    let mut codes = vec![left.code.as_str()];
+    if crate::language_of(&left.code) != left.code {
+        codes.push(crate::language_of(&left.code));
+    }
+    for code in codes {
+        let product = crate::translated_slug(db, crate::TranslationKind::Product, code, last)
+            .await
+            .map_err(topcoat_core::error::Error::from_anyhow)?;
+        if let Some(id) = product
+            && let Some(product) = crate::query::published_products_by_ids(db, &[id.as_str()])
+                .await
+                .map_err(topcoat_core::error::Error::from_anyhow)?
+                .pop()
+        {
+            return Ok(product_href(cx, paths, &product));
+        }
+        let category = crate::translated_slug(db, crate::TranslationKind::Category, code, last)
+            .await
+            .map_err(topcoat_core::error::Error::from_anyhow)?;
+        if let Some(own) = category.as_deref().and_then(|id| paths.category(id)) {
+            return Ok(own.to_owned());
+        }
+    }
+    Ok(left.internal.clone())
+}
+
+/// The fields of the request's query but `name`, decoded: what a form that
+/// sends `name` to the page it is on carries along in hidden fields, so the
+/// rest of the address (a search, a filter, a page, a variant) stays.
+pub fn query_but(cx: &Cx, name: &str) -> Vec<(String, String)> {
+    original_uri(cx)
+        .query()
+        .and_then(|query| serde_urlencoded::from_str::<Vec<(String, String)>>(query).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(field, _)| field != name)
+        .collect()
 }
 
 /// Where the address of the request went, if anywhere.
@@ -390,5 +526,25 @@ impl Layer for UnavailablePage {
                 other => other,
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_more_query;
+
+    #[test]
+    fn a_redirect_carries_the_query_it_was_asked_with() {
+        assert_eq!(
+            with_more_query("/mugs/tea-cup", "country=GB&v=1&gclid=abc"),
+            "/mugs/tea-cup?country=GB&v=1&gclid=abc"
+        );
+        // After the query the target has, ahead of its fragment.
+        assert_eq!(
+            with_more_query("/boutique?sort=new#top", "gclid=abc"),
+            "/boutique?sort=new&gclid=abc#top"
+        );
+        assert_eq!(with_more_query("/mugs#top", "v=1"), "/mugs?v=1#top");
+        assert_eq!(with_more_query("/mugs", ""), "/mugs");
     }
 }

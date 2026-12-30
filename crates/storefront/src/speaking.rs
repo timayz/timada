@@ -199,7 +199,9 @@ impl Languages {
 
     /// The address `language` reads the French path `internal` at. An
     /// address already in that language, or one that is the same in every
-    /// language, comes back as it is.
+    /// language, comes back as it is; so does one written under another
+    /// language of the shop, but for the visitor's own language read at
+    /// its country's address, which stays there.
     pub fn write(&self, language: &str, internal: &str) -> String {
         let (path, rest) = split(internal);
         let first = path
@@ -216,9 +218,65 @@ impl Languages {
         if first == language {
             return internal.to_owned();
         }
+        // A link written with a language of the shop (`/en/shop` in an
+        // English text) is already an address. Read at a country's
+        // address of that very language (`/en-gb`), it stays under the
+        // country's; any other is where its writer meant it to lead.
+        if self.others.contains(&first) {
+            return if first == language_of(language) {
+                format!("/{language}{}{rest}", &path[1 + first.len()..])
+            } else {
+                internal.to_owned()
+            };
+        }
         let path = renamed(self.spoken, language_of(language), path, true);
         let path = if path == "/" { String::new() } else { path };
         format!("/{language}{path}{rest}")
+    }
+}
+
+/// An address under a language, or a language worded for a country, the
+/// shop is not read in (any more): see [`Languages::left`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftAddress {
+    /// What its addresses were under: `en`, `en-gb`.
+    pub code: String,
+    /// The country it was for, two letters, upper case, when it was a
+    /// country's.
+    pub country: Option<String>,
+    /// The same page where the shop still reads that language, a country's
+    /// address going by its language's names and slugs: `/en/cats/collar`
+    /// for `/en-gb/cats/collar`, `/chats/collier` for `/fr-be/chats/collier`
+    /// in a French shop. `None` when the language went whole.
+    pub same_page: Option<String>,
+    /// The rest of the path, its first part named as French names it: what
+    /// the main language may still read (`/boutique` for `/en/shop`).
+    pub internal: String,
+}
+
+impl Languages {
+    /// What `path` (no query) was, when its first part is a language, or
+    /// one worded for a country, that the shop is not read in: the
+    /// addresses of a language the merchant took off, which search
+    /// engines, ads and links still lead to. `None` for any other path.
+    pub fn left(&self, path: &str) -> Option<LeftAddress> {
+        let trimmed = path.trim_start_matches('/');
+        let (first, rest) = trimmed.split_once('/').unwrap_or((trimmed, ""));
+        if !timada_core::languages::is_wording(first) || self.all().any(|known| known == first) {
+            return None;
+        }
+        let internal = renamed(self.spoken, language_of(first), &format!("/{rest}"), false);
+        let country = country_of(first);
+        let same_page = country
+            .as_ref()
+            .and_then(|_| self.plain(first))
+            .map(|plain| self.write(plain, &internal));
+        Some(LeftAddress {
+            code: first.to_owned(),
+            country,
+            same_page,
+            internal,
+        })
     }
 }
 
@@ -891,6 +949,75 @@ mod tests {
         assert_eq!(hreflang("en-gb"), "en-GB");
         // The same code is the same string, however often it is read.
         assert!(std::ptr::eq(kept("en-gb"), kept("en-gb")));
+    }
+
+    #[test]
+    fn a_link_written_with_its_language_is_left_an_address() {
+        let shop = with_countries();
+        // Read at the country's address of that language, it stays there
+        // (#1120): `/en-gb/en/shop` named nothing.
+        assert_eq!(shop.write("en-gb", "/en/shop?page=2"), "/en-gb/shop?page=2");
+        assert_eq!(shop.write("en-gb", "/en"), "/en-gb");
+        assert_eq!(shop.write("en-us", "/en/p/cat-tree"), "/en-us/p/cat-tree");
+        // Another language's, or another country's, is where it leads.
+        assert_eq!(shop.write("en", "/fr-be/boutique"), "/fr-be/boutique");
+        assert_eq!(shop.write("en-gb", "/en-us/shop"), "/en-us/shop");
+        assert_eq!(shop.write("fr-be", "/en/shop"), "/en/shop");
+        assert_eq!(shop.write("fr", "/en/shop"), "/en/shop");
+        assert_eq!(shop.write("en", "/en-gb/shop"), "/en-gb/shop");
+        // A path that only starts like one is a French path.
+        assert_eq!(shop.write("en-gb", "/enfants"), "/en-gb/enfants");
+    }
+
+    #[test]
+    fn an_address_of_a_language_taken_off_is_known_for_what_it_was() {
+        // English stayed, the United Kingdom's own went: the same page in
+        // English, by the same names and slugs.
+        let shop = french_and_english();
+        let left = shop.left("/en-gb/shop").unwrap();
+        assert_eq!(left.code, "en-gb");
+        assert_eq!(left.country.as_deref(), Some("GB"));
+        assert_eq!(left.same_page.as_deref(), Some("/en/shop"));
+        assert_eq!(left.internal, "/boutique");
+        assert_eq!(
+            shop.left("/en-gb/cats/cat-tree")
+                .unwrap()
+                .same_page
+                .as_deref(),
+            Some("/en/cats/cat-tree")
+        );
+        assert_eq!(
+            shop.left("/en-gb").unwrap().same_page.as_deref(),
+            Some("/en")
+        );
+        // A country of the main language: its address without a prefix.
+        assert_eq!(
+            shop.left("/fr-be/boutique").unwrap().same_page.as_deref(),
+            Some("/boutique")
+        );
+        // A language that went whole has no such page: what is left is
+        // its path as the main language may read it.
+        let left = shop.left("/de/p/kratzbaum").unwrap();
+        assert_eq!((left.country, left.same_page), (None, None));
+        assert_eq!(left.internal, "/p/kratzbaum");
+        let only = Languages::base_only(SPOKEN);
+        let left = only.left("/en/shop").unwrap();
+        assert_eq!(
+            (left.same_page, left.internal.as_str()),
+            (None, "/boutique")
+        );
+        assert_eq!(only.left("/en").unwrap().internal, "/");
+        // A language the shop is read in, and a path that names none.
+        for path in [
+            "/en/shop",
+            "/boutique",
+            "/",
+            "/enfants/x",
+            "/zz/x",
+            "/en-zz/x",
+        ] {
+            assert_eq!(shop.left(path), None, "{path}");
+        }
     }
 
     #[test]

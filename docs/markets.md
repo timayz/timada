@@ -149,7 +149,13 @@ is answered from there (`/en/shop?country=GB` leads to `/en-gb/shop`), and
 one that has none leads away from another country's address to its
 language's own (`/en-gb/shop?country=DE` to `/en/shop?country=DE`); the
 chooser at a country's address lists only the countries that lead
-somewhere.
+somewhere. The chooser sends the rest of the address along
+(`query_but`): a search, a filter, a page or a variant stays.
+
+A product with no price in the visitor's country
+(`Product::is_unpriced`: sold as is, or left with no combination sold
+there) shows no price and no way into a cart, on its card and on its
+page; one with options leaves out the combinations not sold there.
 
 **The language never changes with the country.** A country worded in
 another language only (`fr-be` for a visitor reading Dutch or English) is
