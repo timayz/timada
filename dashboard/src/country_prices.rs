@@ -21,6 +21,12 @@
 //! country's rule, and a product no read can price there any more (its
 //! link ended, the shop has no price rule, the shop buys for that country)
 //! goes back to the shop's price ([`Supplied`]).
+//!
+//! A price a reduction is shown against is worked out with the price, at
+//! the same rate and by the same rule, and never set above what the
+//! country was shown until then (`Market::work_out_after`, #1106): a rate
+//! or a rule that moved since would cross out a price nobody there was
+//! ever asked.
 
 use std::sync::Arc;
 
@@ -255,8 +261,12 @@ pub async fn work_out<E: evento::Executor + Clone>(
             continue;
         }
         // Worked out from the same already: no rate to read.
-        if held.is_some_and(|held| {
-            !held.from_cost && held.basis.is_some_and(|held| held.same_source(&basis))
+        if held.as_ref().is_some_and(|held| {
+            !held.from_cost
+                && held
+                    .basis
+                    .as_ref()
+                    .is_some_and(|held| held.same_source(&basis))
         }) {
             continue;
         }
@@ -272,7 +282,10 @@ pub async fn work_out<E: evento::Executor + Clone>(
                 anyhow::bail!("the euro reference rates could not be read: {reason}");
             }
         };
-        let Some(amounts) = market.work_out(&shop, |cents| rate.convert(cents)) else {
+        // A reduction is never shown against more than the country was
+        // shown until now (#1106).
+        let shown = |variant: Option<&str>| held.as_ref()?.shown_before(variant);
+        let Some(amounts) = market.work_out_after(&shop, shown, |cents| rate.convert(cents)) else {
             tracing::warn!(tenant = %tenant_id, product = %product_id, country = %market.country, "a price does not fit once converted: the country's prices are left to be typed");
             continue;
         };
@@ -355,10 +368,11 @@ pub async fn work_out_from_cost<E: evento::Executor + Clone>(
         Exactly::FailingWithoutRates => 0,
     };
     let held = catalog.load_market_price(product_id, market).await?;
-    if held.is_some_and(|held| {
+    if held.as_ref().is_some_and(|held| {
         held.from_cost
             && held
                 .basis
+                .as_ref()
                 .is_some_and(|held| held.stands_for(&basis, tolerance_bps))
     }) {
         return Ok(false);
@@ -378,7 +392,9 @@ pub async fn work_out_from_cost<E: evento::Executor + Clone>(
             return Ok(false);
         }
     };
-    let Some(amounts) = market.work_out(&basis.amounts, |cents| rate.convert(cents)) else {
+    let shown = |variant: Option<&str>| held.as_ref()?.shown_before(variant);
+    let Some(amounts) = market.work_out_after(&basis.amounts, shown, |cents| rate.convert(cents))
+    else {
         tracing::warn!(tenant = %tenant_id, product = %product_id, country = %market.country, "a price does not fit once converted: the country's prices are left to be typed");
         return Ok(false);
     };

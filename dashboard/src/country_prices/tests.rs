@@ -642,3 +642,88 @@ async fn a_variant_added_by_hand_is_priced_where_the_market_starts_from_the_cost
         .unwrap();
     assert!(held.from_cost);
 }
+
+/// #1106, Sweden. Sold 548.90 kr at 11.00 kr a euro; the shop reduces
+/// 49.90 € to 39.90 € on a day at 11.50. Worked out at that day's rate the
+/// price it is reduced from would be 573.90 kr, which Sweden was never
+/// asked: what is crossed out is the 548.90 kr it paid until then.
+#[tokio::test]
+async fn a_reduction_is_shown_against_what_the_country_paid_until_then() {
+    let (_, store, _) = store().await;
+    let catalog = timada_catalog::Command::new(store.clone(), TENANT);
+    let mug = product(&catalog, "Mug", 4990).await;
+    // On sale: a reduction is measured from a price shoppers really had.
+    catalog.publish_product(ALICE, &mug).await.unwrap();
+    catalog
+        .open_market(ALICE, market("SE", "SEK", PriceEnding::Ninety))
+        .await
+        .unwrap();
+    let day = |after: u64| timada_core::civil::format_date(NOW + after * 86_400);
+    let at = |after: u64, rate: &str| {
+        let mut rates = RateTable::default();
+        rates.insert(&day(after), "SEK", rate);
+        rates
+    };
+    let shown = async || {
+        let held = catalog
+            .load_country_price(&mug, "SE")
+            .await
+            .unwrap()
+            .unwrap();
+        let amount = held.amount_of(None).unwrap();
+        (amount.amount_cents, amount.compare_at_cents)
+    };
+    work_out(&store, &at(0, "11.0000"), TENANT, &mug, None, NOW, None)
+        .await
+        .unwrap();
+    assert_eq!(shown().await, (54_890, None));
+
+    // Reduced the day after, the krona lower.
+    catalog
+        .price_product(ALICE, &mug, 3990, "EUR")
+        .await
+        .unwrap();
+    catalog
+        .set_compare_at(ALICE, &mug, None, Some(4990))
+        .await
+        .unwrap();
+    work_out(
+        &store,
+        &at(1, "11.5000"),
+        TENANT,
+        &mug,
+        None,
+        NOW + 86_400,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown().await, (45_890, Some(54_890)));
+
+    // The country is made a tenth dearer while the reduction is on, the
+    // krona lower still: 39.90 € is 478.80 kr, 526.90 kr a tenth dearer.
+    // What is crossed out stays what Sweden was shown crossed out, not
+    // the 658.90 kr the new rule would give.
+    catalog
+        .open_market(
+            ALICE,
+            Market {
+                multiplier_bps: 11_000,
+                ..market("SE", "SEK", PriceEnding::Ninety)
+            },
+        )
+        .await
+        .unwrap();
+    work_out(
+        &store,
+        &at(2, "12.0000"),
+        TENANT,
+        &mug,
+        None,
+        NOW + 2 * 86_400,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown().await, (52_690, Some(54_890)));
+}

@@ -163,6 +163,15 @@ impl CountryPriceState {
         amounts
     }
 
+    /// The most a reduced price of the thing may be said to come down
+    /// from in the country: the price it was shown crossed out while a
+    /// reduction was already on, else the price it was shown. `None` for a
+    /// thing the country was never shown a price for.
+    pub fn shown_before(&self, variant_id: Option<&str>) -> Option<u64> {
+        self.amount_of(variant_id)
+            .map(|shown| shown.compare_at_cents.unwrap_or(shown.amount_cents))
+    }
+
     /// Whether a person typed the thing's price.
     pub fn is_by_hand(&self, variant_id: Option<&str>) -> bool {
         self.by_hand

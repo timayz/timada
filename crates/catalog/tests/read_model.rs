@@ -170,10 +170,49 @@ async fn a_deleted_product_loses_its_rows_and_its_category_count() {
     };
     assert_eq!(count(pool.clone(), toys.id.clone()).await, 1);
 
+    // Priced in a country the shop prices apart: a row of its own.
+    cmd.price_product(ALICE, &ball.id, 990, "EUR")
+        .await
+        .unwrap();
+    let germany = timada_catalog::Market {
+        country: "DE".into(),
+        currency: "EUR".into(),
+        multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+        ending: timada_catalog::PriceEnding::Cent,
+    };
+    cmd.open_market(ALICE, germany).await.unwrap();
+    cmd.set_country_prices(
+        ALICE,
+        &ball.id,
+        "DE",
+        &[timada_catalog::HandPrice {
+            variant_id: None,
+            amount_cents: Some(1090),
+            compare_at_cents: None,
+        }],
+    )
+    .await
+    .unwrap();
+    catch_up(&executor, &pool).await;
+    let priced_in = |pool: Db, id: String| async move {
+        let rows: Vec<(String,)> = pool
+            .fetch_all(
+                "SELECT country FROM catalog_country_prices
+                 WHERE tenant_id = ?1 AND product_id = ?2",
+                (TENANT, id.as_str()),
+            )
+            .await
+            .unwrap();
+        rows.len()
+    };
+    assert_eq!(priced_in(pool.clone(), ball.id.clone()).await, 1);
+
     cmd.delete_product(ALICE, &ball.id).await.unwrap();
     // Twice: delivery may repeat, with nothing left to drop.
     catch_up(&executor, &pool).await;
     catch_up(&executor, &pool).await;
+    // What it cost in each country goes with it (#1106).
+    assert_eq!(priced_in(pool.clone(), ball.id.clone()).await, 0);
 
     assert!(
         product_by_id(&pool, TENANT, &ball.id)
