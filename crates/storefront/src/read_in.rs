@@ -346,7 +346,7 @@ pub(crate) async fn hub_in(
             hub.questions = translation.questions;
         }
     }
-    products_in(db, language, &mut hub.pinned).await
+    Ok(())
 }
 
 /// What search engines show for a thing's page in `language`, when it has
