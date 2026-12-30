@@ -190,6 +190,13 @@ async fn a_market_is_read_as_a_shopper_there_finds_it() {
             "2 of 2 addresses do not answer: /de/katzen (404), /de/katzen/kratzbaum?country=DE (404)."
         )
     );
+    // Asked for as a browser going to the page asks, so a storefront that
+    // would send a shopper elsewhere sends the check too (#1136).
+    for request in storefront.requests.lock().unwrap().iter() {
+        let head = request.head.to_lowercase();
+        assert!(head.contains("sec-fetch-mode: navigate"), "{head}");
+        assert!(head.contains("application/xhtml+xml"), "{head}");
+    }
     // Each address was asked for as the feed names it, once: a product's
     // names the country, though the shop does not price it apart.
     let mut asked = storefront.lines();

@@ -329,7 +329,7 @@ async fn read(
                     crate::launch_path::country::shown_in(
                         country,
                         &languages.main,
-                        &languages.spoken(),
+                        &languages.spoken_for(country),
                     )
                     .filter(|language| *language != languages.main)
                     .unwrap_or_default(),

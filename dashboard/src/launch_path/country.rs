@@ -117,8 +117,8 @@ fn named(language: &str) -> &str {
 }
 
 /// The language the shop shows `country` in, among the ones its storefront
-/// is read in (`main`, then `others`): the first of the country's own it
-/// has. `None` when the country reads languages the shop has none of; the
+/// has an address in for a visitor there (`main`, then `others`:
+/// `ShopLanguages::spoken_for`): the first of the country's own it has. `None` when the country reads languages the shop has none of; the
 /// main one for a country nothing is known of.
 pub fn shown_in(country: &str, main: &str, others: &[String]) -> Option<String> {
     let spoken = spoken_in(country);
@@ -239,7 +239,7 @@ pub async fn country_path(
         .await?;
     let language = languages
         .as_ref()
-        .and_then(|languages| shown_in(country, &languages.main, &languages.spoken()));
+        .and_then(|languages| shown_in(country, &languages.main, &languages.spoken_for(country)));
     let main = languages
         .as_ref()
         .is_some_and(|languages| Some(&languages.main) == language.as_ref());

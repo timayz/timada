@@ -270,9 +270,11 @@ a saga (`timada-dashboard/market-checks`) reads, and records what it found
 not asked again for ten minutes, unless it was answered.
 
 The addresses are fetched from the merchant's storefront, eight at a time,
-each waited on fifteen seconds, five thousand at most. A redirect is not
-followed: an address that moved does not answer 200, which is what the
-feed promises. The storefront has to be on the internet
+each waited on fifteen seconds, five thousand at most. Each is asked for
+as a browser going to the page asks (`Sec-Fetch-Mode: navigate`, an
+`Accept` that names a page), since a storefront only sends a visitor
+elsewhere, not a script. A redirect is not followed: an address that moved
+does not answer 200, which is what the feed promises. The storefront has to be on the internet
 (`mail.allow_private_hosts` lifts that for development and tests, as for
 the other hosts a merchant names).
 

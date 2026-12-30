@@ -67,6 +67,21 @@ const MAX_PAGE_BYTES: usize = 1_024 * 1_024;
 /// How many addresses a line names before it says "and n more".
 const NAMED: usize = 5;
 
+/// What a browser says when its visitor goes to a page. A storefront
+/// tells a visitor from a script by these (`timada_storefront::navigating`)
+/// and only redirects the first: asked without them, an address that sends
+/// every shopper to a 404 reads as answering (#1136).
+const AS_A_BROWSER: &[(&str, &str)] = &[
+    (
+        "accept",
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    ),
+    ("sec-fetch-dest", "document"),
+    ("sec-fetch-mode", "navigate"),
+    ("sec-fetch-site", "none"),
+    ("upgrade-insecure-requests", "1"),
+];
+
 /// What an address answered: its status, and the currency the page says
 /// its price in when that was read; or why it did not answer.
 type Answer = Result<(u16, Option<String>), String>;
@@ -88,16 +103,17 @@ impl Checker {
         })
     }
 
-    /// What the page at `url` answers: its status, and the currency it
-    /// says its price in when it is a product's (`read`); or why it did
-    /// not answer.
+    /// What the page at `url` answers a browser that goes to it: its
+    /// status, and the currency it says its price in when it is a
+    /// product's (`read`); or why it did not answer. Asked for as a
+    /// navigation ([`AS_A_BROWSER`]), so a storefront that sends a visitor
+    /// elsewhere sends the check too, and the address reads as moved.
     async fn fetch(&self, url: &str, read: bool) -> Answer {
-        let mut response = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|err| reason(&err))?;
+        let mut request = self.http.get(url);
+        for (name, value) in AS_A_BROWSER {
+            request = request.header(*name, *value);
+        }
+        let mut response = request.send().await.map_err(|err| reason(&err))?;
         let status = response.status().as_u16();
         if !read || status != 200 {
             return Ok((status, None));
@@ -203,7 +219,7 @@ pub async fn check(
         .await?;
     let language = languages
         .as_ref()
-        .and_then(|languages| shown_in(country, &languages.main, &languages.spoken()));
+        .and_then(|languages| shown_in(country, &languages.main, &languages.spoken_for(country)));
     let feed = match (&language, shop_of(store, db, tenant).await?) {
         (Some(language), Some(shop)) => {
             let market = Market {

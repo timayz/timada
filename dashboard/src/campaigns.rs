@@ -200,7 +200,9 @@ pub async fn held(
 
 /// Where a brand ad in `language` shown in `country` leads: the shop's
 /// address, under the language worded for that country when the shop has
-/// it (`/en-gb`), else under the language, but for the main one.
+/// it (`/en-gb`), else under the language, but for the main one and for a
+/// language the shop has no address in alone, whose ad leads to the shop's
+/// own address rather than to one that is not there.
 fn brand_address(
     address: &str,
     languages: Option<&timada_pages::ShopLanguages>,
@@ -213,7 +215,8 @@ fn brand_address(
     let theirs = format!("{language}-{}", country.to_ascii_lowercase());
     let under = if languages.countries.contains(&theirs) {
         theirs.as_str()
-    } else if languages.main == language {
+    } else if languages.main == language || !languages.others.iter().any(|other| other == language)
+    {
         return address.to_owned();
     } else {
         language
@@ -793,7 +796,9 @@ pub async fn ready(
                 .languages()
                 .await?;
             let language = match &languages {
-                Some(languages) => language_for(country, &languages.main, &languages.spoken()),
+                Some(languages) => {
+                    language_for(country, &languages.main, &languages.spoken_for(country))
+                }
                 None => language_for(country, "", &[]),
             };
             checks.push(Check::of(
@@ -844,7 +849,9 @@ pub async fn ready(
                 .languages()
                 .await?;
             let language = match &languages {
-                Some(languages) => language_for(country, &languages.main, &languages.spoken()),
+                Some(languages) => {
+                    language_for(country, &languages.main, &languages.spoken_for(country))
+                }
                 // A shop that never chose its languages is read in one.
                 None => language_for(country, "", &[]),
             };
@@ -994,11 +1001,13 @@ pub async fn draft(
         }
     } else if kind == CAMPAIGN_BRAND || kind == CAMPAIGN_DEMAND {
         // The ad leads to the shop's pages in that language: they are
-        // there only in the ones the shop is read in.
+        // there only in the ones the shop has an address in for a visitor
+        // of the country (`en-gb` alone is no English address for
+        // Ireland).
         let languages = timada_pages::Command::new(store.clone(), tenant_id)
             .languages()
             .await?;
-        if languages.is_some_and(|languages| !languages.has(&plan.language)) {
+        if languages.is_some_and(|languages| !languages.addresses(&plan.language, country)) {
             return Ok(Err(NotDrafted::Language(plan.language)));
         }
     }

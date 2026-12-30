@@ -134,9 +134,10 @@ impl Market {
 }
 
 /// The markets the shop has a feed for: each country its shipping methods
-/// name, in each language its storefront is read in (the main one first).
-/// None for a shop that never chose its languages, or whose methods name no
-/// country: its one feed, in the main language, is all it has.
+/// name, in each language its storefront has an address in for a visitor
+/// there (the main one first). None for a shop that never chose its
+/// languages, or whose methods name no country: its one feed, in the main
+/// language, is all it has.
 pub async fn markets_of(store: &Executor, tenant: &TenantState) -> anyhow::Result<Vec<Market>> {
     let Some(languages) = timada_pages::Command::new(store.clone(), &tenant.id)
         .languages()
@@ -153,16 +154,17 @@ pub async fn markets_of(store: &Executor, tenant: &TenantState) -> anyhow::Resul
     countries.sort();
     countries.dedup();
     // A language the shop words for a country only (`en-gb` without `en`)
-    // is one its visitors read all the same.
-    let spoken = languages.spoken();
+    // has a feed for that country alone: the links of an English feed for
+    // Ireland would lead under `/en`, which the storefront does not have
+    // (#1136).
     Ok(countries
         .iter()
         .flat_map(|country| {
-            std::iter::once(&languages.main)
-                .chain(&spoken)
+            std::iter::once(languages.main.clone())
+                .chain(languages.spoken_for(country))
                 .map(|language| Market {
                     country: country.clone(),
-                    language: language.clone(),
+                    language,
                 })
         })
         .collect())
@@ -1094,6 +1096,47 @@ mod tests {
         assert!(xml.contains("<g:title>Collier – Rose</g:title>"), "{xml}");
         // A person wrote the French: nothing is declared there.
         assert!(!xml.contains("structured_"), "{xml}");
+    }
+
+    /// English for the United Kingdom alone (`en-gb`, no `en`): Ireland
+    /// has no English address, so no English feed (#1136). Its links
+    /// would lead under `/en`, which the storefront does not have.
+    #[tokio::test]
+    async fn a_language_worded_for_one_country_has_a_feed_for_that_country_alone() {
+        let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+        let store = evento::Evento::new(turso);
+        let tenant = timada_tenancy::Command(store.clone())
+            .create_tenant(timada_tenancy::CreateTenant {
+                name: "Acme".to_owned(),
+                owner_user_id: "user-alice".to_owned(),
+            })
+            .await
+            .unwrap();
+        timada_pages::Command::new(store.clone(), &tenant.id)
+            .set_languages("user-alice", "fr", &["en-gb".to_owned(), "nl".to_owned()])
+            .await
+            .unwrap();
+        timada_orders::Command::new(store.clone(), &tenant.id)
+            .add_shipping_method(
+                "user-alice",
+                timada_orders::NewShippingMethod {
+                    name: "Parcel".to_owned(),
+                    price_cents: 690,
+                    currency: "EUR".to_owned(),
+                    countries: vec!["GB".to_owned(), "IE".to_owned()],
+                    free_above_cents: None,
+                },
+            )
+            .await
+            .unwrap();
+        let mut feeds: Vec<String> = markets_of(&store, &tenant)
+            .await
+            .unwrap()
+            .iter()
+            .map(Market::code)
+            .collect();
+        feeds.sort();
+        assert_eq!(feeds, ["gb-en", "gb-fr", "gb-nl", "ie-fr", "ie-nl"]);
     }
 
     #[test]

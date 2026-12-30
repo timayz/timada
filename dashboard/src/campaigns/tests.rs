@@ -1367,4 +1367,19 @@ fn a_brand_ad_leads_to_the_countrys_own_pages_when_the_shop_has_them() {
         brand_address("https://shop.example", None, "en", "GB"),
         "https://shop.example"
     );
+    // English for the United Kingdom alone: there is no `/en` for an ad
+    // shown in Ireland to lead to (#1136).
+    let british = timada_pages::ShopLanguages {
+        main: "fr".to_owned(),
+        others: Vec::new(),
+        countries: vec!["en-gb".to_owned()],
+    };
+    assert_eq!(
+        brand_address("https://shop.example/", Some(&british), "en", "GB"),
+        "https://shop.example/en-gb"
+    );
+    assert_eq!(
+        brand_address("https://shop.example/", Some(&british), "en", "IE"),
+        "https://shop.example/"
+    );
 }

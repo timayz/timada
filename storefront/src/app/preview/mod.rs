@@ -1122,6 +1122,20 @@ mod tests {
         );
         let (status, to, _) = page("/en-gb/shop?country=gb&page=2").await;
         assert_eq!((status, to.as_deref()), (307, Some("/en-gb/shop?page=2")));
+        // The United Kingdom has no address in French nor in German: a
+        // reader of those who says they are there stays where they are,
+        // priced for it, and the product they asked for is still the one
+        // they read (#1136). Under `/en-gb` its French slug names nothing.
+        for home in ["/?country=GB", "/de?country=GB"] {
+            let (status, to, _) = page(home).await;
+            assert_eq!((status, to), (200, None), "{home}");
+        }
+        let french = &store.sample().unwrap().products.simple;
+        let (at, _) = product(&format!("/p/{french}?country=GB")).await;
+        assert!(
+            !at.starts_with("/en") && at.ends_with(&format!("/{french}?country=GB")),
+            "{at}"
+        );
         // Another country's prices are read at English's own address.
         let (status, to, _) = page("/en-gb/shop?country=DE").await;
         assert_eq!((status, to.as_deref()), (307, Some("/en/shop?country=DE")));
