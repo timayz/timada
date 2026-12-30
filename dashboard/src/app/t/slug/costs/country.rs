@@ -11,7 +11,7 @@ use topcoat::{
     },
 };
 
-use super::{costs_url, parse_percent};
+use super::{costs_url, country_costs_url, parse_percent};
 use crate::app::t::slug::products::{catalog, error_code};
 use crate::app::t::slug::require_tenant;
 
@@ -33,6 +33,9 @@ pub struct CountryForm {
     fee_fixed: String,
     #[serde(default)]
     conversion: String,
+    /// The country the form was opened on, when it was.
+    #[serde(default)]
+    opened: String,
 }
 
 impl CountryForm {
@@ -65,8 +68,32 @@ pub async fn country(cx: &Cx, Form(form): Form<CountryForm>) -> Result<SeeOther>
         .require_permission(cx, PERMISSION_PRODUCTS_MANAGE)
         .await?;
     let slug = access.tenant.slug.as_str();
-    let set = match form.costs() {
-        Ok(costs) => catalog(&access)?
+    let catalog = catalog(&access)?;
+    // A country that said its costs already is changed from a form that
+    // showed them: one fee recorded from a blank form would drop the rest,
+    // each field left empty being the shop's usual (#1103). Forgetting a
+    // country, every field empty, needs no such form.
+    let country = form.country.trim().to_ascii_uppercase();
+    let costs = form.costs();
+    if !form.opened.trim().eq_ignore_ascii_case(&country)
+        && costs.as_ref().is_ok_and(|costs| !costs.is_empty())
+    {
+        let said = catalog
+            .load_sale_costs()
+            .await
+            .map_err(topcoat::Error::from_anyhow)?;
+        let differs = |there: &CountryCosts| costs.as_ref().is_ok_and(|costs| costs != there);
+        if said.countries.get(&country).is_some_and(differs) {
+            return Ok(see_other(country_costs_url(
+                cx,
+                slug,
+                &country,
+                "This country said its costs already: here they are. Change what you need, then record.",
+            )));
+        }
+    }
+    let set = match costs {
+        Ok(costs) => catalog
             .set_country_costs(&access.user_id, &form.country, costs)
             .await
             .map(|()| costs.is_empty()),

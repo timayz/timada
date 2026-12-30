@@ -34,6 +34,23 @@ stream a shop (`timada-catalog/Markets`, id `markets_id()`):
 
 A shop prices at most forty countries apart (`MAX_MARKETS`).
 
+**A rule is changed from what it is.** Each country listed has a *Change*
+link that opens the form on its present rule (`?country=GB`): the
+currency, the multiplier and the ending in force are shown, and what is
+left alone stays. The blank form sent for a country already priced apart
+changes nothing and comes back open on its rule (`MarketForm::opened`).
+The Costs page does the same for a country that said its costs.
+
+**What a change does beyond prices is said first** (`Consequences`,
+`dashboard/src/app/t/slug/markets/mod.rs`). A shipping method is offered
+to a cart in its own currency only, so a country that turns to a currency
+none of the methods reaching it is in can no longer check out. And a
+country that changes currency forgets every price typed by hand there:
+they were in the other one. Opening a country, or changing its currency,
+that would do either comes back with what it does (`?ask=1`) and is done
+only once the merchant says yes. The list says for each country which
+shipping methods deliver there in its currency, or that none does.
+
 ## What a product costs there
 
 One stream per product and country (`timada-catalog/CountryPrice`, id

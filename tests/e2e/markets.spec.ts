@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { registerWithEmail, uniqueEmail } from "./email";
 import { productTab } from "./forms";
+import { addShippingMethod } from "./shop";
 import { createTenant, uniqueTenant } from "./tenants";
 
 // Markets: an owner prices a country apart under /t/{slug}/markets. A
@@ -162,4 +163,74 @@ test("an offer costs a price of its own in a country priced apart", async ({ pag
   await expect(page.getByRole("status")).toContainText("Offer price saved.");
   await expect(row.locator("[data-offer-country-price]")).toHaveText("14.00 €");
   await expect(row.locator("[data-offer-country-set]")).toHaveText("By the rule");
+});
+
+// #1103: opening a country in a currency none of the shipping methods that
+// reach it is in would stop its sales, so the page says it and asks first;
+// a country already priced apart is changed from its present rule, never
+// from a blank form.
+test("a country's rule is changed from what it is, and a change that stops its sales asks first", async ({ page }) => {
+  await registerWithEmail(page, uniqueEmail("owner"));
+  const { name, slug } = uniqueTenant("Market Shop");
+  await createTenant(page, name);
+  await addShippingMethod(page, slug, "Standard", "4.90", "Switzerland CH");
+
+  // Switzerland in its own currency: the one method that reaches it is in
+  // euros. Nothing is opened yet.
+  await page.goto(`/t/${slug}/markets`);
+  await page.getByLabel("Country").selectOption("CH");
+  await page.getByLabel("Multiplier").fill("1,15");
+  await page.getByLabel("Prices end").selectOption("99");
+  await page.getByRole("button", { name: "Price this country apart" }).click();
+  await expect(page).toHaveURL(/ask=1/);
+  const ask = page.locator("[data-market-ask]");
+  await expect(ask.locator("[data-market-stops]")).toContainText("No shopper there can check out any more");
+  await expect(ask.locator("[data-market-stops]")).toContainText("Standard (EUR)");
+  await expect(page.locator('[data-market="CH"]')).toHaveCount(0);
+  await expect(page.getByLabel("Currency")).toHaveValue("CHF");
+  await expect(page.getByLabel("Multiplier")).toHaveValue("1,15");
+
+  // In euros instead, its shoppers go on checking out.
+  await page.getByLabel("Currency").selectOption("EUR");
+  await page.getByRole("button", { name: "Yes, price it this way" }).click();
+  await expect(page.getByRole("status")).toContainText("Country priced apart.");
+  await expect(page.getByRole("status")).toContainText("Delivered there by Standard.");
+  const row = page.locator('[data-market="CH"]');
+  await expect(row.locator("[data-market-currency]")).toHaveText("EUR");
+  await expect(row.locator("[data-market-multiplier]")).toHaveText("× 1.15");
+  await expect(row.locator("[data-market-ending]")).toHaveText("In .99 (43.99)");
+  await expect(row.locator("[data-market-reach]")).toHaveText("Standard");
+
+  // The blank form on a country already open changes nothing: it comes
+  // back open on the rule in force.
+  await page.getByLabel("Country").selectOption("CH");
+  await page.getByLabel("Currency").selectOption("EUR");
+  await page.getByLabel("Prices end").selectOption("90");
+  await page.getByRole("button", { name: "Price this country apart" }).click();
+  await expect(page.getByRole("status")).toContainText("Switzerland is priced apart already");
+  await expect(page.getByLabel("Multiplier")).toHaveValue("1.15");
+  await expect(page.getByLabel("Prices end")).toHaveValue("99");
+  await expect(row.locator("[data-market-multiplier]")).toHaveText("× 1.15");
+  await expect(row.locator("[data-market-ending]")).toHaveText("In .99 (43.99)");
+
+  // Its ending alone, from its Change link: the multiplier stays.
+  await page.goto(`/t/${slug}/markets`);
+  await row.getByRole("link", { name: "Change how Switzerland is priced" }).click();
+  await expect(page.getByLabel("Currency")).toHaveValue("EUR");
+  await expect(page.getByLabel("Multiplier")).toHaveValue("1.15");
+  await page.getByLabel("Prices end").selectOption("90");
+  await page.getByRole("button", { name: "Change the rule" }).click();
+  await expect(page.getByRole("status")).toContainText("Country priced apart.");
+  await expect(row.locator("[data-market-multiplier]")).toHaveText("× 1.15");
+  await expect(row.locator("[data-market-ending]")).toHaveText("In .90 (43.90)");
+
+  // To francs: what was typed in euros would be forgotten, and its sales
+  // stop. Said first; left there, nothing changed.
+  await row.getByRole("link", { name: "Change how Switzerland is priced" }).click();
+  await page.getByLabel("Currency").selectOption("CHF");
+  await page.getByRole("button", { name: "Change the rule" }).click();
+  await expect(ask.locator("[data-market-forgets]")).toContainText("they were typed in EUR");
+  await expect(ask.locator("[data-market-stops]")).toContainText("Standard (EUR)");
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(row.locator("[data-market-currency]")).toHaveText("EUR");
 });
