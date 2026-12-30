@@ -857,6 +857,17 @@ feed was never added reads as nothing accepted, whatever France accepts. `None` 
 the countries together, as before. The page shows either (`?country=DE`, among the
 countries the read names), and so does the `merchant_center` tool (`country`).
 
+**Not sent** means what the country's feed lists and Merchant Center does not
+have, not what that feed leaves out on purpose. A country priced apart has a feed
+that lists only what has a price there: a combination the supplier does not quote
+for Germany is not on sale in Germany, and is in the account through France's
+feed all the same. The pages, the path and a campaign read the standing through
+`dashboard/src/merchant_standing.rs`, which holds each product the account lacks
+for the country against that country's own prices: one with no price there is
+counted apart (« not on sale there », `not_on_sale`), and nothing waits for it.
+Only the products missing are looked up, so a country that lacks nothing costs no
+more than before.
+
 A feed read before #1017 holds no country: a country's standing reads as "not read
 yet" until the next read, which is written even when nothing else moved. The notice
 to the owners stays about the countries together.
@@ -876,7 +887,10 @@ left is not told.
 every product Merchant Center holds accepted for Shopping ads, none pending, refused
 or not sent there. It is read a country at a time: the shop's own path reads its home
 country (the countries together for a shop no shipping method of which names its
-home), a country's path and a country's campaign read that country.
+home), a country's path and a country's campaign read that country. A country's
+campaign waits for the shop's own path too, but not for its feed step: a product
+refused in France is France's campaign's to wait for, not Germany's
+(`launch_path::blocking_abroad`).
 
 Not confirmed against a real account: the exact wording and status of the
 "not registered" answer, and that `offerId` comes back in the case the feed gave it

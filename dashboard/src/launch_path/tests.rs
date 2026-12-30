@@ -135,6 +135,13 @@ async fn a_new_shop_has_everything_to_do_and_a_members_word_is_kept() {
     ] {
         assert_eq!(state(&steps, key), State::ToDo, "{key}");
     }
+    // The feed step reads the home country: it holds back the shop's own
+    // campaign, not another country's, which waits for its own standing.
+    let feed = "Merchant Center accepts every product";
+    assert!(blocking(&steps).contains(&feed));
+    let abroad = blocking_abroad(&steps);
+    assert!(!abroad.contains(&feed));
+    assert_eq!(abroad.len(), blocking(&steps).len() - 1);
     // Nothing to clash or to overlap yet.
     assert_eq!(state(&steps, "slug_clash"), State::Done);
     assert_eq!(state(&steps, "category_overlap"), State::Done);

@@ -20,7 +20,9 @@
 
 use timada_core::languages::language_name;
 use timada_core::{CURRENCIES, currency_of_country, format_money};
-use timada_google::{ACCESS_MERCHANT_CENTER, CAMPAIGN_SHOPPING, merchant_standing};
+use timada_google::{ACCESS_MERCHANT_CENTER, CAMPAIGN_SHOPPING};
+
+use crate::merchant_standing::standing as merchant_standing;
 use timada_invoicing::tax::is_export;
 use timada_launch::{
     LaunchState, STEP_COUNTRY_FEED, STEP_COUNTRY_LEGAL, STEP_COUNTRY_NAME, STEP_COUNTRY_PAYMENTS,

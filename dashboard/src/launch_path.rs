@@ -20,9 +20,7 @@ pub mod country;
 use std::collections::{BTreeMap, BTreeSet};
 
 use timada_catalog::{CategoryRow, ProductFilter, ProductStatus};
-use timada_google::{
-    ACCESS_MERCHANT_CENTER, ACCESS_SEARCH_CONSOLE, CAMPAIGN_SHOPPING, merchant_standing,
-};
+use timada_google::{ACCESS_MERCHANT_CENTER, ACCESS_SEARCH_CONSOLE, CAMPAIGN_SHOPPING};
 use timada_launch::{
     LaunchState, STEP_CONSENT, STEP_CONTACT, STEP_LEGAL, STEP_SITEMAP, STEP_SITEMAP_SUBMITTED,
     STEP_SPEED, STEP_SUPPLIER_TEXT, STEP_TEST_ORDER,
@@ -634,7 +632,9 @@ pub async fn path(store: &Executor, db: &Db, tenant: &TenantState) -> anyhow::Re
         .contains(&home)
         .then_some(home.as_str());
     let standing = match &merchant {
-        Some(merchant) => merchant_standing(db, tenant_id, &merchant.account_id, at_home).await?,
+        Some(merchant) => {
+            crate::merchant_standing::standing(db, tenant_id, &merchant.account_id, at_home).await?
+        }
         None => None,
     };
     let there = at_home.map_or_else(
@@ -643,7 +643,7 @@ pub async fn path(store: &Executor, db: &Db, tenant: &TenantState) -> anyhow::Re
     );
     steps.push(
         checked(
-            "feed",
+            STEP_FEED,
             "Feed",
             "Merchant Center accepts every product",
             match (&merchant, &standing) {
@@ -721,6 +721,22 @@ pub async fn path(store: &Executor, db: &Db, tenant: &TenantState) -> anyhow::Re
         .fix("Campaigns", Fix::Campaigns),
     );
     Ok(steps)
+}
+
+/// What the path's step on Merchant Center's standing is found by.
+pub const STEP_FEED: &str = "feed";
+
+/// The steps of the shop's own path that hold back the campaign of a
+/// country that is not its home, by label: the ones of [`blocking`], but
+/// for the feed step. That one reads the home country: a product
+/// Merchant Center refuses there is the home campaign's to wait for, and
+/// the country waits for its own standing, on its own path.
+pub fn blocking_abroad(steps: &[Step]) -> Vec<&'static str> {
+    steps
+        .iter()
+        .filter(|step| step.key != STEP_FEED && step.before_ads && step.state != State::Done)
+        .map(|step| step.label)
+        .collect()
 }
 
 /// The steps that must hold before ads start and do not, by label.

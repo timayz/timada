@@ -17,7 +17,7 @@ use timada_catalog::feed_items;
 use timada_google::{
     ACCESS_MERCHANT_CENTER, MERCHANT_ACCEPTED, MERCHANT_PENDING, MERCHANT_REFUSED,
     MerchantIssueRow, MerchantTally, merchant_account_issues, merchant_countries, merchant_issues,
-    merchant_problems, merchant_problems_in, merchant_standing,
+    merchant_problems, merchant_problems_in,
 };
 use timada_tenancy::{PERMISSION_PAGES_MANAGE, PERMISSION_PAGES_READ};
 use topcoat::{
@@ -186,7 +186,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .and_then(timada_launch::normalize_country)
             .filter(|country| countries.contains(country));
         // What a lapsed connection read before stays readable.
-        held = merchant_standing(db, &tenant_id, account_id, country.as_deref())
+        held = crate::merchant_standing::standing(db, &tenant_id, account_id, country.as_deref())
             .await
             .map_err(failed)?;
         account_issues = merchant_account_issues(db, &tenant_id, account_id)
@@ -265,6 +265,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .collect();
     let products = held.map_or(0, |held| held.products());
     let all_accepted = held.is_some_and(|held| held.all_accepted_for_ads());
+    let not_on_sale = held.map_or(0, |held| held.not_on_sale);
     let issues: Vec<(&'static str, AlertVariant, String, String, String)> = account_issues
         .into_iter()
         .map(|issue| {
@@ -441,6 +442,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             </div>
                         }
                     </div>
+                    if not_on_sale > 0 {
+                        <p class="mt-4 text-sm text-muted-foreground" data-merchant-not-on-sale=(not_on_sale)>
+                            (not_on_sale) " more are in the account through the other countries' feeds and have no price in this one: its feed leaves them out, and they are not counted as not sent."
+                        </p>
+                    }
                 )
 
                 section_card(
