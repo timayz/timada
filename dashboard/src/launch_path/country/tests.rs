@@ -257,6 +257,112 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
     );
 }
 
+/// The VAT step of a country in the EU says what the company's Import
+/// One-Stop Shop number covers, and what the other goods follow (#1093):
+/// with the One-Stop Shop too it holds by itself, without it the merchant
+/// still answers for the threshold of the goods sent from inside the EU.
+#[tokio::test]
+async fn the_vat_step_says_what_the_import_one_stop_shop_covers() {
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso);
+    let tenancy = timada_tenancy::Command(store.clone());
+    let tenant = tenancy
+        .create_tenant(CreateTenant {
+            name: "Acme".to_owned(),
+            owner_user_id: ALICE.to_owned(),
+        })
+        .await
+        .unwrap();
+    let identity = |oss_registered: bool| timada_tenancy::LegalIdentity {
+        legal_name: "Acme SAS".into(),
+        legal_form: "SAS".into(),
+        siret: "12002701600092".into(),
+        line1: "1 rue de la Paix".into(),
+        postal_code: "75002".into(),
+        city: "Paris".into(),
+        country: "FR".into(),
+        contact_email: "shop@example.org".into(),
+        vat_number: Some("FR85120027016".into()),
+        oss_registered,
+        ..Default::default()
+    };
+    let company = tenancy
+        .create_company(ALICE, identity(false))
+        .await
+        .unwrap();
+    tenancy
+        .link_tenant(ALICE, &company.id, &tenant.id, None)
+        .await
+        .unwrap();
+    let vat = |country: &'static str| {
+        let (store, db, tenant_id) = (store.clone(), db.clone(), tenant.id.clone());
+        async move {
+            let tenant = timada_tenancy::Command(store.clone())
+                .load_tenant(&tenant_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let path = country_path(&store, &db, &tenant, country).await.unwrap();
+            path.steps
+                .iter()
+                .find(|step| step.key == STEP_COUNTRY_VAT)
+                .unwrap()
+                .clone()
+        }
+    };
+
+    // Without the number: the threshold alone, as before.
+    let before = vat("DE").await;
+    assert_eq!(before.state, State::NotChecked);
+    assert!(
+        before
+            .detail
+            .starts_with("The company is not registered with the One-Stop Shop: a sale to Germany"),
+        "{}",
+        before.detail
+    );
+    assert!(!before.detail.contains("Import One-Stop Shop"));
+
+    // With it: what it covers first, then what the other goods follow,
+    // which is still the merchant's to answer for.
+    tenancy
+        .set_company_ioss(ALICE, &company.id, Some("IM2501234567"))
+        .await
+        .unwrap();
+    let with = vat("DE").await;
+    assert_eq!(with.state, State::NotChecked);
+    for text in [
+        "registered with the Import One-Stop Shop (IM2501234567)",
+        "goods sent to Germany from outside the EU",
+        "the shop's own goods marked as sent from outside it",
+        "carry Germany's VAT in a parcel of them worth 150 € or less",
+        "A dearer parcel carries none",
+        "The other goods are not under that scheme",
+        "or that the shop sends Germany nothing from inside the EU",
+    ] {
+        assert!(with.detail.contains(text), "{text}: {}", with.detail);
+    }
+    // Outside the EU the number says nothing.
+    assert!(!vat("US").await.detail.contains("Import One-Stop Shop"));
+    assert!(!vat("GB").await.detail.contains("Import One-Stop Shop"));
+
+    // With the One-Stop Shop too, every sale there is settled.
+    tenancy
+        .set_company_identity(ALICE, &company.id, identity(true))
+        .await
+        .unwrap();
+    let both = vat("DE").await;
+    assert_eq!(both.state, State::Done);
+    for text in [
+        "registered with the Import One-Stop Shop (IM2501234567)",
+        "The other goods follow the One-Stop Shop",
+    ] {
+        assert!(both.detail.contains(text), "{text}: {}", both.detail);
+    }
+}
+
 /// The feed step reads where Merchant Center has the products in the
 /// country itself: what France accepts says nothing of Germany.
 #[tokio::test]

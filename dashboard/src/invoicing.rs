@@ -266,7 +266,8 @@ async fn issue_invoice<E: Executor>(
     let mut lines: Vec<NewInvoiceLine> = charged.iter().map(invoice_line).collect();
     // Goods a company registered with the Import One-Stop Shop sends to a
     // consumer in the EU from outside it are taxed apart: which of the
-    // lines they are, as the supplier's reads say today.
+    // lines they are, as the supplier's reads say today of its items, and
+    // the merchant's tick of the goods the shop holds itself (#1076).
     let tax = tax_profile_of(&company);
     let going_to = timada_invoicing::tax::Destination {
         country: order.shipping.country.clone(),
