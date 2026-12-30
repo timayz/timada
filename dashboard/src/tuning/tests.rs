@@ -14,7 +14,7 @@ use timada_proposals::{ProposalStatus, waiting_proposals};
 use timada_tenancy::CreateTenant;
 
 use super::*;
-use crate::campaigns::held_at_home;
+use crate::campaigns::held_first;
 use crate::google::tests::{Request, StandIn, connected, token_answer};
 use crate::proposals::apply::settle;
 use crate::proposals::{Proposals, approve};
@@ -386,7 +386,7 @@ impl Rig {
     }
 
     async fn campaign(&self) -> CampaignState {
-        held_at_home(&self.store, &self.shop, CAMPAIGN_SHOPPING)
+        held_first(&self.store, &self.shop, CAMPAIGN_SHOPPING)
             .await
             .unwrap()
             .unwrap()

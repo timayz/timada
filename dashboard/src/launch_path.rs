@@ -30,7 +30,7 @@ use timada_launch::{
 use timada_proposals::{KIND_ADS_CAMPAIGN, waiting_about};
 use timada_tenancy::TenantState;
 
-use crate::campaigns::{countries_of, held_at_home, home_country};
+use crate::campaigns::{countries_of, held_first, home_country};
 use crate::cluster::Executor;
 use crate::db::Db;
 use crate::sales_report::countries::country_name;
@@ -668,16 +668,29 @@ pub async fn path(store: &Executor, db: &Db, tenant: &TenantState) -> anyhow::Re
     );
 
     // Ads.
-    let campaign = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await?;
-    let waits = match campaign {
-        Some(_) => false,
-        None => {
-            let subject = timada_google::campaign_subject(CAMPAIGN_SHOPPING, &home);
-            waiting_about(db, tenant_id, KIND_ADS_CAMPAIGN, &subject)
+    // The shop's first campaign, wherever it shows: the one made before
+    // each country had its own, its home country's, or, for a shop that
+    // delivers nowhere at home, the first it has.
+    let campaign = held_first(store, tenant_id, CAMPAIGN_SHOPPING).await?;
+    let mut waits = false;
+    if campaign.is_none() {
+        // Prepared for the home country, or for any country of a shop
+        // that does not deliver at home.
+        let countries = match at_home {
+            Some(home) => vec![home.to_owned()],
+            None => countries_of(store, tenant_id).await?,
+        };
+        for country in countries {
+            let subject = timada_google::campaign_subject(CAMPAIGN_SHOPPING, &country);
+            if waiting_about(db, tenant_id, KIND_ADS_CAMPAIGN, &subject)
                 .await?
                 .is_some()
+            {
+                waits = true;
+                break;
+            }
         }
-    };
+    }
     steps.push(
         checked(
             "campaign_prepared",

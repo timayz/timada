@@ -63,7 +63,7 @@ use topcoat::context::Cx;
 
 use crate::app::t::slug::sales::period_of_days;
 use crate::app::t::slug::search_console::landing::{Landing, Landings, language_of};
-use crate::campaigns::{held, held_all, held_at_home, home_country, reach};
+use crate::campaigns::{held, held_all, held_first, home_country, reach};
 use crate::cluster::Executor;
 use crate::code_mails::claimant;
 use crate::db::Db;
@@ -286,8 +286,7 @@ async fn read(
                 }
                 None => None,
             };
-            let (_, _, tuning_id) =
-                crate::tuning::tuned_in(store, tenant_id, Some(country)).await?;
+            let tuning_id = timada_google::tuning_id_of(campaign);
             let tuned = timada_google::Command(store.clone())
                 .load_tuning(&tuning_id)
                 .await?
@@ -339,9 +338,8 @@ async fn read(
                     (costed + row.costed_sales_cents, profit + row.profit_cents)
                 },
             );
-            // The rounds of the campaign the checkpoints count from: the
-            // home country's.
-            let (_, _, tuning_id) = crate::tuning::tuned_in(store, tenant_id, None).await?;
+            // The rounds of the campaign the checkpoints count from.
+            let tuning_id = timada_google::tuning_id_of(campaign);
             let tuned = timada_google::Command(store.clone())
                 .load_tuning(&tuning_id)
                 .await?
@@ -492,7 +490,7 @@ pub(crate) async fn read_due(
     tenant_id: &str,
     now: u64,
 ) -> anyhow::Result<Option<u32>> {
-    let Some(campaign) = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
+    let Some(campaign) = held_first(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
         return Ok(None);
     };
     let Some(started) = campaign.live_at else {
@@ -540,10 +538,17 @@ pub(crate) async fn read_due_abroad(
     let home = home_country(store, tenant_id).await?;
     let launches = Launches::new(store.clone(), tenant_id);
     let mut recorded = Vec::new();
+    let first = held_first(store, tenant_id, CAMPAIGN_SHOPPING)
+        .await?
+        .map(|first| first.id);
     for (country, campaign) in held_all(store, tenant_id).await? {
-        // A country's own campaign: the one made before each country had
-        // its own is the shop's, wherever it shows.
-        if campaign.kind != CAMPAIGN_SHOPPING || country == home || campaign.country() != country {
+        // A country's own campaign: the shop's first is read by the
+        // shop's own checkpoints, wherever it shows.
+        if campaign.kind != CAMPAIGN_SHOPPING
+            || country == home
+            || campaign.country() != country
+            || first.as_deref() == Some(campaign.id.as_str())
+        {
             continue;
         }
         let Some(started) = campaign.live_at else {
@@ -877,7 +882,7 @@ pub async fn standing(
     now: u64,
 ) -> anyhow::Result<Standing> {
     let mut standing = Standing::default();
-    let Some(campaign) = held_at_home(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
+    let Some(campaign) = held_first(store, tenant_id, CAMPAIGN_SHOPPING).await? else {
         return Ok(standing);
     };
     standing.started_at = campaign.live_at;
@@ -905,9 +910,16 @@ pub async fn standing_in(
     now: u64,
 ) -> anyhow::Result<Standing> {
     let mut standing = Standing::default();
+    // The shop's first campaign has the shop's checkpoints, not a
+    // country's.
+    let first = held_first(store, tenant_id, CAMPAIGN_SHOPPING)
+        .await?
+        .map(|first| first.id);
     let campaign = held(store, tenant_id, CAMPAIGN_SHOPPING, country)
         .await?
-        .filter(|campaign| campaign.country() == country);
+        .filter(|campaign| {
+            campaign.country() == country && first.as_deref() != Some(campaign.id.as_str())
+        });
     if let Some(campaign) = campaign {
         standing.started_at = campaign.live_at;
         standing.ahead = campaign

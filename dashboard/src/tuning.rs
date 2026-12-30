@@ -47,7 +47,9 @@ use timada_proposals::{
     ProposalState, waiting_about,
 };
 
-use crate::campaigns::{Made, asked, held, held_all, home_country, reach, refused, said};
+use crate::campaigns::{
+    Made, asked, held, held_all, held_first, home_country, reach, refused, said,
+};
 use crate::cluster::Executor;
 use crate::db::Db;
 use crate::google::Google;
@@ -137,7 +139,9 @@ pub fn subject_in(about: &str, campaign: &CampaignState) -> String {
 /// The shop's Shopping campaign a tuning proposal about `subject_id` is
 /// about, with what it is about there and the country the campaign stands
 /// for: the campaign that holds the ad group, or the one of the country
-/// named, the home country's with none named.
+/// named. A subject that names no country is the shop's first campaign's
+/// ([`held_first`]), as [`subject_in`] files it: the one made before
+/// each country had its own, wherever it shows.
 pub async fn campaign_about<'a>(
     store: &Executor,
     tenant_id: &str,
@@ -157,13 +161,18 @@ pub async fn campaign_about<'a>(
             .map(|(country, campaign)| (campaign, subject_id, country)));
     }
     let (about, country) = in_country(subject_id);
-    let country = match country {
-        Some(country) => country.to_owned(),
-        None => home_country(store, tenant_id).await?,
+    let Some(country) = country else {
+        let home = home_country(store, tenant_id).await?;
+        return Ok(held_first(store, tenant_id, CAMPAIGN_SHOPPING)
+            .await?
+            .map(|campaign| {
+                let country = campaign.stands_for(&home).to_owned();
+                (campaign, about, country)
+            }));
     };
-    Ok(held(store, tenant_id, CAMPAIGN_SHOPPING, &country)
+    Ok(held(store, tenant_id, CAMPAIGN_SHOPPING, country)
         .await?
-        .map(|campaign| (campaign, about, country)))
+        .map(|campaign| (campaign, about, country.to_owned())))
 }
 
 /// What a tuning proposal of `kind` is about, as the shop holds it now;
@@ -418,10 +427,11 @@ pub async fn apply(
     }
 }
 
-/// The country a tuning page or a tool is on (the shop's home country with
-/// none asked), the shop's Shopping campaign there when it has one, and
-/// the stream its tuning is kept on: the campaign's, or, before the
-/// country has a campaign, the one its campaign will have.
+/// The country a tuning page or a tool is on (with none asked, the one
+/// the shop's first campaign stands for, its home country before it has
+/// one), the shop's Shopping campaign there when it has one, and the
+/// stream its tuning is kept on: the campaign's, or, before the country
+/// has a campaign, the one its campaign will have.
 pub async fn tuned_in(
     store: &Executor,
     tenant_id: &str,
@@ -432,7 +442,13 @@ pub async fn tuned_in(
         .filter(|country| timada_google::geo_target_of(country).is_some())
     {
         Some(country) => country,
-        None => home_country(store, tenant_id).await?,
+        None => {
+            let home = home_country(store, tenant_id).await?;
+            match held_first(store, tenant_id, CAMPAIGN_SHOPPING).await? {
+                Some(first) => first.stands_for(&home).to_owned(),
+                None => home,
+            }
+        }
     };
     let campaign = held(store, tenant_id, CAMPAIGN_SHOPPING, &country).await?;
     let id = match &campaign {
