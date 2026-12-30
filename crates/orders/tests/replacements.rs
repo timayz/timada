@@ -971,6 +971,8 @@ async fn a_cheaper_replacement_on_a_paid_order_refunds_the_difference() {
     let [answer] = order.replacements.as_slice() else {
         panic!("{:?}", order.replacements);
     };
+    // The refund is the answer's: what it gives back is for its goods.
+    assert_eq!(pending.answer, Some(answer.version));
     assert!(answer.paid && answer.by_shopper);
     assert_eq!(answer.back_cents, 450);
     assert_eq!(answer.replaced.len(), 1);
@@ -991,6 +993,17 @@ async fn a_cheaper_replacement_on_a_paid_order_refunds_the_difference() {
     assert_eq!(order.outstanding_cents(), 2610);
     assert!(order.pending_refund.is_none());
     assert_eq!(order.status, OrderStatus::Paid);
+    // Recorded as the answer's refund; one a member gives afterwards, as
+    // an amount, is nobody's goods.
+    assert_eq!(order.refunds[0].answer, Some(order.replacements[0].version));
+    let asked = orders.request_refund(ALICE, &order_id, 100).await.unwrap();
+    assert_eq!(asked.answer, None);
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_2", 100)
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunds[1].answer, None);
 }
 
 /// The mugs of a paid order were replaced by cheaper cups and the

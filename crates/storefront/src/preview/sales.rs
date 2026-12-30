@@ -792,6 +792,7 @@ pub(crate) async fn write(executor: &Evento, shop: &Shop) -> anyhow::Result<(Sam
                 refund_id: refund_id.to_owned(),
                 amount_cents: refunded.total_cents,
                 issued_by: ACTOR.to_owned(),
+                ..Default::default()
             },
             now(),
         )

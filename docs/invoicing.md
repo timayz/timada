@@ -75,8 +75,22 @@ cheap ones of the 2026 e-invoicing reform:
   Bancontact*… An order whose method the provider did not say reads *payée en ligne*.
 
 VAT is worked out once per rate on the sum of its lines, never per line, so the
-rounding never drifts. A credit note corrects one invoice: it names it, and spreads
-the refunded amount over the invoice's rates in proportion, to the cent.
+rounding never drifts. A credit note corrects one invoice: it names it, and takes
+back the VAT of what the refund is for (#1092):
+
+- **A refund for named goods** takes back the VAT of those goods, at their rate and
+  under their regime, and no other's. The order knows which goods when an answer to
+  an offer of replacements asked for the refund in its own write
+  (`OrderRefund::answer`): the goods a supplier will not send, whose money the
+  shopper took back, or the goods sent in place of dearer ones, whose difference goes
+  back. The amount is shared between those goods in proportion to what each was sold
+  for (`NewCreditNote::goods`). A sofa taxed at import that goes back leaves the
+  French VAT of the mug delivered with it alone.
+- **A refund given as an amount** (a member's, a cancellation's, one made at the
+  provider) is spread over what the order's documents still charge, each rate in
+  proportion, to the cent: the invoice as the exchanges of goods and the earlier
+  refunds left it. Before any of those, that is the invoice's own rates. An order
+  refunded whole after an exchange gives back the VAT it was charged, no more.
 
 A discount code takes its amount off the whole order. The lines keep their full
 price; the discount is spread over them in proportion to the cent (largest
@@ -108,8 +122,10 @@ period unless the rates differ.
 
 A replacement that costs less than what it replaces is still invoiced at the price
 paid; the difference goes back to the shopper as a refund, with the credit note
-every refund gets. Refunds are credited against the order's first invoice, before
-and after an exchange.
+every refund gets: it names the order's first invoice, before and after an
+exchange, and takes back the VAT of the goods sent in place, at their rate. A
+refund given as an amount after an exchange is spread over what the invoice and
+the exchange's two documents charge together.
 
 The shopper has both documents: their order's page lists every document of the order
 in the order they were issued, each said for what it is (the invoice, a credit note

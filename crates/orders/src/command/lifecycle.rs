@@ -868,6 +868,7 @@ impl<E: Executor> super::Command<E> {
                 amount_cents,
                 idempotency_key,
                 requested_at: 0,
+                answer: None,
             }))
     }
 
@@ -923,6 +924,7 @@ impl<E: Executor> super::Command<E> {
                     amount_cents: requested.amount_cents,
                     idempotency_key,
                     requested_at: 0,
+                    answer: None,
                 }),
         ))
     }

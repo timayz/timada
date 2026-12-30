@@ -551,6 +551,7 @@ async fn a_refund_is_credited_against_the_invoice() {
         refund_id: "re_1".into(),
         amount_cents: 100,
         issued_by: "test".into(),
+        ..Default::default()
     };
     assert!(matches!(
         cmd.issue_credit_note(missing.clone(), NOW)
@@ -576,6 +577,7 @@ async fn a_refund_is_credited_against_the_invoice() {
         refund_id: "re_2".into(),
         amount_cents: invoice.total_cents,
         issued_by: "test".into(),
+        ..Default::default()
     };
     let whole = cmd.issue_credit_note(whole, NOW).await.unwrap();
     assert_eq!(whole.label, "A2026-000002");
@@ -585,6 +587,7 @@ async fn a_refund_is_credited_against_the_invoice() {
         refund_id: "re_3".into(),
         amount_cents: invoice.total_cents + 1,
         issued_by: "test".into(),
+        ..Default::default()
     };
     assert!(matches!(
         cmd.issue_credit_note(too_much, NOW).await.unwrap_err(),
@@ -685,6 +688,7 @@ async fn goods_sent_in_place_of_others_get_a_credit_note_and_an_invoice() {
                 refund_id: "re_1".into(),
                 amount_cents: 300,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             later,
         )
@@ -956,6 +960,7 @@ async fn a_discount_is_spread_over_the_rates_to_the_cent() {
         refund_id: "re_1".into(),
         amount_cents: 4049,
         issued_by: "test".into(),
+        ..Default::default()
     };
     let credit = cmd.issue_credit_note(whole, NOW).await.unwrap();
     assert_eq!(credit.vat, issued.vat);
@@ -1053,6 +1058,7 @@ async fn a_valid_business_number_reverse_charges_and_its_credit_note_too() {
                 refund_id: "re_1".into(),
                 amount_cents: 2_000,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             NOW,
         )
@@ -1179,6 +1185,7 @@ async fn tenants_of_one_company_share_its_threshold_in_series_of_their_own() {
                 refund_id: "re_1".into(),
                 amount_cents: 100,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             NOW,
         )
@@ -1454,6 +1461,7 @@ async fn a_distance_sale_in_dollars_counts_at_the_euro_rate() {
                 refund_id: "re_1".into(),
                 amount_cents: 12_000,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             NOW + 86_400,
         )
@@ -1686,6 +1694,7 @@ async fn a_parcel_to_great_britain_is_invoiced_with_uk_vat() {
                 refund_id: "re_1".into(),
                 amount_cents: 4499,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             NOW,
         )
@@ -1845,6 +1854,7 @@ async fn a_parcel_to_great_britain_in_euros_states_its_vat_in_pounds() {
                 refund_id: "re_1".into(),
                 amount_cents: 4499,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             NOW + 30 * 86_400,
         )
@@ -1957,6 +1967,7 @@ async fn goods_sent_from_outside_the_eu_are_invoiced_under_the_import_one_stop_s
                 refund_id: "re_1".into(),
                 amount_cents: 4499,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             NOW,
         )
@@ -2057,6 +2068,7 @@ async fn an_invoice_tells_its_goods_from_outside_the_eu_from_the_others() {
                 refund_id: "re_1".into(),
                 amount_cents: 4499,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             NOW,
         )
@@ -2076,6 +2088,7 @@ async fn an_invoice_tells_its_goods_from_outside_the_eu_from_the_others() {
                 refund_id: "re_2".into(),
                 amount_cents: 900,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             NOW,
         )
@@ -2233,6 +2246,7 @@ async fn a_parcel_from_outside_the_eu_above_150_euros_carries_no_vat() {
                 refund_id: "re_1".into(),
                 amount_cents: 13_150,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             NOW,
         )
@@ -2303,4 +2317,230 @@ async fn goods_from_outside_the_eu_are_taxed_like_the_rest_without_the_scheme() 
         Some(3175)
     );
     assert_eq!(issued.total_vat_eur_cents, Some(424));
+}
+
+/// A refund for named goods takes back the VAT of those goods, not a
+/// share of every rate's (#1092): the sofa taxed at import goes back
+/// without touching the French VAT of the mug that was delivered.
+#[tokio::test]
+async fn a_refund_of_named_goods_takes_back_their_vat_alone() {
+    let cmd = command().await;
+    let sold = |order_id: &str| {
+        let mut sale = to_berlin_with_ioss(order_id, [false, true]);
+        sale.lines[0] = NewInvoiceLine {
+            name: "Mug".into(),
+            quantity: 1,
+            unit_amount_cents: 1_250,
+            tax_category: "standard".into(),
+            ..Default::default()
+        };
+        sale.lines[1] = NewInvoiceLine {
+            name: "Sofa".into(),
+            quantity: 1,
+            unit_amount_cents: 24_000,
+            tax_category: "standard".into(),
+            outside_eu: true,
+            ..Default::default()
+        };
+        sale.total_cents = 25_250;
+        sale
+    };
+    let sofa = || NewInvoiceLine {
+        name: "Sofa".into(),
+        quantity: 1,
+        unit_amount_cents: 24_000,
+        tax_category: "standard".into(),
+        ..Default::default()
+    };
+    let invoice = cmd.issue_invoice_here(sold("o1"), NOW).await.unwrap();
+    assert_eq!(invoice.regime, TaxRegime::DistanceOrigin);
+    assert_eq!(invoice.total_vat_cents, 208);
+    assert_eq!(invoice.imported.as_ref().unwrap().regime, TaxRegime::Import);
+
+    // Given as an amount, the 240.00 € are spread over the whole invoice:
+    // 11.88 € of them fall on the mug, with 1.98 € of French VAT.
+    cmd.issue_invoice_here(sold("o2"), NOW).await.unwrap();
+    let spread_over = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o2".into(),
+                refund_id: "re_amount".into(),
+                amount_cents: 24_000,
+                issued_by: "test".into(),
+                ..Default::default()
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(spread_over.total_vat_cents, 198);
+
+    // Said to be for the sofa, they take back the sofa: no VAT.
+    let credit = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_1".into(),
+                amount_cents: 24_000,
+                issued_by: "test".into(),
+                goods: vec![sofa()],
+                ..Default::default()
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(credit.total_cents, 24_000);
+    assert_eq!(credit.total_vat_cents, 0);
+    assert!(credit.vat.is_empty(), "{:?}", credit.vat);
+    let part = credit.imported.as_ref().unwrap();
+    assert_eq!(part.regime, TaxRegime::Import);
+    assert_eq!(part.total_cents, 24_000);
+    assert!(part.vat.is_empty());
+    assert!(credit.lines.is_empty());
+
+    // The mug refunded afterwards, as an amount: over what the order's
+    // documents still charge, which is the mug alone, with all its VAT.
+    let rest = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_2".into(),
+                amount_cents: 1_250,
+                issued_by: "test".into(),
+                refunds: vec!["re_1".into()],
+                ..Default::default()
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rest.total_vat_cents, 208);
+    assert_eq!(rest.imported, None);
+    assert_eq!(
+        credit.total_vat_cents + rest.total_vat_cents,
+        invoice.total_vat_cents
+    );
+
+    // Goods said for less than the refund gives back are not all it is
+    // for: it is spread as an amount.
+    cmd.issue_invoice_here(sold("o3"), NOW).await.unwrap();
+    let more = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o3".into(),
+                refund_id: "re_3".into(),
+                amount_cents: 25_250,
+                issued_by: "test".into(),
+                goods: vec![sofa()],
+                ..Default::default()
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(more.total_vat_cents, 208);
+}
+
+/// An order refunded whole after an exchange of goods gives back the VAT
+/// its documents charged, no more (#1092): the refund is credited against
+/// the invoice as the exchange left it.
+#[tokio::test]
+async fn a_full_refund_after_an_exchange_gives_back_the_vat_charged() {
+    let cmd = command().await;
+    let goods = |name: &str, unit_amount_cents: u64, tax_category: &str| NewInvoiceLine {
+        name: name.into(),
+        quantity: 1,
+        unit_amount_cents,
+        tax_category: tax_category.into(),
+        ..Default::default()
+    };
+    // 100.00 € at 20 %: 16.67 € of VAT.
+    let sold = |order_id: &str| NewInvoice {
+        lines: vec![
+            goods("Lamp", 4_000, "standard"),
+            goods("Vase", 6_000, "standard"),
+        ],
+        total_cents: 10_000,
+        ..invoice(order_id)
+    };
+    let exchange = |order_id: &str| NewExchange {
+        order_id: order_id.into(),
+        key: "5".into(),
+        earlier: Vec::new(),
+        returned: vec![goods("Vase", 6_000, "standard")],
+        sent: vec![goods("Atlas", 6_000, "books")],
+        discount_cents: 0,
+        issued_by: "test".into(),
+    };
+    let first = cmd.issue_invoice_here(sold("o1"), NOW).await.unwrap();
+    assert_eq!(first.total_vat_cents, 1_667);
+    // The vase goes as a book: 10.00 € of VAT taken back, 3.13 € charged.
+    let swapped = cmd.issue_exchange(exchange("o1"), NOW).await.unwrap();
+    assert_eq!(swapped.credit_note.total_vat_cents, 1_000);
+    assert_eq!(swapped.invoice.total_vat_cents, 313);
+    let whole = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o1".into(),
+                refund_id: "re_1".into(),
+                amount_cents: 10_000,
+                issued_by: "test".into(),
+                exchanges: vec!["5".into()],
+                ..Default::default()
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        whole.vat,
+        vec![subtotal(2000, 3_333, 667), subtotal(550, 5_687, 313)]
+    );
+    // Everything charged is given back, to the cent.
+    assert_eq!(
+        first.total_vat_cents + swapped.invoice.total_vat_cents,
+        swapped.credit_note.total_vat_cents + whole.total_vat_cents
+    );
+
+    // A cheaper book in place of the vase: the 10.00 € that go back are
+    // the book's, at its rate.
+    cmd.issue_invoice_here(sold("o2"), NOW).await.unwrap();
+    cmd.issue_exchange(exchange("o2"), NOW).await.unwrap();
+    let difference = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o2".into(),
+                refund_id: "re_2".into(),
+                amount_cents: 1_000,
+                issued_by: "test".into(),
+                goods: vec![goods("Atlas", 6_000, "books")],
+                exchanges: vec!["5".into()],
+                ..Default::default()
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(difference.vat, vec![subtotal(550, 948, 52)]);
+    // What is left then goes back whole: 40.00 € at 20 %, 50.00 € of book.
+    let rest = cmd
+        .issue_credit_note(
+            NewCreditNote {
+                order_id: "o2".into(),
+                refund_id: "re_3".into(),
+                amount_cents: 9_000,
+                issued_by: "test".into(),
+                exchanges: vec!["5".into()],
+                refunds: vec!["re_2".into()],
+                ..Default::default()
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rest.vat,
+        vec![subtotal(2000, 3_333, 667), subtotal(550, 4_739, 261)]
+    );
 }
