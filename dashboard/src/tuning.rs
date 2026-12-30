@@ -456,19 +456,25 @@ pub fn may_tune(
     }
 }
 
-/// The store and the read models, to prepare rounds with.
+/// The store, the read models and the euro's rates, to prepare rounds
+/// with.
 #[derive(Clone)]
 struct Parts {
     store: Executor,
     db: Db,
+    rates: std::sync::Arc<dyn crate::ecb::EuroRates>,
 }
 
 /// Prepares the rounds asked for, and asks for the ones due by a shop's
 /// own schedule once Google Ads was read. A saga: it follows the node's
 /// own work group; the streams are the platform's.
-pub fn subscription<E: evento::Executor>(store: Executor, db: Db) -> SubscriptionBuilder<E> {
+pub fn subscription<E: evento::Executor>(
+    store: Executor,
+    db: Db,
+    rates: std::sync::Arc<dyn crate::ecb::EuroRates>,
+) -> SubscriptionBuilder<E> {
     SubscriptionBuilder::new(SUBSCRIPTION)
-        .data(Parts { store, db })
+        .data(Parts { store, db, rates })
         .handler(on_round_requested())
         .handler(on_ads_checked())
         .tenant("")
@@ -483,7 +489,7 @@ async fn on_round_requested<E: evento::Executor>(
     let parts: Parts = context.extract();
     prepare_round(
         &parts.store,
-        &parts.db,
+        (&parts.db, parts.rates.as_ref()),
         &event.data.tenant_id,
         &event.aggregate_id,
         crate::auth::now(),
@@ -543,7 +549,7 @@ fn count(n: i64) -> u64 {
 /// decides, prepares a proposal a change and records what was done.
 pub(crate) async fn prepare_round(
     store: &Executor,
-    db: &Db,
+    (db, rates): (&Db, &dyn crate::ecb::EuroRates),
     tenant_id: &str,
     id: &str,
     now: u64,
@@ -610,9 +616,11 @@ pub(crate) async fn prepare_round(
         return fail("The days Google Ads was read on do not read as days.").await;
     };
     let period = crate::app::t::slug::sales::period_of_days(&zone, from, to);
-    // What was sold in the account's own currency: a round decides on
-    // figures no rate of the day moves.
-    let report = crate::sales_report::ad_report(db, None, tenant_id, period, &first, &last).await?;
+    // Every sale counted in the account's currency, the ones paid in
+    // another each at the rate of its day: a product a country buys in
+    // pounds is a product that sells.
+    let report =
+        crate::sales_report::ad_report(db, Some(rates), tenant_id, period, &first, &last).await?;
     let items = timada_catalog::feed_items(db, tenant_id).await?;
 
     let resting = |subject: &str| {
@@ -724,6 +732,18 @@ pub(crate) async fn prepare_round(
         &terms,
         &devices,
     );
+
+    // Sales no rate counts: a product that sold only in them reads as
+    // never sold, so no product is kept out of ads on this round's word.
+    if !report.left_out.is_empty() {
+        round
+            .suggestions
+            .retain(|suggestion| suggestion.field != TUNED_ADS);
+        round.flags.push(format!(
+            "Sales paid in {} were left out: no exchange rate says what they were worth on their day. No product is proposed to be kept out of ads this round.",
+            report.left_out.join(", ")
+        ));
+    }
 
     // Prepared under the name of who asked; a round nobody asked for is
     // the host's, and the members who may approve are told.

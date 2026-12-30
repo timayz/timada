@@ -366,7 +366,10 @@ async fn tiles(cx: &Cx, tenant: &TenantState, nav: &TenantNav) -> Result<Vec<Til
         // Where the launch stands, once the first campaign runs.
         let launch = crate::checkpoints::standing(
             context::<crate::cluster::Executor>(cx),
-            pool,
+            (
+                pool,
+                context::<std::sync::Arc<dyn crate::ecb::EuroRates>>(cx).as_ref(),
+            ),
             id,
             crate::auth::now(),
         )

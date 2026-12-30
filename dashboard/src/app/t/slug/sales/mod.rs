@@ -61,7 +61,7 @@ use crate::export::{schedule_card, schedule_view};
 use crate::sales_report::countries::{campaign_countries, country_report};
 use crate::sales_report::kinds::{BoughtRow, LandingRow};
 use crate::sales_report::opening::openings;
-use crate::sales_report::{ItemRow, Paid, Verdict, ad_report};
+use crate::sales_report::{AdReport, ItemRow, Paid, Verdict, ad_report};
 use crate::sales_tax::{Thresholds, standings, threshold_label};
 use crate::ui::{
     LINK, Shell, Tone, document, empty_row, fact, facts, filter_bar, icons, jump_link, notice,
@@ -220,6 +220,43 @@ fn profit_label(profit_cents: i64, costed: i64, all: i64, currency: &str) -> Str
     }
 }
 
+/// What the ad spend is set against in *Totals*: the sales of every
+/// currency, as « Paid and free » counts them, since the ads were paid
+/// for all of them.
+struct AfterAds {
+    /// Sales were left out for want of a rate: nothing is told.
+    left_out: bool,
+    orders: i64,
+    costed_orders: i64,
+    profit_cents: i64,
+}
+
+impl AfterAds {
+    /// From the report's channels, which hold the sales in another
+    /// currency at their day's rate; a shop that sold in the ads' currency
+    /// alone keeps its totals as they are.
+    fn of(ads: &AdReport, totals: &[timada_orders::SalesTotals]) -> Self {
+        let own = totals.iter().find(|total| total.currency == ads.currency);
+        if ads.converted.is_empty() && ads.left_out.is_empty() {
+            return Self {
+                left_out: false,
+                orders: own.map_or(0, |total| total.orders),
+                costed_orders: own.map_or(0, |total| total.costed_orders),
+                profit_cents: own.map_or(0, |total| total.profit_cents),
+            };
+        }
+        let sum = |of: fn(&crate::sales_report::ChannelRow) -> i64| -> i64 {
+            ads.channels.iter().map(of).sum()
+        };
+        Self {
+            left_out: !ads.left_out.is_empty(),
+            orders: sum(|row| row.orders),
+            costed_orders: sum(|row| row.costed_orders),
+            profit_cents: sum(|row| row.profit_cents),
+        }
+    }
+}
+
 /// A kind of channel in the middle of a sentence.
 fn kind_phrase(kind: ChannelKind) -> &'static str {
     match kind {
@@ -333,6 +370,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let ads = ad_report(db, Some(rates.as_ref()), &tenant.id, period, &first, &last)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    let after_ads = AfterAds::of(&ads, &totals);
+    let several = totals.len() > 1;
     let campaigns = campaign_countries(&store, &tenant.id)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
@@ -491,15 +530,23 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             }
                         )
                         if ads.connected && ads.currency == total.currency {
-                            fact(term: "Ad spend", attrs: attributes! { data-sales-ad-spend=(ads.spend_cents) }, (money(ads.spend_cents, &total.currency)) " on Google Ads")
+                            fact(term: "Ad spend", attrs: attributes! { data-sales-ad-spend=(ads.spend_cents) }, (money(ads.spend_cents, &total.currency)) " on Google Ads" if several { ", for every currency's sales" })
                             fact(
                                 term: "Profit after ads",
-                                attrs: attributes! { data-sales-after-ads=(if total.costed_orders > 0 { (total.profit_cents - ads.spend_cents).to_string() } else { String::new() }) },
-                                if total.costed_orders == 0 {
+                                attrs: attributes! {
+                                    data-sales-after-ads=(if after_ads.left_out || after_ads.costed_orders == 0 { String::new() } else { (after_ads.profit_cents - ads.spend_cents).to_string() })
+                                    data-sales-after-ads-left-out=(ads.left_out.join(" "))
+                                },
+                                if after_ads.left_out {
+                                    "Not told: the ads were paid for the sales of every currency, and no exchange rate says what the ones in " (ads.left_out.join(", ")) " were worth on their day."
+                                } else if after_ads.costed_orders == 0 {
                                     "Not told"
                                 } else {
-                                    (profit_label(total.profit_cents - ads.spend_cents, total.costed_orders, total.orders, &total.currency))
-                                    if total.costed_orders < total.orders { " orders" }
+                                    (profit_label(after_ads.profit_cents - ads.spend_cents, after_ads.costed_orders, after_ads.orders, &total.currency))
+                                    if after_ads.costed_orders < after_ads.orders { " orders" }
+                                    if !ads.converted.is_empty() {
+                                        ", the sales in " (ads.converted.join(", ")) " counted at their day's rate"
+                                    }
                                 }
                             )
                         }

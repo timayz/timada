@@ -33,6 +33,13 @@
 //!   shown in.
 //!
 //! Day 120, the margin of every channel together, is the shop's alone.
+//!
+//! A country may be paid in its own currency while the ads are paid in
+//! the account's: those sales are counted in the account's, each at the
+//! euro reference rate of its day ([`crate::sales_report::convert`]), as
+//! the sales page counts them. Left out, a country sold in pounds would
+//! read as having sold nothing for what its ads cost. When a rate is
+//! missing the reading gives no return and says that sales were left out.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,11 +67,13 @@ use crate::campaigns::{held, held_all, held_at_home, home_country, reach};
 use crate::cluster::Executor;
 use crate::code_mails::claimant;
 use crate::db::Db;
+use crate::ecb::EuroRates;
 use crate::mail::send_checkpoint_notice;
 use crate::mail_fault::{Attempt, attempt};
 use crate::mailroom::{Change, Kind, Mailroom, Outcome, OwedMail};
 use crate::message_notifications::mailboxes;
 use crate::order_mails::change_of;
+use crate::sales_report::convert::{Converter, foreign_sales};
 use crate::sales_report::countries::{campaign_countries, country_name, country_report};
 use crate::sales_report::{Paid, ad_report};
 
@@ -155,34 +164,66 @@ fn period_of(account: &AdsAccount, first: &str, last: &str) -> Option<Period> {
     Some(period_of_days(&zone, from, to))
 }
 
+/// What is left of a shop's sales once its ads are paid.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AfterAds {
+    /// The amount in hundredths, and what it is of the revenue in
+    /// hundredths of a percent. `None` while nothing was sold, not every
+    /// sale says what it left, or sales were left out.
+    pub left: Option<(i64, i64)>,
+    /// The currencies sales were left out in: no rate says what they were
+    /// worth in the account's on their day.
+    pub left_out: Vec<String>,
+}
+
 /// What is left of the shop's sales from `first` to `last` once goods,
-/// costs and Google Ads are paid: the amount in hundredths, and what it is
-/// of the revenue in hundredths of a percent. `None` while nothing was
-/// sold in the account's currency, or not every sale says what it left.
+/// costs and Google Ads are paid, in the account's currency: the sales
+/// paid in another are counted in it, each at the rate of its day.
 pub async fn after_ads(
     db: &Db,
+    rates: &dyn EuroRates,
     tenant_id: &str,
     account: &AdsAccount,
     (first, last): (&str, &str),
-) -> anyhow::Result<Option<(i64, i64)>> {
+) -> anyhow::Result<AfterAds> {
     let Some(period) = period_of(account, first, last) else {
-        return Ok(None);
+        return Ok(AfterAds::default());
     };
     let totals = timada_orders::sales_totals(db, tenant_id, period).await?;
-    let Some(sold) = totals
+    let own = totals
         .iter()
-        .find(|total| total.currency == account.currency)
-        .filter(|total| total.orders > 0 && total.costed_orders == total.orders)
-    else {
-        return Ok(None);
-    };
+        .find(|total| total.currency == account.currency);
+    let (mut orders, mut costed, mut profit, mut net) = own.map_or((0, 0, 0, 0), |total| {
+        (
+            total.orders,
+            total.costed_orders,
+            total.profit_cents,
+            total.net_cents(),
+        )
+    });
+    let mut converter = Converter::new(rates, &account.currency);
+    for sale in foreign_sales(db, &mut converter, tenant_id, period).await? {
+        orders += sale.orders;
+        costed += sale.costed_orders;
+        profit += sale.profit_cents;
+        net += sale.revenue_cents - sale.refunded_cents;
+    }
+    let left_out = converter.left_out();
+    if !left_out.is_empty() || orders == 0 || costed != orders || net <= 0 {
+        return Ok(AfterAds {
+            left: None,
+            left_out,
+        });
+    }
     let spend = ads_totals(db, tenant_id, &account.customer_id, first, last)
         .await?
         .figures()
         .cost_cents();
-    let left = sold.profit_cents - spend;
-    let net = sold.net_cents();
-    Ok((net > 0).then(|| (left, (left as i128 * 10_000 / net as i128) as i64)))
+    let left = profit - spend;
+    Ok(AfterAds {
+        left: Some((left, (left as i128 * 10_000 / net as i128) as i64)),
+        left_out,
+    })
 }
 
 /// Reads what the checkpoint of day `checkpoint` reads, for a campaign
@@ -190,7 +231,7 @@ pub async fn after_ads(
 /// one of a country opened beside the first.
 async fn read(
     store: &Executor,
-    db: &Db,
+    (db, rates): (&Db, &dyn EuroRates),
     (tenant_id, country): (&str, Option<&str>),
     checkpoint: u32,
     (campaign, account, started): (&CampaignState, &AdsAccount, u64),
@@ -230,11 +271,18 @@ async fn read(
             let row = match period_of(account, &first, &last) {
                 Some(period) => {
                     let campaigns = campaign_countries(store, tenant_id).await?;
-                    country_report(db, None, &campaigns, tenant_id, period, (&first, &last))
-                        .await?
-                        .rows
-                        .into_iter()
-                        .find(|row| row.country.as_deref() == Some(country))
+                    country_report(
+                        db,
+                        Some(rates),
+                        &campaigns,
+                        tenant_id,
+                        period,
+                        (&first, &last),
+                    )
+                    .await?
+                    .rows
+                    .into_iter()
+                    .find(|row| row.country.as_deref() == Some(country))
                 }
                 None => None,
             };
@@ -245,7 +293,12 @@ async fn read(
                 .await?
                 .and_then(|tuning| tuning.last_round)
                 .is_some_and(|round| round.error.is_none() && round.at >= started);
+            // Orders delivered there that no rate counts: what is left
+            // would read as a return too low.
+            let left_out = row.as_ref().is_some_and(|row| row.left_out);
+            let row = row.filter(|_| !left_out);
             Reading::Day45 {
+                left_out,
                 return_hundredths: row.as_ref().and_then(|row| row.return_hundredths()),
                 // What the sales there have to bring for 1 left, once
                 // every one of them says what it left.
@@ -264,11 +317,17 @@ async fn read(
         45 => {
             let first = day_before(&last, D45_DAYS - 1);
             let report = match period_of(account, &first, &last) {
-                // What was sold in the account's own currency, as
-                // `after_ads` counts it.
-                Some(period) => Some(ad_report(db, None, tenant_id, period, &first, &last).await?),
+                // Every sale in the account's currency, as `after_ads`
+                // counts them.
+                Some(period) => {
+                    Some(ad_report(db, Some(rates), tenant_id, period, &first, &last).await?)
+                }
                 None => None,
             };
+            let left_out = report
+                .as_ref()
+                .is_some_and(|report| !report.left_out.is_empty());
+            let report = report.filter(|_| !left_out);
             let ads = report
                 .as_ref()
                 .and_then(|report| report.channel(Paid::GoogleAds));
@@ -289,6 +348,7 @@ async fn read(
                 .and_then(|tuning| tuning.last_round)
                 .is_some_and(|round| round.error.is_none() && round.at >= started);
             Reading::Day45 {
+                left_out,
                 return_hundredths: ads.and_then(|ads| ads.return_hundredths()),
                 break_even: (costed > 0 && profit > 0)
                     .then(|| (costed as i128 * 100 / profit as i128) as i64),
@@ -406,17 +466,19 @@ async fn read(
         }
         _ => {
             let first = day_before(&last, D120_DAYS - 1);
-            let now = after_ads(db, tenant_id, account, (&first, &last)).await?;
+            let now = after_ads(db, rates, tenant_id, account, (&first, &last)).await?;
             let before = after_ads(
                 db,
+                rates,
                 tenant_id,
                 account,
                 (&day_before(&first, D120_DAYS), &day_before(&first, 1)),
             )
             .await?;
             Reading::Day120 {
-                margin_bps: now.map(|(_, bps)| bps),
-                margin_before_bps: before.map(|(_, bps)| bps),
+                margin_bps: now.left.map(|(_, bps)| bps),
+                margin_before_bps: before.left.map(|(_, bps)| bps),
+                left_out: !now.left_out.is_empty(),
             }
         }
     })
@@ -426,7 +488,7 @@ async fn read(
 /// it has one that was not read yet. Which one was recorded.
 pub(crate) async fn read_due(
     store: &Executor,
-    db: &Db,
+    (db, rates): (&Db, &dyn EuroRates),
     tenant_id: &str,
     now: u64,
 ) -> anyhow::Result<Option<u32>> {
@@ -450,7 +512,7 @@ pub(crate) async fn read_due(
         .unwrap_or_default();
     let reading = read(
         store,
-        db,
+        (db, rates),
         (tenant_id, None),
         checkpoint,
         (&campaign, &account, started),
@@ -471,7 +533,7 @@ pub(crate) async fn read_due(
 /// a pass. Each country with the day it was recorded for.
 pub(crate) async fn read_due_abroad(
     store: &Executor,
-    db: &Db,
+    (db, rates): (&Db, &dyn EuroRates),
     tenant_id: &str,
     now: u64,
 ) -> anyhow::Result<Vec<(String, u32)>> {
@@ -502,7 +564,7 @@ pub(crate) async fn read_due_abroad(
             .unwrap_or_default();
         let reading = read(
             store,
-            db,
+            (db, rates),
             (tenant_id, Some(&country)),
             checkpoint,
             (&campaign, &account, started),
@@ -520,19 +582,25 @@ pub(crate) async fn read_due_abroad(
     Ok(recorded)
 }
 
-/// The store and the read models, to read checkpoints with.
+/// The store, the read models and the euro's rates, to read checkpoints
+/// with.
 #[derive(Clone)]
 struct Parts {
     store: Executor,
     db: Db,
+    rates: Arc<dyn EuroRates>,
 }
 
 /// Reads a shop's checkpoint when the daily read of Google Ads ends for it
 /// and the checkpoint's day has come. A saga: it follows the node's own
 /// work group; the streams it listens to are the platform's.
-pub fn subscription<E: evento::Executor>(store: Executor, db: Db) -> SubscriptionBuilder<E> {
+pub fn subscription<E: evento::Executor>(
+    store: Executor,
+    db: Db,
+    rates: Arc<dyn EuroRates>,
+) -> SubscriptionBuilder<E> {
     SubscriptionBuilder::new(SUBSCRIPTION)
-        .data(Parts { store, db })
+        .data(Parts { store, db, rates })
         .handler(on_ads_checked())
         .tenant("")
         .retry(5)
@@ -551,8 +619,9 @@ async fn on_ads_checked<E: evento::Executor>(
     let tenant_id = event.data.tenant_id.as_str();
     // One a pass: the next comes with tomorrow's read at the latest.
     let now = crate::auth::now();
-    read_due(&parts.store, &parts.db, tenant_id, now).await?;
-    read_due_abroad(&parts.store, &parts.db, tenant_id, now).await?;
+    let reads = (&parts.db, parts.rates.as_ref());
+    read_due(&parts.store, reads, tenant_id, now).await?;
+    read_due_abroad(&parts.store, reads, tenant_id, now).await?;
     Ok(())
 }
 
@@ -786,6 +855,9 @@ pub struct Standing {
     /// account's currency, when it is known.
     pub month_cents: Option<i64>,
     pub currency: String,
+    /// The currencies sales of those thirty days were left out in, for
+    /// want of a rate: the profit is then not told.
+    pub left_out: Vec<String>,
 }
 
 impl Standing {
@@ -800,7 +872,7 @@ impl Standing {
 /// Where the shop's launch stands at `now`.
 pub async fn standing(
     store: &Executor,
-    db: &Db,
+    (db, rates): (&Db, &dyn EuroRates),
     tenant_id: &str,
     now: u64,
 ) -> anyhow::Result<Standing> {
@@ -815,9 +887,9 @@ pub async fn standing(
     if let Some((_, account)) = reach(store, tenant_id, &campaign.customer_id).await? {
         let last = timada_core::civil::format_date(now.saturating_sub(86_400));
         let first = day_before(&last, D120_DAYS - 1);
-        standing.month_cents = after_ads(db, tenant_id, &account, (&first, &last))
-            .await?
-            .map(|(left, _)| left);
+        let month = after_ads(db, rates, tenant_id, &account, (&first, &last)).await?;
+        standing.month_cents = month.left.map(|(left, _)| left);
+        standing.left_out = month.left_out;
         standing.currency = account.currency;
     }
     Ok(standing)

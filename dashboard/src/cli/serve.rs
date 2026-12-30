@@ -1038,7 +1038,7 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     // A tuning round asked for, or due once Google Ads was read, reads the
     // campaign's last weeks and prepares its proposals.
     ("ads tuning", Kind::Sharded, |d| {
-        crate::tuning::subscription(d.store.clone(), d.db.clone())
+        crate::tuning::subscription(d.store.clone(), d.db.clone(), d.euro_rates.clone())
     }),
     // The keywords a study's owner asked for are fetched from the keyword
     // source and recorded on the study.
@@ -1183,7 +1183,7 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
     // A shop's checkpoint is read when Google Ads was read and its day
     // came, and its owners are told.
     ("checkpoints", Kind::Sharded, |d| {
-        crate::checkpoints::subscription(d.store.clone(), d.db.clone())
+        crate::checkpoints::subscription(d.store.clone(), d.db.clone(), d.euro_rates.clone())
     }),
     ("checkpoint notices", Kind::Sharded, |d| {
         crate::checkpoints::notices_subscription(d.mailroom.clone())

@@ -326,13 +326,29 @@ impl Rig {
 
     /// Alice asks for a round and it is prepared; the proposals that wait.
     async fn round(&self, now: u64) -> Vec<ProposalState> {
+        self.round_at(now, &timada_invoicing::rates::RateTable::default())
+            .await
+    }
+
+    /// The same, with what a euro bought.
+    async fn round_at(
+        &self,
+        now: u64,
+        rates: &timada_invoicing::rates::RateTable,
+    ) -> Vec<ProposalState> {
         self.connections()
             .request_round(ALICE, &self.tuning(), &self.shop)
             .await
             .unwrap();
-        prepare_round(&self.store, &self.db, &self.shop, &self.tuning(), now)
-            .await
-            .unwrap();
+        prepare_round(
+            &self.store,
+            (&self.db, rates),
+            &self.shop,
+            &self.tuning(),
+            now,
+        )
+        .await
+        .unwrap();
         self.catch_up().await;
         let waiting = waiting_proposals(
             &self.db,
@@ -485,9 +501,15 @@ async fn a_round_prepares_a_proposal_a_change_and_asks_google_nothing() {
     let again = rig.round(rig.now).await;
     assert_eq!(again.len(), 5);
     // Delivered again with no round asked for: nothing.
-    prepare_round(&rig.store, &rig.db, &rig.shop, &rig.tuning(), rig.now)
-        .await
-        .unwrap();
+    prepare_round(
+        &rig.store,
+        (&rig.db, &timada_invoicing::rates::RateTable::default()),
+        &rig.shop,
+        &rig.tuning(),
+        rig.now,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -655,9 +677,15 @@ async fn a_round_comes_by_itself_only_when_the_shop_asked_and_the_campaign_settl
 
     ask_when_due(&rig.store, &rig.shop, settled).await.unwrap();
     assert!(asked().await);
-    prepare_round(&rig.store, &rig.db, &rig.shop, &rig.tuning(), settled)
-        .await
-        .unwrap();
+    prepare_round(
+        &rig.store,
+        (&rig.db, &timada_invoicing::rates::RateTable::default()),
+        &rig.shop,
+        &rig.tuning(),
+        settled,
+    )
+    .await
+    .unwrap();
     let tuning = connections
         .load_tuning(&rig.tuning())
         .await
@@ -791,9 +819,15 @@ async fn a_countrys_campaign_is_tuned_alone() {
         .request_round(ALICE, &germany, &rig.shop)
         .await
         .unwrap();
-    prepare_round(&rig.store, &rig.db, &rig.shop, &germany, rig.now)
-        .await
-        .unwrap();
+    prepare_round(
+        &rig.store,
+        (&rig.db, &timada_invoicing::rates::RateTable::default()),
+        &rig.shop,
+        &germany,
+        rig.now,
+    )
+    .await
+    .unwrap();
     rig.catch_up().await;
     let waiting = waiting_proposals(&rig.db, &rig.shop, timada_core::page::PageFrom::First, 100)
         .await
@@ -878,5 +912,82 @@ async fn a_countrys_campaign_is_tuned_alone() {
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+/// An order of the product `product` an ad of Google Ads brought, paid
+/// 30.00 pounds the day before `now`.
+async fn sold_in_pounds(rig: &Rig, product: &str) {
+    let placed = (rig.now - DAY) as i64;
+    rig.db
+        .execute(
+            "INSERT INTO orders_sales (tenant_id, order_id, placed_at, currency, counted,
+                total_cents, refunded_cents, item_count, profit_cents, source, country)
+             VALUES (?1, 'pounds-1', ?2, 'GBP', 1, 3000, 0, 1, 1000, 'google / cpc', 'GB')",
+            (rig.shop.as_str(), placed),
+        )
+        .await
+        .unwrap();
+    rig.db
+        .execute(
+            "INSERT INTO orders_sale_lines (tenant_id, order_id, line, placed_at, currency,
+                counted, product_id, name, quantity, amount_cents, profit_cents)
+             VALUES (?1, 'pounds-1', 0, ?2, 'GBP', 1, ?3, 'Arbre à chat XXL', 1, 3000, 1000)",
+            (rig.shop.as_str(), placed, product),
+        )
+        .await
+        .unwrap();
+}
+
+/// A product a country buys in its own currency is a product that sells:
+/// the round counts those sales at their day's rate, and does not propose
+/// to keep it out of ads for « not one sale ».
+#[tokio::test]
+async fn a_product_sold_in_another_currency_is_not_kept_out_of_ads() {
+    let rig = Rig::new().await;
+    sold_in_pounds(&rig, &rig.tree).await;
+    let mut rates = timada_invoicing::rates::RateTable::default();
+    rates.insert(
+        &timada_core::civil::format_date(rig.now - DAY),
+        "GBP",
+        "0.8000",
+    );
+    let proposals = rig.round_at(rig.now, &rates).await;
+    assert!(
+        proposals
+            .iter()
+            .all(|proposal| proposal.kind != KIND_ADS_EXCLUSION),
+        "{proposals:#?}"
+    );
+}
+
+/// No rate says what the pounds were worth: the round cannot tell which
+/// product never sold, proposes to keep none out, and says so.
+#[tokio::test]
+async fn a_round_without_a_rate_keeps_no_product_out_and_says_why() {
+    let rig = Rig::new().await;
+    sold_in_pounds(&rig, &rig.tree).await;
+    let proposals = rig.round(rig.now).await;
+    assert!(
+        proposals
+            .iter()
+            .all(|proposal| proposal.kind != KIND_ADS_EXCLUSION),
+        "{proposals:#?}"
+    );
+    let round = rig
+        .connections()
+        .load_tuning(&rig.tuning())
+        .await
+        .unwrap()
+        .unwrap()
+        .last_round
+        .unwrap();
+    assert!(
+        round
+            .flags
+            .iter()
+            .any(|flag| flag.contains("GBP") && flag.contains("no exchange rate")),
+        "{:?}",
+        round.flags
     );
 }
