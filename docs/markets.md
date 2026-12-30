@@ -144,11 +144,21 @@ shopper read one price at one address. Showing one of its pages makes the
 country the browser's, so what the shopper does next from it (adding to the
 cart, paying) is priced the same; the checkout priced again for another
 country (`?country=DE`) still goes before the address. From the country
-chooser, a country that has an address of its own is answered from there
-(`/en/shop?country=GB` leads to `/en-gb/shop`), and one that has none
-leads away from another country's address to its language's own
-(`/en-gb/shop?country=DE` to `/en/shop?country=DE`); the chooser at a
-country's address lists only the countries that lead somewhere.
+chooser, a country that has an address of its own in the visitor's language
+is answered from there (`/en/shop?country=GB` leads to `/en-gb/shop`), and
+one that has none leads away from another country's address to its
+language's own (`/en-gb/shop?country=DE` to `/en/shop?country=DE`); the
+chooser at a country's address lists only the countries that lead
+somewhere.
+
+**The language never changes with the country.** A country worded in
+another language only (`fr-be` for a visitor reading Dutch or English) is
+no address of theirs: `/nl/katten/halsband?country=BE` stays where it is,
+priced for Belgium, as in a shop that words no country apart. The same path
+under `/fr-be` would name nothing, the slugs being Dutch
+(`Languages::for_country`). So a visitor changes language with the
+languages' links, which lead to the same page by its slugs there, and
+country with the chooser.
 
 **On the pages**, the storefront keeps its own copy of the markets and of
 what each product costs in them (`storefront_markets`,
@@ -339,7 +349,15 @@ earlier visit, which may be another one's.
   product, each shared word and each shipping method as the country does,
   over what the language says. A brand campaign's ad for that country leads
   there too. The country's feed in another language (`gb-fr`) names the
-  country in its links as before.
+  country in its links as before, and its pages are read in that language,
+  priced for the country: a visitor is never moved to the country's address
+  in another language.
+- **A feed is in a language the storefront has an address in for that
+  country** (`ShopLanguages::spoken_for`): the main one, each other
+  language, and a language worded for that very country. English for the
+  United Kingdom alone (`en-gb` without `en`) gives the United Kingdom an
+  English feed and Ireland none; the country path, the campaigns and the
+  market check choose a country's language the same way.
 - **The shop's own feed** (`/feeds/{token}/google`) is for no country. Once
   the shop prices a country apart, its links ask for the shop's own prices
   (`?country=none`, `timada_catalog::OWN_PRICES`). In a shop that prices no
@@ -351,8 +369,8 @@ French feed reads French prices on the pages that follow, until they choose
 again. `?country=none` makes the browser forget the country it kept.
 
 The market check of a country (`launch.md`) reads the same feed, and asks
-each product page at the address the feed gives, so the currency it finds
-there is the market's. The country path's currency step holds once the
+each product page at the address the feed gives, as a browser going there
+does, so the currency it finds there is the market's. The country path's currency step holds once the
 country's market pays in the country's currency, whatever the shop's own
 prices are in.
 

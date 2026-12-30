@@ -114,6 +114,14 @@ async fn a_shop_is_worded_for_a_country_beside_its_languages() {
     );
     assert!(set.has("en") && set.has("en-gb") && set.has("de") && !set.has("en-au"));
     assert_eq!(set.spoken(), codes(&["en", "de"]));
+    // A visitor has an address in a language the shop is read in alone,
+    // or words for their country: English is the United Kingdom's and
+    // the United States', not Ireland's (#1136).
+    assert_eq!(set.spoken_for("GB"), codes(&["en", "de"]));
+    assert_eq!(set.spoken_for("CH"), codes(&["de"]));
+    assert_eq!(set.spoken_for("IE"), codes(&["de"]));
+    assert!(set.addresses("en", "US") && set.addresses("fr", "IE") && set.addresses("de", "IE"));
+    assert!(!set.addresses("en", "IE") && !set.addresses("nl", "BE"));
     assert_eq!(
         set.worded(),
         codes(&["en", "en-gb", "en-us", "fr-be", "de", "de-ch"])

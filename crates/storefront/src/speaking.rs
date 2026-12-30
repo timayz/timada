@@ -138,20 +138,15 @@ impl Languages {
         }
     }
 
-    /// The address that is for `country` (two letters, upper case), if the
-    /// shop has one: the one in the language of `beside` first.
+    /// The address that is for `country` (two letters, upper case) in the
+    /// language of `beside`, if the shop has one. The country's address in
+    /// another language is no answer: a page goes by other slugs there, so
+    /// the same path under it names nothing (#1136), and a visitor reading
+    /// Dutch is not moved to French for having said they are in Belgium.
     pub fn for_country(&self, country: &str, beside: &str) -> Option<&'static str> {
-        let theirs: Vec<&'static str> = self
-            .others
-            .iter()
-            .copied()
-            .filter(|code| country_of(code).as_deref() == Some(country))
-            .collect();
-        theirs
-            .iter()
-            .copied()
-            .find(|code| language_of(code) == language_of(beside))
-            .or_else(|| theirs.first().copied())
+        self.others.iter().copied().find(|code| {
+            country_of(code).as_deref() == Some(country) && language_of(code) == language_of(beside)
+        })
     }
 
     /// The address in the language of `code` that is for no country, if
@@ -319,9 +314,10 @@ impl Speaking<'_> {
     }
 
     /// Whether a visitor here who picks `country` has somewhere to read
-    /// its prices: anywhere from a language's own address, which shows
-    /// any country's; from a country's address, at the picked country's
-    /// own or at the language's.
+    /// its prices in the language they are reading: anywhere from a
+    /// language's own address, which shows any country's; from a
+    /// country's address, at the picked country's own in that language or
+    /// at the language's.
     pub fn leads_to(&self, country: &str) -> bool {
         self.country().is_none_or(|here| here == country)
             || self.languages.for_country(country, self.language).is_some()
@@ -458,10 +454,12 @@ fn without_country(address: &str) -> (String, Option<String>) {
 impl Languages {
     /// Where a visitor at `language`'s address who asks for another
     /// country (`?country=DE` on the French path `internal`, from the
-    /// country chooser or an older link) is sent: that country's own
-    /// address when the shop has one, and away from a country's address
-    /// to its language's own, still asking, when the shop has that. `None`
-    /// leaves them where they are.
+    /// country chooser, a feed or an older link) is sent: that country's
+    /// own address in their language when the shop has one, and away from
+    /// a country's address to its language's own, still asking, when the
+    /// shop has that. `None` leaves them where they are, the page priced
+    /// for the country asked: the language never changes, so the path
+    /// names the same page where they land.
     pub fn elsewhere_for(&self, language: &'static str, internal: &str) -> Option<String> {
         let (bare, asked) = without_country(internal);
         let asked = asked?;
@@ -899,22 +897,42 @@ mod tests {
     fn a_country_picked_leads_to_its_address() {
         let shop = with_countries();
         assert_eq!(shop.for_country("GB", "en"), Some("en-gb"));
-        assert_eq!(shop.for_country("BE", "en"), Some("fr-be"));
+        assert_eq!(shop.for_country("GB", "en-us"), Some("en-gb"));
+        assert_eq!(shop.for_country("BE", "fr"), Some("fr-be"));
+        // In the visitor's language alone: Belgium's French address is
+        // not where an English reader's path leads.
+        assert_eq!(shop.for_country("BE", "en"), None);
+        assert_eq!(shop.for_country("GB", "fr"), None);
         assert_eq!(shop.for_country("DE", "en"), None);
         assert_eq!(
             (shop.plain("en-gb"), shop.plain("fr-be")),
             (Some("en"), Some("fr"))
         );
-        // From a language's address to the country's, in that language
-        // when there is one.
+        // From a language's address to the country's in that language.
         assert_eq!(
             shop.elsewhere_for("en", "/boutique?page=2&country=gb")
                 .as_deref(),
             Some("/en-gb/shop?page=2")
         );
         assert_eq!(
-            shop.elsewhere_for("fr", "/p/x?country=US#top").as_deref(),
-            Some("/en-us/p/x#top")
+            shop.elsewhere_for("fr", "/p/x?country=BE#top").as_deref(),
+            Some("/fr-be/p/x#top")
+        );
+        // A country worded in another language only: the visitor stays
+        // where they are, the page priced for it (#1136). The slugs of
+        // the path are their language's, which the other does not know.
+        assert_eq!(shop.elsewhere_for("fr", "/p/x?country=US#top"), None);
+        assert_eq!(shop.elsewhere_for("en", "/cats/collar?country=BE"), None);
+        // From a country's address, which shows that country's prices
+        // alone, to the language's own, still asking.
+        assert_eq!(
+            shop.elsewhere_for("en-gb", "/boutique?country=BE")
+                .as_deref(),
+            Some("/en/shop?country=BE")
+        );
+        assert_eq!(
+            shop.elsewhere_for("fr-be", "/?country=GB").as_deref(),
+            Some("/?country=GB")
         );
         assert_eq!(
             shop.elsewhere_for("en-gb", "/?country=US").as_deref(),

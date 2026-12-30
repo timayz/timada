@@ -2,7 +2,8 @@
 
 use evento::{Executor, ProjectionAggregate, metadata::Event};
 use timada_core::languages::{
-    is_country_language, is_language, is_wording, language_of, language_rank, wording_rank,
+    country_of, is_country_language, is_language, is_wording, language_of, language_rank,
+    wording_rank,
 };
 
 use crate::aggregator::{CountriesSet, LanguageCountries, LanguagesSet};
@@ -54,6 +55,37 @@ impl ShopLanguages {
         }
         spoken.sort_by_key(|code| language_rank(code));
         spoken
+    }
+
+    /// The languages a visitor in `country` (two letters, upper case) has
+    /// an address in beside the main one, in the list's order: the others,
+    /// and the language of each wording that is for that very country. A
+    /// language worded for other countries only (`en-gb` without `en`) has
+    /// no address for this one: `/en/…` is not there, and `/en-gb/…` is
+    /// the United Kingdom's.
+    pub fn spoken_for(&self, country: &str) -> Vec<String> {
+        let mut spoken = self.others.clone();
+        for code in &self.countries {
+            let language = language_of(code);
+            if country_of(code).as_deref() == Some(country)
+                && language != self.main
+                && !spoken.iter().any(|known| known == language)
+            {
+                spoken.push(language.to_owned());
+            }
+        }
+        spoken.sort_by_key(|code| language_rank(code));
+        spoken
+    }
+
+    /// Whether a visitor in `country` has an address in `language`: the
+    /// main one, or one of [`spoken_for`](Self::spoken_for).
+    pub fn addresses(&self, language: &str, country: &str) -> bool {
+        self.main == language
+            || self
+                .spoken_for(country)
+                .iter()
+                .any(|spoken| spoken == language)
     }
 
     /// Everything a translation may be written in for this shop, by
