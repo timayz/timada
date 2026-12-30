@@ -342,6 +342,11 @@ pub fn thresholds_of<'a>(
     Ok(thresholds)
 }
 
+/// The figure a reading shows when sales were left out of it, and what it
+/// says.
+const LEFT_OUT_FIGURE: &str = "Sales in another currency";
+const LEFT_OUT_VALUE: &str = "Left out: no exchange rate for their day";
+
 /// What a checkpoint reads, as the host found it on its day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
@@ -362,6 +367,10 @@ pub enum Reading {
         break_even: Option<i64>,
         /// Whether a tuning round was prepared since the campaign started.
         tuned: bool,
+        /// Whether sales were left out: paid in another currency than the
+        /// ads', on a day no exchange rate tells. The return and the
+        /// break-even are then not told, rather than told too low.
+        left_out: bool,
     },
     /// Search Console, over the four weeks before day 90 and the four
     /// before those.
@@ -381,6 +390,10 @@ pub enum Reading {
         /// what they left, or nothing was sold.
         margin_bps: Option<i64>,
         margin_before_bps: Option<i64>,
+        /// Whether sales of the last thirty days were left out: paid in
+        /// another currency than the ads', on a day no exchange rate
+        /// tells. The margin is then not told.
+        left_out: bool,
     },
 }
 
@@ -427,17 +440,24 @@ impl Reading {
                 return_hundredths,
                 break_even,
                 tuned,
-            } => vec![
-                figure(
-                    "Return on ad spend, from the shop's orders",
-                    known(return_hundredths, hundredths),
-                ),
-                figure("Break-even", known(break_even, hundredths)),
-                figure(
-                    "Tuning round",
-                    if tuned { "Made" } else { "None yet" }.to_owned(),
-                ),
-            ],
+                left_out,
+            } => {
+                let mut figures = vec![
+                    figure(
+                        "Return on ad spend, from the shop's orders",
+                        known(return_hundredths, hundredths),
+                    ),
+                    figure("Break-even", known(break_even, hundredths)),
+                    figure(
+                        "Tuning round",
+                        if tuned { "Made" } else { "None yet" }.to_owned(),
+                    ),
+                ];
+                if left_out {
+                    figures.push(figure(LEFT_OUT_FIGURE, LEFT_OUT_VALUE.to_owned()));
+                }
+                figures
+            }
             Self::Day90 { read: false, .. } => {
                 vec![figure("Search Console", "Not read".to_owned())]
             }
@@ -457,16 +477,23 @@ impl Reading {
             Self::Day120 {
                 margin_bps,
                 margin_before_bps,
-            } => vec![
-                figure(
-                    "Margin after ads, last thirty days",
-                    known(margin_bps, percent),
-                ),
-                figure(
-                    "Margin after ads, the thirty days before",
-                    known(margin_before_bps, percent),
-                ),
-            ],
+                left_out,
+            } => {
+                let mut figures = vec![
+                    figure(
+                        "Margin after ads, last thirty days",
+                        known(margin_bps, percent),
+                    ),
+                    figure(
+                        "Margin after ads, the thirty days before",
+                        known(margin_before_bps, percent),
+                    ),
+                ];
+                if left_out {
+                    figures.push(figure(LEFT_OUT_FIGURE, LEFT_OUT_VALUE.to_owned()));
+                }
+                figures
+            }
         }
     }
 }
@@ -524,10 +551,15 @@ pub fn judge(thresholds: &Thresholds, reading: &Reading) -> (&'static str, Strin
                 )
             }
         }
+        Reading::Day45 { left_out: true, .. } => (
+            FIX,
+            "The return is not told: sales were paid in another currency than the ads', and no exchange rate says what they were worth on their day. Read it on the sales page once the rates are back.".to_owned(),
+        ),
         Reading::Day45 {
             return_hundredths,
             break_even,
             tuned,
+            ..
         } => {
             let (Some(back), Some(even)) = (return_hundredths, break_even.filter(|even| *even > 0))
             else {
@@ -622,6 +654,10 @@ pub fn judge(thresholds: &Thresholds, reading: &Reading) -> (&'static str, Strin
                 )
             }
         }
+        Reading::Day120 { left_out: true, .. } => (
+            FIX,
+            "The margin after ads is not told: sales were paid in another currency than the ads', and no exchange rate says what they were worth on their day. Read it on the sales page once the rates are back.".to_owned(),
+        ),
         Reading::Day120 {
             margin_bps: None, ..
         } => (
@@ -631,6 +667,7 @@ pub fn judge(thresholds: &Thresholds, reading: &Reading) -> (&'static str, Strin
         Reading::Day120 {
             margin_bps: Some(margin),
             margin_before_bps,
+            ..
         } => {
             if margin >= thresholds.d120_go_bps {
                 (
@@ -708,6 +745,7 @@ mod tests {
             return_hundredths: back,
             break_even: even,
             tuned,
+            left_out: false,
         };
         assert_eq!(advice(day(Some(300), Some(300), false)), GO_ON);
         // Within 30 %.
@@ -718,6 +756,22 @@ mod tests {
         assert_eq!(advice(day(Some(149), Some(300), false)), FIX);
         assert_eq!(advice(day(Some(149), None, true)), FIX);
         assert_eq!(advice(day(None, Some(300), true)), FIX);
+        // Sales left out for want of a rate: no return, and it says why,
+        // whatever was tried before.
+        let left_out = Reading::Day45 {
+            return_hundredths: None,
+            break_even: None,
+            tuned: true,
+            left_out: true,
+        };
+        let (said, why) = judge(&Thresholds::default(), &left_out);
+        assert_eq!(said, FIX);
+        assert!(why.contains("no exchange rate"), "{why}");
+        assert!(
+            left_out
+                .figures()
+                .contains(&(LEFT_OUT_FIGURE.to_owned(), LEFT_OUT_VALUE.to_owned()))
+        );
     }
 
     #[test]
@@ -742,6 +796,7 @@ mod tests {
         let margin = |now: Option<i64>, before: Option<i64>| Reading::Day120 {
             margin_bps: now,
             margin_before_bps: before,
+            left_out: false,
         };
         assert_eq!(advice(margin(Some(1_500), None)), GO_ON);
         assert_eq!(advice(margin(Some(500), None)), FIX);
@@ -749,6 +804,16 @@ mod tests {
         assert_eq!(advice(margin(Some(499), Some(499))), STOP);
         assert_eq!(advice(margin(Some(-200), None)), STOP);
         assert_eq!(advice(margin(None, Some(900))), FIX);
+        let left_out = Reading::Day120 {
+            margin_bps: None,
+            margin_before_bps: Some(900),
+            left_out: true,
+        };
+        assert!(
+            judge(&Thresholds::default(), &left_out)
+                .1
+                .contains("no exchange rate")
+        );
         assert_eq!(
             judge(&Thresholds::default(), &margin(Some(1_250), None)).1,
             "A margin after ads of 12.5 % is between 5 % and 15 %."

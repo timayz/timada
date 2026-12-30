@@ -745,8 +745,14 @@ What to keep in mind when reading it:
   another currency is counted at the euro reference rate of the UTC day it was
   placed, its refunds at the same (`sales_report/convert.rs`). The page names the
   currencies counted that way; one the Bank publishes no rate for is left out, and
-  named. A tuning round and a checkpoint still read only what was sold in the
-  account's own currency.
+  named. *Totals* sets the ad spend against the same sales: its « Profit after
+  ads » counts every currency, and is not told when one was left out. A tuning
+  round, a checkpoint and the last thirty days held against the target count
+  the same way: a country paid in its own currency (pounds beside a euro
+  account) has its sales read at their day's rate. When a rate is missing, a
+  checkpoint gives no return and says that sales were left out, the thirty
+  days are not told, and a round proposes to keep no product out of ads (one
+  sold only in that currency would read as never sold).
 - The days are the same calendar days on both sides: the shop's clock for the orders,
   the account's for the spend. Two different time zones shift a day's edges by their
   difference.

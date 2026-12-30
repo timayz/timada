@@ -118,6 +118,10 @@ pub struct CountryRow {
     /// What the country's own campaigns cost; `None` for a country with no
     /// campaign of its own, or a shop whose ad spend is not read.
     pub spend_cents: Option<i64>,
+    /// Whether orders delivered there were left out: paid in a currency
+    /// no rate says the worth of in the report's. What is told above is
+    /// then less than was sold.
+    pub left_out: bool,
 }
 
 impl CountryRow {
@@ -239,8 +243,15 @@ pub async fn country_report(
             );
         }
     }
+    // The countries some orders were left out in, for want of a rate.
+    let mut left_out: std::collections::BTreeSet<Option<String>> = Default::default();
     for sale in &sales {
         if sale.currency != report.currency {
+            // Counted above at its days' rates, or left out for want of
+            // one: the country's row says which.
+            if report.left_out.contains(&sale.currency) {
+                left_out.insert(sale.country.clone());
+            }
             continue;
         }
         let row = of(&mut rows, sale.country.clone());
@@ -266,6 +277,10 @@ pub async fn country_report(
     }
     for ads in &spent {
         of(&mut rows, Some(ads.country.clone())).spend_cents = Some(ads.figures.cost_cents());
+    }
+    // A country with nothing else to tell gets no row for it.
+    for (country, row) in &mut rows {
+        row.left_out = left_out.contains(country);
     }
     report.rows = rows.into_values().collect();
     report.rows.sort_by(|a, b| {

@@ -228,9 +228,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     } else {
         (
             launches(&access)?.load_launch().await.map_err(failed)?,
-            standing(&store, db, access.tenant_id(), now)
-                .await
-                .map_err(failed)?,
+            standing(
+                &store,
+                (
+                    db,
+                    context::<std::sync::Arc<dyn crate::ecb::EuroRates>>(cx).as_ref(),
+                ),
+                access.tenant_id(),
+                now,
+            )
+            .await
+            .map_err(failed)?,
         )
     };
     let mut turns = vec![Turn {
@@ -441,6 +449,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 term: "Last thirty days",
                                 attrs: attributes! { data-target-progress=(percent) },
                                 (month) " after ads: " (percent) " % of the target"
+                            )
+                        } else if !standing.left_out.is_empty() {
+                            fact(
+                                term: "Last thirty days",
+                                attrs: attributes! { data-target-left-out=(standing.left_out.join(" ")) },
+                                "Not told: sales were paid in " (standing.left_out.join(", ")) ", and no exchange rate says what they were worth on their day."
                             )
                         } else {
                             fact(term: "Last thirty days", "Not known yet: it takes a Google Ads account, sales, and what the goods cost.")

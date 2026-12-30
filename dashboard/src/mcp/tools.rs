@@ -2404,10 +2404,17 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     launches.load_country_launch(country).await?,
                     crate::checkpoints::standing_in(store, tenant_id, country, caller.now).await?,
                 ),
-                None => (
-                    launches.load_launch().await?,
-                    crate::checkpoints::standing(store, db, tenant_id, caller.now).await?,
-                ),
+                None => {
+                    // Without a source of rates, sales in another
+                    // currency are told as left out.
+                    let no_rates = timada_invoicing::rates::RateTable::default();
+                    let rates = caller.deps.rates.unwrap_or(&no_rates);
+                    (
+                        launches.load_launch().await?,
+                        crate::checkpoints::standing(store, (db, rates), tenant_id, caller.now)
+                            .await?,
+                    )
+                }
             };
             let target = launch
                 .as_ref()
@@ -2458,6 +2465,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 "first_campaign_live_since": standing.started_at,
                 "next": standing.ahead.map(|(day, at)| json!({ "day": day, "at": at })),
                 "last_thirty_days_profit_after_ads": standing.month_cents.map(amount),
+                "sales_left_out_for_want_of_a_rate": standing.left_out,
                 "currency": standing.currency,
                 "read": reached,
             })

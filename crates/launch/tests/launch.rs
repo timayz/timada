@@ -188,6 +188,7 @@ async fn a_checkpoint_is_read_once_judged_on_the_shops_thresholds_and_decided() 
     let poor = Reading::Day120 {
         margin_bps: Some(100),
         margin_before_bps: Some(300),
+        left_out: false,
     };
     launches
         .record_checkpoint(LAUNCH_ACTOR, restarted, poor)
@@ -319,6 +320,7 @@ async fn a_countrys_checkpoints_are_its_own_judged_on_the_shops_thresholds() {
                 Reading::Day120 {
                     margin_bps: Some(1_500),
                     margin_before_bps: None,
+                    left_out: false,
                 },
             )
             .await,

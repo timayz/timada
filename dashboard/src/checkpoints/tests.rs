@@ -142,9 +142,14 @@ async fn each_checkpoint_is_read_once_when_its_day_has_come() {
     let db = Db::from(turso.clone());
     let (shop, started) = shop(&turso).await;
     let read = async |days: u64| {
-        read_due(&store, &db, &shop, started + days * DAY)
-            .await
-            .unwrap()
+        read_due(
+            &store,
+            (&db, &timada_invoicing::rates::RateTable::default()),
+            &shop,
+            started + days * DAY,
+        )
+        .await
+        .unwrap()
     };
 
     assert_eq!(read(20).await, None);
@@ -207,14 +212,24 @@ async fn a_shop_with_no_campaign_running_has_no_checkpoint() {
         .unwrap()
         .id;
     assert_eq!(
-        read_due(&store, &db, &shop, crate::auth::now() + 400 * DAY)
-            .await
-            .unwrap(),
+        read_due(
+            &store,
+            (&db, &timada_invoicing::rates::RateTable::default()),
+            &shop,
+            crate::auth::now() + 400 * DAY
+        )
+        .await
+        .unwrap(),
         None
     );
-    let standing = standing(&store, &db, &shop, crate::auth::now())
-        .await
-        .unwrap();
+    let standing = standing(
+        &store,
+        (&db, &timada_invoicing::rates::RateTable::default()),
+        &shop,
+        crate::auth::now(),
+    )
+    .await
+    .unwrap();
     assert_eq!(standing, Standing::default());
 }
 
@@ -227,9 +242,14 @@ async fn the_owners_are_told_once_with_the_numbers() {
     let node_a = room(&turso, transport.clone(), "node-a");
     let node_b = room(&turso, transport.clone(), "node-b");
     let (shop, started) = shop(&turso).await;
-    read_due(&store, &db, &shop, started + 21 * DAY)
-        .await
-        .unwrap();
+    read_due(
+        &store,
+        (&db, &timada_invoicing::rates::RateTable::default()),
+        &shop,
+        started + 21 * DAY,
+    )
+    .await
+    .unwrap();
     let run = async |room: &Arc<Mailroom>| {
         notices_subscription::<Turso>(room.clone())
             .ephemeral()
@@ -277,7 +297,14 @@ async fn the_last_thirty_days_are_held_against_the_target() {
         .await
         .unwrap();
     }
-    let standing = standing(&store, &db, &shop, now).await.unwrap();
+    let standing = standing(
+        &store,
+        (&db, &timada_invoicing::rates::RateTable::default()),
+        &shop,
+        now,
+    )
+    .await
+    .unwrap();
     assert_eq!(standing.started_at, Some(started));
     assert_eq!(standing.ahead, Some((21, started + 21 * DAY)));
     // 150.00 of profit less the 100.00 the ads cost.
@@ -300,7 +327,14 @@ async fn the_last_thirty_days_are_held_against_the_target() {
     )
     .await
     .unwrap();
-    let unknown = super::standing(&store, &db, &shop, now).await.unwrap();
+    let unknown = super::standing(
+        &store,
+        (&db, &timada_invoicing::rates::RateTable::default()),
+        &shop,
+        now,
+    )
+    .await
+    .unwrap();
     assert_eq!(unknown.month_cents, None);
 }
 
@@ -390,16 +424,26 @@ async fn a_country_opened_beside_the_first_is_read_on_its_own_campaigns_days() {
     // The shop's first campaign alone: no country to read.
     let far = crate::auth::now() + 400 * DAY;
     assert!(
-        read_due_abroad(&store, &db, &shop, far)
-            .await
-            .unwrap()
-            .is_empty()
+        read_due_abroad(
+            &store,
+            (&db, &timada_invoicing::rates::RateTable::default()),
+            &shop,
+            far
+        )
+        .await
+        .unwrap()
+        .is_empty()
     );
     let started = germany(&turso, &shop).await;
     let read = async |days: u64| {
-        read_due_abroad(&store, &db, &shop, started + days * DAY)
-            .await
-            .unwrap()
+        read_due_abroad(
+            &store,
+            (&db, &timada_invoicing::rates::RateTable::default()),
+            &shop,
+            started + days * DAY,
+        )
+        .await
+        .unwrap()
     };
     assert!(read(20).await.is_empty());
     assert_eq!(read(21).await, vec![("DE".to_owned(), 21)]);
@@ -460,4 +504,190 @@ async fn a_country_opened_beside_the_first_is_read_on_its_own_campaigns_days() {
     assert_eq!(notice_of("DE:45"), Some(("DE", 45)));
     assert_eq!(notice_of("21"), Some(("", 21)));
     assert_eq!(notice_of("soon"), None);
+}
+
+/// Sixty orders delivered in `country`, 30.00 pounds each of which 10.00
+/// are left, from an ad of Google Ads on day 30 of a campaign started at
+/// `started`; and 400.00 euros of ads for the campaign `campaign_id` that
+/// day.
+async fn sold_in_pounds(
+    turso: &Turso,
+    shop: &str,
+    started: u64,
+    (country, campaign_id): (&str, &str),
+) {
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso.clone());
+    for n in 0..60 {
+        db.execute(
+            "INSERT INTO orders_sales (tenant_id, order_id, placed_at, currency, counted,
+                total_cents, refunded_cents, item_count, profit_cents, source, country)
+             VALUES (?1, ?2, ?3, 'GBP', 1, 3000, 0, 1, 1000, 'google / cpc', ?4)",
+            (
+                shop,
+                format!("pounds-{n}"),
+                (started + 30 * DAY) as i64,
+                country,
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    timada_google::Command(store.clone())
+        .record_ads_day(
+            "reader",
+            shop,
+            ACCOUNT,
+            AdsDayReport {
+                day: day_after(started, 30),
+                currency: "EUR".into(),
+                campaigns: vec![AdsCampaignRow {
+                    campaign_id: campaign_id.into(),
+                    name: "Shopping".into(),
+                    device: "mobile".into(),
+                    numbers: AdsNumbers {
+                        cost_micros: 400_000_000,
+                        impressions: 30_000,
+                        clicks: 1_200,
+                        conversions_milli: 60_000,
+                        value_micros: 1_800_000_000,
+                    },
+                }],
+                ..AdsDayReport::default()
+            },
+        )
+        .await
+        .unwrap();
+    timada_google::read_model_subscription::<Evento>(db)
+        .run_once(&store)
+        .await
+        .unwrap();
+}
+
+/// A euro bought 0.80 pound on day 30 of a campaign started at `started`.
+fn pounds(started: u64) -> timada_invoicing::rates::RateTable {
+    let mut rates = timada_invoicing::rates::RateTable::default();
+    rates.insert(&day_after(started, 30), "GBP", "0.8000");
+    rates
+}
+
+/// A country paid in its own currency while the ads are paid in the
+/// account's: day 45 counts its sales at their day's rate.
+#[tokio::test]
+async fn day_45_of_a_country_reads_the_sales_paid_in_its_currency() {
+    let turso = store().await;
+    let store = Evento::new(turso.clone());
+    let db = Db::from(turso.clone());
+    let (shop, _) = shop(&turso).await;
+    let started = germany(&turso, &shop).await;
+    sold_in_pounds(&turso, &shop, started, ("DE", "502")).await;
+    let rates = pounds(started);
+    // Day 21, then day 45: one a pass.
+    for _ in 0..2 {
+        read_due_abroad(&store, (&db, &rates), &shop, started + 45 * DAY)
+            .await
+            .unwrap();
+    }
+    let german = Launches::new(store.clone(), &shop)
+        .load_country_launch("DE")
+        .await
+        .unwrap()
+        .unwrap();
+    let reached = german.reached(45).unwrap();
+    // 60 × 30.00 £ at 0.80 are 2,250.00 € for 400.00 € of ads; 750.00 €
+    // of them are left, so 3.00 have to be sold for 1 left.
+    assert_eq!(
+        (reached.figures[0].1.as_str(), reached.figures[1].1.as_str()),
+        ("5.63", "3.00"),
+        "{:?}",
+        reached.figures
+    );
+    assert_eq!(reached.advice, GO_ON, "{}", reached.why);
+}
+
+/// No rate says what the pounds were worth: day 45 gives no return, and
+/// says that sales were left out rather than that nothing was sold.
+#[tokio::test]
+async fn day_45_without_a_rate_says_sales_were_left_out() {
+    let turso = store().await;
+    let store = Evento::new(turso.clone());
+    let db = Db::from(turso.clone());
+    let (shop, _) = shop(&turso).await;
+    let started = germany(&turso, &shop).await;
+    sold_in_pounds(&turso, &shop, started, ("DE", "502")).await;
+    let none = timada_invoicing::rates::RateTable::default();
+    for _ in 0..2 {
+        read_due_abroad(&store, (&db, &none), &shop, started + 45 * DAY)
+            .await
+            .unwrap();
+    }
+    let german = Launches::new(store.clone(), &shop)
+        .load_country_launch("DE")
+        .await
+        .unwrap()
+        .unwrap();
+    let reached = german.reached(45).unwrap();
+    assert_eq!(reached.figures[0].1, "Not known");
+    assert_eq!(reached.figures[3].0, "Sales in another currency");
+    assert_eq!(reached.advice, FIX);
+    assert!(reached.why.contains("no exchange rate"), "{}", reached.why);
+}
+
+/// The shop's own day 45 counts the sales of every currency against what
+/// every campaign cost.
+#[tokio::test]
+async fn the_shops_day_45_counts_the_sales_of_every_currency() {
+    let turso = store().await;
+    let store = Evento::new(turso.clone());
+    let db = Db::from(turso.clone());
+    let (shop, started) = shop(&turso).await;
+    sold_in_pounds(&turso, &shop, started, ("GB", "501")).await;
+    let rates = pounds(started);
+    for _ in 0..2 {
+        read_due(&store, (&db, &rates), &shop, started + 45 * DAY)
+            .await
+            .unwrap();
+    }
+    let reached = launch(&store, &shop).await.reached(45).unwrap().clone();
+    assert_eq!(reached.figures[0].1, "5.63", "{:?}", reached.figures);
+}
+
+/// The last thirty days count the profit of every currency against what
+/// the ads cost; without a rate they are not told, and say which currency
+/// was left out.
+#[tokio::test]
+async fn the_last_thirty_days_count_the_sales_of_every_currency() {
+    let turso = store().await;
+    let store = Evento::new(turso.clone());
+    let db = Db::from(turso.clone());
+    let (shop, started) = shop(&turso).await;
+    let now = started + DAY;
+    // 120.00 € left in euros, 40.00 £ left in pounds.
+    for (id, currency, total, profit) in
+        [("o1", "EUR", 30_000, 12_000), ("o2", "GBP", 8_000, 4_000)]
+    {
+        db.execute(
+            "INSERT INTO orders_sales (tenant_id, order_id, placed_at, currency, counted,
+                total_cents, refunded_cents, item_count, profit_cents, source)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, 0, 1, ?6, NULL)",
+            (shop.as_str(), id, started as i64, currency, total, profit),
+        )
+        .await
+        .unwrap();
+    }
+    let mut rates = timada_invoicing::rates::RateTable::default();
+    rates.insert(&day_after(started, 0), "GBP", "0.8000");
+    let standing = super::standing(&store, (&db, &rates), &shop, now)
+        .await
+        .unwrap();
+    // 120.00 and 50.00 of profit less the 100.00 the ads cost.
+    assert_eq!(standing.month_cents, Some(7_000));
+    assert!(standing.left_out.is_empty());
+
+    let none = timada_invoicing::rates::RateTable::default();
+    let unknown = super::standing(&store, (&db, &none), &shop, now)
+        .await
+        .unwrap();
+    assert_eq!(unknown.month_cents, None);
+    assert_eq!(unknown.left_out, ["GBP"]);
 }
