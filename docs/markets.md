@@ -398,7 +398,7 @@ what a sale there costs. Every other country is read as the shop's usual.
   usual (`ShopCosts::in_country`, `SaleCostsState::costs_in`). The amounts
   are in the currency of the shop's costs, which are said first.
 - **What the supplier asks for a product delivered there** is read from
-  AliExpress for that destination, at import and at each sync, for a
+  AliExpress for that destination, after an import and at each sync, for a
   linked product and each country read apart but the one the shop buys
   for (`Aliexpress::read_countries`: the item, then its delivery, two
   calls a product and a country, at the products' lane's pace). It is

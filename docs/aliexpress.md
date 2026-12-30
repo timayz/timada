@@ -105,6 +105,14 @@ before (`IMPORT_RETRY_DELAYS_SECS`). The page shows *Trying again* with what the
 try met. A sixth try that makes nothing fails the import, with that reason. Asking for
 the import again by hand starts the tries over.
 
+One worker takes the imports asked for, of every shop, one after the other, and each
+ends when its draft is made. A request that waited more than ten minutes for its turn
+(many asked for at once, or a node that was away) is put off the same way, with « The
+import waited too long for its turn. »: the sweep makes it within minutes, and none
+stays *Importing* with nobody to make it. In a shop that reads countries apart
+([below](#a-country-priced-from-its-own-cost)), what the item costs delivered to each
+is read after the import, on its own: the imports behind do not wait for it.
+
 The merchant checks the draft and publishes it. The same item can be imported once per
 shop; one whose import failed, or that was unlinked, can be imported again. So can one
 whose product was archived: archiving unlinks it (a read that finds the product
@@ -320,8 +328,9 @@ what a sale there costs (see
 the sweep read a linked product, it reads it again for each such country
 but the one the shop buys for (`Aliexpress::read_countries`): the item,
 then its delivery there, two calls, each pair waited for in the products'
-lane, as an import does for the item it just made. A member's own read
-does the same without waiting. Each read keeps what the supplier asks for the product delivered
+lane. An item just imported is read the same way, after its import and
+away from the imports behind it. A member's own read does the same
+without waiting. Each read keeps what the supplier asks for the product delivered
 there (its costs in that country, which its margins there and the orders
 delivered there are read with) and the days the delivery takes; a country
 AliExpress does not deliver the item to has both forgotten. In a market

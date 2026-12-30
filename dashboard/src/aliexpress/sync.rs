@@ -24,7 +24,7 @@
 //! again for the orders of its share whose attempt bought nothing, a while
 //! after each failure, and places those that waited their account's pace
 //! (#470); and it imports the items of its share whose import was put off
-//! (#923). Nothing there waits for the budget, so a lane short of calls never
+//! (#923) or waited too long for its turn (#1102). Nothing there waits for the budget, so a lane short of calls never
 //! holds a renewal, an order or an import up.
 
 use std::collections::HashMap;

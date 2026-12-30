@@ -571,6 +571,128 @@ async fn an_import_aliexpress_did_not_answer_is_tried_again_on_its_own() {
     assert_eq!(sweep.retry_imports(retry_at + 86_400).await.unwrap(), 0);
 }
 
+/// An import ends when its draft is made, at the pace the app has by
+/// default and in a shop that reads a country apart: what the item costs
+/// delivered there is read after it, at the products' lane's pace, and
+/// holds no import up (#1102).
+#[tokio::test]
+async fn an_import_does_not_wait_for_the_countries_read_apart() {
+    use timada_aliexpress::LinkStatus;
+
+    let shop = Shop::spending(12_000).await;
+    let catalog = timada_catalog::Command::new(shop.store.clone(), shop.tenant.id.as_str());
+    catalog
+        .open_market(
+            ALICE,
+            timada_catalog::Market {
+                country: "CH".into(),
+                currency: "EUR".into(),
+                multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                ending: timada_catalog::PriceEnding::Cent,
+            },
+        )
+        .await
+        .unwrap();
+    let links = shop.links();
+    links.request_import(ALICE, NEW_ITEM).await.unwrap();
+    // The country's two calls are some fourteen seconds apart at this
+    // pace: an import that waited for them would not be done by now.
+    tokio::time::timeout(std::time::Duration::from_secs(8), import_asked(&shop))
+        .await
+        .expect("the import waited for the country's read");
+    let link = links.load_link(NEW_ITEM).await.unwrap().unwrap();
+    assert_eq!(link.status, LinkStatus::Linked, "{:?}", link.last_error);
+    let product_id = link.product_id.unwrap();
+    assert!(
+        catalog
+            .load_supplier_costs(&product_id, "CH")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The country is read all the same, a little later.
+    let mut read = false;
+    for _ in 0..80 {
+        read = catalog
+            .load_supplier_costs(&product_id, "CH")
+            .await
+            .unwrap()
+            .is_some();
+        if read {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(read, "the item was never read as delivered to Switzerland");
+}
+
+/// A request that waited more than ten minutes for its turn is not left
+/// « importing » for good: it is put off, the merchant reads why, and the
+/// sweep makes the import (#1102). A node reading its history again finds
+/// every such request settled, and writes nothing.
+#[tokio::test]
+async fn a_request_that_waited_too_long_is_put_off_for_the_sweep() {
+    use crate::aliexpress::subscription::{WAITED_TOO_LONG, take_request};
+    use timada_aliexpress::{IMPORT_RETRY_DELAYS_SECS, LinkStatus};
+
+    let shop = Shop::new().await;
+    let tenant_id = shop.tenant.id.as_str();
+    let links = shop.links();
+    let link_id = links.request_import(ALICE, NEW_ITEM).await.unwrap();
+    let late = async || {
+        take_request(
+            &shop.aliexpress,
+            media(),
+            &shop.store,
+            tenant_id,
+            &link_id,
+            11 * 60,
+        )
+        .await
+        .unwrap();
+        links.load_link(NEW_ITEM).await.unwrap().unwrap()
+    };
+    let waiting = late().await;
+    assert_eq!(waiting.status, LinkStatus::Importing);
+    assert_eq!(waiting.last_error.as_deref(), Some(WAITED_TOO_LONG));
+    let retry_at = waiting.retry_at.unwrap();
+    assert_eq!(retry_at, waiting.updated_at + IMPORT_RETRY_DELAYS_SECS[0]);
+    // Read again, by this node or another: put off once.
+    assert_eq!(late().await, waiting);
+
+    let sweep = AliexpressSync::new(
+        shop.db.clone(),
+        shop.store.clone(),
+        shop.aliexpress.clone(),
+        shop.payments.clone(),
+        media(),
+        SWEEP_EVERY,
+    );
+    shop.follow_read_models().await;
+    assert_eq!(sweep.retry_imports(retry_at).await.unwrap(), 1);
+    let link = links.load_link(NEW_ITEM).await.unwrap().unwrap();
+    assert_eq!(link.status, LinkStatus::Linked, "{:?}", link.last_error);
+
+    // An import long made is left as it is by a request read late.
+    assert_eq!(late().await, link);
+    let imported = links.load_link_by_id(&shop.link_id).await.unwrap().unwrap();
+    take_request(
+        &shop.aliexpress,
+        media(),
+        &shop.store,
+        tenant_id,
+        &shop.link_id,
+        11 * 60,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        links.load_link_by_id(&shop.link_id).await.unwrap().unwrap(),
+        imported
+    );
+}
+
 #[tokio::test]
 async fn an_agent_reads_one_item_by_its_number_and_prepares_nothing() {
     let shop = Shop::new().await;
