@@ -105,9 +105,10 @@ pub fn refused(err: OrderError) -> anyhow::Result<Answer> {
 /// reading the store there, and a product put on sale a second ago may not
 /// be in this node's read model yet.
 ///
-/// `country` is where the storefront says the shopper is: when the shop
-/// prices it apart, the cart is quoted at that country's prices, in its
-/// currency, and the answer says so (`priced_for`).
+/// `country` is where the storefront says the shopper is. The cart is
+/// quoted for it whatever its prices: the delivery time is that country's
+/// (#1121), and when the shop prices it apart, the prices and the currency
+/// are too, which the answer says (`priced_for`).
 pub async fn cart(
     orders: &Command<Executor>,
     local: &LocalReads,
@@ -125,16 +126,12 @@ pub async fn cart(
         .into_iter()
         .map(|market| market.country)
         .collect();
-    let priced_for = country
+    let country = country
         .map(str::to_ascii_uppercase)
-        .filter(|country| markets.contains(country));
+        .filter(|country| country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase()));
+    let priced_for = country.clone().filter(|country| markets.contains(country));
     let quote = match shop
-        .quote_from(
-            &cart,
-            priced_for.as_deref(),
-            &catalog,
-            &StoreCatalog(orders),
-        )
+        .quote_from(&cart, country.as_deref(), &catalog, &StoreCatalog(orders))
         .await
     {
         Ok(quote) => quote,

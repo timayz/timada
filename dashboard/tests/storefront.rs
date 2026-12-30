@@ -2201,7 +2201,34 @@ async fn a_store_shows_and_quotes_a_country_priced_apart_at_its_prices() {
         assert!(home.sells_to("FR"));
         assert!(!home.sells_to("DE"));
         assert_eq!(home.elsewhere, vec!["DE".to_owned()]);
+        assert_eq!(home.delivery_window, None);
     }
+    // The cart says Germany's delivery time, as the mug's page does.
+    assert_eq!(there.delivery_window, days(4, 5));
+
+    // Belgium pays the shop's own prices and waits longer (#1121): its
+    // cart says so, as the product's page and the order's mail do.
+    catalog
+        .set_country_default_delivery_days("alice", "BE", days(6, 9))
+        .await
+        .unwrap();
+    eventually("the cart says Belgium's delivery time", async || {
+        store
+            .cart(&cart_id, Some("BE"))
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery_window
+            == days(6, 9)
+    })
+    .await;
+    let belgian = store.cart(&cart_id, Some("BE")).await.unwrap().unwrap();
+    assert_eq!(belgian.priced_for, None);
+    assert_eq!(belgian.total().as_deref(), Some("99.80 €"));
+    assert!(belgian.sells_to("FR") && !belgian.sells_to("DE"));
+    // A country the shop says nothing of keeps the usual time.
+    let french = store.cart(&cart_id, Some("FR")).await.unwrap().unwrap();
+    assert_eq!(french.delivery_window, None);
 
     store.shutdown().await;
 }

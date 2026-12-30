@@ -10,6 +10,7 @@ use evento::{Executor, metadata::RawEvent, subscription::Context};
 use timada_catalog::aggregator::country_delivery::{CountryDelivery, CountryDeliveryDefaults};
 use timada_catalog::{DeliveryDays, country_delivery_defaults_reading, country_delivery_reading};
 use timada_core::db::{Db, execute};
+use topcoat_core::error::{Error, Result};
 
 use crate::query::Product;
 use crate::read_model::Reflected;
@@ -68,6 +69,23 @@ pub async fn products_delivered_to(
         }
     }
     Ok(())
+}
+
+/// Whether the shop gives some country a delivery time of its own, the
+/// shop's for that country or a product's there: a checkout then asks
+/// again how long delivery takes when its shopper picks another country,
+/// and has nothing to ask in a shop where every country waits the same.
+pub async fn delivery_follows_country(cx: &topcoat_core::context::Cx) -> Result<bool> {
+    let varies: (i64,) = crate::store(cx)
+        .db()
+        .fetch_one(
+            "SELECT EXISTS (SELECT 1 FROM storefront_country_delivery_defaults)
+                 OR EXISTS (SELECT 1 FROM storefront_country_delivery)",
+            (),
+        )
+        .await
+        .map_err(Error::from_anyhow)?;
+    Ok(varies.0 != 0)
 }
 
 /// Copies how long delivery of a product takes to a country as its stream

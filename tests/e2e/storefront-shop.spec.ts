@@ -1998,6 +1998,32 @@ test("a shopper sees how long delivery takes, the product's own or the shop's de
     await expect(page.locator("[data-delivery-days]")).toHaveText(
       "Livraison avec suivi en 8 à 15 jours",
     );
+    // Their cart and their checkout say Belgium's time too, at the shop's
+    // own prices (#1121); the checkout follows the country picked in its
+    // form, there and back.
+    await page.goto(`${SHOP}/p/blue-mug`);
+    await addToCart(page);
+    await page.goto(`${SHOP}/cart`);
+    await expect(
+      page.locator("[data-cart-line='Blue Mug'] [data-line-delivery]"),
+    ).toHaveText("Livraison en 6 à 9 jours");
+    await expect(page.locator("[data-cart-delivery]")).toContainText(
+      "6 à 9 jours",
+    );
+    await page.getByRole("link", { name: "Commander" }).click();
+    const deliveredTo = page.getByLabel("Pays", { exact: true });
+    await expect(deliveredTo).toHaveValue("BE");
+    await expect(page.locator("[data-checkout-delivery]")).toHaveText(
+      "6 à 9 jours",
+    );
+    await deliveredTo.selectOption("FR");
+    await expect(page.locator("[data-checkout-delivery]")).toHaveText(
+      "2 à 4 jours",
+    );
+    await deliveredTo.selectOption("BE");
+    await expect(page.locator("[data-checkout-delivery]")).toHaveText(
+      "6 à 9 jours",
+    );
     // No country any more: the shop's usual again.
     await page.goto(`${SHOP}/p/blue-mug?country=none`);
     await expect(page.locator("[data-delivery-days]")).toHaveText(

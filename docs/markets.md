@@ -444,8 +444,14 @@ country's feed says it:
 The storefront copies both streams (`storefront_country_delivery`,
 `storefront_country_delivery_defaults`) and overlays a page's products for
 the country its visitor chose, priced apart or not. A cart is quoted the
-same way for the country it is priced for, from the read model when shown
-and from the streams when paid, so the order and its mails say the time
-the shopper was shown. Both are streams of their own, not more events of
+same way for the country its visitor chose, priced apart or not too
+(`store_carts::cart` hands the quote the country the storefront names,
+and keeps `priced_for` for the ones priced apart), from the read model
+when shown and from the streams when paid, for the country delivered to.
+At the checkout the time follows the country picked in the form: in a
+shop that gives some country a time of its own
+(`delivery_follows_country`), the page asks itself again for that country
+and takes the answer's delivery time (`retime` in the checkout's script).
+So the order and its mails say the time the shopper was shown. Both are streams of their own, not more events of
 the product or of the shop's default: a storefront built before them
 reads those whole and would stop at an event it does not know.
