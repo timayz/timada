@@ -5761,6 +5761,7 @@ async fn imported_goods_are_on_the_ioss_return_and_off_the_one_stop_shops() {
                 refund_id: "re_1".into(),
                 amount_cents: 3_570,
                 issued_by: "test".into(),
+                ..Default::default()
             },
             now,
         )

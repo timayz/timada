@@ -187,14 +187,7 @@ async fn issue_owed<E: Executor>(
         issue_invoice(context, tenant_id, &order).await?;
         issue_exchanges(context, tenant_id, &order).await?;
         for refund in &order.refunds {
-            issue_credit_note(
-                context,
-                tenant_id,
-                order_id,
-                &refund.refund_id,
-                refund.amount_cents,
-            )
-            .await?;
+            issue_credit_note(context, tenant_id, credit_of(&order, refund)).await?;
         }
         anyhow::Ok(())
     };
@@ -523,19 +516,7 @@ async fn issue_exchanges<E: Executor>(
             sent: answer
                 .replaced
                 .iter()
-                .map(|was| NewInvoiceLine {
-                    name: taken.name.clone(),
-                    variant_label: taken.variant_label.clone(),
-                    sku: taken.sku.clone(),
-                    quantity: was.quantity,
-                    unit_amount_cents: was.unit_amount_cents,
-                    tax_category: if taken.tax_category.is_empty() {
-                        "standard".to_owned()
-                    } else {
-                        taken.tax_category.clone()
-                    },
-                    outside_eu: false,
-                })
+                .map(|was| sent_line(taken, was))
                 .collect(),
             discount_cents: answer.replaced_discount_cents,
             issued_by: ISSUER.to_owned(),
@@ -554,32 +535,92 @@ async fn issue_exchanges<E: Executor>(
     Ok(())
 }
 
-/// Issues the credit note of the refund `refund_id` of `amount_cents`
-/// against the order's invoice, unless it has one. An order without an
-/// invoice (paid before invoicing existed, or one whose invoice could not
-/// be issued, recorded on the order already) has nothing to correct.
+/// What was sent in place of the line `was` of an order, as an invoice
+/// names it: the product `taken`, as many, at the price paid.
+fn sent_line(
+    taken: &timada_orders::ReplacementChoice,
+    was: &timada_orders::OrderLine,
+) -> NewInvoiceLine {
+    NewInvoiceLine {
+        name: taken.name.clone(),
+        variant_label: taken.variant_label.clone(),
+        sku: taken.sku.clone(),
+        quantity: was.quantity,
+        unit_amount_cents: was.unit_amount_cents,
+        tax_category: if taken.tax_category.is_empty() {
+            "standard".to_owned()
+        } else {
+            taken.tax_category.clone()
+        },
+        outside_eu: false,
+    }
+}
+
+/// The credit note `refund` of `order` is owed (#1092). A refund an answer
+/// to an offer of replacements asked for is for that answer's goods: those
+/// that did not go, when the shopper took their money back for them, or
+/// those sent in place of dearer ones, when the difference went back. Its
+/// credit note takes back their VAT alone. Any other refund is given as an
+/// amount, and spread over what the order's documents still charge: its
+/// invoice as the exchanges of goods and the refunds before this one left
+/// it.
+fn credit_of(order: &OrderState, refund: &timada_orders::OrderRefund) -> NewCreditNote {
+    let answer = refund.answer.and_then(|version| {
+        order
+            .replacements
+            .iter()
+            .find(|answer| answer.paid && answer.version == version)
+    });
+    let goods = match answer {
+        Some(answer) => match &answer.accepted {
+            Some(taken) => answer
+                .replaced
+                .iter()
+                .map(|was| sent_line(taken, was))
+                .collect(),
+            None => answer.replaced.iter().map(invoice_line).collect(),
+        },
+        None => Vec::new(),
+    };
+    NewCreditNote {
+        order_id: order.id.clone(),
+        refund_id: refund.refund_id.clone(),
+        amount_cents: refund.amount_cents,
+        issued_by: ISSUER.to_owned(),
+        goods,
+        exchanges: order
+            .exchanges()
+            .map(|(answer, _)| answer.version.to_string())
+            .collect(),
+        refunds: order
+            .refunds
+            .iter()
+            .take_while(|earlier| earlier.refund_id != refund.refund_id)
+            .map(|earlier| earlier.refund_id.clone())
+            .collect(),
+    }
+}
+
+/// Issues the credit note `credit` of a refund against the order's
+/// invoice, unless it has one. An order without an invoice (paid before
+/// invoicing existed, or one whose invoice could not be issued, recorded
+/// on the order already) has nothing to correct.
 async fn issue_credit_note<E: Executor>(
     context: &Context<'_, E>,
     tenant_id: &str,
-    order_id: &str,
-    refund_id: &str,
-    amount_cents: u64,
+    credit: NewCreditNote,
 ) -> anyhow::Result<()> {
+    let order_id = credit.order_id.clone();
+    let refund_id = credit.refund_id.clone();
     let store: TenantStore = context.extract();
     let invoicing = timada_invoicing::Command::new(store.0, tenant_id);
     if invoicing
-        .load_credit_note_of_refund(refund_id)
+        .load_credit_note_of_refund(&refund_id)
         .await?
         .is_some()
     {
         return Ok(());
     }
-    let credit = NewCreditNote {
-        order_id: order_id.to_owned(),
-        refund_id: refund_id.to_owned(),
-        amount_cents,
-        issued_by: ISSUER.to_owned(),
-    };
     match invoicing.issue_credit_note(credit, now()).await {
         Ok(note) => {
             tracing::info!(tenant = %tenant_id, order = %order_id, credit_note = %note.label, "credit note issued");
@@ -598,13 +639,32 @@ async fn on_refunded<E: Executor>(
     context: &Context<'_, E>,
     event: Event<Refunded>,
 ) -> anyhow::Result<()> {
-    let credited = issue_credit_note(
-        context,
-        &event.tenant,
-        &event.aggregate_id,
-        &event.data.refund_id,
-        event.data.amount_cents,
-    )
+    // The order says what the refund is for: the goods of the answer that
+    // asked for it, or an amount. One this node does not read yet (or that
+    // does not know the refund) is credited as an amount, over its invoice.
+    let credited = async {
+        let store: TenantStore = context.extract();
+        let order = timada_orders::Command::new(store.0, &event.tenant)
+            .load_order(&event.aggregate_id)
+            .await?;
+        let credit = order
+            .as_ref()
+            .and_then(|order| {
+                let refund = order
+                    .refunds
+                    .iter()
+                    .find(|refund| refund.refund_id == event.data.refund_id)?;
+                Some(credit_of(order, refund))
+            })
+            .unwrap_or_else(|| NewCreditNote {
+                order_id: event.aggregate_id.clone(),
+                refund_id: event.data.refund_id.clone(),
+                amount_cents: event.data.amount_cents,
+                issued_by: ISSUER.to_owned(),
+                ..Default::default()
+            });
+        issue_credit_note(context, &event.tenant, credit).await
+    }
     .await;
     let Err(err) = credited else {
         return Ok(());

@@ -1467,6 +1467,7 @@ mod tests {
                     refund_id: "re_1".to_owned(),
                     amount_cents: 900,
                     issued_by: "test".to_owned(),
+                    ..Default::default()
                 },
                 now + 120,
             )

@@ -1550,6 +1550,13 @@ pub struct OrderRefund {
     /// Unix seconds the shop's merchants were mailed that it failed.
     #[serde(default)]
     pub failure_told_at: Option<u64>,
+    /// The answer that asked for it, by the version it was written at
+    /// ([`ReplacementAnswer::version`]), when one did: the refund is then
+    /// for that answer's goods, and its credit note takes back their VAT
+    /// rather than a share of every rate's (#1092). `None` for a refund
+    /// given as an amount.
+    #[serde(default)]
+    pub answer: Option<u16>,
 }
 
 /// Where a refund the provider took stands.
@@ -1585,6 +1592,10 @@ pub struct PendingRefund {
     pub idempotency_key: String,
     /// Unix seconds.
     pub requested_at: u64,
+    /// The answer that asked for it in its own write, by the version it
+    /// was written at; `None` when nothing of the kind did.
+    #[serde(default)]
+    pub answer: Option<u16>,
 }
 
 /// Where ordering an order's goods from its supplier stands.
@@ -2532,10 +2543,19 @@ async fn on_newsletter_opt_in_set(
 async fn on_refunded(event: Event<Refunded>, order: &mut OrderState) -> anyhow::Result<()> {
     order.refunded_cents += event.data.amount_cents;
     order.refund_ids.push(event.data.refund_id.to_owned());
+    // The refund an answer asked for, given back as asked: it is for that
+    // answer's goods. Any other (another amount, made at the provider) is
+    // a refund of the order.
+    let answer = order
+        .pending_refund
+        .as_ref()
+        .filter(|asked| asked.amount_cents == event.data.amount_cents)
+        .and_then(|asked| asked.answer);
     order.refunds.push(OrderRefund {
         refund_id: event.data.refund_id.to_owned(),
         amount_cents: event.data.amount_cents,
         recorded_at: event.timestamp,
+        answer,
         ..OrderRefund::default()
     });
     // Whatever was asked for is settled by what the provider gave back.
@@ -2610,11 +2630,25 @@ async fn on_refund_requested(
     event: Event<RefundRequested>,
     order: &mut OrderState,
 ) -> anyhow::Result<()> {
+    // An answer to an offer of replacements writes the refund it asks for
+    // right after itself, in the same write, for what it says goes back.
+    // A refund a member asks for next, after an answer that asked for
+    // none, is not that answer's.
+    let answer = order
+        .replacements
+        .last()
+        .filter(|answer| {
+            answer.paid
+                && answer.back_cents == event.data.amount_cents
+                && answer.version.checked_add(1) == Some(event.version)
+        })
+        .map(|answer| answer.version);
     order.pending_refund = Some(PendingRefund {
         payment_id: event.data.payment_id.to_owned(),
         amount_cents: event.data.amount_cents,
         idempotency_key: event.data.idempotency_key.to_owned(),
         requested_at: event.timestamp,
+        answer,
     });
     order.updated_at = event.timestamp;
     Ok(())
