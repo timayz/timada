@@ -522,7 +522,7 @@ async fn products_check(
         .and_then(|connection| connection.merchant.clone());
     let standing = match &merchant {
         Some(merchant) => {
-            timada_google::merchant_standing(db, tenant_id, &merchant.account_id, Some(country))
+            crate::merchant_standing::standing(db, tenant_id, &merchant.account_id, Some(country))
                 .await?
         }
         None => None,
@@ -741,9 +741,18 @@ pub async fn ready(
             let (mut groups, left_out) = ad_groups_of(&categories);
             ready.over = groups.len().saturating_sub(MAX_CAMPAIGN_AD_GROUPS);
             groups.truncate(MAX_CAMPAIGN_AD_GROUPS);
-            // What the launch path asks before ads start.
+            // What the launch path asks before ads start. Its feed step
+            // reads the shop's home country: a product Merchant Center
+            // refuses there does not hold back another country's
+            // campaign, which waits for that country's own standing (the
+            // check above, and the feed step of the country's path).
+            let abroad = country != home_country(store, tenant_id).await?;
             let path = crate::launch_path::path(store, db, tenant).await?;
-            let waits = crate::launch_path::blocking(&path);
+            let waits = if abroad {
+                crate::launch_path::blocking_abroad(&path)
+            } else {
+                crate::launch_path::blocking(&path)
+            };
             checks.push(Check::of(
                 "launch",
                 "The launch path's steps before ads hold",
@@ -755,7 +764,7 @@ pub async fn ready(
                 }),
             ));
             // What opening a country asks before ads start there.
-            if country != home_country(store, tenant_id).await? {
+            if abroad {
                 let abroad =
                     crate::launch_path::country::country_path(store, db, tenant, country).await?;
                 let waits = crate::launch_path::blocking(&abroad.steps);

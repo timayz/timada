@@ -11,8 +11,8 @@ use timada_core::format_amount;
 use timada_google::{
     ACCESS_MERCHANT_CENTER, ACCESS_SEARCH_CONSOLE, AdsLine, KEPT_OUT, TUNED_ADS, Within,
     ads_account_of, ads_by_ad_group, ads_by_campaign, ads_by_product, ads_by_term, ads_totals,
-    ads_within_campaign, day_before, last_ads_day, last_search_day, merchant_standing,
-    search_totals, top_pages, top_queries,
+    ads_within_campaign, day_before, last_ads_day, last_search_day, search_totals, top_pages,
+    top_queries,
 };
 use timada_proposals::{
     FIELD_BODY, FIELD_DESCRIPTION, FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_NAME,
@@ -2297,8 +2297,13 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     Refused::Arguments("« country » is two letters, as DE.".to_owned())
                 })?),
             };
-            let Some(standing) =
-                merchant_standing(db, tenant_id, &account.account_id, country.as_deref()).await?
+            let Some(standing) = crate::merchant_standing::standing(
+                db,
+                tenant_id,
+                &account.account_id,
+                country.as_deref(),
+            )
+            .await?
             else {
                 return Err(Refused::Tool(
                     "Merchant Center was not read yet.".to_owned(),
@@ -2321,6 +2326,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 "read_at": standing.read_at,
                 "shopping_ads": tally(standing.ads),
                 "free_listings": tally(standing.listings),
+                "not_on_sale_in_the_country": standing.not_on_sale,
                 "every_product_accepted_for_ads": standing.all_accepted_for_ads(),
             })
         }

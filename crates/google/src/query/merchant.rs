@@ -63,6 +63,10 @@ pub struct MerchantStanding {
     /// The accepted products the read did not keep one by one: they count
     /// as accepted in both places (in a country, where they are listed).
     pub more: i64,
+    /// In a country: the products the account holds through its other
+    /// feeds that are not on sale there, so the country's feed leaves
+    /// them out on purpose. They are not counted as not sent.
+    pub not_on_sale: i64,
 }
 
 impl MerchantStanding {
@@ -70,6 +74,17 @@ impl MerchantStanding {
     pub fn products(&self) -> i64 {
         let ads = self.ads;
         ads.accepted + ads.pending + ads.refused + ads.absent
+    }
+
+    /// The standing once `products` of the ones counted as not sent are
+    /// known to be left out of the country's feed on purpose: not on sale
+    /// there, so nothing is missing for them.
+    pub fn without(mut self, products: i64) -> Self {
+        let products = products.max(0);
+        self.ads.absent = (self.ads.absent - products).max(0);
+        self.listings.absent = (self.listings.absent - products).max(0);
+        self.not_on_sale = products;
+        self
     }
 
     /// Whether every product is accepted for Shopping ads: what ads wait
@@ -106,6 +121,40 @@ pub(super) const COUNTRIES: &str = "SELECT country FROM google_merchant_countrie
 pub async fn merchant_countries(db: &Db, tenant_id: &str, account_id: &str) -> Result<Vec<String>> {
     let rows: Vec<(String,)> = db.fetch_all(COUNTRIES, (tenant_id, account_id)).await?;
     Ok(rows.into_iter().map(|(country,)| country).collect())
+}
+
+/// The products the account holds one by one and does not list for
+/// `country`: what [`merchant_standing`] counts as not sent there, for a
+/// reader that knows which of them the country's feed leaves out on
+/// purpose. Two ranges of the tables' keys; the accepted products a large
+/// account's read did not keep one by one are not among them.
+pub async fn merchant_absent_in(
+    db: &Db,
+    tenant_id: &str,
+    account_id: &str,
+    country: &str,
+) -> Result<Vec<String>> {
+    let held: Vec<(String,)> = db
+        .fetch_all(
+            "SELECT item_id FROM google_merchant_products
+             WHERE tenant_id = ?1 AND account_id = ?2",
+            (tenant_id, account_id),
+        )
+        .await?;
+    let listed: Vec<(String,)> = db
+        .fetch_all(
+            "SELECT item_id FROM google_merchant_country_products
+             WHERE tenant_id = ?1 AND account_id = ?2 AND country = ?3",
+            (tenant_id, account_id, country),
+        )
+        .await?;
+    let listed: std::collections::HashSet<String> =
+        listed.into_iter().map(|(item_id,)| item_id).collect();
+    Ok(held
+        .into_iter()
+        .map(|(item_id,)| item_id)
+        .filter(|item_id| !listed.contains(item_id))
+        .collect())
 }
 
 /// Where the shop's products stand in the account: in `country` (two

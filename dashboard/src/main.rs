@@ -42,6 +42,7 @@ mod media;
 mod media_images;
 mod merchant_notices;
 mod merchant_passes;
+mod merchant_standing;
 mod message_keys;
 mod message_notifications;
 mod meta_conversions;

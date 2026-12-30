@@ -50,7 +50,10 @@ hold.
 
 The steps marked "before ads" must hold before the first campaign is
 prepared: the campaigns page lists the ones that do not among what the
-campaign waits for, and its form does not show until they hold.
+campaign waits for, and its form does not show until they hold. The
+campaign of another country waits for them as well, but for the feed step,
+which reads the home country: that country's own path has a feed step of
+its own, and a refusal at home does not hold it back.
 
 Delivery and returns are "the same as in the structured data" by
 construction: the storefront writes both its pages and what it tells search
@@ -96,7 +99,7 @@ where to start.
 | Payments | Shoppers there are offered the payment methods they expect | the shop takes payments, and a member's word | yes |
 | VAT | The VAT of a sale there is settled | the company is registered with the One-Stop Shop (the step says what an Import One-Stop Shop number covers beside it), or, for the United Kingdom, for its VAT; a member's word otherwise | yes |
 | Legal | The legal pages and the return terms read in the language | a page is published, the return terms are set, no page is left to write, and a member's word | yes |
-| Feed | Merchant Center holds the country's feed and accepts it | the last read of Merchant Center, in that country: every product the account holds is accepted for Shopping ads there (#1017) | yes |
+| Feed | Merchant Center holds the country's feed and accepts it | the last read of Merchant Center, in that country: every product the country's feed lists is accepted for Shopping ads there (#1017); one with no price there is left out of that feed and is not waited for | yes |
 | Market | The market answers as a shopper there finds it | the last [market check](#the-market-check-966) passed | yes |
 | Ads | The country's campaign is prepared | a proposal waits, or the country's own campaign exists (#964) | |
 | | The country's campaign runs | its live date | |
