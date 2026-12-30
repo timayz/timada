@@ -264,7 +264,8 @@ pub async fn category_by_slug(cx: &Cx, slug: &str) -> Result<Option<Category>> {
 }
 
 /// What a live category's page shows beside its listing: its buying guide,
-/// the questions it answers and the products it puts first; see
+/// the questions it answers and the products it puts first, priced for the
+/// visitor's country as [`products`] prices the listing; see
 /// [`published_category_hub`].
 pub async fn category_hub(cx: &Cx, category_id: &str) -> Result<CategoryHub> {
     let store = store(cx);
@@ -285,6 +286,9 @@ pub async fn category_hub(cx: &Cx, category_id: &str) -> Result<CategoryHub> {
         .await
         .map_err(Error::from_anyhow)?;
     }
+    // The products put first are shown ahead of the listing: worded,
+    // priced and timed as the ones after them.
+    in_language(cx, &mut hub.pinned).await?;
     Ok(hub)
 }
 
@@ -452,4 +456,83 @@ pub async fn cart_recommendations(
     }
     in_language(cx, &mut offered).await?;
     Ok(offered)
+}
+
+#[cfg(test)]
+mod tests {
+    /// What a reader gives when it gives products: a product, a page of
+    /// them, or a category's hub, which holds the ones put first. A new
+    /// type that holds products goes here.
+    const HOLD_PRODUCTS: &[&str] = &["Product", "ProductPage", "CategoryHub"];
+
+    /// How a reader words its products, prices them for the visitor's
+    /// country and gives them its delivery time: by `in_language`, or by
+    /// handing over to a reader that does.
+    const PRICED_BY: &[&str] = &["in_language(cx, ", "products(cx, ", "product_by_slug(cx, "];
+
+    /// Every reader of this crate that is given the request and answers
+    /// with products shows them at the prices of the visitor's country:
+    /// the category's first products once were not (#1135). The readers
+    /// are found in the sources, so one written tomorrow is held to it
+    /// too.
+    #[test]
+    fn every_reader_of_products_prices_them_for_the_country() {
+        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![];
+        let mut folders = vec![sources];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|kind| kind == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        let mut readers = Vec::new();
+        for file in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            for function in source.split("\npub async fn ").skip(1) {
+                // Up to the brace that closes it, alone at the start of
+                // a line.
+                let function = function.split("\n}\n").next().unwrap();
+                let Some((signature, body)) = function.split_once("{\n") else {
+                    continue;
+                };
+                let answers = signature.rsplit("->").next().unwrap();
+                // By the whole name of a type: `MovedProduct` is none.
+                let holds = answers
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|named| HOLD_PRODUCTS.contains(&named));
+                if !signature.contains("cx: &Cx") || !holds {
+                    continue;
+                }
+                let name = signature.split(['(', '<']).next().unwrap().to_owned();
+                assert!(
+                    PRICED_BY.iter().any(|priced| body.contains(priced)),
+                    "`{name}` ({}) gives products it does not price for the visitor's country",
+                    file.display()
+                );
+                readers.push(name);
+            }
+        }
+        // The ones known today, so a change that hides them all from the
+        // search fails here.
+        for known in [
+            "products",
+            "product_by_slug",
+            "require_product",
+            "category_products",
+            "category_hub",
+            "related_products",
+            "nearest_on_sale",
+            "cart_recommendations",
+        ] {
+            assert!(
+                readers.iter().any(|name| name == known),
+                "{known} not found"
+            );
+        }
+    }
 }

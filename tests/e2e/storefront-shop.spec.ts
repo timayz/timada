@@ -2230,7 +2230,27 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
         page.locator('[data-country-prices="DE"] [data-country-price]'),
       ).toHaveText("55.00 €");
     }).toPass({ timeout: 20_000 });
-    await app.start(request, await mintKey(page, slug, true), 1);
+    // A category that shows a teapot first, ahead of the kettle published
+    // after it (#1135): 80 € and 90 € there, 88 € and 99 € in Germany,
+    // outside every band below.
+    await page.goto(`/t/${slug}/categories`);
+    await page.getByLabel("Name").fill("Tasses");
+    await page.getByRole("button", { name: "Create category" }).click();
+    await expect(page.getByRole("status")).toContainText("Category created.");
+    const category = page.url().split("?")[0];
+    await publishProduct(page, slug, "Teapot", "80.00", "Tasses");
+    const kettleUrl = await publishProduct(page, slug, "Kettle", "90.00", "Tasses");
+    await expect(async () => {
+      await page.goto(`${kettleUrl}?tab=countries`);
+      await expect(
+        page.locator('[data-country-prices="DE"] [data-country-price]'),
+      ).toHaveText("99.00 €");
+    }).toPass({ timeout: 20_000 });
+    await page.goto(category);
+    await page.getByLabel("Products shown first").fill("teapot");
+    await page.getByRole("button", { name: "Save the first products" }).click();
+    await expect(page.getByRole("status")).toContainText("First products saved.");
+    await app.start(request, await mintKey(page, slug, true), 3);
 
     // A visitor who chose no country reads the shop's own price. The shop
     // copies the product before the country priced apart, and the chooser is
@@ -2267,6 +2287,22 @@ test("a shopper of a country priced apart sees and pays its prices", async ({
     );
     await page.goto(`${SHOP}/boutique?min_price=0&max_price=50`);
     await expect(page.locator("ul.catalog [data-product]")).toHaveCount(0);
+    // The category's page shows Germany's prices from its first card on:
+    // the product it puts first is priced as the one listed after it.
+    await expect(async () => {
+      await page.goto(`${SHOP}/c/tasses`);
+      expect(
+        await page.locator("ul.catalog > li[data-product]").evaluateAll((cards) =>
+          cards.map((card) => [
+            card.getAttribute("data-product"),
+            card.querySelector("[data-price]")?.textContent?.trim(),
+          ]),
+        ),
+      ).toEqual([
+        ["teapot", "88,00€"],
+        ["kettle", "99,00€"],
+      ]);
+    }).toPass({ timeout: 20_000 });
     await page.goto(`${SHOP}/p/blue-mug`);
     // And what the page tells search engines.
     const [product] = (
