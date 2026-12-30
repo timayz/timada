@@ -35,6 +35,7 @@ use timada_catalog::{CatalogError, TranslationKind};
 use timada_discounts::{
     DISCOUNT_ALREADY_USED, DISCOUNT_EXHAUSTED, DISCOUNT_UNKNOWN, DiscountError, RESERVATION_SECS,
 };
+use timada_invoicing::rates::{EURO, POUND};
 use timada_invoicing::tax::{self, Destination, TaxRefusal};
 use timada_orders::aggregator::CheckoutRequested;
 use timada_orders::{
@@ -550,13 +551,48 @@ impl Checkouts {
                     outside.push(sent);
                 }
             }
+            // The day's rates, as the invoice will have them: what a
+            // parcel priced in another currency than its limit's is
+            // measured at (135 £ to Great Britain, 150 € of goods from
+            // outside the EU). One that cannot be read leaves the parcel
+            // taken to be under its limit; the invoice says what it
+            // carried.
+            let day = timada_core::civil::format_date(now);
+            let rate_of = async |currency: &str| match self.euro_rates.rate_on(currency, &day).await
+            {
+                RateAnswer::Rate(rate) => Some(rate),
+                RateAnswer::NoSuchCurrency | RateAnswer::Unavailable(_) => None,
+            };
+            let euro_rate = if pending.currency.eq_ignore_ascii_case(EURO) {
+                None
+            } else {
+                rate_of(&pending.currency).await
+            };
+            let pound_rate = if tax::needs_pound_rate(profile, &destination, &pending.currency) {
+                rate_of(POUND).await
+            } else {
+                None
+            };
+            // Taxed as the invoice will be: the discount off the lines and
+            // shipping on them before a parcel is held against its limit.
             costs.vat_cents = tax::expected_vat_cents(
                 profile,
                 &destination,
-                &lines,
-                &outside,
-                &pending.currency,
-                pending.total_cents,
+                &tax::Charged {
+                    lines: &lines,
+                    outside: &outside,
+                    currency: &pending.currency,
+                    discount_cents: pending
+                        .discount
+                        .as_ref()
+                        .map_or(0, |discount| discount.amount_cents),
+                    shipping_cents: pending
+                        .shipping
+                        .as_ref()
+                        .map_or(0, |shipping| shipping.amount_cents),
+                    euro_rate: euro_rate.as_ref(),
+                    pound_rate: pound_rate.as_ref(),
+                },
             );
         }
         if tax::needs_euro_rate(profile, &destination, &pending.currency) {

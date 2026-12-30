@@ -51,9 +51,8 @@ use crate::aggregator::document::{Document, Filed, Reserved};
 use crate::error::InvoicingError;
 use crate::rates::{EURO, ExchangeRate, pence};
 use crate::tax::{
-    Decision, Destination, DistanceSales, Sale, TaxProfile, TaxRegime, decide_imported,
-    decide_sale, is_distance_sale, lines_beside, needs_euro_rate, needs_euro_rate_for_imports,
-    needs_pound_rate, rate_under,
+    Charged, Decision, Destination, DistanceSales, TaxProfile, TaxRegime, is_distance_sale,
+    needs_euro_rate, needs_euro_rate_for_imports, needs_pound_rate, rate_under,
 };
 use crate::value_object::{
     Address, BOOK_CHUNK, CREDIT_NOTE_PREFIX, DocumentKind, INVOICE_PREFIX, ImportedGoods,
@@ -908,17 +907,30 @@ impl<E: Executor> Command<E> {
         // What each line was really sold for: the discount spread over the
         // lines in proportion, to the cent. Shipping is an accessory of the
         // goods it carries: it is spread over them the same way and taxed
-        // with them. The VAT and the distance sales are of these.
-        let goods: Vec<u64> = gross
+        // with them. The VAT and the distance sales are of these, and so
+        // is what a parcel is worth; the goods sent from outside the EU
+        // are one parcel taxed apart, the rest of the sale decided without
+        // them. An expectation of the sale's VAT goes the same way
+        // (`tax::expected_vat`).
+        let sold_at: Vec<(&str, u64)> = invoice
+            .lines
             .iter()
-            .zip(spread(&gross, discount_cents))
-            .map(|(line, off)| line - off)
+            .zip(&gross)
+            .map(|(line, gross)| (line.tax_category.as_str(), *gross))
             .collect();
-        let net: Vec<u64> = goods
-            .iter()
-            .zip(shipping_shares(&goods, shipping_cents))
-            .map(|(line, shipping)| line + shipping)
-            .collect();
+        let outside: Vec<bool> = invoice.lines.iter().map(|line| line.outside_eu).collect();
+        let charged = Charged {
+            lines: &sold_at,
+            outside: &outside,
+            currency: &invoice.currency,
+            discount_cents,
+            shipping_cents,
+            euro_rate: euro_rate.as_ref(),
+            pound_rate: invoice.pound_rate.as_ref(),
+        };
+        let parcels = charged.parcels(tax, &destination);
+        let net = &parcels.net;
+        let beside = &parcels.beside;
         let document_id = invoice_id(&invoice.order_id);
         let year = year_of(now);
         // Where a retry starts looking for its count: the chunk of the
@@ -940,43 +952,9 @@ impl<E: Executor> Command<E> {
 
         // The VAT, fixed before the number: for a distance sale, counted
         // in the company's ledger (a retry gets the same decision back).
-        let sold: Vec<(&str, u64)> = invoice
-            .lines
-            .iter()
-            .zip(&net)
-            .map(|(line, net)| (line.tax_category.as_str(), *net))
-            .collect();
-        // The goods sent from outside the EU first, which are one parcel
-        // taxed apart; the rest of the sale is decided without them.
-        let outside: Vec<bool> = invoice.lines.iter().map(|line| line.outside_eu).collect();
-        let imported = decide_imported(
-            tax,
-            &destination,
-            &Sale {
-                lines: &sold,
-                goods: &goods,
-                currency: &invoice.currency,
-                euro_rate: euro_rate.as_ref(),
-                pound_rate: None,
-            },
-            &outside,
-        );
-        let beside = lines_beside(imported.as_ref(), sold.len());
-        let sold_beside: Vec<(&str, u64)> = beside.iter().map(|line| sold[*line]).collect();
-        let goods_beside: Vec<u64> = beside.iter().map(|line| goods[*line]).collect();
+        let imported = parcels.imported.clone();
         let decide_with = |before: DistanceSales| {
-            decide_sale(
-                tax,
-                &destination,
-                &Sale {
-                    lines: &sold_beside,
-                    goods: &goods_beside,
-                    currency: &invoice.currency,
-                    euro_rate: euro_rate.as_ref(),
-                    pound_rate: invoice.pound_rate.as_ref(),
-                },
-                before,
-            )
+            parcels.decide_beside(tax, &destination, &charged, before, false)
         };
         let decision = if let (true, Some(imported)) = (beside.is_empty(), &imported) {
             // Nothing but goods sent from outside: the document is taxed
@@ -1002,15 +980,7 @@ impl<E: Executor> Command<E> {
         };
 
         // The rate of each line, where it stands in the invoice.
-        let mut rates: Vec<Option<u32>> = vec![None; invoice.lines.len()];
-        for (line, rate) in beside.iter().zip(&decision.rates) {
-            rates[*line] = *rate;
-        }
-        if let Some(imported) = &imported {
-            for (line, rate) in imported.lines.iter().zip(&imported.rates) {
-                rates[*line] = *rate;
-            }
-        }
+        let rates = parcels.rates(&decision);
         let lines: Vec<InvoiceLine> = invoice
             .lines
             .iter()
@@ -1024,12 +994,7 @@ impl<E: Executor> Command<E> {
                 vat_rate_bps: *rate,
             })
             .collect();
-        let vat_of = |of: &[usize]| {
-            vat_breakdown(
-                of.iter()
-                    .filter_map(|line| rates[*line].map(|rate| (rate, net[*line]))),
-            )
-        };
+        let vat_of = |of: &[usize]| parcels.vat_of(&rates, of);
         // The goods sent from outside the EU, as the document says them.
         let imported = imported.map(|imported| ImportedGoods {
             regime: imported.regime,
@@ -1043,7 +1008,7 @@ impl<E: Executor> Command<E> {
         // which is of the other goods when it holds both.
         let vat = match &imported {
             Some(imported) if beside.is_empty() => imported.vat.clone(),
-            _ => vat_of(&beside),
+            _ => vat_of(beside),
         };
         let total_vat_cents: u64 = whole_vat(decision.regime, &vat, imported.as_ref())
             .iter()

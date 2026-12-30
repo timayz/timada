@@ -973,9 +973,10 @@ orders read each line's cost stream and the shop's sale costs and reckon
 `OrderCosts`: the unit cost of each line, sending (once for everything sent the shop's
 usual way, once more for each product sent its own), the border (once a product), the
 fixed costs and the payment fee on the total. The dashboard adds the VAT the sale is
-expected to carry (`expected_vat_cents`: the lines taxed as a first sale of the year
-would be, those sent from outside the EU apart for a company with the Import
-One-Stop Shop, carried over to the total), since the orders know no tax and the
+expected to carry (`expected_vat_cents`: the sale taxed as its invoice will be, as a
+first sale of the year, the discount off its lines and delivery on them, the goods
+sent from outside the EU apart for a company with the Import One-Stop Shop, each
+parcel held against its limit at the day's rates), since the orders know no tax and the
 invoice comes later. It is written with the payment (`Cart::CostsReckoned`) and copied to the
 order (`Order::CostsKept`), so costs that move afterwards change nothing an order
 says. The costs are those of the country the order is delivered to
