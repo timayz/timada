@@ -303,6 +303,17 @@ impl Product {
             .map(|cents| money.format(cents.max(0) as u64, currency))
     }
 
+    /// Whether nothing of the product has a price: one the shop does not
+    /// sell in the country the request is priced for
+    /// ([`price_product`](crate::price_product)), sold as is or left with
+    /// no combination sold there. It shows no price, and cannot be put in
+    /// a cart. A product priced by its combinations has none of its own:
+    /// it is priced while one of them is left, whether its options show
+    /// or the merchant hid them.
+    pub fn is_unpriced(&self) -> bool {
+        self.variants.is_empty() && self.amount_cents.is_none()
+    }
+
     /// How many are left of the product (`variant_id` `None`) or of one of
     /// its variants; `None` when the shop does not count it (no limit).
     pub fn left(&self, variant_id: Option<&str>) -> Option<u32> {

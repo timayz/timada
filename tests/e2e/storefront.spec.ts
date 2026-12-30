@@ -1245,6 +1245,12 @@ test("an address that moved answers with a redirect for good", async ({
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Tea Cup");
   await leads("/mugs/blue-mug", "/mugs/tea-cup");
   await leads("/p/blue-mug", "/mugs/tea-cup");
+  // With what the address asked for: the country an ad's link names, the
+  // variant it shows and the click it counts (#1120).
+  await leads(
+    "/mugs/blue-mug?country=GB&v=1&gclid=abc",
+    "/mugs/tea-cup?country=GB&v=1&gclid=abc",
+  );
   expect((await answer("/mugs/tea-cup"))[0]).toBe(200);
   // A browser lands on the product, which names its new address.
   await page.goto(`${app.url}/p/blue-mug`);
@@ -2341,6 +2347,28 @@ test("the shop shows what a merchant translated, at the slugs of each language",
   await page.goto(`${SHOP}/en/cats/cat-tree`);
   await expect(page).toHaveURL(`${SHOP}/en/felines/big-cat-tree`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Cat Tree");
+
+  // English taken off the shop's languages (#1120): what search engines
+  // and running ads still hold leads to the same product and category in
+  // French, by the slugs English kept, and to the pages every language
+  // has. Not for good: English may be back.
+  await page.goto(`/t/${slug}/languages`);
+  await languages.getByRole("checkbox", { name: "English" }).uncheck();
+  await languages.getByRole("button", { name: "Save the languages" }).click();
+  await expect(page.getByRole("status")).toContainText("Languages saved");
+  const sends = async (path: string, to: string) => {
+    await expect(async () => {
+      const response = await request.get(`${SHOP}${path}`, { maxRedirects: 0 });
+      expect([response.status(), response.headers()["location"] ?? null]).toEqual([307, to]);
+    }).toPass({ timeout: 15_000 });
+  };
+  await sends("/en/felines/big-cat-tree?gclid=abc", "/chats/arbre-a-chat?gclid=abc");
+  await sends("/en/felines", "/chats");
+  await sends("/en/shop?page=2", "/boutique?page=2");
+  await sends("/en", "/");
+  await page.goto(`${SHOP}/en/felines/big-cat-tree`);
+  await expect(page).toHaveURL(`${SHOP}/chats/arbre-a-chat`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Arbre à chat");
 });
 
 test("the shop words its options, its facts and its filters once, for every product", async ({

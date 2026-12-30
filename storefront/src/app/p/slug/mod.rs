@@ -297,7 +297,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         if let Some(code) = query.error.as_deref() {
                             <p class="notice" role="alert">(say(code))</p>
                         }
-                        if sold_out || picked_sold_out {
+                        if product.is_unpriced() {
+                            <p class="stock" data-stock="not-sold">(t!(product_not_sold_here))</p>
+                        } else if sold_out || picked_sold_out {
                             <p class="stock" data-stock="sold-out">(t!(product_sold_out))</p>
                         } else if let Some(left) = few_left {
                             <p class="stock" data-stock=(left)>(t!(product_few_left, left))</p>
@@ -323,7 +325,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 <label for="quantity">(t!(product_quantity))</label>
                                 <input id="quantity" name="quantity" type="number" min="1" max="99" value="1" aria-label=(t!(product_quantity.label, name: &product.name))>
                             </p>
-                            <button class="btn" disabled=(sold_out) data-add="">(t!(card_add_to_cart))</button>
+                            <button class="btn" disabled=(sold_out || product.is_unpriced()) data-add="">(t!(card_add_to_cart))</button>
                             if !product.options.is_empty() {
                                 <noscript>
                                     <button class="btn" formmethod="get" formaction=(&here) data-see-price="">(t!(product_see_price))</button>

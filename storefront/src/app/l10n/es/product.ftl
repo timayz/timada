@@ -7,6 +7,7 @@ product_rating =
        *[other] { NUMBER($rating, minimumFractionDigits: 1, maximumFractionDigits: 1) }/5 · { $count } opiniones
     }
 product_sold_out = Agotado
+product_not_sold_here = No se vende en tu país
 product_few_left = Solo quedan { $left } en stock
 product_quantity = Cantidad
     .label = cantidad de { $name }
