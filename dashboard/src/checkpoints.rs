@@ -371,96 +371,7 @@ async fn read(
                     impressions_before: 0,
                 });
             };
-            let first = day_before(&last, D90_DAYS - 1);
-            let languages = timada_pages::Command::new(store.clone(), tenant_id)
-                .languages()
-                .await?;
-            let others = languages
-                .as_ref()
-                .map(|languages| languages.others.clone())
-                .unwrap_or_default();
-            // A country is read over the pages of the language it is
-            // shown in (the main one's have no prefix): Search Console's
-            // pages do not say where they were searched from.
-            let only: Option<String> = match (country, &languages) {
-                (Some(country), Some(languages)) => Some(
-                    crate::launch_path::country::shown_in(
-                        country,
-                        &languages.main,
-                        &languages.spoken_for(country),
-                    )
-                    .filter(|language| *language != languages.main)
-                    .unwrap_or_default(),
-                ),
-                (Some(_), None) => Some(String::new()),
-                (None, _) => None,
-            };
-            let pages = top_pages(db, tenant_id, &site, &first, &last, D90_PAGES).await?;
-            let (now, before) = match &only {
-                None => (
-                    search_totals(db, tenant_id, &site, &first, &last)
-                        .await?
-                        .impressions,
-                    search_totals(
-                        db,
-                        tenant_id,
-                        &site,
-                        &day_before(&first, D90_DAYS),
-                        &day_before(&first, 1),
-                    )
-                    .await?
-                    .impressions,
-                ),
-                Some(only) => {
-                    let of = |pages: &[timada_google::SearchLine]| -> i64 {
-                        pages
-                            .iter()
-                            .filter(|page| language_of(&page.key, &others) == only)
-                            .map(|page| page.impressions)
-                            .sum()
-                    };
-                    let earlier = top_pages(
-                        db,
-                        tenant_id,
-                        &site,
-                        &day_before(&first, D90_DAYS),
-                        &day_before(&first, 1),
-                        D90_PAGES,
-                    )
-                    .await?;
-                    (of(&pages), of(&earlier))
-                }
-            };
-            let mut landings = Landings::new(db, tenant_id, &others);
-            // Each category by what its pages did together, whatever the
-            // language (a country's: in its language alone).
-            let mut by_category: HashMap<String, (i64, i64)> = HashMap::new();
-            for page in pages {
-                if only
-                    .as_ref()
-                    .is_some_and(|only| language_of(&page.key, &others) != only)
-                {
-                    continue;
-                }
-                if let Landing::Category { id, .. } = landings.of(&page.key).await? {
-                    let sum = by_category.entry(id).or_default();
-                    sum.0 += page.impressions;
-                    sum.1 += page.weighted_position_milli;
-                }
-            }
-            let limit = thresholds.d90_position as i64 * 1_000 + 500;
-            let placed = by_category
-                .values()
-                .filter(|(impressions, weighted)| {
-                    *impressions > 0 && weighted / impressions < limit
-                })
-                .count();
-            Reading::Day90 {
-                read: true,
-                placed: placed as u64,
-                impressions: now.max(0) as u64,
-                impressions_before: before.max(0) as u64,
-            }
+            day_90(store, db, (tenant_id, country), (&site, &last), thresholds).await?
         }
         _ => {
             let first = day_before(&last, D120_DAYS - 1);
@@ -479,6 +390,126 @@ async fn read(
                 left_out: !now.left_out.is_empty(),
             }
         }
+    })
+}
+
+/// What the addresses of the pages of `country` start with in a shop read
+/// in `languages`, as its feed and its ads lead to them
+/// (`crate::feed::in_market`): the country's own wording when it has one
+/// (`en-gb` for the United Kingdom, `fr-be` for Belgium in a French
+/// shop), else the language it is shown in; empty for the main language's
+/// pages, which have no prefix, and for a country that reads no language
+/// of the shop.
+pub(crate) fn pages_of(country: &str, languages: &timada_pages::ShopLanguages) -> String {
+    let Some(language) = crate::launch_path::country::shown_in(
+        country,
+        &languages.main,
+        &languages.spoken_for(country),
+    ) else {
+        return String::new();
+    };
+    let theirs = format!("{language}-{}", country.to_ascii_lowercase());
+    if languages.countries.contains(&theirs) {
+        theirs
+    } else if language == languages.main {
+        String::new()
+    } else {
+        language
+    }
+}
+
+/// Day 90 of the shop `tenant_id`, or of `country` in it, over the four
+/// weeks of `site` that end on `last` and the four before those.
+///
+/// The addresses are told apart as the Search Console page tells them
+/// (`ShopLanguages::addressed`): by the other languages and by each
+/// country's own wording. A country is read over its own pages
+/// ([`pages_of`]): Search Console's pages do not say where they were
+/// searched from. The shop's own day reads every page, each category by
+/// what its pages did together whatever they are worded in.
+pub(crate) async fn day_90(
+    store: &Executor,
+    db: &Db,
+    (tenant_id, country): (&str, Option<&str>),
+    (site, last): (&str, &str),
+    thresholds: &Thresholds,
+) -> anyhow::Result<Reading> {
+    let first = day_before(last, D90_DAYS - 1);
+    let languages = timada_pages::Command::new(store.clone(), tenant_id)
+        .languages()
+        .await?;
+    let others = languages
+        .as_ref()
+        .map(timada_pages::ShopLanguages::addressed)
+        .unwrap_or_default();
+    let only: Option<String> = match (country, &languages) {
+        (Some(country), Some(languages)) => Some(pages_of(country, languages)),
+        (Some(_), None) => Some(String::new()),
+        (None, _) => None,
+    };
+    let pages = top_pages(db, tenant_id, site, &first, last, D90_PAGES).await?;
+    let (now, before) = match &only {
+        None => (
+            search_totals(db, tenant_id, site, &first, last)
+                .await?
+                .impressions,
+            search_totals(
+                db,
+                tenant_id,
+                site,
+                &day_before(&first, D90_DAYS),
+                &day_before(&first, 1),
+            )
+            .await?
+            .impressions,
+        ),
+        Some(only) => {
+            let of = |pages: &[timada_google::SearchLine]| -> i64 {
+                pages
+                    .iter()
+                    .filter(|page| language_of(&page.key, &others) == only)
+                    .map(|page| page.impressions)
+                    .sum()
+            };
+            let earlier = top_pages(
+                db,
+                tenant_id,
+                site,
+                &day_before(&first, D90_DAYS),
+                &day_before(&first, 1),
+                D90_PAGES,
+            )
+            .await?;
+            (of(&pages), of(&earlier))
+        }
+    };
+    let mut landings = Landings::new(db, tenant_id, &others);
+    // Each category by what its pages did together, whatever they are
+    // worded in (a country's: at its own addresses alone).
+    let mut by_category: HashMap<String, (i64, i64)> = HashMap::new();
+    for page in pages {
+        if only
+            .as_ref()
+            .is_some_and(|only| language_of(&page.key, &others) != only)
+        {
+            continue;
+        }
+        if let Landing::Category { id, .. } = landings.of(&page.key).await? {
+            let sum = by_category.entry(id).or_default();
+            sum.0 += page.impressions;
+            sum.1 += page.weighted_position_milli;
+        }
+    }
+    let limit = thresholds.d90_position as i64 * 1_000 + 500;
+    let placed = by_category
+        .values()
+        .filter(|(impressions, weighted)| *impressions > 0 && weighted / impressions < limit)
+        .count();
+    Ok(Reading::Day90 {
+        read: true,
+        placed: placed as u64,
+        impressions: now.max(0) as u64,
+        impressions_before: before.max(0) as u64,
     })
 }
 
