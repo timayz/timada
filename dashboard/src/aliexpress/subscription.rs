@@ -8,7 +8,13 @@
 //! not answer, the store failed) is put off, not failed: the sweep of the
 //! node the item belongs to makes the next one ([`import_link`], #923), a
 //! few times over a day. Only what would go the same way again (AliExpress
-//! saying no, a shop not set up) fails the import at once.
+//! saying no, a shop not set up) fails the import at once. A request that
+//! waited more than ten minutes for its turn is put off the same way, so
+//! none is left « importing » with nobody to make it (#1102).
+//!
+//! An import ends when its draft is made. What the item costs delivered to
+//! each country the shop reads apart is read after it, away from the
+//! imports, at the products' lane's pace.
 //!
 //! When a shopper puts an imported item in a cart, the node the item belongs
 //! to reads it again, on a cursor of its own so a long import does not hold
@@ -41,9 +47,11 @@ pub const SUBSCRIPTION: &str = "timada-dashboard/aliexpress-import";
 /// The cursor identity of [`reads_subscription`], in the store.
 pub const READS_SUBSCRIPTION: &str = "timada-dashboard/aliexpress-reads";
 
-/// A request older than this is history being replayed (a node catching
-/// up): left alone, the merchant may ask again and the sweep comes back.
-const REQUEST_WINDOW_SECS: u64 = 10 * 60;
+/// A request older than this is not acted on by the saga: history being
+/// replayed (a node catching up), or a request that waited behind others.
+/// An import is then put off for the sweep ([`take_request`]); a cart's
+/// read is left, the payment reads the item anyway.
+pub(super) const REQUEST_WINDOW_SECS: u64 = 10 * 60;
 
 /// A cart add reads nothing when the item was tried this recently: each read
 /// spends a call or two of the app's day, and the payment reads it anyway.
@@ -77,19 +85,65 @@ async fn on_import_requested<E: Executor>(
     let aliexpress: Arc<Aliexpress> = context.extract();
     let media: Arc<Media> = context.extract();
     let store: Store = context.extract();
-    let now = crate::auth::now();
-    if now.saturating_sub(event.timestamp) > REQUEST_WINDOW_SECS {
-        return Ok(());
-    }
-    import_link(
+    take_request(
         &aliexpress,
         media,
         &store.0,
         &event.tenant,
         &event.aggregate_id,
+        crate::auth::now().saturating_sub(event.timestamp),
     )
-    .await?;
+    .await
+}
+
+/// What a request passed over reads as, until the sweep takes it.
+pub const WAITED_TOO_LONG: &str = "The import waited too long for its turn.";
+
+/// Imports the item a request asked for `age_secs` ago. One older than
+/// [`REQUEST_WINDOW_SECS`] is not imported here: it is put off, so the
+/// sweep of the node the item belongs to takes it within minutes and the
+/// merchant reads that it waits ([`put_off`]), and the requests behind it
+/// are not held up by it (#1102).
+pub(super) async fn take_request(
+    aliexpress: &Arc<Aliexpress>,
+    media: Arc<Media>,
+    store: &Evento,
+    tenant_id: &str,
+    link_id: &str,
+    age_secs: u64,
+) -> anyhow::Result<()> {
+    if age_secs > REQUEST_WINDOW_SECS {
+        return put_off(store, tenant_id, link_id).await;
+    }
+    import_link(aliexpress, media, store, tenant_id, link_id).await?;
     Ok(())
+}
+
+/// Puts off an import nobody took on, for the sweep to make. A link that
+/// is imported, failed, taken on or put off already is left as it is: on a
+/// node catching up on its history, that is every request it reads again.
+async fn put_off(store: &Evento, tenant_id: &str, link_id: &str) -> anyhow::Result<()> {
+    let links = timada_aliexpress::Command::new(store.clone(), tenant_id);
+    let Some(link) = links.load_link_by_id(link_id).await? else {
+        return Ok(());
+    };
+    if link.status != LinkStatus::Importing || link.started || link.retry_at.is_some() {
+        return Ok(());
+    }
+    match links
+        .defer_import(ALIEXPRESS_ACTOR, link_id, WAITED_TOO_LONG)
+        .await
+    {
+        Ok(again) => {
+            tracing::warn!(tenant = %tenant_id, link = %link_id, again, "an AliExpress import waited too long for its turn: left to the sweep");
+            Ok(())
+        }
+        // Another node put it off, or took it on, at the same moment.
+        Err(timada_aliexpress::AliexpressError::Write(
+            evento::WriteError::InvalidOriginalVersion,
+        )) => Ok(()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// Why an import made nothing.
@@ -120,7 +174,26 @@ impl Unmade {
 }
 
 /// Reads the item just imported for each country the shop reads apart, at
-/// the products' lane's pace.
+/// the products' lane's pace, away from the imports: two calls a country
+/// are minutes of the lane for a shop with a few countries, and the
+/// imports behind this one do not wait for them (#1102). A node that stops
+/// meanwhile loses nothing but time: the sweep reads every linked product
+/// by country at each of its reads.
+fn read_by_country_later(
+    aliexpress: &Arc<Aliexpress>,
+    store: &Evento,
+    tenant_id: &str,
+    link_id: &str,
+) {
+    let (aliexpress, store) = (aliexpress.clone(), store.clone());
+    let (tenant_id, link_id) = (tenant_id.to_owned(), link_id.to_owned());
+    tokio::spawn(async move {
+        if let Err(err) = read_by_country(&aliexpress, &store, &tenant_id, &link_id).await {
+            tracing::warn!(tenant = %tenant_id, link = %link_id, error = %err, "AliExpress product not read by country after its import");
+        }
+    });
+}
+
 async fn read_by_country(
     aliexpress: &Aliexpress,
     store: &Evento,
@@ -142,9 +215,11 @@ async fn read_by_country(
 /// Imports the item of the link `link_id` of the shop `tenant_id` if it is
 /// to import and no node took it on, and records how it went: imported,
 /// failed, or put off to be tried again. Whether this call took it on. The
-/// saga calls it for an import asked for, the sweep for one put off.
+/// saga calls it for an import asked for, the sweep for one put off. It
+/// ends when the draft is made: what the item costs delivered to each
+/// country the shop reads apart is read after it, on its own.
 pub async fn import_link(
-    aliexpress: &Aliexpress,
+    aliexpress: &Arc<Aliexpress>,
     media: Arc<Media>,
     store: &Evento,
     tenant_id: &str,
@@ -187,10 +262,7 @@ pub async fn import_link(
             tracing::info!(tenant = %tenant_id, ae_product_id = %link.ae_product_id, %product_id, "AliExpress product imported");
             // Then as delivered to each country the shop reads apart, so
             // what a sale there leaves is told from the first day (#970).
-            // The import does not stand on it: the next read tries again.
-            if let Err(err) = read_by_country(aliexpress, store, tenant_id, link_id).await {
-                tracing::warn!(tenant = %tenant_id, link = %link_id, error = %err, "AliExpress product not read by country after its import");
-            }
+            read_by_country_later(aliexpress, store, tenant_id, link_id);
         }
         Err(unmade) if unmade.passes => {
             let again = links
