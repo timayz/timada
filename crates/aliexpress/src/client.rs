@@ -32,6 +32,11 @@ pub const DEFAULT_AUTHORIZE_URL: &str = "https://api-sg.aliexpress.com/oauth/aut
 /// yes back).
 pub const ILLEGAL_ACCESS_TOKEN: &str = "IllegalAccessToken";
 
+/// The code of an answer that says AliExpress delivers an item to a country
+/// by no service an order could ship with ([`Client::delivery`]): none at
+/// all, or none that can be followed. AliExpress answered; the answer is no.
+pub const NOT_DELIVERED: &str = "not_delivered";
+
 /// Why a call came back without what it asked for.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("AliExpress refused ({code}): {message}")]
@@ -79,6 +84,13 @@ impl AeError {
     /// and the same call goes through with a token it takes.
     pub fn access_refused(&self) -> bool {
         self.code.eq_ignore_ascii_case(ILLEGAL_ACCESS_TOKEN)
+    }
+
+    /// Whether AliExpress answered that it delivers the item to the
+    /// country by nothing an order could ship with ([`NOT_DELIVERED`]): an
+    /// answer about that country, not a call that failed.
+    pub fn no_delivery(&self) -> bool {
+        self.code == NOT_DELIVERED
     }
 
     /// Whether AliExpress itself said no, with a code of its own: not the
@@ -629,7 +641,7 @@ impl Client {
                     describe_options(&options, &market.currency)
                 )
             };
-            return Err(AeError::new("freight", message));
+            return Err(AeError::new(NOT_DELIVERED, message));
         };
         Ok(Some(Delivery {
             sku_id: sku.id.clone(),

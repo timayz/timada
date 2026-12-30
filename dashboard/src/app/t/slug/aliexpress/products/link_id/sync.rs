@@ -70,6 +70,20 @@ pub async fn sync(cx: &Cx, Form(form): Form<Back>) -> Result<SeeOther> {
         {
             tracing::warn!(tenant = %tenant.id, link = %link_id, error = %err, "AliExpress product not read by country");
         }
+        // And what was kept for a country the shop no longer reads apart
+        // goes (#1104).
+        if matches!(read, SyncResult::Synced { .. }) {
+            let product_id = timada_aliexpress::Command::new(store.clone(), &tenant.id)
+                .load_link_by_id(&link_id)
+                .await?
+                .and_then(|link| link.product_id);
+            if let Some(product_id) = product_id
+                && let Err(err) =
+                    crate::country_reads::forget_after_read(&store, &db, &tenant, &product_id).await
+            {
+                tracing::warn!(tenant = %tenant.id, link = %link_id, error = %err, "what was kept for countries no longer read apart is not forgotten");
+            }
+        }
         Ok::<_, anyhow::Error>(read)
     });
     let read = match tokio::time::timeout(READ_WAIT, read).await {

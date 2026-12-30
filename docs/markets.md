@@ -424,7 +424,27 @@ what a sale there costs. Every other country is read as the shop's usual.
   product's own costs in that country (`ProductCosts::in_country`,
   `load_product_costs_in`). A read within the shop's price tolerance of
   what is kept writes nothing. A country the supplier does not deliver
-  the item to has its costs forgotten.
+  the item to has its costs forgotten, and its delivery time with them:
+  « it delivers this item nowhere there » is an answer, not a read that
+  failed (`AeError::no_delivery`). A quote in another currency than the
+  product's own is no cost of it either, as for the main read: a shop
+  that came to buy in dollars does not have 12.40 $ counted as 12.40 €.
+- **Both are forgotten once nothing reads the product for the country any
+  more** (#1104), or they would stand for ever, only a read writing them:
+  a product the merchant now stocks would go on telling a country the
+  supplier's days and counting the supplier's cost in its margins there.
+  The saga `timada-dashboard/country-reads`
+  (`dashboard/src/country_reads.rs`) hears the link to the supplier's item
+  end, the product archived or deleted, a country no longer priced apart
+  and a country that no longer says its costs, and forgets what was kept
+  (`CostForgotten`, and the country's delivery days set to none); a
+  country still read apart for the other reason keeps everything. Each
+  read of a linked product forgets what is kept for a country it no
+  longer reads (`forget_after_read`), which is what catches a shop that
+  comes to buy for that country. The product's own cost and delivery time
+  count there again. A person cannot type a product's cost or delivery
+  time for one country: with this, a product that is no longer the
+  supplier's is no dead end, it has one cost and one time everywhere.
 - **The VAT** in a price is the one of a sale there (`PriceVat::rate_in`):
   the United Kingdom's for a company registered there, none in any other
   country outside the EU, the country's own rate for a company in the

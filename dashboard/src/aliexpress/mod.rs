@@ -1160,9 +1160,13 @@ impl Aliexpress {
     ///
     /// `paced` waits for the products' lane before each country, as the
     /// sweep does; a member who asked is not kept waiting. A country
-    /// AliExpress does not deliver the item to has its costs forgotten:
-    /// the product's own count there again. One it did not answer for
-    /// keeps what it has.
+    /// AliExpress does not deliver the item to has its costs and its
+    /// delivery time forgotten: the product's own count there again. So
+    /// has one whose quotes are in another currency than the product's.
+    /// One it did not answer for keeps what it has. What is kept for a
+    /// country the shop no longer reads apart is forgotten by who calls
+    /// this with the read models at hand
+    /// ([`crate::country_reads::forget_after_read`]).
     pub async fn read_countries<E: evento::Executor + Clone>(
         &self,
         store: &E,
@@ -1178,12 +1182,7 @@ impl Aliexpress {
         let catalog = timada_catalog::Command::new(store.clone(), &tenant.id);
         let markets = catalog.load_markets().await?;
         let cost_based = catalog.load_cost_based_markets().await?;
-        let countries: std::collections::BTreeSet<String> = markets
-            .iter()
-            .map(|market| market.country.clone())
-            .chain(catalog.load_sale_costs().await?.countries.into_keys())
-            .filter(|country| !country.eq_ignore_ascii_case(&settings.ship_to_country))
-            .collect();
+        let countries = crate::country_reads::read_apart(store, tenant).await?;
         if countries.is_empty() {
             return Ok(done);
         }
@@ -1194,6 +1193,19 @@ impl Aliexpress {
         let (Some(product_id), true) = (link.product_id.as_deref(), link.is_linked()) else {
             return Ok(done);
         };
+        // A product archived or gone sells nowhere: nothing to keep of it.
+        // What its prices and costs are in is what a quote has to be in to
+        // count: the main read refuses any other, and so does this one, or
+        // a shop that came to buy in dollars would have 12.40 $ counted as
+        // 12.40 € in its margins there (#1104).
+        let Some(product) = catalog
+            .load_product(product_id)
+            .await?
+            .filter(|product| !product.is_archived() && !product.is_deleted())
+        else {
+            return Ok(done);
+        };
+        let quoted_in = product.currency().unwrap_or(&settings.currency).to_owned();
         let Some(client) = self.client_of(store, company)? else {
             return Ok(done);
         };
@@ -1223,13 +1235,16 @@ impl Aliexpress {
             let product = match read.await {
                 Ok(Some(product)) => product,
                 Ok(None) => {
-                    tracing::debug!(tenant = %tenant.id, link = %link.id, country = %country, "AliExpress says no delivery of the item to this country: its costs there are forgotten, its prices there stay");
-                    catalog
-                        .forget_supplier_costs(ALIEXPRESS_ACTOR, product_id, country)
-                        .await?;
-                    catalog
-                        .set_country_delivery_days(ALIEXPRESS_ACTOR, product_id, country, None)
-                        .await?;
+                    tracing::debug!(tenant = %tenant.id, link = %link.id, country = %country, "AliExpress no longer sells the item: its costs and its delivery time there are forgotten, its prices there stay");
+                    crate::country_reads::forget(store, &tenant.id, product_id, country).await?;
+                    continue;
+                }
+                // No delivery there is an answer, as an item no longer
+                // sold is: the supplier's cost and days for the country
+                // are nobody's any more.
+                Err(err) if err.no_delivery() => {
+                    tracing::debug!(tenant = %tenant.id, link = %link.id, country = %country, answer = %err.message, "AliExpress delivers the item to this country by nothing an order could ship with: its costs and its delivery time there are forgotten");
+                    crate::country_reads::forget(store, &tenant.id, product_id, country).await?;
                     continue;
                 }
                 Err(err) => {
@@ -1245,12 +1260,8 @@ impl Aliexpress {
                 product.ships_from.as_deref(),
             )
             .await?;
-            let costs = timada_aliexpress::supplier_costs(
-                &link,
-                &product,
-                &settings.currency,
-                borders.at(),
-            );
+            let costs =
+                timada_aliexpress::supplier_costs(&link, &product, &quoted_in, borders.at());
             // How long the service an order would ship with takes there:
             // what a shopper of that country is shown (#970).
             catalog
@@ -1289,7 +1300,7 @@ impl Aliexpress {
             let amounts = timada_aliexpress::cost_amounts(
                 &link,
                 &product,
-                &settings.currency,
+                &quoted_in,
                 Pricer {
                     pricing,
                     at_border: borders.at(),
@@ -1305,7 +1316,7 @@ impl Aliexpress {
                 &tenant.id,
                 product_id,
                 market,
-                &settings.currency,
+                &quoted_in,
                 amounts,
                 crate::auth::now(),
             )
