@@ -681,6 +681,27 @@ test("a shop says what its goods and its sales cost, reads each margin, and its 
   await expect(page.getByRole("status")).toContainText("The country counts the shop's usual costs.");
   await expect(page.locator('[data-country-line="DE"]')).toHaveCount(0);
   await expect(britain).toHaveCount(1);
+  // One figure recorded for the United Kingdom from a blank form drops
+  // none of the others: the form comes back open on what it said.
+  await page.goto(`/t/${slug}/costs`);
+  await there.getByLabel("Country").selectOption("GB");
+  await there.getByLabel("A parcel sent there (EUR)").fill("3");
+  await there.getByRole("button", { name: "Record this country" }).click();
+  await expect(page.getByRole("status")).toContainText("This country said its costs already");
+  await expect(page).toHaveURL(/country=GB/);
+  await expect(there.getByLabel("Payment fee there, in % of the amount paid")).toHaveValue("3.25");
+  await expect(there.getByLabel("A parcel sent there (EUR)")).toHaveValue("");
+  await there.getByLabel("A parcel sent there (EUR)").fill("3");
+  await there.getByRole("button", { name: "Record this country" }).click();
+  await expect(page.getByRole("status")).toContainText("The country's costs are saved.");
+  await expect(britain).toContainText("United Kingdom: sending a parcel 3.00 €, nothing at the border, payment fee 3.25 % and 0.25 €, 2.00 % to turn the payment into EUR.");
+  // Back to what it said, from its own form.
+  await britain.getByRole("link", { name: "Change" }).click();
+  await expect(there.getByLabel("A parcel sent there (EUR)")).toHaveValue("3.00");
+  await there.getByLabel("A parcel sent there (EUR)").fill("");
+  await there.getByRole("button", { name: "Record this country" }).click();
+  await expect(page.getByRole("status")).toContainText("The country's costs are saved.");
+  await expect(britain).toContainText("United Kingdom: nothing at the border, payment fee 3.25 % and 0.25 €, 2.00 % to turn the payment into EUR.");
 
   // The mug: no margin until it has a cost.
   await page.goto(mugUrl);

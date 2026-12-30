@@ -101,6 +101,18 @@ pub fn costs_url(cx: &Cx, slug: &str, error: Option<&str>, message: Option<&str>
 #[derive(serde::Serialize)]
 struct OpenCountry<'a> {
     country: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+}
+
+/// The page with its form open on what `country` said, and a word above.
+pub fn country_costs_url(cx: &Cx, slug: &str, country: &str, message: &str) -> String {
+    href!(index, slug: slug.to_owned())
+        .query(OpenCountry {
+            country,
+            message: Some(message),
+        })
+        .resolve(cx)
 }
 
 /// A share typed as a percentage (`1.5`), in basis points; `None` for
@@ -278,7 +290,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                         ": " (line.says.join(", ")) "."
                                     </span>
                                     <span class="flex items-center gap-3">
-                                        <a class=(LINK) href=(href!(index, slug: slug.clone()).query(OpenCountry { country: &line.code }).resolve(cx))>
+                                        <a class=(LINK) href=(href!(index, slug: slug.clone()).query(OpenCountry { country: &line.code, message: None }).resolve(cx))>
                                             "Change" <span class="sr-only">" the costs of " (&line.name)</span>
                                         </a>
                                         if can_manage {
@@ -296,6 +308,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     }
                     <form method="post" action=(href!(country::country, slug: slug.clone())) data-country-costs-form="">
                         <fieldset disabled=(!can_manage) class="flex max-w-xl flex-col gap-4">
+                            if let Some(opened) = &opened {
+                                <input type="hidden" name="opened" value=(opened) />
+                            }
                             field(
                                 field_label(attrs: attributes! { for="there-country" }, "Country")
                                 select(
