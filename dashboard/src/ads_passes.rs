@@ -269,7 +269,13 @@ impl AdsPasses {
                 command
                     .record_ads_check(READER, tenant_id, customer_id, &first, &last, behind, calls)
                     .await?;
-                crate::campaigns::note_shown(&self.store, tenant_id, customer_id, &shown).await?;
+                crate::campaigns::note_shown(
+                    &self.store,
+                    tenant_id,
+                    (customer_id, &account.time_zone),
+                    &shown,
+                )
+                .await?;
                 tracing::debug!(tenant = %tenant_id, days = recorded, behind, "Google Ads read");
             }
             // Recorded on the connection, or nothing to read with.
@@ -287,7 +293,7 @@ impl AdsPasses {
 
     /// Asks Google Ads its four reports over the days, and records each
     /// day whose numbers are new or moved. `shown` gets, by campaign, the
-    /// first of the days on which it showed an ad.
+    /// days on which it showed an ad, the oldest first.
     async fn fetch(
         &self,
         command: &Command<Executor>,
@@ -295,7 +301,7 @@ impl AdsPasses {
         account: &AdsAccount,
         (first, last): (&str, &str),
         calls: &AtomicU32,
-        (recorded, shown): (&mut usize, &mut BTreeMap<String, String>),
+        (recorded, shown): (&mut usize, &mut BTreeMap<String, Vec<String>>),
     ) -> Result<(), Stopped> {
         let google = &self.google;
         let mut rows = AdsRows::default();
@@ -328,9 +334,11 @@ impl AdsPasses {
                 .iter()
                 .filter(|row| row.numbers.impressions > 0)
             {
-                shown
-                    .entry(row.campaign_id.clone())
-                    .or_insert_with(|| day.day.clone());
+                let days = shown.entry(row.campaign_id.clone()).or_default();
+                // A campaign has a row a device.
+                if days.last() != Some(&day.day) {
+                    days.push(day.day.clone());
+                }
             }
             let written = command
                 .record_ads_day(READER, &connection.tenant_id, &account.customer_id, day)

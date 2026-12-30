@@ -22,7 +22,10 @@
 //! A campaign created paused is set running by a member, here (the host
 //! then tells Google Ads) or at Google Ads itself (the daily read then
 //! sees it showing ads). Either way the moment it went live is recorded
-//! once: what comes after counts its days from it.
+//! once: what comes after counts its days from it. A campaign the host
+//! paused keeps when ([`CampaignState::last_paused_at`]): Google Ads
+//! goes on telling of the days before, on which it was shown, and those
+//! say nothing of a campaign paused since.
 
 use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Event};
 
@@ -87,6 +90,10 @@ pub struct CampaignState {
     /// Unix seconds since when the host holds it paused, and why; `None`
     /// once a member asked for it to run again.
     pub paused: Option<(u64, String)>,
+    /// Unix seconds of the last time the host paused it, whatever was
+    /// asked since: what Google Ads says of the days up to it tells
+    /// nothing of whether it runs now.
+    pub last_paused_at: Option<u64>,
     /// Why Google Ads did not take the host's pause, the last time: it may
     /// still run there.
     pub pause_error: Option<String>,
@@ -346,6 +353,7 @@ async fn on_paused(event: Event<Paused>, campaign: &mut CampaignState) -> anyhow
     campaign.pause_requested = false;
     campaign.live_at = None;
     campaign.paused = Some((event.timestamp, event.data.reason.to_owned()));
+    campaign.last_paused_at = Some(event.timestamp);
     campaign.pause_error = None;
     Ok(())
 }
@@ -723,7 +731,8 @@ impl<E: Executor> Command<E> {
     /// Records that the campaign of the stream `id`, number `campaign_id` at
     /// Google Ads, runs since `at` (unix seconds). Whether it was written:
     /// one that runs already, or another campaign than the one recorded,
-    /// is left alone.
+    /// is left alone. It never runs since before it was created, nor since
+    /// before the host last paused it.
     pub async fn record_live(
         &self,
         actor: &str,
@@ -741,8 +750,11 @@ impl<E: Executor> Command<E> {
                 return Ok(false);
             }
             write.event(&WentLive {
-                // Never before it existed: a clock that disagrees.
-                at: at.max(campaign.created_at),
+                // Never before it existed (a clock that disagrees), nor
+                // before its last pause: it was set running after it.
+                at: at
+                    .max(campaign.created_at)
+                    .max(campaign.last_paused_at.unwrap_or(0)),
                 noticed_by: actor.to_owned(),
             });
             Ok(true)

@@ -44,7 +44,9 @@
 //! `LiveRequested` is the intent, and [`subscription`] tells Google Ads,
 //! then records since when it runs. One set running at Google Ads itself is
 //! noticed by the daily read ([`note_shown`]), on the first day it showed
-//! an ad. A running one is paused the same way (`PauseRequested`).
+//! an ad. A running one is paused the same way (`PauseRequested`), and
+//! stays paused: the days before its pause, which the daily read goes on
+//! asking about, do not set it running again.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -1570,25 +1572,45 @@ pub(crate) async fn set_live(store: &Executor, google: &Google, id: &str) -> any
 }
 
 /// Records as running the shop's paused campaigns that the daily read saw
-/// showing ads: `shown` is, by Google Ads' number of a campaign, the first
-/// day (`2026-11-20`) among the ones just read on which it was shown. A
-/// member set them running at Google Ads itself.
+/// showing ads: `shown` is, by Google Ads' number of a campaign, the days
+/// (`2026-11-20`, the oldest first) among the ones just read on which it
+/// was shown, as the account's clocks (`time_zone`) count them. A member
+/// set them running at Google Ads itself, and the first of those days is
+/// when.
+///
+/// The read asks the last days again, so a campaign paused from here
+/// yesterday is told as shown the day before: the days up to its last
+/// pause, the pause's own included, say nothing of it. Only a day after
+/// tells that it was set running again.
 pub async fn note_shown(
     store: &Executor,
     tenant_id: &str,
-    customer_id: &str,
-    shown: &BTreeMap<String, String>,
+    (customer_id, time_zone): (&str, &str),
+    shown: &BTreeMap<String, Vec<String>>,
 ) -> anyhow::Result<()> {
     if shown.is_empty() {
         return Ok(());
     }
+    let zone = jiff::tz::TimeZone::get(time_zone).unwrap_or(jiff::tz::TimeZone::UTC);
     let connections = connections(store.clone());
     for campaign in connections.load_campaigns(tenant_id).await? {
         if campaign.live_at.is_some() || campaign.customer_id != customer_id {
             continue;
         }
+        // The day it was last paused on, as the account counts its days.
+        let paused_on = campaign
+            .last_paused_at
+            .and_then(|at| jiff::Timestamp::from_second(at as i64).ok())
+            .map(|at| at.to_zoned(zone.clone()).date().to_string());
         let Some(at) = shown
             .get(&campaign.campaign_id)
+            .into_iter()
+            .flatten()
+            .find(|day| {
+                paused_on
+                    .as_deref()
+                    .is_none_or(|paused_on| day.as_str() > paused_on)
+            })
             .and_then(|day| timada_core::civil::parse_date(day))
         else {
             continue;

@@ -492,7 +492,12 @@ Either way `WentLive` is written once, with the moment. The
 alone for its first 21 days.
 
 A running campaign is paused from the page the same way
-(`PauseRequested`, then `Paused`), and set running again.
+(`PauseRequested`, then `Paused`), and set running again. The daily read
+asks the last fourteen days again, so the day after a pause it still tells
+of days on which the campaign was shown: the days up to the pause, its own
+included, say nothing of it, and it stays paused. A day after the pause on
+which it showed an ad tells that it was set running again at Google Ads,
+and is recorded as when.
 
 A campaign's structure is created, never changed, from timada: its bids
 are tuned by [rounds](#tuning-rounds-692), the rest by hand at Google Ads. A
