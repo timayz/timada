@@ -87,10 +87,9 @@ pub(crate) async fn settle_sale(
         ]),
     )
     .await?;
-    let profits = order
-        .costs
-        .as_ref()
-        .and_then(|costs| costs.line_profits(&order.lines, order.total_cents));
+    // What each line left of what the lines the order holds were charged:
+    // goods that left a paid order took their money with them.
+    let profits = order.line_profits();
     for (n, line) in order.lines.iter().enumerate() {
         execute(
             tx,

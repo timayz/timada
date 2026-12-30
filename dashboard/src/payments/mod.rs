@@ -20,6 +20,7 @@
 //! `[payments]` section no tenant takes payments.
 
 mod capture;
+pub(crate) mod costs;
 mod endpoint;
 #[cfg(test)]
 pub mod fake;

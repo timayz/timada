@@ -642,7 +642,7 @@ async fn harness_on<G: PaymentGateway + 'static>(
         checkout_answers = Some(checkouts.start());
     }
     for builder in [
-        payments::order_payments_subscription(subscribed.clone(), platform.clone()),
+        payments::order_payments_subscription(subscribed.clone(), platform.clone(), rates.clone()),
         timada_orders::discount_usage_subscription(platform.clone()),
         timada_orders::stock_usage_subscription(platform.clone()),
         invoicing::subscription(
@@ -4829,6 +4829,100 @@ async fn a_replaced_order_is_charged_what_it_is_worth_and_invoiced_as_sent() {
     );
     assert!(order.replacement_offers.is_empty());
     assert!(h.stripe.cancelled.lock().unwrap().contains(&payment_id));
+    h.finish().await;
+}
+
+/// A held order of 25.00 € keeps the VAT and the payment's fee of 25.00 €.
+/// Cheaper cups are sent in place of its mugs: it is worth 20.00 €, and
+/// its costs are said again for that, as its invoice will say (#1082).
+#[tokio::test]
+async fn a_held_order_made_cheaper_keeps_the_vat_and_the_fee_of_what_it_is_worth() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let store = h.store(&acme);
+    let orders = timada_orders::Command::new(store.clone(), &acme.id);
+    let catalog = timada_catalog::Command::new(store.clone(), &acme.id);
+    *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
+    let cup = catalog
+        .create_product(
+            "alice",
+            CreateProduct {
+                name: "Cup".into(),
+                slug: None,
+            },
+        )
+        .await
+        .unwrap();
+    catalog
+        .price_product("alice", &cup.id, 1000, "EUR")
+        .await
+        .unwrap();
+    catalog.set_cost("alice", &cup.id, Some(300)).await.unwrap();
+    catalog.publish_product("alice", &cup.id).await.unwrap();
+    let cup = catalog.load_product(&cup.id).await.unwrap().unwrap();
+    let mut choice =
+        timada_orders::ReplacementChoice::of(&timada_catalog::Sellable::of(&cup), None, None, None)
+            .unwrap();
+    choice.unit_cost_cents = Some(300);
+    let (cart_id, mug) = h.cart(&acme).await;
+    catalog.set_cost("alice", &mug, Some(400)).await.unwrap();
+    catalog
+        .set_sale_costs(
+            "alice",
+            timada_catalog::ShopCosts {
+                currency: "EUR".into(),
+                shipping_cents: 300,
+                import_cents: 0,
+                import_bps: 0,
+                supplier_tax_bps: 0,
+                fixed_cents: 50,
+                payment_fee_bps: 150,
+                payment_fee_cents: 25,
+                conversion_bps: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let PaymentAnswer::Requested(payment) = h.ask(&acme, &cart_id, Some(2500)).await else {
+        panic!("a payment is opened");
+    };
+    h.stripe.authorize(&payment.payment_id);
+    let body = authorized(&payment.payment_id);
+    let Outcome::Placed { order_id } = h.webhook(&acme, &body, signed(&body)).await else {
+        panic!("the order is placed");
+    };
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let costs = order.costs.clone().expect("the sale's costs");
+    // 20 % in 25.00 €; 1.5 % of it and 0.25 €.
+    assert_eq!((costs.vat_cents, costs.payment_fee_cents), (417, 63));
+
+    let at = now() as u64;
+    orders
+        .offer_replacement("alice", &order_id, &mug, None, vec![choice], at, 7 * 86_400)
+        .await
+        .unwrap();
+    orders
+        .accept_replacement(STOREFRONT_ACTOR, &order_id, &mug, None, &cup.id, None, at)
+        .await
+        .unwrap();
+    let costs = eventually(async || {
+        let order = orders.load_order(&order_id).await.unwrap().unwrap();
+        let costs = order.costs.clone().unwrap();
+        (costs.vat_cents != 417).then_some((order.total_cents, costs))
+    })
+    .await;
+    assert_eq!(costs.0, 2000);
+    let costs = costs.1;
+    assert_eq!(costs.unit_costs, vec![Some(300)]);
+    // 20 % in 20.00 €; 1.5 % of it and 0.25 €.
+    assert_eq!((costs.vat_cents, costs.payment_fee_cents), (333, 55));
+    assert_eq!((costs.shipping_cents, costs.fixed_cents), (300, 50));
+    let order = h.paid(&acme, &order_id).await;
+    assert_eq!(
+        order.profit_cents(),
+        Some(2000 - 2 * 300 - 300 - 50 - 55 - 333)
+    );
     h.finish().await;
 }
 

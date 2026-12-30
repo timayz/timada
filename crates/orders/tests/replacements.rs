@@ -1,6 +1,7 @@
 mod common;
 
 use common::*;
+use timada_core::db::Db;
 use timada_core::page::PageFrom;
 use timada_discounts::{CreateDiscount, DiscountValue};
 use timada_orders::{
@@ -2133,4 +2134,184 @@ async fn goods_leaving_a_held_order_under_a_code_take_off_what_was_told() {
         after.replacement_less_cents(&after.lines[0].product_id, None, None),
         0
     );
+}
+
+/// A paid order of A at 20.00 (cost 8.00) and B at 30.00 (cost 15.00),
+/// placed with its supplier and its money taken. The order, A and B.
+async fn paid_a_and_b(orders: &Orders, catalog: &Catalog) -> (String, String, String) {
+    let a = product(catalog, "A", 2000, "EUR").await;
+    let b = product(catalog, "B", 3000, "EUR").await;
+    catalog.set_cost(ALICE, &a, Some(800)).await.unwrap();
+    catalog.set_cost(ALICE, &b, Some(1500)).await.unwrap();
+    let cart_id = cart_with(orders, &a, 1).await;
+    orders
+        .add_to_cart(SHOPPER, &cart_id, item(&b, None, 1))
+        .await
+        .unwrap();
+    let request_id = orders
+        .request_checkout(SHOPPER, &cart_id, checkout())
+        .await
+        .unwrap();
+    let mut pending = orders
+        .pending_payment(&cart_id, &request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    pending.supplier = Some("aliexpress".into());
+    let payment = timada_orders::Payment {
+        provider: timada_orders::PROVIDER_STRIPE.into(),
+        payment_id: format!("pi_{request_id}"),
+        amount_cents: pending.total_cents,
+        currency: pending.currency.clone(),
+        capture_before: None,
+    };
+    orders
+        .record_payment_request(
+            DASHBOARD,
+            &cart_id,
+            pending,
+            timada_orders::OpenedPayment {
+                provider: timada_orders::PROVIDER_STRIPE.into(),
+                payment_id: payment.payment_id.clone(),
+                client_secret: "secret".into(),
+                publishable_key: "pk_test".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let order_id = orders
+        .place_order(DASHBOARD, &cart_id, payment, None)
+        .await
+        .unwrap()
+        .order_id;
+    orders
+        .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", 0)
+        .await
+        .unwrap();
+    capture(orders, &order_id).await;
+    (order_id, a, b)
+}
+
+/// What the sales report holds of each line of the shop's orders: the
+/// product's name and what the line left.
+async fn line_profits_told(executor: &evento::Turso, db: &Db) -> Vec<(String, Option<i64>)> {
+    timada_orders::read_model_subscription::<evento::Turso>(db.clone())
+        .run_once(executor)
+        .await
+        .unwrap();
+    db.fetch_all(
+        "SELECT name, profit_cents FROM orders_sale_lines WHERE tenant_id = ?1 ORDER BY name",
+        (TENANT,),
+    )
+    .await
+    .unwrap()
+}
+
+/// The supplier closes B of a paid order and the shopper takes the 30.00
+/// back: A, which stays, left the 12.00 it left as sold, not the 42.00 of
+/// a total that still holds what went back for B (#1082).
+#[tokio::test]
+async fn a_line_that_stays_does_not_earn_what_went_back_for_one_that_left() {
+    let (executor, db) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, a, b) = paid_a_and_b(&orders, &catalog).await;
+    let sold = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(sold.line_profits(), Some(vec![1200, 1500]));
+    assert_eq!(
+        line_profits_told(&executor, &db).await,
+        vec![("A".to_owned(), Some(1200)), ("B".to_owned(), Some(1500))]
+    );
+
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &b, None, "aliexpress", "Closed.")
+        .await
+        .unwrap();
+    orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &b,
+            None,
+            vec![choice("cup", "Cup", 3000)],
+            now(),
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    orders
+        .decline_replacement(SHOPPER, &order_id, &b, None, now())
+        .await
+        .unwrap();
+    let after = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(after.total_cents, 5000, "what was charged");
+    assert_eq!(after.pending_refund.as_ref().unwrap().amount_cents, 3000);
+    assert_eq!(after.charged_for_goods_gone(), 3000);
+    assert_eq!(after.line_profits(), Some(vec![1200]));
+    // The order's own profit is as it was sold, less B's goods: the
+    // refund comes off it where it is told.
+    assert_eq!(after.profit_cents(), Some(5000 - 800));
+    assert_eq!(
+        line_profits_told(&executor, &db).await,
+        vec![("A".to_owned(), Some(1200))]
+    );
+    // A, replaced in its turn by a cheaper product at the price paid,
+    // still shares what the lines the order holds were charged.
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_1", 3000)
+        .await
+        .unwrap();
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &a, None, "aliexpress", "Closed.")
+        .await
+        .unwrap();
+    let mut cup = choice("cup", "Cup", 1500);
+    cup.unit_cost_cents = Some(500);
+    orders
+        .offer_replacement(ALICE, &order_id, &a, None, vec![cup], now(), ANSWER_SECS)
+        .await
+        .unwrap();
+    orders
+        .accept_replacement(SHOPPER, &order_id, &a, None, "cup", None, now())
+        .await
+        .unwrap();
+    let after = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(after.charged_for_goods_gone(), 3000);
+    // Sent at the 20.00 paid, for goods that cost 5.00: the 5.00 of
+    // difference is a refund of the order's.
+    assert_eq!(after.line_profits(), Some(vec![1500]));
+}
+
+/// With a discount code: what went back for the goods that left is what
+/// they were charged, the code's share taken off, and the line that stays
+/// keeps the share of the total it had.
+#[tokio::test]
+async fn goods_that_left_a_discounted_order_take_what_they_were_charged() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let (order_id, mug, _) = paid(&orders, &catalog, &executor).await;
+    // Two mugs at 12.50 and a plate at 9.00, 10 % off: 30.60.
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.charged_for_goods_gone(), 0);
+    orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &mug,
+            None,
+            vec![choice("cup", "Cup", 800)],
+            now(),
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    orders
+        .decline_replacement(SHOPPER, &order_id, &mug, None, now())
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.total_cents, 3060);
+    // 25.00 of mugs, 22.50 charged with the code: 8.10 is the plate's.
+    assert_eq!(order.charged_for_goods_gone(), 2250);
 }
