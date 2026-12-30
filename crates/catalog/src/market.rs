@@ -214,6 +214,30 @@ impl PriceBasis {
     }
 }
 
+impl PriceBasis {
+    /// Whether the prices worked out from this stand for `read`, what a
+    /// later read of the supplier gives to start from: the same rule, the
+    /// same things with the same reductions, and no amount further than
+    /// `tolerance_bps` (hundredths of a percent) from the one these prices
+    /// came from. The amount kept is the one compared with, so moves that
+    /// add up are not each let through on their own. With no tolerance
+    /// this is [`Self::same_source`].
+    pub fn stands_for(&self, read: &PriceBasis, tolerance_bps: u32) -> bool {
+        let near = |kept: u64, read: u64| {
+            u128::from(kept.abs_diff(read)) * 10_000 <= u128::from(kept) * u128::from(tolerance_bps)
+        };
+        self.currency == read.currency
+            && self.multiplier_bps == read.multiplier_bps
+            && self.ending == read.ending
+            && self.amounts.len() == read.amounts.len()
+            && self.amounts.iter().zip(&read.amounts).all(|(kept, read)| {
+                kept.variant_id == read.variant_id
+                    && kept.compare_at_cents == read.compare_at_cents
+                    && near(kept.amount_cents, read.amount_cents)
+            })
+    }
+}
+
 /// What a product costs in a country the shop prices apart, as a cart, a
 /// page or a feed reads it: the market's currency, and the amount of each
 /// thing that has one there.
@@ -330,6 +354,42 @@ mod tests {
         // 10 % dearer first: 47.60 → 47.90.
         assert_eq!(market(11_000, PriceEnding::Ninety).price(4327), 4790);
         assert_eq!(market(SAME_PRICE_BPS, PriceEnding::Cent).price(4327), 4327);
+    }
+
+    #[test]
+    fn prices_stand_for_a_read_within_the_tolerance_of_what_they_came_from() {
+        let basis = |cents: u64| PriceBasis {
+            currency: "EUR".into(),
+            amounts: vec![CountryAmount {
+                variant_id: Some("a".into()),
+                amount_cents: cents,
+                compare_at_cents: None,
+            }],
+            multiplier_bps: SAME_PRICE_BPS,
+            ending: "90".into(),
+            rate_micros: 867_100,
+            rate_day: "2026-06-15".into(),
+        };
+        let kept = basis(1000);
+        // Within two percent, whatever the day's rate; not beyond.
+        assert!(kept.stands_for(&basis(1020), 200));
+        assert!(kept.stands_for(&basis(980), 200));
+        assert!(!kept.stands_for(&basis(1021), 200));
+        // No tolerance: the very same amounts.
+        assert!(kept.stands_for(&basis(1000), 0));
+        assert!(!kept.stands_for(&basis(1001), 0));
+        // Another rule, or another thing, never stands.
+        let dearer = PriceBasis {
+            multiplier_bps: 11_000,
+            ..basis(1000)
+        };
+        assert!(!kept.stands_for(&dearer, 200));
+        let mut other = basis(1000);
+        other.amounts[0].variant_id = Some("b".into());
+        assert!(!kept.stands_for(&other, 200));
+        let mut more = basis(1000);
+        more.amounts.push(more.amounts[0].clone());
+        assert!(!kept.stands_for(&more, 200));
     }
 
     #[test]
