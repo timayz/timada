@@ -2,11 +2,14 @@
 //! shoppers (#973). Its own page is gone (a draft, or archived); this one
 //! says so and shows the nearest products still on sale, from the pages it
 //! was filed on, nearest in price first. A cart line of it links here by
-//! the product's id, as it no longer has a slug to go by. Kept out of
-//! search engines. A product on sale again sends back to its own page, and
-//! one the shop never had is a 404.
+//! the product's id, as it no longer has a slug to go by. A cart line of a
+//! product whose shelf is empty links here too, by its slug (#1134): the
+//! page then says it is out of stock, and shows the products filed with it
+//! that can be bought. Kept out of search engines. A product that can be
+//! bought (again) sends back to its own page, and one the shop never had
+//! is a 404.
 
-use timada_storefront::{menu, nearest_on_sale, product_by_slug, shop_paths};
+use timada_storefront::{menu, nearest_on_sale, product_by_slug, related_products, shop_paths};
 use topcoat::{
     Result,
     context::Cx,
@@ -32,29 +35,44 @@ pub fn retire_href(cx: &Cx, key: &str) -> String {
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let key = slug(cx);
-    // On sale (again): its own page shows it.
-    if let Some(product) = product_by_slug(cx, key).await? {
-        let paths = shop_paths(cx).await?;
-        let own = timada_storefront::filed_href(cx, paths, &product.categories, &product.slug);
-        return Err(redirect(own).into());
-    }
-    let Some(near) = nearest_on_sale(cx, key, NEAREST).await? else {
-        return Err(not_found().into());
+    let (near, sold_out) = match product_by_slug(cx, key).await? {
+        // To buy (again): its own page shows it.
+        Some(product) if product.in_stock => {
+            let paths = shop_paths(cx).await?;
+            let own = timada_storefront::filed_href(cx, paths, &product.categories, &product.slug);
+            return Err(redirect(own).into());
+        }
+        // On sale with nothing left: the ones filed with it that have.
+        Some(product) => {
+            let mut near = related_products(cx, &product, NEAREST * 2).await?;
+            near.retain(|product| product.in_stock);
+            near.truncate(NEAREST as usize);
+            (near, true)
+        }
+        None => match nearest_on_sale(cx, key, NEAREST).await? {
+            Some(near) => (near, false),
+            None => return Err(not_found().into()),
+        },
     };
     let nav = menu(cx).await?;
-    let title = t!(off_sale_title).resolve(cx);
+    let (heading, text, none) = if sold_out {
+        (t!(sold_out_title), t!(sold_out_text), t!(sold_out_none))
+    } else {
+        (t!(off_sale_title), t!(off_sale_text), t!(off_sale_none))
+    };
+    let title = heading.clone().resolve(cx);
 
     Ok(view! {
         document(
             title: &title,
             nav: &nav,
             noindex: true,
-            <div class="wrap" data-off-sale="">
-                <h1>(t!(off_sale_title))</h1>
+            <div class="wrap" data-off-sale=(if sold_out { "sold_out" } else { "off_sale" })>
+                <h1>(heading)</h1>
                 if near.is_empty() {
-                    <p data-off-sale-none="">(t!(off_sale_none))</p>
+                    <p data-off-sale-none="">(none)</p>
                 } else {
-                    <p>(t!(off_sale_text))</p>
+                    <p>(text)</p>
                     <ul class="rail four" data-off-sale-nearest="">
                         for product in &near {
                             product_card(product: product)

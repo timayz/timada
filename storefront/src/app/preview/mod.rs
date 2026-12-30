@@ -1166,6 +1166,83 @@ mod tests {
         store.shutdown().await;
     }
 
+    /// A product taken off sale sends its shoppers to the nearest ones
+    /// still on sale from the address it was sold at, under its category,
+    /// as from its own route (#1134); one whose shelf is empty has that
+    /// page too, for the cart to link, and one to buy does not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_product_off_sale_leads_to_the_nearest_from_every_address_it_had() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let store = Store::preview(pages(Preview::at(&url))).await.unwrap();
+        let service = RouterService::new(crate::app::router(
+            store.clone(),
+            Key::generate(),
+            Vec::new(),
+        ));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(topcoat::serve_until(listener, service, async {
+            let _ = stopped.await;
+        }));
+        let browser = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let page = async |path: &str| {
+            let answer = browser.get(format!("{url}{path}")).send().await.unwrap();
+            let status = answer.status().as_u16();
+            let to = answer
+                .headers()
+                .get("location")
+                .map(|to| to.to_str().unwrap().to_owned());
+            (status, to, answer.text().await.unwrap())
+        };
+        let sample = store.sample().unwrap().clone();
+
+        // The sample's candlestick was taken off sale; it was filed under
+        // a category, so its address was under that category's path.
+        let gone = "bougeoir-en-laiton";
+        let retired = format!("/p/{gone}/retire");
+        for asked in [
+            format!("/p/{gone}"),
+            format!("/decoration/{gone}"),
+            format!("/decoration/{gone}?utm_source=mail"),
+        ] {
+            let (status, to, _) = page(&asked).await;
+            assert_eq!(
+                (status, to.as_deref()),
+                (307, Some(retired.as_str())),
+                "{asked}"
+            );
+        }
+        let (status, _, html) = page(&retired).await;
+        assert_eq!(status, 200);
+        assert!(html.contains(r#"data-off-sale="off_sale""#), "{html}");
+        assert!(html.contains("data-off-sale-nearest"), "{html}");
+        // Nothing the shop ever had: a 404, at a path as at the route.
+        for never in [
+            "/decoration/jamais-vu",
+            "/p/jamais-vu",
+            "/p/jamais-vu/retire",
+        ] {
+            assert_eq!(page(never).await.0, 404, "{never}");
+        }
+
+        // On sale with nothing left: the page says so. To buy: its own.
+        let sold_out = &sample.products.sold_out;
+        let (status, _, html) = page(&format!("/p/{sold_out}/retire")).await;
+        assert_eq!(status, 200);
+        assert!(html.contains(r#"data-off-sale="sold_out""#), "{html}");
+        let simple = &sample.products.simple;
+        let (status, to, _) = page(&format!("/p/{simple}/retire")).await;
+        assert_eq!(status, 307);
+        assert!(to.is_some_and(|to| to.ends_with(&format!("/{simple}"))));
+
+        let _ = stop.send(());
+        server.await.unwrap().unwrap();
+        store.shutdown().await;
+    }
+
     #[test]
     fn every_starting_text_has_a_title_and_a_body() {
         for (slug, text) in OWN_PAGES {

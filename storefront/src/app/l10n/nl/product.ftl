@@ -30,4 +30,7 @@ product_related = Vergelijkbare producten
 off_sale_title = Niet meer te koop
 off_sale_text = Dit product is niet meer te koop. Dit zijn de meest vergelijkbare die dat nog wel zijn.
 off_sale_none = Dit product is niet meer te koop, en op dit moment is er niets vergelijkbaars te koop.
+sold_out_title = Niet op voorraad
+sold_out_text = Dit product is niet op voorraad. Dit zijn de meest vergelijkbare die wel leverbaar zijn.
+sold_out_none = Dit product is niet op voorraad, en op dit moment is er niets vergelijkbaars leverbaar.
 off_sale_all = De hele winkel bekijken

@@ -30,4 +30,7 @@ product_related = Ähnliche Produkte
 off_sale_title = Nicht mehr im Verkauf
 off_sale_text = Dieser Artikel ist nicht mehr im Verkauf. Hier sind die ähnlichsten, die es noch sind.
 off_sale_none = Dieser Artikel ist nicht mehr im Verkauf, und derzeit ist nichts Ähnliches erhältlich.
+sold_out_title = Nicht vorrätig
+sold_out_text = Dieser Artikel ist nicht vorrätig. Hier sind die ähnlichsten, die erhältlich sind.
+sold_out_none = Dieser Artikel ist nicht vorrätig, und derzeit ist nichts Ähnliches erhältlich.
 off_sale_all = Den ganzen Shop ansehen

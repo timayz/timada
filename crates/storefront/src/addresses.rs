@@ -9,6 +9,8 @@
 //! hands them a path no fixed route answered, once [`resolve_path`] says
 //! what it names. Asked for directly, the two routes move to the path, for
 //! good; a product filed under no category has none and keeps its route.
+//! A product no longer on sale is handed to the product's route all the
+//! same, which sends to the nearest ones that still are.
 //!
 //! A listing links a product under the category whose page it is
 //! ([`product_href_under`]); everything else links it under its main one
@@ -195,6 +197,15 @@ impl Layer for Addresses {
                 Ok(Some(Addressed::Unfiled(slug))) => {
                     let page = (routes(cx).product)(cx, &slug);
                     Err(redirect_permanent(format!("{page}{query}")).into())
+                }
+                // The product's page answers for it, as it does at its own
+                // route: on to the nearest products still on sale, and not
+                // for good, as it may be back.
+                Ok(Some(Addressed::OffSale(slug))) => {
+                    let page = (routes(cx).product)(cx, &slug);
+                    Err(rewrite(format!("{page}{query}"), Body::empty())
+                        .with(Via { category_id: None })
+                        .into())
                 }
                 Ok(None) => result,
                 Err(err) => {
