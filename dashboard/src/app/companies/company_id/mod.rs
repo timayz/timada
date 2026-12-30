@@ -310,7 +310,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     )
                     <p class="text-sm text-muted-foreground" data-ioss-effect="">
                         if company.ioss_number.is_some() {
-                            "With this number, goods a shop sends to a consumer in the EU from outside it (a supplier's item not shipped from a warehouse in the EU) carry the VAT of the buyer's country, taken out of the price the shopper pays, when the goods of the parcel are worth 150 € or less. A dearer parcel carries none: its VAT and duty are asked of the shopper when it is imported. The number is not printed on invoices."
+                            "With this number, goods a shop sends to a consumer in the EU from outside it (a supplier's item not shipped from a warehouse in the EU, or the shop's own goods marked as sent from outside the EU on their costs) carry the VAT of the buyer's country, taken out of the price the shopper pays, when the goods of the parcel are worth 150 € or less. A dearer parcel carries none: its VAT and duty are asked of the shopper when it is imported. The number is not printed on invoices."
                         } else {
                             "Without a number, every sale is invoiced as if its goods left France. Register with the Import One-Stop Shop first, then enter the number here."
                         }

@@ -94,7 +94,7 @@ where to start.
 | Delivery | A shipping method names the country | a method lists it (one that ships everywhere names none: a feed gives a price a country) | yes |
 | | Prices and delivery are in the country's currency | the currency of those methods and of the published products | |
 | Payments | Shoppers there are offered the payment methods they expect | the shop takes payments, and a member's word | yes |
-| VAT | The VAT of a sale there is settled | the company is registered with the One-Stop Shop, or, for the United Kingdom, for its VAT; a member's word otherwise | yes |
+| VAT | The VAT of a sale there is settled | the company is registered with the One-Stop Shop (the step says what an Import One-Stop Shop number covers beside it), or, for the United Kingdom, for its VAT; a member's word otherwise | yes |
 | Legal | The legal pages and the return terms read in the language | a page is published, the return terms are set, no page is left to write, and a member's word | yes |
 | Feed | Merchant Center holds the country's feed and accepts it | the last read of Merchant Center, in that country: every product the account holds is accepted for Shopping ads there (#1017) | yes |
 | Market | The market answers as a shopper there finds it | the last [market check](#the-market-check-966) passed | yes |
@@ -172,7 +172,13 @@ Why some steps are a member's word:
   United Kingdom is the exception (#969): once the company's page holds
   its United Kingdom VAT number, a parcel to Great Britain worth 135 £ or
   less carries that VAT and the step holds by itself; without the number
-  it is the member's to settle like the others.
+  it is the member's to settle like the others. A company with an Import
+  One-Stop Shop number has the goods it sends into the EU from outside it
+  taxed apart (#1063): the step of a country in the EU says so first (that
+  country's VAT in a parcel of them worth 150 € or less, none above, taxed
+  at import), then what the other goods follow. With the One-Stop Shop too
+  it holds by itself; without it the member still answers for the
+  threshold, or says the shop sends nothing from inside the EU.
 - **Legal pages.** timada can tell that a page is written in the language,
   not that it says what is true of a sale there.
 

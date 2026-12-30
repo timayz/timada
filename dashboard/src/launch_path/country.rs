@@ -570,6 +570,19 @@ pub async fn country_path(
         .as_ref()
         .and_then(|company| company.uk_vat_number.clone())
         .filter(|_| country == "GB");
+    // With an Import One-Stop Shop number, the goods the shop sends into
+    // the EU from outside it are taxed apart from its other goods, whatever
+    // the company's standing with the One-Stop Shop (#1093): what the
+    // number covers is said first, then what the other goods follow.
+    let imports = sells_as
+        .as_ref()
+        .and_then(|company| company.ioss_number.clone())
+        .filter(|_| !is_export(country))
+        .map(|number| {
+            format!(
+                "The company is registered with the Import One-Stop Shop ({number}): goods sent to {name} from outside the EU (a supplier's item not shipped from a warehouse in the EU, the shop's own goods marked as sent from outside it) carry {name}'s VAT in a parcel of them worth 150 € or less, declared each month from the company's IOSS return. A dearer parcel carries none: its VAT and duty are asked of the shopper when it is imported."
+            )
+        });
     let company = sells_as.and_then(|company| company.identity);
     let no_company = || "The shop has no company with its legal identity.".to_owned();
     let vat_label = "The VAT of a sale there is settled";
@@ -594,9 +607,14 @@ pub async fn country_path(
                 "VAT",
                 vat_label,
                 None,
-                &format!(
-                    "The company is registered with the One-Stop Shop: a sale to {name} carries {name}'s VAT, declared there through it."
-                ),
+                &match &imports {
+                    Some(imports) => format!(
+                        "{imports} The other goods follow the One-Stop Shop, which the company is registered with too: they carry {name}'s VAT, declared there through it."
+                    ),
+                    None => format!(
+                        "The company is registered with the One-Stop Shop: a sale to {name} carries {name}'s VAT, declared there through it."
+                    ),
+                },
             ),
             _ => confirmed(
                 launch,
@@ -613,6 +631,19 @@ pub async fn country_path(
                             ""
                         }
                     )
+                } else if let Some(imports) = &imports {
+                    // The scheme settles its own goods; the others still
+                    // hang on the threshold, which timada cannot watch for
+                    // the merchant.
+                    if company.as_ref().is_some_and(|company| company.vat_number.is_none()) {
+                        format!(
+                            "{imports} The other goods are not under that scheme, and the company has no VAT number: they carry no VAT on a sale to {name} while the year's sales of them to other EU countries stay under 10,000 € excluding VAT. Past it, {name}'s VAT is due on them: a VAT number and the One-Stop Shop are needed then. Say it holds once you know where the year stands, or if the shop sends {name} nothing from inside the EU."
+                        )
+                    } else {
+                        format!(
+                            "{imports} The other goods are not under that scheme, and the company is not registered with the One-Stop Shop: they carry the VAT of the company's own country while the year's sales of them to other EU countries stay under 10,000 € excluding VAT, and {name}'s past it, which is declared through the One-Stop Shop. Register, and say so on the company's page, or say here that you watch the threshold, or that the shop sends {name} nothing from inside the EU."
+                        )
+                    }
                 } else if company.as_ref().is_some_and(|company| company.vat_number.is_none()) {
                     format!(
                         "The company has no VAT number: no VAT is charged on a sale to {name} while the year's sales to other EU countries stay under 10,000 € excluding VAT. Past it, {name}'s VAT is due: a VAT number and the One-Stop Shop are needed then. Say it holds once you know where the year stands."
