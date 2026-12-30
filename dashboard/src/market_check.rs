@@ -8,13 +8,18 @@
 //! opens the storefront as a shopper of that country does, so this does:
 //!
 //! - the country's feed lists products;
-//! - every line of it is in one currency, the country's;
+//! - every line of it is in one currency (another than the country's is
+//!   told, and holds nothing back: a shop may sell in euros where pounds
+//!   are paid, and must where timada cannot price in what is paid);
 //! - a delivery price is given for the country (without one, nothing is
 //!   delivered there, and a product reads as not sold);
 //! - a shopper can pay;
 //! - every product and category the feed names answers 200 at its address
 //!   in the country's language;
-//! - the product pages say their prices in the country's currency.
+//! - the product pages say their prices in the feed's currency.
+//!
+//! The reading of the addresses has one minute ([`TOTAL`]): past it, the
+//! check says how many it did not read.
 //!
 //! A member, or an agent's key, asks for it (`Launch::MarketCheckRequested`
 //! on the country's stream); a saga does the reading, which fetches the
@@ -23,8 +28,8 @@
 //! work group: the one that claims the check first makes it
 //! (`MarketChecking::CheckClaimed`), so the storefront is read once, and
 //! the others wait for its answer. The country's path shows it, and holds the
-//! country's campaign back until it passed
-//! (`crate::launch_path::country`).
+//! country's campaign back until it passed, or a member passed over what
+//! it found (`crate::launch_path::country`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -35,7 +40,7 @@ use evento::{
     subscription::{Context, SubscriptionBuilder},
 };
 use futures_util::StreamExt;
-use timada_core::{currency_of_country, format_money};
+use timada_core::{CURRENCIES, currency_of_country, format_money};
 use timada_launch::aggregator::MarketCheckRequested;
 use timada_launch::{
     MARKET_ADDRESSES, MARKET_CURRENCY, MARKET_DELIVERY, MARKET_FEED, MARKET_PAYMENTS, MARKET_PRICES,
@@ -68,6 +73,14 @@ const AT_ONCE: usize = 8;
 /// How long one address is waited on.
 const TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long the addresses of one check are read for, all of them: past
+/// it, the check says how many it did not read. A storefront that hangs
+/// answers nothing for fifteen seconds an address, eight at a time: without
+/// this, 5,000 of them hold the saga, and with it the checks of every other
+/// shop, for hours, and a node that stops waits as long. Under the time a
+/// node is given to stop, and under the claim's.
+const TOTAL: Duration = Duration::from_secs(60);
+
 /// How much of a page is read to find the currency it says its price in.
 const MAX_PAGE_BYTES: usize = 1_024 * 1_024;
 
@@ -98,6 +111,8 @@ type Answer = Result<(u16, Option<String>), String>;
 pub struct Checker {
     http: reqwest::Client,
     allow_private_hosts: bool,
+    /// How long the addresses of one check are read for ([`TOTAL`]).
+    total: Duration,
 }
 
 impl Checker {
@@ -107,7 +122,15 @@ impl Checker {
                 .timeout(TIMEOUT)
                 .build()?,
             allow_private_hosts,
+            total: TOTAL,
         })
+    }
+
+    /// The same, with `total` to read the addresses of one check in.
+    #[cfg(test)]
+    fn reading_for(mut self, total: Duration) -> Self {
+        self.total = total;
+        self
     }
 
     /// What the page at `url` answers a browser that goes to it: its
@@ -350,10 +373,20 @@ pub async fn check(
     let said: Vec<String> = currencies.iter().cloned().collect();
     let currency = match (said.as_slice(), pays_in) {
         ([], _) => line(MARKET_CURRENCY, false, "Nothing is priced."),
+        // Told, and no reason to hold a campaign back: the merchant
+        // decides what a country is sold in, and has no choice where
+        // timada cannot price in what it pays (#1098).
         ([one], Some(pays_in)) if one != pays_in => line(
             MARKET_CURRENCY,
-            false,
-            format!("Every price and delivery is in {one}; {name} pays in {pays_in}."),
+            true,
+            format!(
+                "Every price and delivery is in {one}; {name} pays in {pays_in}, {}.",
+                if CURRENCIES.contains(&pays_in) {
+                    "which the shop can price it in on the Markets page"
+                } else {
+                    "which timada does not price in"
+                }
+            ),
         ),
         ([one], _) => line(
             MARKET_CURRENCY,
@@ -368,6 +401,12 @@ pub async fn check(
                 several.join(" and ")
             ),
         ),
+    };
+    // What a product's page has to say its price in: what the feed says
+    // it in, when that is one currency.
+    let feed_in: Option<&str> = match said.as_slice() {
+        [one] => Some(one.as_str()),
+        _ => None,
     };
 
     // Every address, as a shopper's browser asks for it.
@@ -390,15 +429,31 @@ pub async fn check(
             )
         }
         None => {
-            let answers: Vec<(String, bool, Answer)> = futures_util::stream::iter(addresses)
+            let asked = addresses.len();
+            let mut reading = futures_util::stream::iter(addresses)
                 .map(|(url, product)| async move {
                     let answer = checker.fetch(&url, product).await;
                     (url, product, answer)
                 })
-                .buffer_unordered(AT_ONCE)
-                .collect()
-                .await;
+                .buffer_unordered(AT_ONCE);
+            let until = tokio::time::Instant::now() + checker.total;
+            let mut answers: Vec<(String, bool, Answer)> = Vec::with_capacity(asked);
+            while let Ok(Some(answer)) = tokio::time::timeout_at(until, reading.next()).await {
+                answers.push(answer);
+            }
+            drop(reading);
             let all = answers.len();
+            // What was not read: past the most a check takes, and past
+            // the time it has.
+            let unread = match (left_out, asked - all) {
+                (0, 0) => String::new(),
+                (over, 0) => format!("; {over} more were not read"),
+                (over, late) => format!(
+                    "; {} more were not read, {late} of them for lack of time (a check reads for {} seconds)",
+                    over + late,
+                    checker.total.as_secs()
+                ),
+            };
             let mut lost: Vec<String> = answers
                 .iter()
                 .filter_map(|(url, _, answer)| match answer {
@@ -410,19 +465,28 @@ pub async fn check(
                 })
                 .collect();
             lost.sort();
-            let reached = if all == 0 {
+            // A host that turns timada away, not a page that is missing.
+            let turned_away = answers
+                .iter()
+                .filter(|(_, _, answer)| matches!(answer, Ok((403 | 429, _))))
+                .count();
+            let reached = if asked == 0 {
                 line(MARKET_ADDRESSES, false, "The feed names no address.")
+            } else if all == 0 {
+                line(
+                    MARKET_ADDRESSES,
+                    false,
+                    format!(
+                        "None of the {asked} addresses answered in the {} seconds a check reads for.",
+                        checker.total.as_secs()
+                    ),
+                )
             } else if lost.is_empty() {
                 line(
                     MARKET_ADDRESSES,
                     true,
                     format!(
-                        "All {all} addresses answer ({products} products, {categories} categories){}.",
-                        if left_out > 0 {
-                            format!("; {left_out} more were not read")
-                        } else {
-                            String::new()
-                        }
+                        "All {all} addresses answer ({products} products, {categories} categories){unread}."
                     ),
                 )
             } else {
@@ -430,9 +494,14 @@ pub async fn check(
                     MARKET_ADDRESSES,
                     false,
                     format!(
-                        "{} of {all} addresses do not answer: {}.",
+                        "{} of {all} addresses do not answer: {}{unread}.{}",
                         lost.len(),
-                        listed(&lost)
+                        listed(&lost),
+                        if turned_away > 0 {
+                            " The storefront's host refuses timada's requests (403, 429): a shopper may be answered where the check is not."
+                        } else {
+                            ""
+                        }
                     ),
                 )
             };
@@ -441,7 +510,7 @@ pub async fn check(
             let mut wrong: Vec<String> = Vec::new();
             for (url, _, answer) in &answers {
                 if let Ok((200, Some(currency))) = answer {
-                    if pays_in.is_some_and(|pays_in| pays_in != currency) {
+                    if feed_in.is_some_and(|feed_in| feed_in != currency) {
                         wrong.push(path_of(url, &shop.storefront_url).to_owned());
                     }
                     shown.insert(currency.clone());
@@ -449,17 +518,17 @@ pub async fn check(
             }
             wrong.sort();
             let shown: Vec<String> = shown.into_iter().collect();
-            let prices = match (shown.as_slice(), pays_in) {
+            let prices = match (shown.as_slice(), feed_in) {
                 ([], _) => line(
                     MARKET_PRICES,
                     true,
-                    "No product page says which currency its price is in: nothing to hold against the country's.",
+                    "No product page says which currency its price is in: nothing to hold against the feed's.",
                 ),
-                (_, Some(pays_in)) if !wrong.is_empty() => line(
+                (_, Some(feed_in)) if !wrong.is_empty() => line(
                     MARKET_PRICES,
                     false,
                     format!(
-                        "{} product pages do not say their price in {pays_in}: {}.",
+                        "{} product pages do not say their price in {feed_in}, as the feed does: {}.",
                         wrong.len(),
                         listed(&wrong)
                     ),
@@ -492,6 +561,26 @@ struct Parts {
     db: Db,
     checker: Arc<Checker>,
     node: String,
+}
+
+/// Asks, for `actor`, for the market of `country` to be checked
+/// (`timada_launch`'s `request_market_check`), unless it is the country the
+/// shop started in: that one's path is the shop's own, which has no such
+/// step and shows no answer.
+pub async fn ask(
+    store: &Executor,
+    tenant_id: &str,
+    actor: &str,
+    country: &str,
+    now: u64,
+) -> Result<(), timada_launch::LaunchError> {
+    let home = crate::campaigns::home_country(store, tenant_id).await?;
+    if timada_launch::normalize_country(country).as_deref() == Some(home.as_str()) {
+        return Err(timada_launch::LaunchError::MarketCheckAtHome);
+    }
+    timada_launch::Command::new(store.clone(), tenant_id)
+        .request_market_check(actor, country, now)
+        .await
 }
 
 /// Checks a country's market when it is asked for, and records what was

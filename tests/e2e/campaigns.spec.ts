@@ -364,6 +364,13 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
       await expect(found("market_check")).toContainText("/de/kratzbaume/kratzbaum?country=DE (404)");
       await expect(step("market_check")).toHaveAttribute("data-launch-state", "todo");
       expect(asked.sort()).toEqual(["/de/kratzbaume", "/de/kratzbaume/kratzbaum?country=DE"]);
+      // A member may pass over what the check found: the step holds, says
+      // who said so, and no longer holds the campaign back (#1098).
+      await step("market_check").getByRole("button", { name: "Go on as it is" }).click();
+      await expect(step("market_check")).toHaveAttribute("data-launch-state", "done");
+      await expect(found("market_check")).toContainText("A member said the campaign goes on as it is");
+      await expect(step("market_check").locator("[data-launch-word]")).toBeVisible();
+      await expect(page.locator("[data-launch-waits]")).toHaveCount(0);
       // Released in German, the storefront answers: checked again, it holds.
       speaksGerman = true;
       await step("market_check").getByRole("button", { name: "Check the market" }).click();
@@ -371,6 +378,8 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
       await expect(step("market_check")).toHaveAttribute("data-launch-state", "done", { timeout: 30_000 });
       await expect(found("market_check")).toContainText("All 2 addresses answer");
       await expect(found("market_check")).toContainText("Every price and delivery is in EUR.");
+      // Their word was on the check before: this one holds by itself.
+      await expect(step("market_check").locator("[data-launch-word]")).toHaveCount(0);
       await expect(step("market_check").getByRole("button", { name: "Check the market again" })).toBeVisible();
     } finally {
       storefront.close();

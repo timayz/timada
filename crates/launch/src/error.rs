@@ -22,6 +22,10 @@ pub enum LaunchError {
     InvalidCountry,
     #[error("the market is being checked already")]
     MarketCheckRunning,
+    #[error("the country the shop started in has no market check: its path is the shop's own")]
+    MarketCheckAtHome,
+    #[error("only a market check that failed is passed over")]
+    NoFailedMarketCheck,
     #[error("a number of products is between 1 and 100,000")]
     InvalidPathTarget,
     #[error(transparent)]
@@ -65,6 +69,8 @@ impl LaunchError {
             Self::UnknownStep => "launch_unknown_step",
             Self::InvalidCountry => "launch_invalid_country",
             Self::MarketCheckRunning => "launch_market_check_running",
+            Self::MarketCheckAtHome => "launch_market_check_home",
+            Self::NoFailedMarketCheck => "launch_no_failed_market_check",
             Self::InvalidPathTarget => "launch_invalid_path_target",
             Self::Write(err) => return timada_core::write_refusal(err),
             Self::Other(_) => return None,
