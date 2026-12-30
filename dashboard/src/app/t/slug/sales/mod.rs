@@ -575,7 +575,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 }
                 if !ads.left_out.is_empty() {
                     <p class="mb-4 text-sm text-muted-foreground" data-sales-left-out=(ads.left_out.join(" "))>
-                        "Without the sales in " (ads.left_out.join(", ")) ": no rate read for them."
+                        "Without the sales in " (ads.left_out_said.join(", ")) ": no rate read for them."
                     </p>
                 }
                 table(
@@ -841,7 +841,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 }
                 if !by_country.left_out.is_empty() {
                     <p class="mt-4 text-sm text-muted-foreground" data-sales-countries-left-out=(by_country.left_out.join(" "))>
-                        "Without the sales in " (by_country.left_out.join(", ")) ": no rate read for them."
+                        "Without the sales in " (by_country.left_out_said.join(", ")) ": no rate read for them."
                     </p>
                 }
             )
@@ -906,7 +906,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     }
                     if !opened.left_out.is_empty() {
                         <p class="mt-4 text-sm text-muted-foreground">
-                            "Without the sales in " (opened.left_out.join(", ")) ": no rate read for them."
+                            "Without the sales in " (opened.left_out_said.join(", ")) ": no rate read for them."
                         </p>
                     }
                 )

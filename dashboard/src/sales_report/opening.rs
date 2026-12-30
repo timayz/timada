@@ -154,6 +154,9 @@ pub struct Openings {
     /// The currencies sales were left out in: no rate says what they are
     /// worth in the account's.
     pub left_out: Vec<String>,
+    /// The same for a sentence, each with the days left out when its
+    /// other days were counted (`Converter::left_out_said`).
+    pub left_out_said: Vec<String>,
 }
 
 /// Each country `tenant_id` has a campaign in (`campaigns`: the country of
@@ -251,8 +254,12 @@ pub async fn openings(
         Some(converter) => {
             report.converted = converter.converted();
             report.left_out = converter.left_out();
+            report.left_out_said = converter.left_out_said();
         }
-        None => report.left_out = left_out,
+        None => {
+            report.left_out_said = left_out.clone();
+            report.left_out = left_out;
+        }
     }
 
     let none = BTreeMap::new();

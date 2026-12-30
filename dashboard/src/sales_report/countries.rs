@@ -171,6 +171,9 @@ pub struct CountryReport {
     /// The currencies sales were left out in: no rate says what they are
     /// worth in the report's.
     pub left_out: Vec<String>,
+    /// The same for a sentence, each with the days left out when its
+    /// other days were counted (`Converter::left_out_said`).
+    pub left_out_said: Vec<String>,
 }
 
 #[cfg(test)]
@@ -235,12 +238,14 @@ pub async fn country_report(
             sales.extend(foreign_sales(db, &mut converter, tenant_id, period).await?);
             report.converted = converter.converted();
             report.left_out = converter.left_out();
+            report.left_out_said = converter.left_out_said();
         }
         None => {
             report.left_out = not_counted(
                 &report.currency,
                 sales.iter().map(|row| row.currency.as_str()),
             );
+            report.left_out_said = report.left_out.clone();
         }
     }
     // The countries some orders were left out in, for want of a rate.
