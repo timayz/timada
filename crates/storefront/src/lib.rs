@@ -95,7 +95,7 @@ pub use context::*;
 pub use countries::*;
 pub use crawlers::*;
 pub use db::*;
-pub use delivery::products_delivered_to;
+pub use delivery::{delivery_follows_country, products_delivered_to};
 pub use error::*;
 pub use filters::*;
 pub use google_tag::*;

@@ -697,8 +697,9 @@ impl Store {
         }
     }
 
-    /// See [`cart`]. `country` is where the shopper is, two letters: a
-    /// country the shop prices apart is quoted its own prices.
+    /// See [`cart`]. `country` is where the shopper is, two letters: the
+    /// cart says how long delivery takes there, and a country the shop
+    /// prices apart is quoted its own prices.
     pub async fn cart(
         &self,
         cart_id: &str,
@@ -1280,9 +1281,10 @@ pub(crate) fn is_country_code(code: &str) -> bool {
 }
 
 /// The cart, priced, or `None` for an id the store does not know. It is
-/// priced for the country the visitor chose
-/// ([`shopper_country`](crate::browser::shopper_country)), when the shop
-/// prices that country apart. Its
+/// quoted for the country the visitor chose
+/// ([`shopper_country`](crate::browser::shopper_country)): its delivery
+/// time is that country's, and its prices too when the shop prices that
+/// country apart. Its
 /// amounts are written as the request writes them ([`money`]), and its
 /// lines and offers named in the language the request is read in, where
 /// the products have a translation.

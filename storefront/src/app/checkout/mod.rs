@@ -113,9 +113,14 @@ function showShipping() {
   if (elements && total > 0) elements.update({ amount: total });
   showVat();
 }
-// A country that pays other prices is priced first (see `reprice`).
+// A country that pays other prices is priced first (see `reprice`); one
+// that pays these says how long delivery takes there (see `retime`).
 const paysOtherPrices = () => "elsewhere" in (country.selectedOptions[0]?.dataset || {});
-country.addEventListener("change", () => (paysOtherPrices() ? reprice() : showShipping()));
+country.addEventListener("change", () => {
+  if (paysOtherPrices()) return reprice();
+  showShipping();
+  retime();
+});
 
 // The country's provinces, then the cities of the one picked, then the towns of
 // that city, from AliExpress's own lists, as its own form asks; for a country
@@ -424,6 +429,27 @@ async function priced(code) {
     return null;
   }
 }
+// Says how long delivery takes to the country picked, which pays the
+// prices shown, in a shop that gives some country a time of its own: this
+// page is asked for again for that country, as `reprice` asks, and only
+// its delivery time takes the place of what stood. The order keeps the
+// time of the country it is delivered to: the page says it beforehand.
+let timedFor = form.dataset.timedFor;
+async function retime() {
+  const wanted = country.value;
+  if (!("deliveryFollows" in form.dataset) || wanted === timedFor) return;
+  const asked = ++repricing;
+  const page = await priced(wanted);
+  if (asked !== repricing) return;
+  // A pricing this one overtook left the button off.
+  button.disabled = false;
+  if (!page?.querySelector("[data-checkout-form]")) return;
+  for (const part of ["[data-checkout-delivery-label]", "[data-checkout-delivery]"]) {
+    const fresh = page.querySelector(part);
+    if (fresh) document.querySelector(part)?.replaceWith(document.adoptNode(fresh));
+  }
+  timedFor = wanted;
+}
 async function reprice() {
   const wanted = country.value;
   const name = country.selectedOptions[0].textContent;
@@ -447,6 +473,8 @@ async function reprice() {
     repriced.textContent = page ? say(words.sayNotSold, name) : words.sayFailed;
     repriced.hidden = false;
     button.disabled = false;
+    timedFor = form.dataset.pricedFor || "";
+    retime();
     return;
   }
   const method = picked() ? picked().value : "";
@@ -482,6 +510,8 @@ async function reprice() {
   }
   if (country.value !== wanted) placesOfCountry();
   pricedCountry = country.value;
+  timedFor = wanted;
+  retime();
   repriced.textContent = say(words.sayRepriced, country.selectedOptions[0].textContent);
   repriced.hidden = false;
   button.disabled = false;
@@ -489,6 +519,7 @@ async function reprice() {
 // A page that opens on a country it is not priced for (nothing ships where
 // it is): priced for that one at once.
 if (paysOtherPrices()) reprice();
+else retime();
 
 // The phone's two fields: the calling code picked and the national number.
 // A wallet hands a whole number (+33612345678): split on the code it
@@ -801,6 +832,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     // A shop that prices countries apart prices the page again for a
     // country that pays other prices, once it is picked.
     let elsewhere = !cart.markets.is_empty();
+    // And one that gives some country a delivery time of its own says the
+    // time of the country picked: the cart was asked for the visitor's.
+    let timed_for = timada_storefront::browser::shopper_country(cx);
+    let delivery_follows = timada_storefront::delivery_follows_country(cx).await?;
     let sign_in = sign_in_url(cx, Some(&href!(index).resolve(cx)), None);
     let currency = cart.currency.clone().unwrap_or_default();
     let bills_elsewhere = draft.bills_elsewhere();
@@ -919,10 +954,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 }
                                 <dt>(t!(checkout_shipping))</dt>
                                 <dd data-checkout-shipping="">(&shipping_text)</dd>
-                                if let Some(days) = cart.delivery_window {
-                                    <dt>(t!(checkout_delivery_time))</dt>
-                                    <dd data-checkout-delivery=(crate::app::delivery_days(days))>(crate::app::delivery_days(days))</dd>
-                                }
+                                // Always there, for the script to say the
+                                // time of the country picked (`retime`).
+                                <dt data-checkout-delivery-label="" hidden=(cart.delivery_window.is_none())>(t!(checkout_delivery_time))</dt>
+                                <dd data-checkout-delivery="" hidden=(cart.delivery_window.is_none())>
+                                    if let Some(days) = cart.delivery_window { (crate::app::delivery_days(days)) }
+                                </dd>
                                 <dt class="total">(t!(checkout_total))</dt>
                                 <dd class="total">
                                     <strong class="price" data-checkout-total="">(&total)</strong>
@@ -981,6 +1018,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             data-goods=(cart.total_cents) data-goods-total=(&goods_total) data-shipping=(&rates)
                             data-currency=(currency.to_lowercase())
                             data-priced-for=(cart.priced_for.as_deref().unwrap_or_default())
+                            data-timed-for=(timed_for.as_deref().unwrap_or_default())
+                            data-delivery-follows=(delivery_follows.then_some("true"))
                             data-say-repriced=(t!(checkout_repriced, country: "{country}"))
                             data-say-not-sold=(t!(checkout_not_sold_there, country: "{country}"))
                             data-places-path=(href!(places::places)) data-region=(&draft.region)
