@@ -243,6 +243,19 @@ impl AliexpressSync {
                     {
                         tracing::warn!(tenant = %tenant_id, link = %link.id, error = %err, "AliExpress product not read by country");
                     }
+                    // And what was kept for a country it no longer reads
+                    // apart goes (#1104).
+                    if let Some(product_id) = link.product_id.as_deref()
+                        && let Err(err) = crate::country_reads::forget_after_read(
+                            &self.store,
+                            &self.db,
+                            tenant,
+                            product_id,
+                        )
+                        .await
+                    {
+                        tracing::warn!(tenant = %tenant_id, link = %link.id, error = %err, "what was kept for countries no longer read apart is not forgotten");
+                    }
                 }
                 Ok(_) => {}
                 Err(err) => {

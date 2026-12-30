@@ -31,6 +31,7 @@ use crate::payments::{Payments, SuppliedGoods};
 use crate::seal::Sealer;
 
 mod found;
+mod kept;
 mod proposed;
 
 const AE_PRODUCT: &str = "1005006123456789";
@@ -49,6 +50,8 @@ fn media() -> Arc<crate::media::Media> {
 struct StandIn {
     /// What the first combination costs, as AliExpress writes it.
     cost: Mutex<String>,
+    /// The currency every combination is quoted in.
+    quotes_in: Mutex<String>,
     stock: AtomicU32,
     offline: AtomicBool,
     /// Answers 503 to everything.
@@ -116,6 +119,7 @@ impl StandIn {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             cost: Mutex::new("4.31".to_owned()),
+            quotes_in: Mutex::new("EUR".to_owned()),
             stock: AtomicU32::new(120),
             offline: AtomicBool::new(false),
             down: AtomicBool::new(false),
@@ -408,12 +412,13 @@ impl StandIn {
         } else {
             "onSelling"
         };
+        let quotes_in = self.quotes_in.lock().unwrap().clone();
         let sku = |id: &str, colour: &str, cost: &str, stock: u32| {
             serde_json::json!({
                 "sku_id": id,
                 "sku_attr": format!("14:1#{colour}"),
                 "offer_sale_price": cost,
-                "currency_code": "EUR",
+                "currency_code": quotes_in,
                 "sku_available_stock": stock,
                 "sku_stock": stock > 0,
                 "ae_sku_property_dtos": { "ae_sku_property_d_t_o": [

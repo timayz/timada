@@ -466,6 +466,54 @@ pub async fn supplier_costs_by_country(
         .collect())
 }
 
+/// The countries something a supplier's read said of a product is kept
+/// for, as the read model has it: its cost delivered there, how long that
+/// takes, or both. A seek a table, on its key.
+pub async fn countries_read_of(db: &Db, tenant_id: &str, product_id: &str) -> Result<Vec<String>> {
+    let mut countries = std::collections::BTreeSet::new();
+    for table in ["catalog_country_costs", "catalog_country_delivery"] {
+        let rows: Vec<(String,)> = db
+            .fetch_all(
+                &format!(
+                    "SELECT country FROM {table}
+                     WHERE tenant_id = ?1 AND product_id = ?2 ORDER BY country"
+                ),
+                (tenant_id, product_id),
+            )
+            .await?;
+        countries.extend(rows.into_iter().map(|(country,)| country));
+    }
+    Ok(countries.into_iter().collect())
+}
+
+/// The products something a supplier's read said of is kept for in
+/// `country`, after `after` (empty for the first), in the order of their
+/// ids, `limit` at most: what a country nobody reads apart any more walks
+/// to forget them. Each table is read along its key within the shop.
+pub async fn products_read_in(
+    db: &Db,
+    tenant_id: &str,
+    country: &str,
+    after: &str,
+    limit: i64,
+) -> Result<Vec<String>> {
+    let mut ids = std::collections::BTreeSet::new();
+    for table in ["catalog_country_costs", "catalog_country_delivery"] {
+        let rows: Vec<(String,)> = db
+            .fetch_all(
+                &format!(
+                    "SELECT product_id FROM {table}
+                     WHERE tenant_id = ?1 AND product_id > ?3 AND country = ?2
+                     ORDER BY product_id LIMIT ?4"
+                ),
+                (tenant_id, country, after, limit),
+            )
+            .await?;
+        ids.extend(rows.into_iter().map(|(id,)| id));
+    }
+    Ok(ids.into_iter().take(limit as usize).collect())
+}
+
 /// What the read model has of the costs of one product; nothing said is
 /// the default.
 pub async fn product_costs(db: &Db, tenant_id: &str, product_id: &str) -> Result<ProductCosts> {

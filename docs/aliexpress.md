@@ -333,7 +333,9 @@ away from the imports behind it. A member's own read does the same
 without waiting. Each read keeps what the supplier asks for the product delivered
 there (its costs in that country, which its margins there and the orders
 delivered there are read with) and the days the delivery takes; a country
-AliExpress does not deliver the item to has both forgotten. In a market
+AliExpress does not deliver the item to has both forgotten, and so has
+every country once the link ends or the country is no longer read apart
+(see [markets](markets.md#what-a-sale-costs-and-leaves-in-a-country-970)). In a market
 that starts from the supplier's cost, instead of the shop's price (see
 [markets](markets.md#from-the-suppliers-cost)), the read also prices the
 product there. Reads before a payment and a cart's read no country: they
