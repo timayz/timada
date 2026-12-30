@@ -8,9 +8,12 @@
 //!
 //! A shop's first campaigns were made one for all its countries. One of
 //! those keeps its history and stands as the campaign of the shop's home
-//! country ([`home_country`]); when another country gets its own
+//! country ([`home_country`]), or of the first country it shows in when
+//! it does not show at home; when another country gets its own
 //! campaign, it is asked to stop showing there (`LeaveRequested`), so the
-//! two never share a country.
+//! two never share a country. Wherever it shows, it is the shop's first
+//! campaign ([`held_first`]): the shop's checkpoints and the end of its
+//! launch path are its own.
 //!
 //! Nothing is sent to Google Ads by itself. A member fills a campaign's
 //! settings on its page; they are prepared as a proposal
@@ -232,15 +235,46 @@ fn brand_address(
     format!("{}/{under}", address.trim_end_matches('/'))
 }
 
-/// The shop's campaign of `kind` in its home country: the one made before
-/// each country had its own, for a shop that has one.
-pub async fn held_at_home(
+/// The shop's first campaign of `kind`, in the Google Ads account its
+/// connection names now: the one its own checkpoints count from, and the
+/// last steps of its launch path wait for.
+///
+/// It is the campaign made before each country had its own, wherever it
+/// shows (a French company whose one campaign shows in Germany alone
+/// still has a first campaign); for a shop that has none of those, its
+/// home country's; and for a shop that delivers nowhere at home, the
+/// first it created, in whichever country.
+pub async fn held_first(
     store: &Executor,
     tenant_id: &str,
     kind: &str,
 ) -> anyhow::Result<Option<CampaignState>> {
+    let Some(account) = account_of(store, tenant_id).await? else {
+        return Ok(None);
+    };
+    let ours = |campaign: &CampaignState| campaign.customer_id == account.customer_id;
+    let connections = connections(store.clone());
+    if let Some(first) = connections
+        .load_first_campaign(tenant_id, kind)
+        .await?
+        .filter(ours)
+    {
+        return Ok(Some(first));
+    }
     let home = home_country(store, tenant_id).await?;
-    held(store, tenant_id, kind, &home).await
+    if let Some(at_home) = held(store, tenant_id, kind, &home).await? {
+        return Ok(Some(at_home));
+    }
+    // A campaign at home is still to come, for a shop that delivers there.
+    if countries_of(store, tenant_id).await?.contains(&home) {
+        return Ok(None);
+    }
+    Ok(connections
+        .load_campaigns(tenant_id)
+        .await?
+        .into_iter()
+        .filter(|campaign| campaign.kind == kind && ours(campaign))
+        .min_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id))))
 }
 
 /// Every campaign of the shop in the Google Ads account its connection

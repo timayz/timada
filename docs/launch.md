@@ -320,6 +320,18 @@ a country (`Notice::OwedIn`), and a member records the decision on the
 country's page. The campaign a shop was given before each country had its
 own is the shop's first, wherever it shows: it has no country checkpoints.
 
+**The shop's first campaign** is what the shop's own checkpoints count
+from, what the last two steps of its path wait for, and what a tuning
+proposal that names no country is about:
+
+1. the campaign made before each country had its own, wherever it shows (a
+   French company whose one campaign shows in Germany alone, a Belgian
+   company that delivers to France only);
+2. for a shop that has none of those, its home country's;
+3. for a shop that delivers nowhere at home, the first campaign it
+   created, in whichever country. That country then has no checkpoints of
+   its own: the shop's read its campaign.
+
 ## On the shop's home
 
 Once the first campaign runs, a tile shows the next checkpoint and its

@@ -89,7 +89,7 @@ async fn shop(turso: &Turso) -> (String, u64) {
         )
         .await
         .unwrap();
-    let started = held_at_home(&store, &shop, CAMPAIGN_SHOPPING)
+    let started = held_first(&store, &shop, CAMPAIGN_SHOPPING)
         .await
         .unwrap()
         .unwrap()
@@ -690,4 +690,215 @@ async fn the_last_thirty_days_count_the_sales_of_every_currency() {
         .unwrap();
     assert_eq!(unknown.month_cents, None);
     assert_eq!(unknown.left_out, ["GBP"]);
+}
+
+/// A shop connected to Google, its Google Ads account chosen, without a
+/// campaign.
+async fn connected_shop(turso: &Turso) -> String {
+    let store = Evento::new(turso.clone());
+    let shop = timada_tenancy::Command(store.clone())
+        .create_tenant(CreateTenant {
+            name: "Acme Tea".to_owned(),
+            owner_user_id: ALICE.to_owned(),
+        })
+        .await
+        .unwrap()
+        .id;
+    let google = StandIn::start(|_| (200, "{}".into())).await.google();
+    connected(turso, &google, &shop, "refresh-1").await;
+    timada_google::Command(store.clone())
+        .choose_ads_account(
+            ALICE,
+            &shop,
+            AdsAccount {
+                customer_id: ACCOUNT.to_owned(),
+                login_customer_id: None,
+                name: "Acme".to_owned(),
+                currency: "EUR".to_owned(),
+                time_zone: "UTC".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    shop
+}
+
+/// Gives `shop` the campaign a release before each country had its own
+/// wrote, for `countries` together, live since now, with a first day at
+/// Google Ads. When it started.
+async fn campaign_of_before(turso: &Turso, shop: &str, countries: &str) -> u64 {
+    let store = Evento::new(turso.clone());
+    let id = timada_google::campaign_stream_id(shop, CAMPAIGN_SHOPPING);
+    let settings = [
+        ("name", "Shopping · Acme"),
+        ("daily_budget", "10.00"),
+        ("bid", "0.30"),
+        ("countries", countries),
+        ("start", "live"),
+        ("ad_groups", "01CAT Arbres"),
+    ];
+    evento::append(&id)
+        .original_version(0)
+        .event(&timada_google::aggregator::CampaignCreated {
+            tenant_id: shop.to_owned(),
+            customer_id: ACCOUNT.to_owned(),
+            kind: CAMPAIGN_SHOPPING.to_owned(),
+            campaign_id: "501".to_owned(),
+            name: "Shopping · Acme".to_owned(),
+            settings: settings
+                .into_iter()
+                .map(
+                    |(field, value)| timada_google::aggregator::CampaignSetting {
+                        field: field.to_owned(),
+                        value: value.to_owned(),
+                    },
+                )
+                .collect(),
+            ad_groups: vec![CampaignAdGroup {
+                ad_group_id: "601".into(),
+                category_id: "01CAT".into(),
+                name: "Arbres".into(),
+            }],
+            live: true,
+            proposal_id: "proposal-0".to_owned(),
+            created_by: ALICE.to_owned(),
+        })
+        .commit(&store)
+        .await
+        .unwrap();
+    let connections = timada_google::Command(store.clone());
+    let started = connections.load_campaigns(shop).await.unwrap()[0]
+        .live_at
+        .unwrap();
+    connections
+        .record_ads_day(
+            "reader",
+            shop,
+            ACCOUNT,
+            AdsDayReport {
+                day: day_after(started, 0),
+                currency: "EUR".into(),
+                campaigns: vec![AdsCampaignRow {
+                    campaign_id: "501".into(),
+                    name: "Shopping · Acme".into(),
+                    device: "mobile".into(),
+                    numbers: AdsNumbers {
+                        cost_micros: 100_000_000,
+                        impressions: 20_000,
+                        clicks: 640,
+                        conversions_milli: 3_000,
+                        value_micros: 85_000_000,
+                    },
+                }],
+                ..AdsDayReport::default()
+            },
+        )
+        .await
+        .unwrap();
+    timada_google::read_model_subscription::<Evento>(Db::from(turso.clone()))
+        .run_once(&store)
+        .await
+        .unwrap();
+    started
+}
+
+/// The campaign a shop was given before each country had its own is the
+/// shop's first wherever it shows: its checkpoints are read, and its
+/// page is not empty, for a French company whose campaign shows in
+/// Germany alone as for one whose campaign shows at home.
+#[tokio::test]
+async fn the_first_campaign_is_read_wherever_it_shows() {
+    let none = timada_invoicing::rates::RateTable::default();
+    for countries in ["FR, DE", "DE"] {
+        let turso = store().await;
+        let store = Evento::new(turso.clone());
+        let db = Db::from(turso.clone());
+        let shop = connected_shop(&turso).await;
+        let started = campaign_of_before(&turso, &shop, countries).await;
+        let now = started + 21 * DAY;
+        assert_eq!(
+            read_due(&store, (&db, &none), &shop, now).await.unwrap(),
+            Some(21),
+            "{countries}"
+        );
+        // It is the shop's: no country reads it a second time.
+        assert!(
+            read_due_abroad(&store, (&db, &none), &shop, now)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{countries}"
+        );
+        let standing = standing(&store, (&db, &none), &shop, now).await.unwrap();
+        assert_eq!(standing.started_at, Some(started), "{countries}");
+        assert_eq!(standing.ahead, Some((45, started + 45 * DAY)));
+        let reached = launch(&store, &shop).await.reached(21).unwrap().clone();
+        assert_eq!(reached.figures[0].1, "0.85");
+
+        // A device or a search filed under no country is that campaign's,
+        // as a round files it and as a proposal waiting from before does.
+        let first = held_first(&store, &shop, CAMPAIGN_SHOPPING)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            crate::tuning::subject_in("device:mobile", &first),
+            "device:mobile"
+        );
+        let (about, what, country) = crate::tuning::campaign_about(&store, &shop, "device:mobile")
+            .await
+            .unwrap()
+            .expect("the first campaign");
+        assert_eq!(about.campaign_id, "501");
+        assert_eq!(what, "device:mobile");
+        assert_eq!(country, if countries == "DE" { "DE" } else { "FR" });
+        // The tuning page, asked no country, is on it.
+        let (on, tuned, _) = crate::tuning::tuned_in(&store, &shop, None).await.unwrap();
+        assert_eq!(on, country);
+        assert_eq!(tuned.unwrap().campaign_id, "501");
+    }
+}
+
+/// A shop that delivers nowhere at home: the first campaign it has, in
+/// whichever country, is its first. The shop's checkpoints read it, and
+/// the country does not read it a second time.
+#[tokio::test]
+async fn a_shop_that_does_not_deliver_at_home_has_a_first_campaign() {
+    let none = timada_invoicing::rates::RateTable::default();
+    let turso = store().await;
+    let store = Evento::new(turso.clone());
+    let db = Db::from(turso.clone());
+    let shop = connected_shop(&turso).await;
+    // No shipping method names France, and Germany has a campaign.
+    let started = germany(&turso, &shop).await;
+    let first = held_first(&store, &shop, CAMPAIGN_SHOPPING)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.country(), "DE");
+    let now = started + 21 * DAY;
+    assert_eq!(
+        read_due(&store, (&db, &none), &shop, now).await.unwrap(),
+        Some(21)
+    );
+    assert!(
+        read_due_abroad(&store, (&db, &none), &shop, now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        standing(&store, (&db, &none), &shop, now)
+            .await
+            .unwrap()
+            .started_at,
+        Some(started)
+    );
+    assert_eq!(
+        standing_in(&store, &shop, "DE", now)
+            .await
+            .unwrap()
+            .started_at,
+        None
+    );
 }
