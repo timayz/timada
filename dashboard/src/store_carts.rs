@@ -515,17 +515,17 @@ pub async fn tracking(
     }
 }
 
-/// `GET /store/orders/{order_id}/documents`: the invoice of the order, then
-/// the credit notes of its refunds, as far as the dashboard has issued them
-/// (a `Vec<TaxDocument>`, empty for an order just placed); 404 for an
-/// order the tenant has not. Each document is read whole from its own index
-/// stream (the storefront draws the PDF, so it needs all of it; the
-/// invoicing read model keeps a summary row only). The documents live in
-/// the invoicing streams, every buyer's name and address in them, which is
-/// why a storefront's key reads none of those and is answered one order's
-/// here. Read from this node's file once it holds the order, through the
-/// cluster before saying there is none: a document issued a moment ago on
-/// another node shows at the next look.
+/// `GET /store/orders/{order_id}/documents`: every document of the order as
+/// far as the dashboard has issued them, in the order they were issued
+/// ([`documents_of`]; a `Vec<TaxDocument>`, empty for an order just
+/// placed); 404 for an order the tenant has not. Each document is read
+/// whole from its own index stream (the storefront draws the PDF, so it
+/// needs all of it; the invoicing read model keeps a summary row only). The
+/// documents live in the invoicing streams, every buyer's name and address
+/// in them, which is why a storefront's key reads none of those and is
+/// answered one order's here. Read from this node's file once it holds the
+/// order, through the cluster before saying there is none: a document
+/// issued a moment ago on another node shows at the next look.
 pub async fn documents(
     orders: &Command<Executor>,
     local: &LocalReads,
@@ -540,12 +540,7 @@ pub async fn documents(
             };
             let invoicing =
                 timada_invoicing::Command::new(reads.executor().clone(), reads.tenant());
-            let mut documents: Vec<TaxDocument> = Vec::new();
-            documents.extend(invoicing.load_invoice_of_order(order_id).await?);
-            for refund_id in &order.refund_ids {
-                documents.extend(invoicing.load_credit_note_of_refund(refund_id).await?);
-            }
-            Ok(Some(documents))
+            Ok(Some(documents_of(&invoicing, &order).await?))
         },
         |documents| matches!(documents, Ok(Some(_))),
     )
@@ -556,10 +551,50 @@ pub async fn documents(
     }
 }
 
-/// The streams an order's mark is read from, whatever its refunds: the
-/// order, its parcels and its invoice ([`order_mark`] names the credit
-/// notes). A write to one of them wakes the response a shopper's page
-/// keeps open (`live.rs`).
+/// The index streams of the documents an order may have beyond its
+/// invoice: for each exchange of goods it went through once paid, the
+/// credit note of what did not go and the invoice of what was sent in its
+/// place, then the credit note of each refund. What [`documents_of`] reads
+/// and what [`order_mark`] has an open page listen to are this one list,
+/// so the page is never told of a document it cannot show, nor shown one
+/// it was not told of.
+fn later_documents(order: &timada_orders::OrderState) -> Vec<String> {
+    let mut ids = Vec::new();
+    for (answer, _) in order.exchanges() {
+        let key = answer.version.to_string();
+        ids.push(timada_invoicing::exchange_credit_note_id(&order.id, &key));
+        ids.push(timada_invoicing::exchange_invoice_id(&order.id, &key));
+    }
+    ids.extend(
+        order
+            .refund_ids
+            .iter()
+            .map(|refund_id| timada_invoicing::credit_note_id(refund_id)),
+    );
+    ids
+}
+
+/// Every document of `order` issued so far, in the order they were issued:
+/// its invoice, the two documents of each exchange of goods (#1090) and the
+/// credit notes of its refunds. Documents issued in the same second keep
+/// that order, a credit note before the invoice that follows it.
+async fn documents_of<E: evento::Executor + Clone>(
+    invoicing: &timada_invoicing::Command<E>,
+    order: &timada_orders::OrderState,
+) -> anyhow::Result<Vec<TaxDocument>> {
+    let mut documents: Vec<TaxDocument> = Vec::new();
+    documents.extend(invoicing.load_invoice_of_order(&order.id).await?);
+    for document_id in later_documents(order) {
+        documents.extend(invoicing.load_document(&document_id).await?);
+    }
+    documents.sort_by_key(|document| document.issued_at);
+    Ok(documents)
+}
+
+/// The streams an order's mark is read from, whatever came of it since:
+/// the order, its parcels and its invoice ([`order_mark`] names the
+/// documents issued later). A write to one of them wakes the response a
+/// shopper's page keeps open (`live.rs`).
 pub fn order_streams(order_id: &str) -> Vec<EventFilter> {
     vec![
         EventFilter::by_id::<timada_orders::aggregator::Order>(order_id),
@@ -583,12 +618,15 @@ fn document_stream(document_id: String) -> EventFilter {
 }
 
 /// How an order stands as this node's file has it: its
-/// [`order_mark`](timada_orders::order_mark), with the streams of its
-/// refunds' credit notes, read beyond [`order_streams`]. `None` for an
-/// order the tenant has not. Asked each time one of those streams is
-/// written to while a shopper looks at the order's page (`live.rs`), so
-/// never of the cluster. Its parcels count once it is fulfilled, as its
-/// page shows none before.
+/// [`order_mark`](timada_orders::order_mark), with the streams of the
+/// documents issued after its invoice (an exchange's two, a refund's
+/// credit note), read beyond [`order_streams`]. `None` for an order the
+/// tenant has not. Asked each time one of those streams is written to
+/// while a shopper looks at the order's page (`live.rs`), so never of the
+/// cluster. The documents counted are those [`documents`] answers, which
+/// the page counts in turn: the two must move together, or the page is
+/// told for ever that it is out of date. Its parcels count once it is
+/// fulfilled, as its page shows none before.
 pub async fn order_mark(
     local: &LocalReads,
     tenant_id: &str,
@@ -599,15 +637,7 @@ pub async fn order_mark(
         return Ok(None);
     };
     let invoicing = timada_invoicing::Command::new(local.0.clone(), tenant_id);
-    let mut documents = usize::from(invoicing.load_invoice_of_order(order_id).await?.is_some());
-    for refund_id in &order.refund_ids {
-        documents += usize::from(
-            invoicing
-                .load_credit_note_of_refund(refund_id)
-                .await?
-                .is_some(),
-        );
-    }
+    let documents = documents_of(&invoicing, &order).await?.len();
     let parcels = if order.status == timada_orders::OrderStatus::Fulfilled {
         reads
             .load_shipment(order_id)
@@ -624,12 +654,11 @@ pub async fn order_mark(
             .iter()
             .map(|parcel| (parcel.steps.len(), parcel.updated_at)),
     );
-    let credit_notes = order
-        .refund_ids
-        .iter()
-        .map(|refund_id| document_stream(timada_invoicing::credit_note_id(refund_id)))
+    let later = later_documents(&order)
+        .into_iter()
+        .map(document_stream)
         .collect();
-    Ok(Some((mark, credit_notes)))
+    Ok(Some((mark, later)))
 }
 
 /// The [`cart_mark`](timada_orders::cart_mark) of a cart as this node's file

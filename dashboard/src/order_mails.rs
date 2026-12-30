@@ -6,7 +6,8 @@
 //! whether money goes back, and the products offered in place of goods the
 //! supplier no longer has, with until when to choose, and the goods that
 //! left it with nothing sent in their place when the shopper did not take
-//! them out themselves. Then, unless the shop turned them off, the news
+//! them out themselves, and the documents issued when goods already
+//! invoiced were replaced by others. Then, unless the shop turned them off, the news
 //! of each parcel as its carrier tells it: out for delivery, waiting at a
 //! pick-up point, delivered, in trouble, each once per parcel, and while it
 //! is on its way its latest steps, at most once a day.
@@ -52,8 +53,8 @@ use topcoat::context::{Cx, context};
 
 use crate::code_mails::claimant;
 use crate::mail::{
-    send_order_cancelled, send_order_confirmation, send_order_goods_removed, send_order_paid,
-    send_order_replacement, send_order_shipped, send_parcel_news,
+    send_order_cancelled, send_order_confirmation, send_order_documents, send_order_goods_removed,
+    send_order_paid, send_order_replacement, send_order_shipped, send_parcel_news,
 };
 use crate::mail_fault::{Attempt, attempt};
 use crate::mailroom::{Change, Kind, Mailroom, Outcome, OwedMail};
@@ -62,6 +63,10 @@ use crate::seal::ParcelLinks;
 use crate::shop_mail::ShopMail;
 
 const DAY_SECS: u64 = 24 * 60 * 60;
+
+/// How long the mail about an exchange's documents waits for documents
+/// this node cannot read yet.
+const DOCUMENTS_LOOK_AGAIN_SECS: u64 = 30;
 
 /// The cursor identity of the subscription, in the store.
 pub const SUBSCRIPTION: &str = "timada-dashboard/order-mails";
@@ -131,10 +136,25 @@ async fn on_invoice_issued<E: Executor>(
     context: &Context<'_, E>,
     event: Event<InvoiceIssued>,
 ) -> anyhow::Result<()> {
-    // The order's own invoice, not one issued later for goods sent in
-    // place of others: the payment is confirmed once.
+    // The order's own invoice confirms the payment, once. One issued
+    // later, for goods sent in place of others, is the second document of
+    // an exchange (its credit note is issued first): the shopper is told
+    // that both wait on the order's page (#1090), one mail per exchange,
+    // the row keyed by the order and that invoice.
     if event.data.document_id != timada_invoicing::invoice_id(&event.data.order_id) {
-        return Ok(());
+        let room: Arc<Mailroom> = context.extract();
+        return room
+            .record(
+                Kind::OrderMail(ShopMailKind::OrderDocuments),
+                &event.tenant,
+                &parcel_row(&event.data.order_id, &event.data.document_id),
+                Change::Owed {
+                    version: event.version,
+                    expires_at: event.timestamp + ORDER_MAIL_WINDOW_SECS,
+                },
+                crate::auth::now(),
+            )
+            .await;
     }
     owe(
         context,
@@ -248,8 +268,9 @@ pub(crate) fn parcel_mail_kind(status: ParcelStatus) -> Option<ShopMailKind> {
 }
 
 /// The table's key for a mail about the parcel `number` of `order_id`,
-/// about its offer of replacements made at `number` (unix seconds), or
-/// about the goods that left it at the version `number` of its stream.
+/// about its offer of replacements made at `number` (unix seconds),
+/// about the goods that left it at the version `number` of its stream, or
+/// about the exchange of goods whose invoice is the document `number`.
 fn parcel_row(order_id: &str, number: &str) -> String {
     format!("{order_id}/{number}")
 }
@@ -395,19 +416,22 @@ pub(crate) async fn send(
 ) -> anyhow::Result<Outcome> {
     let tenant_id = owed.tenant_id.as_str();
     // A parcel's mail is keyed by its order and its number, an offer of
-    // replacements by its order and the moment it was made, and goods taken
-    // out by the order and the version they left at.
+    // replacements by its order and the moment it was made, goods taken
+    // out by the order and the version they left at, and the documents of
+    // an exchange by the order and the exchange's invoice.
     let numbered = kind.is_parcel_mail()
         || matches!(
             kind,
-            ShopMailKind::OrderReplacement | ShopMailKind::OrderGoodsRemoved
+            ShopMailKind::OrderReplacement
+                | ShopMailKind::OrderGoodsRemoved
+                | ShopMailKind::OrderDocuments
         );
     let (order_id, number) = match owed.stream_id.split_once('/') {
         Some((order_id, number)) if numbered => (order_id, Some(number)),
         _ => (owed.stream_id.as_str(), None),
     };
     if numbered && number.is_none() {
-        tracing::error!(tenant = %tenant_id, row = %owed.stream_id, mail = kind.key(), "a mail keyed by a parcel, an offer or goods taken out that names none; dropped");
+        tracing::error!(tenant = %tenant_id, row = %owed.stream_id, mail = kind.key(), "a mail keyed by a parcel, an offer, goods taken out or an exchange that names none; dropped");
         return Ok(Outcome::Dropped);
     }
     let orders = timada_orders::Command::new(room.store.clone(), tenant_id);
@@ -487,6 +511,30 @@ pub(crate) async fn send(
     {
         return Ok(Outcome::Dropped);
     }
+    // The exchange this mail tells of: the one whose invoice the row
+    // names, with its two documents. An invoice the order knows no exchange
+    // for is told to nobody; documents this node cannot read yet (the
+    // invoice's number is reserved before its own stream is written) are
+    // looked for again in a moment.
+    let exchange = match number.filter(|_| kind == ShopMailKind::OrderDocuments) {
+        Some(document_id) => {
+            let Some((answer, taken)) = order.exchanges().find(|(answer, _)| {
+                timada_invoicing::exchange_invoice_id(&order.id, &answer.version.to_string())
+                    == document_id
+            }) else {
+                return Ok(Outcome::Dropped);
+            };
+            let invoicing = timada_invoicing::Command::new(room.store.clone(), tenant_id);
+            let Some(documents) = invoicing
+                .load_exchange(&order.id, &answer.version.to_string())
+                .await?
+            else {
+                return Ok(Outcome::Later(now + DOCUMENTS_LOOK_AGAIN_SECS));
+            };
+            Some((answer, taken, documents))
+        }
+        None => None,
+    };
     // The mail's name on the order's mail streams. The news of a parcel on
     // its way is named by the day it goes out, and goes out once the last
     // one (today's or yesterday's) is a day old, if the carrier said
@@ -567,6 +615,21 @@ pub(crate) async fn send(
             ShopMailKind::OrderReplacement => {
                 send_order_replacement(&cx, &shop, &order, &offers, link).await
             }
+            ShopMailKind::OrderDocuments => match &exchange {
+                Some((answer, taken, documents)) => {
+                    send_order_documents(
+                        &cx,
+                        &shop,
+                        &order,
+                        (answer, taken),
+                        (&documents.credit_note.label, &documents.invoice.label),
+                        link,
+                    )
+                    .await
+                }
+                // Dropped above.
+                None => Ok(()),
+            },
             ShopMailKind::OrderGoodsRemoved => match removed {
                 Some(answer) => send_order_goods_removed(&cx, &shop, &order, answer, link).await,
                 // Dropped above: a mail of this kind with no goods never
@@ -1159,6 +1222,270 @@ mod tests {
         assert_eq!(run(&store, &room, now).await, 0);
         assert!(rows(&store).await.is_empty(), "{:?}", rows(&store).await);
         assert_eq!(transport.sent().len(), 3);
+    }
+
+    /// Goods of a paid order are replaced by others: once the exchange's
+    /// credit note and invoice are issued the shopper is mailed their
+    /// numbers, once, and the shop's page is answered every document of
+    /// the order, which its live mark counts too (#1090).
+    #[tokio::test]
+    async fn the_documents_of_an_exchange_are_told_and_given_to_the_shopper() {
+        use timada_invoicing::{
+            Address, Ledger, NewCreditNote, NewExchange, NewInvoice, NewInvoiceLine, Seller,
+            TaxDocument, tax::TaxProfile,
+        };
+        use timada_orders::{OrderLine, ReplacementChoice};
+
+        use crate::cluster::LocalReads;
+
+        let store = store().await;
+        let gateway = FakeGateway::new();
+        let transport = MemoryTransport::new();
+        let room = node(&store, transport.clone(), &gateway, "node-a");
+        let shop = shop_with_order(&store, &room, &gateway).await;
+        let evento = Evento::new(store.clone());
+        let orders = timada_orders::Command::new(evento.clone(), &shop.id);
+        const SENT: &str = "order-2";
+        let line =
+            |product_id: &str, name: &str, unit_amount_cents: u64, quantity: u32| OrderLine {
+                product_id: product_id.to_owned(),
+                name: name.to_owned(),
+                unit_amount_cents,
+                quantity,
+                ..Default::default()
+            };
+        gateway.hold("pi_2", &shop.id, "cart-2", 3400);
+        evento::append(SENT)
+            .tenant(&shop.id)
+            .original_version(0)
+            .event(&Placed {
+                reference: "B3N8-TR5W".to_owned(),
+                cart_id: "cart-2".to_owned(),
+                email: "ada@example.com".to_owned(),
+                shipping: ShippingAddress::default(),
+                note: None,
+                lines: vec![line("mug", "Mug", 1250, 2), line("plate", "Plate", 900, 1)],
+                currency: "EUR".to_owned(),
+                total_cents: 3400,
+                payment: Payment {
+                    provider: PROVIDER_STRIPE.to_owned(),
+                    payment_id: "pi_2".to_owned(),
+                    amount_cents: 3400,
+                    currency: "EUR".to_owned(),
+                    capture_before: None,
+                },
+                supplier: Some("aliexpress".to_owned()),
+                placed_by: "storefront".to_owned(),
+            })
+            .commit(&evento)
+            .await
+            .unwrap();
+        let dashboard = crate::payments::DASHBOARD_ACTOR;
+        orders
+            .begin_supplier_order(dashboard, SENT, "aliexpress", 0)
+            .await
+            .unwrap();
+        orders.request_capture(dashboard, SENT).await.unwrap();
+        orders
+            .record_payment(dashboard, SENT, "pi_2", 3400)
+            .await
+            .unwrap();
+        let now = crate::auth::now();
+        let invoicing = timada_invoicing::Command::new(evento.clone(), &shop.id);
+        let goods = |name: &str, quantity: u32, unit_amount_cents: u64| NewInvoiceLine {
+            name: name.to_owned(),
+            quantity,
+            unit_amount_cents,
+            tax_category: "standard".to_owned(),
+            ..Default::default()
+        };
+        let buyer = Address {
+            name: "Ada Lovelace".to_owned(),
+            postal_code: "75002".to_owned(),
+            city: "Paris".to_owned(),
+            country: "FR".to_owned(),
+            ..Default::default()
+        };
+        let first = invoicing
+            .issue_invoice(
+                NewInvoice {
+                    company_id: "company-1".to_owned(),
+                    tenant_id: shop.id.clone(),
+                    series_code: String::new(),
+                    order_id: SENT.to_owned(),
+                    order_reference: "B3N8-TR5W".to_owned(),
+                    paid_at: now,
+                    payment_method: timada_invoicing::PAYMENT_METHOD_CARD.to_owned(),
+                    seller: Seller {
+                        address: Address {
+                            name: "Acme SAS".to_owned(),
+                            ..Default::default()
+                        },
+                        siret: "12002701600092".to_owned(),
+                        vat_number: Some("FR85120027016".to_owned()),
+                        ..Default::default()
+                    },
+                    buyer: buyer.clone(),
+                    buyer_email: "ada@example.com".to_owned(),
+                    delivery: buyer,
+                    currency: "EUR".to_owned(),
+                    lines: vec![goods("Mug", 2, 1250), goods("Plate", 1, 900)],
+                    discount: None,
+                    shipping: None,
+                    total_cents: 3400,
+                    issued_by: "test".to_owned(),
+                    tax: TaxProfile {
+                        vat_registered: true,
+                        oss_registered: false,
+                        uk_vat_registered: false,
+                        ioss_registered: false,
+                    },
+                    buyer_vat_number: None,
+                    vies_reference: None,
+                    unchecked_vat_number: None,
+                    euro_rate: None,
+                    uk_vat_number: None,
+                    pound_rate: None,
+                },
+                &Ledger(evento.clone()),
+                now,
+            )
+            .await
+            .unwrap();
+        // The two confirmations and the payment's mail.
+        assert_eq!(run(&store, &room, now).await, 3);
+
+        // The supplier closed the mugs; the shopper takes cups for them.
+        orders
+            .record_unfilled_line(dashboard, SENT, "mug", None, "aliexpress", "Closed.")
+            .await
+            .unwrap();
+        let cup = ReplacementChoice {
+            product_id: "cup".to_owned(),
+            name: "Cup".to_owned(),
+            variant_label: Some("Blue".to_owned()),
+            unit_amount_cents: 1250,
+            ..Default::default()
+        };
+        orders
+            .offer_replacement("user-alice", SENT, "mug", None, vec![cup], now, DAY_SECS)
+            .await
+            .unwrap();
+        orders
+            .accept_replacement(STOREFRONT_ACTOR, SENT, "mug", None, "cup", None, now)
+            .await
+            .unwrap();
+        let order = orders.load_order(SENT).await.unwrap().unwrap();
+        let (answer, _) = order.exchanges().next().expect("an exchange");
+        let key = answer.version.to_string();
+        // The offer's mail has nothing left to ask.
+        assert_eq!(run(&store, &room, now).await, 0);
+        let shown = || async {
+            let (status, body) = crate::store_carts::documents(
+                &crate::store_carts::gateway(evento.clone(), &shop.id),
+                &LocalReads(evento.clone()),
+                SENT,
+            )
+            .await
+            .unwrap();
+            assert_eq!(status, topcoat::router::StatusCode::OK);
+            let documents: Vec<TaxDocument> = serde_json::from_value(body).unwrap();
+            documents
+                .into_iter()
+                .map(|document| document.label)
+                .collect::<Vec<_>>()
+        };
+        let mark = || async {
+            crate::store_carts::order_mark(&LocalReads(evento.clone()), &shop.id, SENT)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(shown().await, std::slice::from_ref(&first.label));
+        // Not issued yet, the exchange's two are listened for already.
+        let (stands, later) = mark().await;
+        assert_eq!(stands, "paid/1/");
+        assert_eq!(later.len(), 2);
+
+        let exchange = invoicing
+            .issue_exchange(
+                NewExchange {
+                    order_id: SENT.to_owned(),
+                    key: key.clone(),
+                    earlier: Vec::new(),
+                    returned: vec![goods("Mug", 2, 1250)],
+                    sent: vec![goods("Cup", 2, 1250)],
+                    discount_cents: 0,
+                    issued_by: "test".to_owned(),
+                },
+                now + 60,
+            )
+            .await
+            .unwrap();
+        assert_eq!(run(&store, &room, now + 60).await, 1);
+        let mails = transport.sent();
+        let told = mails.last().unwrap();
+        assert_eq!(told.to(), [Mailbox::new("ada@example.com").unwrap()]);
+        assert_eq!(
+            told.subject(),
+            "New documents for your Acme Tea order B3N8-TR5W"
+        );
+        let body = format!("{told:?}");
+        for text in [
+            "Mug",
+            "× 2 could not be sent",
+            "Cup · Blue",
+            exchange.credit_note.label.as_str(),
+            exchange.invoice.label.as_str(),
+        ] {
+            assert!(body.contains(text), "{text}: {body}");
+        }
+        // Seen again: told already.
+        pass(&store, &room).await;
+        assert_eq!(run(&store, &room, now + 60).await, 0);
+        assert!(rows(&store).await.is_empty(), "{:?}", rows(&store).await);
+
+        // The shop's page is given the three, as they were issued, and a
+        // refund's credit note after them; the mark counts what it shows.
+        assert_eq!(
+            shown().await,
+            [
+                first.label.clone(),
+                exchange.credit_note.label.clone(),
+                exchange.invoice.label.clone()
+            ]
+        );
+        assert_eq!(mark().await.0, "paid/3/");
+        orders
+            .record_refund(dashboard, SENT, "re_1", 900)
+            .await
+            .unwrap();
+        let credit = invoicing
+            .issue_credit_note(
+                NewCreditNote {
+                    order_id: SENT.to_owned(),
+                    refund_id: "re_1".to_owned(),
+                    amount_cents: 900,
+                    issued_by: "test".to_owned(),
+                },
+                now + 120,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            shown().await,
+            [
+                first.label,
+                exchange.credit_note.label,
+                exchange.invoice.label,
+                credit.label
+            ]
+        );
+        let (stands, later) = mark().await;
+        assert_eq!(stands, "paid/4/");
+        assert_eq!(later.len(), 3);
+        // A refund's credit note owes no mail of this kind.
+        assert_eq!(run(&store, &room, now + 120).await, 0);
     }
 
     /// A shop that turned a parcel's mails on tells its shopper once per

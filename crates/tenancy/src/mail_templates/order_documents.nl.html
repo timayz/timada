@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>In je bestelling <strong>{{ order.reference }}</strong> bij <strong>{{ shop.name }}</strong> kon <strong>{{ goods.name }}{% if goods.variant %} · {{ goods.variant }}{% endif %}</strong> × {{ goods.quantity }} niet worden verzonden; in plaats daarvan krijg je <strong>{{ sent }}</strong>.</p>
+<p>Voor deze omruiling zijn twee documenten opgemaakt: creditnota <strong>{{ credit_note }}</strong> voor de niet verzonden artikelen en factuur <strong>{{ invoice }}</strong> voor de artikelen die in hun plaats zijn verzonden. Ze horen bij je eerste factuur; er wordt niets extra in rekening gebracht.</p>
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Bekijk ze op de pagina van je bestelling</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

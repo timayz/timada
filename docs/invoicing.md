@@ -111,6 +111,12 @@ paid; the difference goes back to the shopper as a refund, with the credit note
 every refund gets. Refunds are credited against the order's first invoice, before
 and after an exchange.
 
+The shopper has both documents: their order's page lists every document of the order
+in the order they were issued, each said for what it is (the invoice, a credit note
+for goods not sent, an invoice for goods sent in their place, a refund's credit
+note), and a mail tells them once the two of an exchange are issued (*New
+documents*, [mail.md](mail.md)).
+
 ## Selling abroad
 
 The shopper always pays the catalog price: VAT is included and never added on top.

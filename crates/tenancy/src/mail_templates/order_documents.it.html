@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<body>
+{% if shop.logo_url %}
+<p><img src="{{ shop.logo_url }}" alt="{{ shop.name }}" style="max-height: 64px; max-width: 240px;"></p>
+{% endif %}
+<p>Nel tuo ordine <strong>{{ order.reference }}</strong> su <strong>{{ shop.name }}</strong>, <strong>{{ goods.name }}{% if goods.variant %} · {{ goods.variant }}{% endif %}</strong> × {{ goods.quantity }} non ha potuto essere inviato, e al suo posto ti viene inviato <strong>{{ sent }}</strong>.</p>
+<p>Per questo cambio sono stati emessi due documenti: la nota di credito <strong>{{ credit_note }}</strong>, per gli articoli non inviati, e la fattura <strong>{{ invoice }}</strong>, per gli articoli inviati al loro posto. Completano la tua prima fattura; non ti viene addebitato nient'altro.</p>
+{% if link %}
+<p><a href="{{ link }}"{% if shop.accent %} style="color: {{ shop.accent }};"{% endif %}>Trovali nella pagina del tuo ordine</a></p>
+{% endif %}
+{% if shop.footer %}
+<hr style="border: none; border-top: 1px solid #e5e7eb;">
+<p style="color: #6b7280; font-size: 12px; white-space: pre-line;">{{ shop.footer }}</p>
+{% endif %}
+</body>
+</html>

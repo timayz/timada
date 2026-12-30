@@ -732,7 +732,9 @@ order changes:
   go and an invoice for what was sent, at the price paid
   ([invoicing.md](invoicing.md#goods-sent-in-place-of-others)), issued by
   `timada-dashboard/invoicing` from the answer; the shopper finds them on their
-  order's page with the others. Goods refunded get the refund's credit note alone.
+  order's page with the others, each said for what it is, and is mailed once both
+  are issued (the *New documents* mail, [mail.md](mail.md)). Goods refunded get the
+  refund's credit note alone.
 - **What is bought.** Only the replacement: a forward of its own, one per answer,
   asked for when the shop places its orders as they come and otherwise by *Place
   the replacements on AliExpress* on the card, which lists what each came to:

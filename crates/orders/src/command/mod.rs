@@ -1785,6 +1785,18 @@ impl OrderState {
             && self.settled_outside.is_none()
     }
 
+    /// The exchanges of goods it went through once its money was taken, in
+    /// the order they were made: each answer that took a product in place
+    /// of goods already invoiced, with the product taken. The version an
+    /// answer was written at names its two documents (a credit note for
+    /// what did not go, an invoice for what was sent).
+    pub fn exchanges(&self) -> impl Iterator<Item = (&ReplacementAnswer, &ReplacementChoice)> {
+        self.replacements
+            .iter()
+            .filter(|answer| answer.paid && !answer.replaced.is_empty())
+            .filter_map(|answer| Some((answer, answer.accepted.as_ref()?)))
+    }
+
     /// Whether `answer` was given after the order to the supplier begun
     /// last: that order asked for the goods as they stood before it, so
     /// what the shopper took is bought apart, by a purchase of its own. An

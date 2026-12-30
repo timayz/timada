@@ -25,11 +25,11 @@ use timada_shoppers::CODE_TTL_SECS;
 use timada_tenancy::{
     AddressVars, AutomationCustomerVars, AutomationDiscountVars, AutomationOrderVars, DeliveryVars,
     DiscountVars, LineVars, MailVars, NewProductVars, NewsletterConfirmationVars, NewsletterVars,
-    OrderCancelledVars, OrderConfirmationVars, OrderGoodsRemovedVars, OrderPaidVars,
-    OrderReplacementVars, OrderShippedVars, OrderVars, ParcelNewsVars, ParcelStepVars, ParcelVars,
-    RemovedGoodsVars, RenderedMail, ReplacementChoiceVars, ReplacementVars, ReviewOrderVars,
-    ReviewRequestVars, ShippingMethodVars, ShopMailKind, ShopVars, ShopperCodeVars, TenantState,
-    render, render_text,
+    OrderCancelledVars, OrderConfirmationVars, OrderDocumentsVars, OrderGoodsRemovedVars,
+    OrderPaidVars, OrderReplacementVars, OrderShippedVars, OrderVars, ParcelNewsVars,
+    ParcelStepVars, ParcelVars, RemovedGoodsVars, RenderedMail, ReplacementChoiceVars,
+    ReplacementVars, ReviewOrderVars, ReviewRequestVars, ShippingMethodVars, ShopMailKind,
+    ShopVars, ShopperCodeVars, TenantState, render, render_text,
 };
 
 use timada_identity::ChallengePurpose;
@@ -998,6 +998,41 @@ pub async fn send_order_goods_removed(
         back: (answer.back_cents > 0)
             .then(|| write_money(language, answer.back_cents, &order.currency)),
         paid: answer.paid,
+    }));
+    send_order_mail(cx, shop, order, &vars).await
+}
+
+/// Mails the shopper that the two documents of an exchange of goods were
+/// issued (#1090): `answer` is the exchange, `taken` what was sent in
+/// place of its goods, `credit_note` and `invoice` the numbers of the
+/// documents, which the order's page lists.
+pub async fn send_order_documents(
+    cx: &Cx,
+    shop: &TenantState,
+    order: &OrderState,
+    (answer, taken): (
+        &timada_orders::ReplacementAnswer,
+        &timada_orders::ReplacementChoice,
+    ),
+    (credit_note, invoice): (&str, &str),
+    link: Option<&str>,
+) -> Result<()> {
+    let language = order_mail_language(shop, ShopMailKind::OrderDocuments, order);
+    let vars = MailVars::OrderDocuments(Box::new(OrderDocumentsVars {
+        shop: shop_vars(cx, shop),
+        order: order_vars(order, language),
+        link: link.map(str::to_owned),
+        credit_note: credit_note.to_owned(),
+        invoice: invoice.to_owned(),
+        goods: RemovedGoodsVars {
+            name: answer.name.clone(),
+            variant: answer.variant_label.clone(),
+            quantity: answer.quantity,
+        },
+        sent: match &taken.variant_label {
+            Some(variant) => format!("{} · {variant}", taken.name),
+            None => taken.name.clone(),
+        },
     }));
     send_order_mail(cx, shop, order, &vars).await
 }

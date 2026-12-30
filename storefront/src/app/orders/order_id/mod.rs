@@ -601,8 +601,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     for doc in &documents {
                         <li>
                             <a data-document=(&doc.label) href=(href!(documents::document_id::pdf, order_id: order_key.clone(), documents::document_id::document_id: doc.document_id.clone()))>
-                                if doc.kind == DocumentKind::CreditNote {
+                                // What each is: an exchange of goods
+                                // leaves a credit note that gives no
+                                // money back and an invoice that follows
+                                // the order's first.
+                                if doc.kind == DocumentKind::CreditNote && doc.refund_id.is_none() {
+                                    (t!(order_document_credit_note_goods, label: &doc.label))
+                                } else if doc.kind == DocumentKind::CreditNote {
                                     (t!(order_document_credit_note, label: &doc.label))
+                                } else if doc.invoice_document_id.is_some() {
+                                    (t!(order_document_invoice_goods, label: &doc.label))
                                 } else {
                                     (t!(order_document_invoice, label: &doc.label))
                                 }
