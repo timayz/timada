@@ -177,7 +177,9 @@ invoice decides it when it is issued, seconds after the money is taken.
   apply destination VAT from the first euro.
   - The company's page shows the year's total.
   - `/companies/<id>/oss?quarter=2026-Q4` sums each country's VAT and rate across
-    every tenant of the company, for the quarterly OSS return.
+    every tenant of the company, for the quarterly OSS return. A country whose
+    credit notes of the quarter come to more than its sales is written negative,
+    and the page says what it is: a correction of an earlier period.
 - **VIES.** A business buyer types its VAT number at checkout. The dashboard
   checks it with VIES when invoicing, naming the seller's own number, and keeps
   VIES's reference on the invoice.
@@ -247,7 +249,10 @@ professional opinion: **have an accountant confirm it** before selling there.
   sales (box 1 of the return), the sales excluding VAT (box 6), and both by
   rate. HMRC gives each company the months its quarters end in, so a period is
   named by its last month and moves by three months, or by one to reach
-  quarters that end in other months. The company's page links to it.
+  quarters that end in other months. A period whose credit notes come to more
+  than its sales at a rate is written negative, and the boxes count it: a VAT
+  return takes a credit note in the period it is issued in. The company's page
+  links to it.
 - **Said on the order.** The order's page says, under its invoices, that the
   sale carries the United Kingdom's VAT, or plainly why it does not: the
   company is not registered, or the parcel was worth more than 135 £ and is
@@ -343,8 +348,11 @@ sale to the shopper, which is what is invoiced here.
   rate: the scheme's return is monthly. A document in another currency
   counts at its own euro rate (the day it was issued); the scheme asks for
   the rate of the last day of the month, and the page says to check those
-  lines against it. Parcels taxed at import are not on it. The company's
-  page links to it.
+  lines against it. Parcels taxed at import are not on it. A refund in a later
+  month than its sale leaves that month's figure for the country negative: it
+  is written as one, in the row and in the totals, and the page says what it
+  is, a correction of an earlier period, which the scheme asks for by country
+  and by the period corrected. The company's page links to it.
 - **Said on the order.** The order's page says, under its invoices, that
   goods of the sale carry a country's VAT under the scheme, or that their
   parcel is taxed at import and who is asked for it.
