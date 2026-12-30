@@ -573,6 +573,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         "With the sales in " (ads.converted.join(", ")) ", each counted in " (&ads.currency) " at the euro reference rate of the day it was placed."
                     </p>
                 }
+                if let Some(day) = &ads.spend_from {
+                    <p class="mb-4 text-sm text-muted-foreground" data-sales-spend-from=(day)>
+                        "Google Ads' spend is held from " (day) ": the sales before it are set against no spend, and the return reads higher than it was."
+                    </p>
+                }
+                if let Some(day) = &ads.spend_read_to {
+                    <p class="mb-4 text-sm text-muted-foreground" data-sales-spend-to=(day)>
+                        if ads.spend_unread {
+                            "Google Ads' spend is read up to " (day) ": no day of this period has its spend yet."
+                        } else {
+                            "Google Ads' spend is read up to " (day) ": the days after it count no spend yet."
+                        }
+                    </p>
+                }
                 if !ads.left_out.is_empty() {
                     <p class="mb-4 text-sm text-muted-foreground" data-sales-left-out=(ads.left_out.join(" "))>
                         "Without the sales in " (ads.left_out_said.join(", ")) ": no rate read for them."
@@ -924,6 +938,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         } else {
                             "The same, added up by the categories the catalog files the products under today. A product in two categories counts in both."
                         }),
+                        if let Some(day) = &ads.products_from {
+                            <p class="mb-4 text-sm text-muted-foreground" data-sales-ad-from=(day)>
+                                "From " (day) " on: what Google Ads was paid for each product is kept " (timada_google::KEPT_ROW_DAYS) " days, and the sales set against it are those of the same days."
+                            </p>
+                        }
                         table(
                             attrs: attributes! { data-sales-ad-table=(name) },
                             table_header(

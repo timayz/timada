@@ -52,6 +52,26 @@ pub async fn ads_calls_on(db: &Db, day: &str) -> Result<i64> {
     db.fetch_scalar(CALLS_ON, (day,)).await
 }
 
+/// The days of the account the shop's passes have read so far, the oldest
+/// and the newest (`2026-11-20`): a day between them with no number held
+/// cost nothing, one outside them was not read. `None` before a pass
+/// worked, for another account than the one last read, and for a shop
+/// read before these days were kept here, until its next pass.
+pub async fn ads_days_read(
+    db: &Db,
+    tenant_id: &str,
+    customer_id: &str,
+) -> Result<Option<(String, String)>> {
+    let read: Option<(String, String)> = db
+        .fetch_optional(
+            "SELECT read_from, read_to FROM google_ads_watch
+             WHERE tenant_id = ?1 AND customer_id = ?2 AND read_from <> '' AND read_to <> ''",
+            (tenant_id, customer_id),
+        )
+        .await?;
+    Ok(read)
+}
+
 /// The last day of the account the shop holds numbers for; `None` before
 /// the first.
 pub async fn last_ads_day(db: &Db, tenant_id: &str, customer_id: &str) -> Result<Option<String>> {

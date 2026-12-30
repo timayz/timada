@@ -317,7 +317,10 @@ questions through near the limit, which Google then refuses.
 In the read model, keyed by shop, account and day, money in millionths of the
 account's currency: the day's totals, campaigns by device and ad groups for 486 days;
 products (2,000 a day at most, the ones that cost the most) and searches (1,000 a day)
-for 92 days. An account changed leaves the other one's days to age out.
+for 92 days. An account changed leaves the other one's days to age out. The read
+model also keeps which days of the account the passes have read so far, the oldest
+and the newest (`google_ads_watch`, `timada_google::ads_days_read`): a day between
+them with no number cost nothing, a day outside them was not read.
 
 ### What the page tells
 
@@ -780,6 +783,28 @@ each country since it was opened (`since_opened`, with `opened_on` and
 kinds of click, the products, the categories and the countries are in the account's
 currency, as on the page. The last two columns say which kind of channel, and which
 assistant, a `source` line is of.
+
+**The days the ad spend covers (#1100).** A period and the spend held do not always
+match, and the page and the file say where they do not:
+
+- *By product and by category.* What Google Ads was paid for each product is kept 92
+  days. Over a longer period (« Last 12 months ») the product and category rows count
+  the sales and the spend of the same days, from the first day the spend by product
+  is kept, and the page says from which day; the file has a line
+  `product_ad_spend_from` with that day in its second cell. A year of sales is not
+  set against three months of spend.
+- *An account connected lately.* Its days are read back ninety days. A period that
+  starts before them says so (`ad_spend_from`): the totals and the channels count the
+  whole period's sales against the spend of the days held, and the return reads
+  higher than it was.
+- *The last days.* The account is read once a day, and a file that goes out an hour
+  after its period ended has no spend for its last day yet. The file says up to which
+  day the spend is read (`ad_spend_to`), and the page does. When no day of the period
+  has its spend read (a daily file), the ad columns of the `total`, `channel` and
+  `country` lines are left empty: not known, where they said 0.00 and a profit after
+  ads no ad had cost.
+
+A shop read before those days were kept says none of it until its next pass.
 
 ## Merchant Center (#687)
 

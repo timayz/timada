@@ -1118,7 +1118,9 @@ instead of working it out.
 An owner of the shop, and nobody else whatever their role, may have each of the three
 files go out on its own (`timada-orders/ExportSchedule`, one stream per kind of file):
 every day, every Monday or every first of the month, for the days since the one
-before, an hour after the period ended on the shop's clock. By mail, the file does not
+before, an hour after the period ended on the shop's clock (the sales file then says
+which of its days have no ad spend read yet, see
+[the days the ad spend covers](google.md)). By mail, the file does not
 travel: the mail says it is ready and links to the export's own address for those
 days, which opens for a member signed in whose role reads the page. To a web address,
 the file is posted as the page writes it, signed as a scenario's webhook is
