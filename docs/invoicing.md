@@ -275,7 +275,10 @@ Not held:
   warehouse there): the United Kingdom's VAT is then due whatever the parcel is
   worth. They are taxed like goods sent from abroad.
 - The checkout's line "of which VAT" is estimated without the pound's rate:
-  a parcel priced in another currency is taken to be under the 135 £.
+  a parcel priced in pounds is held against the 135 £ as its invoice will be,
+  the discount code off its goods first; one priced in another currency is
+  taken to be under them. The VAT kept with the order is told at the day's
+  rates, as the invoice is.
 - Children's clothing (0 %) and the 5 % rate have no kind of goods here.
 
 ### Goods sent from outside the EU (IOSS)
@@ -363,8 +366,10 @@ sale to the shopper, which is what is invoiced here.
   otherwise of too). Under the limit the line names the buyer's country and
   its rate (`VAT DE 19%`); a cart of both kinds taxed in two countries names
   both (`VAT FR + DE`); above the limit the total holds no VAT for those
-  goods and the line leaves them out. A cart in another currency than the
-  euro is taken to be under the limit: a storefront has no rate.
+  goods and the line leaves them out. The limit is held against what is
+  charged, a discount code taken off each line first, as the invoice holds
+  it. A cart in another currency than the euro is taken to be under the
+  limit: a storefront has no rate.
 - **In the margins.** A product's margin, in each country and in the
   feeds' labels, the launch path, the proposals and `get_product`, and the
   VAT an order is expected to carry before its invoice, take the same
@@ -372,7 +377,11 @@ sale to the shopper, which is what is invoiced here.
   none on one worth more than 150 € without it (`crate::margins::PriceVat`,
   `tax::expected_vat_cents`). A margin is of one thing sold alone, so the
   150 € are held against that one thing; an order's expected VAT holds all
-  its goods from outside against them, as its invoice will.
+  its goods from outside against them, as its invoice will: the invoice,
+  the checkout's line and the VAT kept with the order tax one sale through
+  one function (`tax::Charged::parcels`: the discount off each line and
+  delivery on them, then each parcel against its limit), the last at the
+  day's rates when the sale is in another currency (#1085).
 - **In the store.** `Book::ImportedGoodsTaxed` is written beside the
   document's `InvoiceIssued` or `CreditNoteIssued`. For a document of both
   kinds, the `vat` of that first event is of the other goods alone (so the

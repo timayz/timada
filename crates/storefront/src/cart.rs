@@ -446,10 +446,7 @@ impl CartView {
             country: country.clone(),
             ..Default::default()
         };
-        // The goods sent from outside the EU first, one parcel taxed
-        // apart, held against the 150 € in the cart's own currency: one
-        // in another is taken to be under it, as most are (the invoice
-        // has the day's euro rate, a storefront does not).
+        // Which goods leave from outside the EU: one parcel taxed apart.
         let outside: Vec<bool> = self
             .lines
             .iter()
@@ -459,63 +456,39 @@ impl CartView {
                     .is_some_and(|tax| tax.sent_from_outside(&line.product_id, &country))
             })
             .collect();
-        let imported = tax::decide_imported(
+        // Taxed as the invoice will be: the discount off every line in
+        // proportion and shipping on top of them the same way, then each
+        // parcel held against its limit (135 £ to Great Britain, 150 € of
+        // goods from outside the EU) for what it is really sold for, in
+        // the cart's own currency. A storefront has no rate of the day:
+        // a parcel priced in a currency its limit is not in is taken to be
+        // under it, as most are, and the sale under the threshold of EU
+        // distance sales; the invoice has the rates, and decides.
+        let sold: u64 = lines.iter().map(|(_, amount)| amount).sum();
+        let expected = tax::expected_vat(
             profile,
             &destination,
-            &tax::Sale {
+            &tax::Charged {
                 lines: &lines,
+                outside: &outside,
                 currency,
-                ..Default::default()
+                discount_cents: sold.saturating_sub(self.total_cents),
+                shipping_cents: shipping.map_or(0, |option| option.amount_cents),
+                euro_rate: None,
+                pound_rate: None,
             },
-            &outside,
         );
-        let beside = tax::lines_beside(imported.as_ref(), lines.len());
-        let sold_beside: Vec<(&str, u64)> = beside.iter().map(|line| lines[*line]).collect();
-        let decision = tax::decide(
-            profile,
-            &destination,
-            &sold_beside,
-            // Under the threshold whatever the currency: a sale in another
-            // currency counts at the euro rate of the day, which the invoice
-            // has and a storefront does not.
-            timada_invoicing::rates::EURO,
-            None,
-            tax::DistanceSales::default(),
-        );
-        let mut sums: Vec<(u32, u64)> = Vec::with_capacity(lines.len());
-        // Whose VAT the total holds: one country's, or two for goods of
-        // both kinds taxed in two places.
-        let mut countries: Vec<String> = Vec::new();
-        for (line, rate) in beside.iter().zip(&decision.rates) {
-            if let Some(rate) = rate {
-                sums.push((*rate, lines[*line].1));
-                if !countries.contains(&decision.tax_country) {
-                    countries.push(decision.tax_country.clone());
-                }
-            }
-        }
-        if let Some(imported) = &imported {
-            for (line, rate) in imported.lines.iter().zip(&imported.rates) {
-                if let Some(rate) = rate {
-                    sums.push((*rate, lines[*line].1));
-                    if !countries.contains(&imported.tax_country) {
-                        countries.push(imported.tax_country.clone());
-                    }
-                }
-            }
-        }
-        if sums.is_empty() {
+        if expected.vat.is_empty() {
             return None;
         }
-        // The discount comes off every line in proportion and shipping
-        // comes on top of them the same way: the goods that carry VAT take
-        // their share of the total, which goods taxed at import leave them.
-        let taxed: u64 = sums.iter().map(|(_, amount)| amount).sum();
-        let sold: u64 = lines.iter().map(|(_, amount)| amount).sum();
-        let share = timada_invoicing::spread(&[taxed, sold - taxed], self.total_with(shipping))[0];
-        let subtotals = timada_invoicing::prorate(&timada_invoicing::vat_breakdown(sums), share);
-        let rate_bps = match subtotals.as_slice() {
-            [only] => Some(only.rate_bps),
+        let countries = expected.countries;
+        let subtotals = expected.vat;
+        // A rate goods of both kinds carry is one rate to read.
+        let mut rates: Vec<u32> = subtotals.iter().map(|subtotal| subtotal.rate_bps).collect();
+        rates.sort_unstable();
+        rates.dedup();
+        let rate_bps = match rates.as_slice() {
+            [only] => Some(*only),
             _ => None,
         };
         Some(VatEstimate {
