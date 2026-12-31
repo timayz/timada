@@ -257,16 +257,19 @@ pub async fn document(
         .as_ref()
         .map(|cart| cart.item_count)
         .unwrap_or_default();
-    let total = cart
-        .as_ref()
-        .map(|cart| {
-            money(
-                cart.subtotal_cents as i64,
-                cart.currency.as_deref().unwrap_or("EUR"),
-            )
-            .resolve(cx)
-        })
-        .unwrap_or_else(|| money(0, "EUR").resolve(cx));
+    // An empty cart counts nothing, in the currency the page's prices are
+    // in: the visitor's country's, or the shop's own, which need not be
+    // the euro.
+    let total = match cart.as_ref().and_then(|cart| {
+        let currency = cart.currency.as_deref()?;
+        Some(money(cart.subtotal_cents as i64, currency).resolve(cx))
+    }) {
+        Some(total) => total,
+        None => {
+            let currency = timada_storefront::listing_currency(cx).await?;
+            money(0, currency.as_deref().unwrap_or("EUR")).resolve(cx)
+        }
+    };
     let accounts = accounts_enabled(cx);
     let signed_in = accounts && !away && timada_storefront::browser::signed_in(cx).await.is_some();
     let announcements = timada_storefront::announcements(cx).await?;

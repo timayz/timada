@@ -5,6 +5,9 @@
 //! placeholder for the second: neither is the legal notice or the terms of
 //! sale a country asks for.
 //!
+//! A page's own text may be a seed's too, in the main language
+//! ([`main_to_write`]).
+//!
 //! The pages come from the shared read model (few, a moment behind), each
 //! translation from its own stream.
 
@@ -107,6 +110,44 @@ pub async fn to_write(
         })
     }))
     .await
+}
+
+/// The published pages whose own text, in the main language `main`, is
+/// still a seed's placeholder (#1119): what the storefront shows every
+/// visitor who has no translation to read. `None` when there is none, so a
+/// shop that wrote its pages is told nothing of its main language.
+pub async fn main_to_write(
+    store: &Executor,
+    db: &Db,
+    tenant_id: &str,
+    main: &str,
+) -> anyhow::Result<Option<LanguagePages>> {
+    let pages = Command::new(store.clone(), tenant_id);
+    let mut shown = 0;
+    let mut to_write = Vec::new();
+    for row in pages_of_tenant(db, tenant_id).await? {
+        if !row.published {
+            continue;
+        }
+        shown += 1;
+        // The mark is read against the page's own stream: the read model
+        // does not hold it.
+        let Some(page) = pages.load_page(&row.id).await? else {
+            continue;
+        };
+        if pages.page_is_placeholder(&page).await? {
+            to_write.push(PageToWrite {
+                id: row.id,
+                title: row.title,
+                why: ToWrite::Placeholder,
+            });
+        }
+    }
+    Ok((!to_write.is_empty()).then(|| LanguagePages {
+        language: main.to_owned(),
+        to_write,
+        shown,
+    }))
 }
 
 /// The names of the languages among `languages` that have a page still to

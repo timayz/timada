@@ -10,7 +10,8 @@
 use evento::Evento;
 use timada_catalog::{
     AddImage, CategoryQuestion, CreateCategory, CreateProduct, DefineVariant, DeliveryDays,
-    Identify, OptionSelection, TranslationKind, TranslationText,
+    Identify, Market, OptionSelection, PriceBasis, PriceEnding, SAME_PRICE_BPS, TranslationKind,
+    TranslationText, WorkedPrices,
 };
 use timada_orders::{NewShippingMethod, PaymentSetup, ReturnTerms};
 use timada_pages::{
@@ -20,9 +21,13 @@ use timada_pages::{
 
 use super::picture::drawn;
 use super::{
-    ACTOR, CURRENCY, Preview, SampleArticles, SampleCategories, SampleInEnglish, SampleProducts,
-    now,
+    ACTOR, CURRENCY, MARKET_COUNTRY, MARKET_CURRENCY, Preview, SampleArticles, SampleCategories,
+    SampleInEnglish, SampleProducts, now,
 };
+
+/// What a euro of the shop's prices is worth in the market's currency, in
+/// millionths: a rate fixed here, as a preview reads none.
+const MARKET_RATE_MICROS: u64 = 860_000;
 
 /// The promo code that takes 10 % off, and one that stopped doing so.
 pub(crate) const DISCOUNT_CODE: &str = "BIENVENUE10";
@@ -92,6 +97,9 @@ struct Writer<'a> {
     executor: &'a Evento,
     /// Tells two pictures of the same look apart.
     drawn: std::cell::Cell<u32>,
+    /// Every product written, by id: what a country priced apart is
+    /// priced over.
+    written: std::cell::RefCell<Vec<String>>,
 }
 
 impl Writer<'_> {
@@ -115,6 +123,7 @@ impl Writer<'_> {
             )
             .await?
             .id;
+        self.written.borrow_mut().push(id.clone());
         if !spec.description.is_empty() {
             self.catalog
                 .describe_product(ACTOR, &id, spec.description)
@@ -224,6 +233,7 @@ pub(crate) async fn write(executor: &Evento, preview: &Preview) -> anyhow::Resul
         discounts: timada_discounts::Command::unscoped(executor.clone()),
         executor,
         drawn: std::cell::Cell::new(0),
+        written: std::cell::RefCell::new(Vec::new()),
     };
 
     // English, which part of the shop is translated in, then the other
@@ -686,6 +696,65 @@ pub(crate) async fn write(executor: &Evento, preview: &Preview) -> anyhow::Resul
     w.orders
         .name_shipping_method(ACTOR, "en", &shipping_method, "Standard delivery")
         .await?;
+    // A country priced apart, the one English is worded for: the United
+    // Kingdom pays in pounds, at prices worked out from the shop's as a
+    // back office works them out, and has its own delivery, in pounds
+    // too. So the country chooser, a listing in pounds and the checkout
+    // priced again can be looked at (#1119).
+    w.orders
+        .add_shipping_method(
+            ACTOR,
+            NewShippingMethod {
+                name: "Standard delivery".into(),
+                price_cents: 450,
+                currency: MARKET_CURRENCY.into(),
+                countries: vec![MARKET_COUNTRY.into()],
+                free_above_cents: Some(5500),
+            },
+        )
+        .await?;
+    let market = Market {
+        country: MARKET_COUNTRY.into(),
+        currency: MARKET_CURRENCY.into(),
+        multiplier_bps: SAME_PRICE_BPS,
+        ending: PriceEnding::Ninety,
+    };
+    w.catalog.open_market(ACTOR, market.clone()).await?;
+    // Taken out first: nothing borrowed is held while a product is read.
+    let written = w.written.borrow().clone();
+    for product_id in &written {
+        let Some(product) = w.catalog.load_product(product_id).await? else {
+            continue;
+        };
+        let shop = product.shop_amounts();
+        if shop.is_empty() {
+            continue;
+        }
+        let Some(amounts) =
+            market.work_out(&shop, |cents| Some(cents * MARKET_RATE_MICROS / 1_000_000))
+        else {
+            continue;
+        };
+        w.catalog
+            .keep_worked_prices(
+                ACTOR,
+                product_id,
+                WorkedPrices {
+                    country: market.country.clone(),
+                    currency: market.currency.clone(),
+                    amounts,
+                    basis: PriceBasis {
+                        currency: CURRENCY.into(),
+                        amounts: shop,
+                        multiplier_bps: market.multiplier_bps,
+                        ending: market.ending.as_str().to_owned(),
+                        rate_micros: MARKET_RATE_MICROS,
+                        rate_day: String::new(),
+                    },
+                },
+            )
+            .await?;
+    }
     w.orders
         .set_return_policy(
             ACTOR,
@@ -800,6 +869,23 @@ pub(crate) async fn write(executor: &Evento, preview: &Preview) -> anyhow::Resul
             )
             .await?;
         w.pages.publish_page(ACTOR, &id).await?;
+        // What the host words the page as in its other languages: read
+        // there in place of the main language's text.
+        for (language, title, body) in &page.worded {
+            w.pages
+                .translate_text(
+                    ACTOR,
+                    timada_pages::TextKind::Page,
+                    &id,
+                    language,
+                    timada_pages::TextTranslation {
+                        title: title.clone(),
+                        body: body.clone(),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+        }
     }
 
     // The blog: one article with a cover and worded in English, one
@@ -941,6 +1027,7 @@ pub(crate) async fn write(executor: &Evento, preview: &Preview) -> anyhow::Resul
             with_options: "lampe-de-bureau".into(),
             few_left: "plaid-en-laine".into(),
             sold_out: "vase-souffle".into(),
+            retired: "bougeoir-en-laiton".into(),
             without_picture: "carnet-ligne".into(),
             long: "coffret-de-bougies".into(),
             unreviewed: "crayons-de-couleur".into(),

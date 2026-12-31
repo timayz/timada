@@ -1353,7 +1353,7 @@ is new goes in a stream of its own, which an earlier shop never asks for:
 | The delivery time to a country | `timada-catalog/CountryDelivery`, `CountryDeliveryDefaults` | `Product`, `DeliveryDefault` |
 | The languages worded for a country (`en-gb`) | `timada-pages/LanguageCountries` | `Languages` |
 | Whether a machine wrote a product's translation | `timada-catalog/TranslationWriting` | `timada-catalog/Translation` |
-| Whether a page's translation is still a seed's placeholder | `timada-pages/TranslationPlaceholder` | `timada-pages/Translation` |
+| Whether a page's translation, or the page's own text, is still a seed's placeholder | `timada-pages/TranslationPlaceholder` | `timada-pages/Translation`, `Page` |
 
 The last two are the back office's and the feeds' business: no storefront reads them.
 A storefront that must learn of the new stream follows it from the release that brings
@@ -1435,7 +1435,10 @@ under `/store/preview/dashboard`, and the pictures are drawn under `/store/previ
 (tinted shapes, tall, wide and square on purpose). `.store(store)` registers both for a
 preview and neither for a real store. `.stripe_key("pk_test_…")` gives the sample shop a
 way to be paid, so the checkout shows Stripe's form; `.page(slug, title, markdown)` adds
-one of the shop's own pages.
+one of the shop's own pages, and `.page_in(slug, language, title, markdown)` what it says
+in another language. The sample shop prices one country apart, the United Kingdom, in
+pounds, with a delivery method of its own: `/en-gb/…` shows its prices, the country
+chooser offers it, and a checkout that picks it is priced again.
 
 Nothing in it is canned. The catalogue is written with the commands the back office
 writes a shop with and copied by the same subscription; the carts are real carts, priced
@@ -1450,7 +1453,7 @@ stops, and the ids a browser keeps are the same at the next start.
 
 | | |
 | --- | --- |
-| `products` | one picture and reviews on two pages; options and variants (one sold out, one nearly, one reduced); reduced with two left; sold out; no picture; a long name, a long text and eight pictures; no review |
+| `products` | one picture and reviews on two pages; options and variants (one sold out, one nearly, one reduced); reduced with two left; sold out; taken off sale; no picture; a long name, a long text and eight pictures; no review |
 | `categories` | a parent with subcategories, a guide, questions and pinned products; a leaf; an empty one |
 | `carts` | several lines; a promo code; a code that lapsed; a line that left the shop; a payment waited on |
 | `orders` | held, being paid, paid, invoiced with a code, shipping, a billing address and a note; shipped in two parcels, without news, late; delivered and reviewed; being cancelled, cancelled, refunded; someone else's |
@@ -1519,10 +1522,10 @@ yet, so the texts are there the day the merchant opens it. `storefront/pages` ha
 in English, German, Dutch, Italian and Spanish. A page the shop does not have, and one
 already worded in the language, are left alone.
 
-What the command writes there is marked a placeholder, which the back office tells
-from the merchant's own text until the title or the content is written over. A
-translation an earlier run left unmarked, and that still reads as its file does, is
-marked by the next run.
+What the command writes is marked a placeholder, in the main language as in the
+others, which the back office tells from the merchant's own text until the title or the
+content is written over. A page or a translation an earlier run left unmarked, and that
+still reads as its file does, is marked by the next run.
 
 ### Before a language is shown
 
@@ -1542,8 +1545,11 @@ the back office under each page's "Translations", or in the seed files:
 The back office's Languages page (`/t/{slug}/languages`) lists, for each of the shop's
 other languages, the published pages still to write in it, each with a link to its
 translation: "No translation" where the main language's text is read, "Placeholder"
-where a seeded text still stands. A language is shown as soon as it is saved, whatever
-is left: saving names the languages that have pages to write.
+where a seeded text still stands. The main language comes first there while one of its
+own pages is still a seed's. A language is shown as soon as it is saved, whatever
+is left: saving names the languages that have pages to write. The writer drafts no
+translation of a page whose main text is still a seed's, and takes a seeded translation
+for nothing written: all of the page is then to translate.
 
 The seeded texts are placeholders that say what to write, not legal texts: none names a
 country's law. The shop's mails to shoppers are worded in the six languages already

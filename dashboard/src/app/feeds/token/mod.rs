@@ -23,7 +23,7 @@ use topcoat::{
 use crate::app::tenants::tenancy;
 use crate::cluster::Executor;
 use crate::db::Db;
-use crate::feed::{Market, in_market, products_feed, shop_of};
+use crate::feed::{Market, in_market, products_feed, reviews_feed, shop_of};
 use crate::media::Media;
 
 module_param!(pub token);
@@ -76,5 +76,48 @@ pub async fn products(
             (CACHE_CONTROL, "private, no-store"),
         ],
         products_feed(reader, db.clone(), media, tenant.id, shop, wording),
+    ))
+}
+
+/// The shop's published reviews as Google's product reviews feed reads
+/// them: the whole shop's, or, for a `market` (`gb-en`), the same reviews
+/// with each product at the page that country's shopping feed leads to.
+/// Answers 404 as [`products`] does.
+pub async fn reviews(cx: &Cx, market: Option<&str>) -> Result<impl IntoResponse + use<>> {
+    let db = context::<Db>(cx);
+    let store = context::<Executor>(cx);
+    let tenant_id = feed_tenant(db, token(cx))
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+        .ok_or_else(not_found)?;
+    let tenant = tenancy(cx)
+        .load_tenant(&tenant_id)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+        .filter(|tenant| !tenant.is_offline())
+        .ok_or_else(not_found)?;
+    let shop = shop_of(store, db, &tenant)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+        .ok_or_else(not_found)?;
+    let (shop, wording) = match market {
+        Some(code) => {
+            let market = Market::parse(code).ok_or_else(not_found)?;
+            let rates = context::<Arc<dyn crate::ecb::EuroRates>>(cx);
+            in_market(store, db, &tenant, shop, &market, rates.as_ref())
+                .await
+                .map_err(topcoat::Error::from_anyhow)?
+                .ok_or_else(not_found)?
+        }
+        None => (shop, None),
+    };
+    Ok((
+        [
+            (CONTENT_TYPE, "application/xml; charset=utf-8"),
+            // The address is a secret, and the answer changes with the
+            // catalog: nothing between the shop and its reader keeps it.
+            (CACHE_CONTROL, "private, no-store"),
+        ],
+        reviews_feed(db.clone(), tenant.id, shop, wording),
     ))
 }

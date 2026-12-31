@@ -69,6 +69,10 @@ pub const WRITTEN_FOR: &str = "Written for the search";
 
 /// What the member reads when every text of a thing is said in the
 /// language already.
+/// What a member reads when the page to translate still holds a seed's
+/// words in the main language.
+pub const SOURCE_IS_A_SEED: &str = "This page still holds the placeholder it was seeded with in the main language, words that say what to write there. Write the page first: a translation of it would only say what to write in one more language.";
+
 pub const NOTHING_LEFT: &str = "Nothing is left to translate: everything it says is said in this language already. To have a text written again, empty it on the translations page first.";
 
 /// What the member reads when the texts are more than one call takes.
@@ -294,7 +298,7 @@ pub async fn gather_translation(
     tenant_id: &str,
     request: &Requested,
 ) -> anyhow::Result<Result<Gathered, &'static str>> {
-    use crate::translating::{fields, limit_of, source, subject, thing_of, untranslated};
+    use crate::translating::{fields, limit_of, seeded, source, subject, thing_of, to_translate};
 
     let kind = request.kind.as_str();
     let Some((thing_id, language)) = timada_proposals::translated(&request.subject_id) else {
@@ -306,7 +310,14 @@ pub async fn gather_translation(
     let Some(said) = source(store, tenant_id, kind, thing_id).await? else {
         return Ok(Err(NO_SUBJECT));
     };
-    let missing = untranslated(&said, &held);
+    // A seeded page says what to write, not the shop's text: one in the
+    // main language is not worth translating, and one in this language
+    // leaves everything to translate (#1119).
+    let seeded = seeded(store, tenant_id, kind, thing_id, language).await?;
+    if seeded.source {
+        return Ok(Err(SOURCE_IS_A_SEED));
+    }
+    let missing = to_translate(&said, &held, seeded);
     if missing.is_empty() {
         return Ok(Err(NOTHING_LEFT));
     }

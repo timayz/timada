@@ -105,8 +105,8 @@ pub use invoice::*;
 pub use languages::*;
 pub use live::*;
 pub use markets::{
-    ShopMarket, price_product, priced_for, published_country_prices, published_markets,
-    shop_markets,
+    ShopMarket, listing_currency, price_product, priced_for, published_country_prices,
+    published_currency, published_markets, shop_markets,
 };
 pub use meta_pixel::*;
 pub use migrations::*;

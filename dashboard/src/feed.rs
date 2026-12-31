@@ -330,16 +330,27 @@ pub fn products_feed(
 
 /// What a reviews feed says of the product `id`, when the shop's shopping
 /// feed carries it: its page, and the numbers and ids its items go by
-/// there, so Google matches the review to the listing.
+/// there, so Google matches the review to the listing. In the feed of a
+/// country (`wording`, and a `shop` as [`in_market`] gives it), the page
+/// is the one that country's shopping feed gives for the product: at its
+/// address in the language, under the country's own or naming the
+/// country (#1119).
 async fn reviewed_product(
     db: &Db,
     tenant_id: &str,
     shop: &FeedShop,
+    wording: Option<&FeedWording>,
     id: &str,
 ) -> anyhow::Result<Option<ReviewedProduct>> {
-    let Some(product) = feed_product(db, tenant_id, id).await? else {
+    let Some(mut product) = feed_product(db, tenant_id, id).await? else {
         return Ok(None);
     };
+    // Its name and its address as the country reads them, each wording
+    // over the one before.
+    for language in wording.iter().flat_map(|wording| &wording.languages) {
+        let theirs = product_wording(db, tenant_id, &product.id, language).await?;
+        product = product.worded(theirs, &HashMap::new());
+    }
     let each = |own: &Option<String>, of: fn(&timada_catalog::FeedVariant) -> &Option<String>| {
         let mut values: Vec<String> = own
             .iter()
@@ -356,11 +367,19 @@ async fn reviewed_product(
         product.variants.iter().map(|v| v.id.clone()).collect()
     };
     Ok(Some(ReviewedProduct {
-        url: format!(
-            "{}{}",
-            shop.storefront_url,
-            shop.paths.product(&product.categories, &product.slug)
-        ),
+        url: {
+            let page = format!(
+                "{}{}{}",
+                shop.storefront_url,
+                shop.prefix,
+                shop.paths.product(&product.categories, &product.slug)
+            );
+            // Priced as the shopping feed's link is.
+            match shop.links.query() {
+                Some(country) => format!("{page}?{country}"),
+                None => page,
+            }
+        },
         name: product.name.clone(),
         gtins: each(&product.gtin, |v| &v.gtin),
         mpns: each(&product.mpn, |v| &v.mpn),
@@ -373,12 +392,28 @@ async fn reviewed_product(
 /// written behind the response a page at a time, as [`products_feed`] is.
 /// A review of a product the shopping feed does not carry (unpublished, or
 /// taken out of it) is left out: it has no listing to show on.
-pub fn reviews_feed(db: Db, tenant_id: String, shop: FeedShop) -> Body {
-    Body::new(review_pages_of(db, tenant_id, shop, PAGE))
+///
+/// `wording` is what [`in_market`] gave with `shop` for the feed of one
+/// country and language: the reviews are the shop's, every one of them,
+/// and each names its product by the page that country's listings lead
+/// to.
+pub fn reviews_feed(
+    db: Db,
+    tenant_id: String,
+    shop: FeedShop,
+    wording: Option<FeedWording>,
+) -> Body {
+    Body::new(review_pages_of(db, tenant_id, shop, wording, PAGE))
 }
 
 /// [`reviews_feed`], reading `page` reviews at a time.
-fn review_pages_of(db: Db, tenant_id: String, shop: FeedShop, page: i64) -> Pages {
+fn review_pages_of(
+    db: Db,
+    tenant_id: String,
+    shop: FeedShop,
+    wording: Option<FeedWording>,
+    page: i64,
+) -> Pages {
     let (pages, body) = mpsc::channel::<Result<Bytes, Broken>>(1);
     tokio::spawn(async move {
         if pages
@@ -401,8 +436,14 @@ fn review_pages_of(db: Db, tenant_id: String, shop: FeedShop, page: i64) -> Page
                         continue;
                     }
                     if !products.contains_key(&review.product_id) {
-                        let product =
-                            reviewed_product(&db, &tenant_id, &shop, &review.product_id).await?;
+                        let product = reviewed_product(
+                            &db,
+                            &tenant_id,
+                            &shop,
+                            wording.as_ref(),
+                            &review.product_id,
+                        )
+                        .await?;
                         products.insert(review.product_id.clone(), product);
                     }
                     if let Some(Some(product)) = products.get(&review.product_id) {
@@ -1201,7 +1242,7 @@ mod tests {
         }
 
         // Two reviews a read: three pages for the shop's five.
-        let (xml, whole) = read(review_pages_of(db, TENANT.into(), shop(), 2)).await;
+        let (xml, whole) = read(review_pages_of(db.clone(), TENANT.into(), shop(), None, 2)).await;
         assert!(whole);
         assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
         assert!(xml.ends_with("</reviews>\n</feed>\n"));
@@ -1219,6 +1260,32 @@ mod tests {
         assert_eq!(xml.matches(&page).count(), 3);
         // The item's id in the shopping feed, for Google to match by.
         assert!(xml.contains(&format!("<sku>{}</sku>", mug.id)));
+
+        // A country's feed holds the same reviews, each product at the
+        // page that country's listings lead to: under the language, and
+        // priced for the country (#1119).
+        let mut british = shop();
+        british.prefix = "/en".into();
+        british.links = FeedLinks::Country("GB".into());
+        let wording = FeedWording {
+            languages: vec!["en".into()],
+            words: HashMap::new(),
+        };
+        let (xml, whole) = read(review_pages_of(
+            db,
+            TENANT.into(),
+            british,
+            Some(wording),
+            10,
+        ))
+        .await;
+        assert!(whole);
+        assert_eq!(xml.matches("<review>").count(), 3, "{xml}");
+        let page = format!(
+            "<product_url>https://shop.example/en/p/{}?country=GB</product_url>",
+            mug.slug
+        );
+        assert_eq!(xml.matches(&page).count(), 3, "{xml}");
     }
 
     #[tokio::test]

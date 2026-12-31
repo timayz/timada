@@ -396,7 +396,9 @@ writer, the agent wording each text itself (`draft_translation`, under
   from their own texts; `cursor` goes on. A page whose translation is
   still the placeholder a seed left (words that say what to write) comes
   with `placeholder` true and everything the main language says in
-  `missing`: none of it is the shop's text yet. A legal notice or terms of
+  `missing`: none of it is the shop's text yet. One whose own text, in the
+  main language, is still a seed's comes with `main_placeholder` true: it
+  is to write there first. A legal notice or terms of
   sale an agent words are still a person's to check against the country's
   law before approving.
 - `propose_translations` takes the language, a reason said once, and up
