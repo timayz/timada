@@ -203,6 +203,13 @@ pub async fn studies_of_shop(db: &Db, tenant_id: &str, limit: i64) -> Result<Vec
 /// The study a shop goes by in each country and language it has one for:
 /// the last linked there, in the order the shop first had a study for the
 /// place. The first is the niche the shop started with.
+///
+/// « Last linked » is read from `linked_at`, which a row written before
+/// the column existed holds as 0 until the study's next event, or until
+/// the read model is rebuilt: on a store that linked studies before, the
+/// order is only right after `timada-dashboard rebuild research` (the
+/// README's *Upgrading* says so). Until then a study replaced by another
+/// could sort last again once one of the two got an event (#1115).
 pub async fn shop_studies(db: &Db, tenant_id: &str) -> Result<Vec<StudyRow>> {
     let mut by_place: Vec<StudyRow> = Vec::new();
     for row in studies_of_shop(db, tenant_id, SHOP_STUDIES_READ).await? {
@@ -225,9 +232,10 @@ pub async fn study_of_shop(db: &Db, tenant_id: &str) -> Result<Option<StudyRow>>
     Ok(shop_studies(db, tenant_id).await?.into_iter().next())
 }
 
-/// The study a shop goes by in `country` and `language`: its keywords are
-/// what the shop's texts and campaigns of that country are written for.
-/// `None` when the shop has none there.
+/// The study a shop goes by in `country` and `language`, `None` when the
+/// shop has none there. Read by the study's own page, to say which study a
+/// link replaced. The launch path of a country and the drafts of a
+/// language read [`shop_studies`] themselves; no campaign reads a study.
 pub async fn study_of_shop_in(
     db: &Db,
     tenant_id: &str,

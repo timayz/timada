@@ -1061,8 +1061,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     }
     let shop_action = href!(shop::shop, study_id: study.id.clone()).resolve(cx);
     let shop_description = format!(
-        "A shop linked to this study goes by it for {} · {}: the texts and the campaigns of that country are written for these keywords. A shop goes by one study a country and language, the last linked.",
-        study.country, study.language
+        "A shop linked to this study goes by it for {country} · {language}: the launch path of {country} reads its verdict, and the texts drafted for the shop in {language} are written for these keywords. A campaign is not written from a study: it advertises what the shop's feed lists. A shop goes by one study a country and language, the last linked.",
+        country = study.country,
+        language = study.language
     );
     let seeds_description = match config.reuse_days {
         0 => "Each seed is fetched with the keywords that contain its words, up to 1,000 of them. A fetch is one paid call to the keyword source, and replaces what an earlier fetch of the seed gave.".to_owned(),

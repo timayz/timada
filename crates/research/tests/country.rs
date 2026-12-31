@@ -156,11 +156,22 @@ async fn what_the_source_said_is_kept_when_the_country_says_nothing_else() {
     assert_eq!(belgian.inputs.sale, said().sale);
     assert_eq!(belgian.inputs.excluded_words, ["pas cher"]);
 
-    // A source nothing was said of gives a bare study.
+    // A source nothing was said of gives a bare study, which can keep no
+    // excluded words: given some, it is refused rather than made without
+    // them and nothing said (#1115).
     let bare = study(&research, &["griffoir"]).await;
     let mut input = abroad("Kratzbretter", "DE", "de", &[("kratzbrett", "griffoir")]);
-    input.excluded_words = Some(vec!["billig".into()]);
     input.vat_bps = Some(1_900);
+    let mut with_words = input.clone();
+    with_words.excluded_words = Some(vec!["billig".into()]);
+    let err = research
+        .study_for_country(ALICE, &bare.id, with_words)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ResearchError::WordsWithoutSale), "{err}");
+    assert_eq!(err.code(), Some("study_words_without_sale"));
+    // An empty list is no word.
+    input.excluded_words = Some(vec![" ".into()]);
     let german = research
         .study_for_country(ALICE, &bare.id, input)
         .await

@@ -1,8 +1,8 @@
 //! The shop a study is linked to, said by its owner: a shop whose catalog
-//! they may manage goes by the study for the study's country and language,
-//! so the texts and the campaigns of that country read that country's own
-//! keywords. A shop goes by one study a country and language, the last
-//! linked.
+//! they may manage goes by the study for the study's country and language:
+//! that country's launch path reads its verdict, and the texts drafted in
+//! that language read its keywords. No campaign reads a study. A shop goes
+//! by one study a country and language, the last linked.
 
 use topcoat::{
     Result,

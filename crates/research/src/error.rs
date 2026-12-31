@@ -98,6 +98,10 @@ pub enum ResearchError {
     ShopHoldsCategories,
     #[error("the study is searched there already: pick another country or another language")]
     SamePlace,
+    #[error(
+        "nothing was said of the sale of the study this one is made from, so the new study starts bare and can keep no excluded words: leave them out, and say them with the new study's sale"
+    )]
+    WordsWithoutSale,
     #[error(transparent)]
     Write(#[from] WriteError),
     #[error(transparent)]
@@ -171,6 +175,7 @@ impl ResearchError {
             Self::LookNotFetched => "look_not_fetched",
             Self::TooManyLooks => "too_many_looks",
             Self::SamePlace => "study_same_place",
+            Self::WordsWithoutSale => "study_words_without_sale",
             Self::ShopHoldsCategories => "study_shop_holds_categories",
             Self::Write(err) => return timada_core::write_refusal(err),
             Self::Other(_) => return None,

@@ -936,11 +936,25 @@ test("a study is made again for another country", async ({ page }) => {
 
     // A study starts from one seed at least.
     await form.getByRole("button", { name: "Start the study and fetch its keywords" }).click();
-    await expect(page).toHaveURL(/error=study_without_seed/);
     await expect(page.getByRole("alert").first()).toContainText("one seed keyword at least");
     expect(source.calls).toHaveLength(1);
 
+    // One seed too many: the form comes back with everything typed in it.
+    const more = form.getByLabel("Seeds that country has of its own, one a line");
+    const many = Array.from({ length: 20 }, (_, n) => `seed ${tag} ${n}`).join("\n");
     await form.getByLabel(seed, { exact: true }).fill(there);
+    await form.getByLabel("Name of the new study").fill(`${french} · USA`);
+    await more.fill(many);
+    await form.getByRole("button", { name: "Start the study and fetch its keywords" }).click();
+    await expect(page.getByRole("alert").first()).toContainText("A study holds at most 20 seed keywords.");
+    await expect(form).toHaveAttribute("data-country-seeds", "US · en");
+    await expect(form.getByLabel(seed, { exact: true })).toHaveValue(there);
+    await expect(form.getByLabel("Name of the new study")).toHaveValue(`${french} · USA`);
+    await expect(more).toHaveValue(many);
+    expect(source.calls).toHaveLength(1);
+
+    await more.fill("");
+    await form.getByLabel("Name of the new study").fill(`${french} · US`);
     await form.getByRole("button", { name: "Start the study and fetch its keywords" }).click();
     await expect(page.getByRole("status")).toContainText("Study started. Its keywords are being fetched.");
     const thereUrl = page.url().split("?")[0];

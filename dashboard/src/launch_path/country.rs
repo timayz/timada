@@ -264,6 +264,21 @@ pub async fn country_path(
         .iter()
         .find(|study| Some(&study.language) == language.as_ref())
         .or(studies.first());
+    let study_fix = match study {
+        Some(study) => ("Open the study", Fix::Study(Some(study.id.clone()))),
+        // None there yet: the study the shop started with is the one to
+        // make again for the country, on its own form.
+        None => match timada_research::study_of_shop(db, tenant_id).await? {
+            Some(first) => (
+                "Make the shop's study again for this country",
+                Fix::StudyAgain {
+                    study_id: first.id,
+                    owner_id: first.owner_id,
+                },
+            ),
+            None => ("Open the studies", Fix::Study(None)),
+        },
+    };
     steps.push(
         checked(
             "study",
@@ -284,10 +299,7 @@ pub async fn country_path(
             },
             &format!("The study linked to the shop for {name} says go."),
         )
-        .fix(
-            "Open the study",
-            Fix::Study(study.map(|study| study.id.clone())),
-        ),
+        .fix(study_fix.0, study_fix.1),
     );
 
     // Name.

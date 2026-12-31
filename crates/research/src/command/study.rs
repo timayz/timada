@@ -54,7 +54,9 @@ pub struct CountryStudy {
     pub seeds: Vec<CountrySeed>,
     /// The words that drop a keyword, in the country's language; `None`
     /// keeps the source's as they are. They go with what the source said
-    /// of its sale: a source nothing was said of gives a bare study.
+    /// of its sale: a source nothing was said of gives a bare study, which
+    /// can keep none, and words given for it are refused
+    /// (`WordsWithoutSale`) rather than dropped.
     pub excluded_words: Option<Vec<String>>,
     /// The VAT rate in a price there, in basis points; `None` keeps the
     /// source's.
@@ -199,6 +201,15 @@ impl<E: Executor> Command<E> {
         let source = self.require_owned(source_id, actor_user_id).await?;
         if source.country == country && source.language == language {
             return Err(ResearchError::SamePlace);
+        }
+        // Said rather than dropped: the words would be gone from the new
+        // study with nothing to tell its caller (#1115).
+        if source.inputs_set_at.is_none()
+            && excluded_words
+                .as_ref()
+                .is_some_and(|words| !words.is_empty())
+        {
+            return Err(ResearchError::WordsWithoutSale);
         }
         // Each seed once, in the order given, with the first seed of the
         // source said to stand behind it.

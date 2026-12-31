@@ -7,19 +7,19 @@
 //! and keeps which of its seeds stands for which of this one's, so the two
 //! countries are read side by side. When this study is linked to a shop,
 //! the new one is linked to it too unless the owner unticks it: the shop
-//! then goes by one study in each country.
+//! then goes by one study in each country. A form that is refused (a seed
+//! too many, a name too long) is answered with the page as it was typed:
+//! up to twenty seeds are not typed twice.
 
-use timada_research::{CountrySeed, CountryStudy, MAX_NAME_LEN, MAX_SEEDS, studies_of_family};
+use timada_research::{
+    CountrySeed, CountryStudy, MAX_NAME_LEN, MAX_SEEDS, StudyState, studies_of_family,
+};
 use topcoat::{
     Result,
     context::{Cx, context},
     icon::icon,
-    router::{
-        content::Form,
-        error::{SeeOther, see_other},
-        href, page, query_params, route,
-    },
-    view::{View, attributes, view},
+    router::{content::Form, error::see_other, href, page, query_params},
+    view::{View, attributes, component, view},
 };
 
 use super::{require_owned, study_id, study_url};
@@ -110,10 +110,50 @@ pub(crate) fn vat_there(country: &str) -> Option<u32> {
         .then(|| timada_invoicing::tax::rate_bps(&country, ""))
 }
 
+/// What the form of the seeds posted, to show it again when it is refused.
+#[derive(Debug, Default)]
+pub struct Typed {
+    name: String,
+    /// What was typed beside each seed of this study, by that seed.
+    seeds: Vec<(String, String)>,
+    /// The seeds that country has of its own, as typed.
+    more: String,
+    /// The excluded words, when the form had the field.
+    excluded: Option<String>,
+    link: bool,
+}
+
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let (study, user_id) = require_owned(cx).await?;
     let query = query_params::<CountryQuery>(cx)?;
+    Ok(view! {
+        country_page(
+            study: &study,
+            user_id: &user_id,
+            asked_place: query.place.as_deref(),
+            other_country: query.other_country.as_deref(),
+            other_language: query.other_language.as_deref(),
+            said_error: query.error.as_deref(),
+        )
+    })
+}
+
+/// The page: the choice of the place, or the seeds of the place picked.
+/// `known` is a place the form's own answer already checked, and `typed`
+/// what that form held, shown again in place of the starting values.
+#[component]
+async fn country_page(
+    cx: &Cx,
+    study: &StudyState,
+    user_id: &str,
+    #[default] asked_place: Option<&str>,
+    #[default] other_country: Option<&str>,
+    #[default] other_language: Option<&str>,
+    #[default] known: Option<&(String, String)>,
+    #[default] said_error: Option<&str>,
+    #[default] typed: Option<&Typed>,
+) -> Result<impl View> {
     let keywords = context::<Keywords>(cx);
     let options = place_options(keywords).await;
     let elsewhere = match &options {
@@ -130,18 +170,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map(|option| (option.value, option.label))
         .collect();
     // The place picked, once the source said it covers it.
-    let asked = query.place.is_some()
-        || query
-            .other_country
-            .as_deref()
-            .is_some_and(|c| !c.trim().is_empty());
-    let picked = if asked && unavailable.is_none() {
+    let asked = asked_place.is_some() || other_country.is_some_and(|c| !c.trim().is_empty());
+    let picked = if let Some(known) = known {
+        Some(Ok(known.clone()))
+    } else if asked && unavailable.is_none() {
         Some(
             chosen_place(
                 keywords,
-                query.place.as_deref().unwrap_or_default(),
-                query.other_country.as_deref().unwrap_or_default(),
-                query.other_language.as_deref().unwrap_or_default(),
+                asked_place.unwrap_or_default(),
+                other_country.unwrap_or_default(),
+                other_language.unwrap_or_default(),
             )
             .await,
         )
@@ -156,7 +194,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         Some(Err(code)) => (None, Some(code)),
         None => (None, None),
     };
-    let error = query.error.as_deref().or(place_error);
+    let error = said_error.or(place_error);
     let back = study_url(cx, &study.id, None, None);
     let title = format!("{} · Another country", study.name);
     let subtitle = format!(
@@ -171,26 +209,37 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .seeds
         .iter()
         .map(|seed| {
-            let there = if same_language {
-                seed.seed.clone()
-            } else {
-                String::new()
+            let there = match typed {
+                // As it was typed, an input left empty included.
+                Some(typed) => typed
+                    .seeds
+                    .iter()
+                    .find(|(from, _)| *from == seed.seed)
+                    .map(|(_, there)| there.clone())
+                    .unwrap_or_default(),
+                None if same_language => seed.seed.clone(),
+                None => String::new(),
             };
             (seed.seed.clone(), there)
         })
         .collect();
+    let more = typed.map(|typed| typed.more.clone()).unwrap_or_default();
+    let link_ticked = typed.is_none_or(|typed| typed.link);
     let (country, language) = place.clone().unwrap_or_default();
     let there = format!("{country} · {language}");
-    let name: String = format!("{} · {country}", study.name)
-        .chars()
-        .take(MAX_NAME_LEN)
-        .collect();
+    let name: String = match typed {
+        Some(typed) => typed.name.clone(),
+        None => format!("{} · {country}", study.name)
+            .chars()
+            .take(MAX_NAME_LEN)
+            .collect(),
+    };
     let said = study.inputs_set_at.is_some();
     let excluded_here = study.inputs.excluded_words.join("\n");
-    let excluded_there = if same_language {
-        excluded_here.clone()
-    } else {
-        String::new()
+    let excluded_there = match typed.and_then(|typed| typed.excluded.clone()) {
+        Some(typed) => typed,
+        None if same_language => excluded_here.clone(),
+        None => String::new(),
     };
     let excluded_hint = if study.inputs.excluded_words.is_empty() {
         "The words that drop the keywords that hold them, in that country's language, one a line. This study excludes none.".to_owned()
@@ -238,14 +287,21 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         }
         None => None,
     };
-    let shop_name = own_shop(cx, &study, &user_id)
+    let shop_name = own_shop(cx, study, user_id)
         .await?
         .map(|tenant| tenant.name);
     let id = study.id.clone();
+    // A form shown again as it was typed is not kept current: reading the
+    // page again at its address would put the first step in its place,
+    // and what was typed would be lost after all.
+    let shell = match typed {
+        Some(_) => Shell::page("research"),
+        None => Shell::page("research").follows("research"),
+    };
     Ok(view! {
         document(
             title: &title,
-            shell: Shell::page("research").follows("research"),
+            shell: shell,
             page_header(
                 title: "The same study for another country",
                 subtitle: Some(&subtitle),
@@ -341,7 +397,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     </fieldset>
                     field(
                         field_label(attrs: attributes! { for="country-more" }, "Seeds that country has of its own, one a line")
-                        textarea(attrs: attributes! { id="country-more" name="more" rows="3" aria-describedby="country-more-hint" })
+                        textarea(attrs: attributes! { id="country-more" name="more" rows="3" aria-describedby="country-more-hint" }, (&more))
                         field_description(attrs: attributes! { id="country-more-hint" }, "What is searched there and stands for no seed of this study.")
                     )
                     if said {
@@ -353,7 +409,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     }
                     if let Some(shop) = &shop_name {
                         <label class="flex items-start gap-2 text-sm">
-                            <input type="checkbox" name="link" value="yes" checked="" class="mt-0.5 size-4" data-country-link="">
+                            <input type="checkbox" name="link" value="yes" checked=(link_ticked) class="mt-0.5 size-4" data-country-link="">
                             <span>"Link it to " (shop) ": the shop goes by the new study for " (&there) ", beside this one."</span>
                         </label>
                     }
@@ -373,78 +429,119 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 /// (`from`, then `seed`), and `more` lists the ones that country has of its
 /// own. Its keywords are asked for at once, as the form says: the requests
 /// are answered off the page (`crate::research`), each a paid call unless
-/// a recent fetch answers it.
-#[route(POST)]
-pub async fn start(cx: &Cx, Form(form): Form<Vec<(String, String)>>) -> Result<SeeOther> {
+/// a recent fetch answers it. A form that is refused is answered with the
+/// page, what was typed in it.
+#[page(POST)]
+pub async fn start(cx: &Cx, Form(form): Form<Vec<(String, String)>>) -> Result<impl View> {
     let (study, user_id) = require_owned(cx).await?;
-    let keywords = context::<Keywords>(cx);
-    let mut name = String::new();
+    let mut typed = Typed::default();
     let mut country = String::new();
     let mut language = String::new();
-    let mut excluded: Option<String> = None;
     let mut from: Option<String> = None;
-    let mut link = false;
     let mut seeds: Vec<CountrySeed> = Vec::new();
     for (field, value) in form {
         match field.as_str() {
-            "name" => name = value,
+            "name" => typed.name = value,
             "country" => country = value,
             "language" => language = value,
-            "excluded" => excluded = Some(value),
+            "excluded" => typed.excluded = Some(value),
             "from" => from = Some(value),
-            "link" => link = true,
-            "seed" => seeds.push(CountrySeed {
-                seed: value,
-                from: from.take(),
-            }),
-            "more" => seeds.extend(value.lines().map(|seed| CountrySeed {
-                seed: seed.to_owned(),
-                from: None,
-            })),
+            "link" => typed.link = true,
+            "seed" => {
+                let from = from.take();
+                if let Some(from) = &from {
+                    typed.seeds.push((from.clone(), value.clone()));
+                }
+                seeds.push(CountrySeed { seed: value, from });
+            }
+            "more" => {
+                seeds.extend(value.lines().map(|seed| CountrySeed {
+                    seed: seed.to_owned(),
+                    from: None,
+                }));
+                typed.more = value;
+            }
             _ => {}
         }
     }
+    let (place, code) =
+        match begin(cx, &study, &user_id, (country, language), seeds, &typed).await? {
+            Begun::Go(url) => return Err(see_other(url).into()),
+            Begun::Refused(place, code) => (place, code),
+        };
+    Ok(view! {
+        country_page(
+            study: &study,
+            user_id: &user_id,
+            known: Some(&place),
+            said_error: Some(code),
+            typed: Some(&typed),
+        )
+    })
+}
+
+/// What became of a form of seeds.
+enum Begun {
+    /// Where to go next: the new study, or the choice of a place again.
+    Go(String),
+    /// Refused for the place checked, with the code of why: the form is
+    /// shown again as it was typed.
+    Refused((String, String), &'static str),
+}
+
+/// Makes the study a form of seeds asks for, links it and asks for its
+/// keywords.
+async fn begin(
+    cx: &Cx,
+    study: &StudyState,
+    user_id: &str,
+    (country, language): (String, String),
+    seeds: Vec<CountrySeed>,
+    typed: &Typed,
+) -> Result<Begun> {
+    let keywords = context::<Keywords>(cx);
     let place = format!("{country}:{language}");
-    let back = |code: &str| {
-        Ok(see_other(country_url(
-            cx,
-            &study.id,
-            Some(&place),
-            Some(code),
-        )))
-    };
-    if !keywords.enabled() {
-        return back("keywords_disabled");
-    }
     // Only a place the source covers, as for a study started on its own:
-    // one from the list, or else one it says it has keywords for.
-    let chosen = match chosen_place(keywords, &place, "", "").await {
-        Ok(place) => Ok(place),
-        Err("invalid_study_place") => chosen_place(keywords, "", &country, &language).await,
-        Err(code) => Err(code),
+    // one from the list, or else one it says it has keywords for. A place
+    // that is none goes back to the choice of one.
+    let chosen = if keywords.enabled() {
+        match chosen_place(keywords, &place, "", "").await {
+            Ok(place) => Ok(place),
+            Err("invalid_study_place") => chosen_place(keywords, "", &country, &language).await,
+            Err(code) => Err(code),
+        }
+    } else {
+        Err("keywords_disabled")
     };
     let (country, language) = match chosen {
         Ok(place) => place,
-        Err(code) => return Ok(see_other(country_url(cx, &study.id, None, Some(code)))),
+        Err(code) => return Ok(Begun::Go(country_url(cx, &study.id, None, Some(code)))),
     };
     let input = CountryStudy {
-        name,
+        name: typed.name.clone(),
         vat_bps: vat_there(&country),
-        country,
-        language,
+        country: country.clone(),
+        language: language.clone(),
         seeds,
-        excluded_words: excluded.map(|words| words.lines().map(str::to_owned).collect()),
+        excluded_words: typed
+            .excluded
+            .as_ref()
+            .map(|words| words.lines().map(str::to_owned).collect()),
     };
     let studies = research(cx);
-    let made = match studies.study_for_country(&user_id, &study.id, input).await {
+    let made = match studies.study_for_country(user_id, &study.id, input).await {
         Ok(made) => made,
-        Err(err) if err.is_user_facing() => return back(error_code(&err)),
+        Err(err) if err.is_user_facing() => {
+            return Ok(Begun::Refused((country, language), error_code(&err)));
+        }
         Err(err) => return Err(err.into()),
     };
     // The shop of this study goes by the new one for its country. A link
     // that cannot be made leaves the study there: its page links it.
-    if link && let Some(tenant) = own_shop(cx, &study, &user_id).await? {
-        match studies.link_own_study(&user_id, &made.id, &tenant.id).await {
+    if typed.link
+        && let Some(tenant) = own_shop(cx, study, user_id).await?
+    {
+        match studies.link_own_study(user_id, &made.id, &tenant.id).await {
             Ok(()) => {}
             Err(err) if err.is_user_facing() => {
                 tracing::info!(study = %made.id, error = %err, "the study made for another country was not linked to the shop");
@@ -454,21 +551,20 @@ pub async fn start(cx: &Cx, Form(form): Form<Vec<(String, String)>>) -> Result<S
     }
     // The study exists whatever becomes of the request: its own page asks
     // again.
-    match studies.request_fetch(&user_id, &made.id, None).await {
-        Ok(_) => Ok(see_other(study_url(
-            cx,
-            &made.id,
-            None,
-            Some("Study started. Its keywords are being fetched."),
-        ))),
-        Err(err) if err.is_user_facing() => Ok(see_other(study_url(
-            cx,
-            &made.id,
-            Some(error_code(&err)),
-            None,
-        ))),
-        Err(err) => Err(err.into()),
-    }
+    Ok(Begun::Go(
+        match studies.request_fetch(user_id, &made.id, None).await {
+            Ok(_) => study_url(
+                cx,
+                &made.id,
+                None,
+                Some("Study started. Its keywords are being fetched."),
+            ),
+            Err(err) if err.is_user_facing() => {
+                study_url(cx, &made.id, Some(error_code(&err)), None)
+            }
+            Err(err) => return Err(err.into()),
+        },
+    ))
 }
 
 #[cfg(test)]
