@@ -89,6 +89,13 @@ fn most_ordered_in<'a>(sold: impl Iterator<Item = (&'a str, i64)>) -> String {
 }
 
 /// `value` for 1 of `over`, in hundredths; `None` when `over` is nothing.
+/// What has to be sold for 1 left before ads, in hundredths, from sales
+/// of `costed_sales_cents` that left `profit_cents`; `None` when they left
+/// nothing.
+pub fn break_even_of(costed_sales_cents: i64, profit_cents: i64) -> Option<i64> {
+    ratio(costed_sales_cents, profit_cents)
+}
+
 fn ratio(value: i64, over: i64) -> Option<i64> {
     (over > 0).then(|| ((i128::from(value) * 100 + i128::from(over) / 2) / i128::from(over)) as i64)
 }

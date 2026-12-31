@@ -682,16 +682,25 @@ with no country named, the home country's. A winners' campaign is
 proposed for the round's country (`winners@DE`). The proposals list names
 each with its country (`Phones · DE`).
 
-Two things are still the shop's, over every country:
+**The break-even is the country's own** (#1101). A round of a country's
+campaign reads what the orders delivered in that country over its days
+were sold for, for 1 they left before ads (`tuning::CountryEvens`, from
+`sales_by_product_in` and `sales_by_category_in`): its prices, its VAT and
+its costs, whatever brought the shopper. A product is told from its first
+sale there that knows what it left; a category from three units
+(`CATEGORY_SALES_TO_TELL`), fewer being one product's price. What sold too
+little there to tell is held to the shop's break-even, over every
+country, as before. The round says which it used under "Left alone": «
+3 of the break-evens are Germany's own, … the other 2 are the shop's ». The
+campaign made before each country had its own names no country, and is
+held to the shop's.
 
-- **The break-even** of a category or a product. A round reads the shop's
-  sales whole, not a country's alone: the sales report tells each country's
-  sales and what they left (#965, #970), a round does not read them yet. A
-  round of a shop with campaigns in several countries says so under "Left
-  alone".
+One thing is still the shop's, over every country:
+
 - **A product kept out of ads.** The feeds share the mark, so it is kept
   out in every country. A round proposes it only for a product the shop's
-  orders never sold, whatever the country.
+  orders never sold, whatever the country: what a product sold is counted
+  over every country, in a country's round too.
 
 ### The target return moves in small steps
 

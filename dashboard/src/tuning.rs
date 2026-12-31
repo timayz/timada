@@ -555,6 +555,86 @@ pub(crate) async fn ask_when_due(
     Ok(())
 }
 
+/// How many units of a category a country must have sold, that know what
+/// they left, for its own break-even to be told: fewer are one product's
+/// price, not the category's.
+const CATEGORY_SALES_TO_TELL: i64 = 3;
+
+/// The break-evens a country's own sales tell over a round's days (#1101):
+/// what has to be sold there for 1 left before ads, by product and by
+/// category, from the orders delivered there, whatever brought them, at
+/// the prices and with the costs of a sale there. A round holds a
+/// country's campaign to these, and to the shop's own, over every country,
+/// for what sold too little there to tell.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct CountryEvens {
+    products: BTreeMap<String, i64>,
+    categories: BTreeMap<String, i64>,
+}
+
+impl CountryEvens {
+    /// Read from what `country` (two letters, upper case) was delivered
+    /// over `period`. A product is told from its first sale that knows
+    /// what it left: one sale says its price and its costs there. A
+    /// category needs [`CATEGORY_SALES_TO_TELL`] of them. Sales in two
+    /// currencies are not added up: the one that sold the most tells.
+    pub(crate) async fn read(
+        db: &Db,
+        tenant_id: &str,
+        period: timada_orders::Period,
+        country: &str,
+    ) -> anyhow::Result<Self> {
+        // (units, sales, profit) of the currency that sold the most.
+        fn most(sums: &mut BTreeMap<String, (i64, i64, i64)>, key: &str, row: (i64, i64, i64)) {
+            let held = sums.entry(key.to_owned()).or_default();
+            if row.0 > held.0 {
+                *held = row;
+            }
+        }
+        // A product's rows are a channel each: added up by currency first.
+        let mut by_currency: BTreeMap<(String, String), (i64, i64, i64)> = BTreeMap::new();
+        for row in timada_orders::sales_by_product_in(db, tenant_id, period, country).await? {
+            let sum = by_currency
+                .entry((row.product_id, row.currency))
+                .or_default();
+            sum.0 += row.costed_quantity;
+            sum.1 += row.costed_sales_cents;
+            sum.2 += row.profit_cents;
+        }
+        let mut products = BTreeMap::new();
+        for ((product_id, _), sum) in by_currency {
+            most(&mut products, &product_id, sum);
+        }
+        let mut categories = BTreeMap::new();
+        for row in timada_orders::sales_by_category_in(db, tenant_id, period, country).await? {
+            let Some(category_id) = row.category_id else {
+                continue;
+            };
+            most(
+                &mut categories,
+                &category_id,
+                (
+                    row.costed_quantity,
+                    row.costed_sales_cents,
+                    row.profit_cents,
+                ),
+            );
+        }
+        let told = |sums: BTreeMap<String, (i64, i64, i64)>, enough: i64| {
+            sums.into_iter()
+                .filter(|(_, (units, _, _))| *units >= enough)
+                .filter_map(|(key, (_, sales, profit))| {
+                    Some((key, crate::sales_report::break_even_of(sales, profit)?))
+                })
+                .collect()
+        };
+        Ok(Self {
+            products: told(products, 1),
+            categories: told(categories, CATEGORY_SALES_TO_TELL),
+        })
+    }
+}
+
 /// A count read from the read model, never below zero.
 fn count(n: i64) -> u64 {
     n.max(0) as u64
@@ -638,6 +718,27 @@ pub(crate) async fn prepare_round(
     let report =
         crate::sales_report::ad_report(db, Some(rates), tenant_id, period, &first, &last).await?;
     let items = timada_catalog::feed_items(db, tenant_id).await?;
+    // What the campaign's own country says of its break-evens: a category
+    // that loses money there is not bid up on what it earns in another
+    // (#1101). The first campaign, made before each country had its own,
+    // names none and is held to the shop's.
+    let there = match country.as_str() {
+        "" => CountryEvens::default(),
+        country => CountryEvens::read(db, tenant_id, period, country).await?,
+    };
+    // How many break-evens were the country's own, and the shop's.
+    let (mut own, mut shops) = (0usize, 0usize);
+    let mut even_of = |theirs: Option<i64>, shop: Option<i64>| match (theirs, shop) {
+        (Some(even), _) => {
+            own += 1;
+            Some(even)
+        }
+        (None, Some(even)) => {
+            shops += 1;
+            Some(even)
+        }
+        (None, None) => None,
+    };
 
     let resting = |subject: &str| {
         campaign
@@ -658,11 +759,14 @@ pub(crate) async fn prepare_round(
                 clicks: line.as_ref().map_or(0, |line| count(line.clicks)),
                 cost_micros: line.as_ref().map_or(0, |line| count(line.cost_micros)),
                 value_micros: line.as_ref().map_or(0, |line| count(line.value_micros)),
-                break_even: report
-                    .categories
-                    .iter()
-                    .find(|row| row.key == group.category_id)
-                    .and_then(|row| row.break_even_hundredths()),
+                break_even: even_of(
+                    there.categories.get(&group.category_id).copied(),
+                    report
+                        .categories
+                        .iter()
+                        .find(|row| row.key == group.category_id)
+                        .and_then(|row| row.break_even_hundredths()),
+                ),
                 resting: resting(&group.ad_group_id),
             }
         })
@@ -678,15 +782,28 @@ pub(crate) async fn prepare_round(
             continue;
         };
         let sold = report.products.iter().find(|row| row.key == product_id);
-        let figures = by_product
-            .entry(product_id.to_owned())
-            .or_insert_with(|| ProductFigures {
-                product_id: product_id.to_owned(),
-                name: name.to_owned(),
-                sold: sold.map_or(0, |row| row.quantity),
-                break_even: sold.and_then(|row| row.break_even_hundredths()),
-                ..ProductFigures::default()
-            });
+        if !by_product.contains_key(product_id) {
+            let break_even = even_of(
+                there.products.get(product_id).copied(),
+                sold.and_then(|row| row.break_even_hundredths()),
+            );
+            by_product.insert(
+                product_id.to_owned(),
+                ProductFigures {
+                    product_id: product_id.to_owned(),
+                    name: name.to_owned(),
+                    // Over every country: a product kept out of ads is
+                    // kept out of every country's, so one that sells
+                    // anywhere is not one that never sold.
+                    sold: sold.map_or(0, |row| row.quantity),
+                    break_even,
+                    ..ProductFigures::default()
+                },
+            );
+        }
+        let Some(figures) = by_product.get_mut(product_id) else {
+            continue;
+        };
         figures.clicks += count(line.clicks);
         figures.cost_micros += count(line.cost_micros);
         figures.conversions_milli += count(line.conversions_milli);
@@ -890,11 +1007,34 @@ pub(crate) async fn prepare_round(
             }
         }
     }
-    if countries > 1 {
-        round.notes.push(
-            "The break-even of a category or a product is the shop's, over every country it sells in: a round reads the shop's sales whole, not a country's alone. A product kept out of ads is kept out in every country."
-                .to_owned(),
-        );
+    // Which sales the round was held to (#1101).
+    if country.is_empty() {
+        if countries > 1 {
+            round.notes.push(
+                "This campaign names no country: the break-even of a category or a product is the shop's, over every country it sells in. A product kept out of ads is kept out in every country."
+                    .to_owned(),
+            );
+        }
+    } else {
+        let name = crate::sales_report::countries::country_name(&country);
+        let said = match (own, shops) {
+            // Nothing was held to a break-even: nothing to tell apart.
+            (0, 0) => String::new(),
+            (_, 0) => format!(
+                "Every break-even is {name}'s own: what the orders delivered there over these days were sold for, for 1 they left before ads."
+            ),
+            (0, _) => format!(
+                "{name} sold too little over these days to tell a break-even: each is the shop's, over every country it sells in."
+            ),
+            (own, shops) => format!(
+                "{own} of the break-evens are {name}'s own, from the orders delivered there over these days; the other {shops} are the shop's, over every country it sells in, for what sold too little in {name} to tell."
+            ),
+        };
+        if !said.is_empty() {
+            round.notes.push(format!(
+                "{said} What a product sold is counted over every country: one kept out of ads is kept out of every country's."
+            ));
+        }
     }
     let prepared = proposals.len();
     connections
