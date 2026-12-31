@@ -23,7 +23,9 @@
 //!
 //! A country opened beside the first has checkpoints of its own, on days
 //! 21, 45 and 90 of that country's own Shopping campaign, read on the
-//! same pass and judged on the shop's thresholds
+//! same pass and judged on the country's thresholds: the ones it said for
+//! itself, and the shop's where it said none (#1219), since a country
+//! opened with a smaller budget is not the home country
 //! (`CountryCheckpointReached`, on the country's stream):
 //! - day 21, what Google Ads says the country's campaign brought;
 //! - day 45, what the orders delivered there that came from an ad sold
@@ -592,12 +594,8 @@ pub(crate) async fn read_due_abroad(
         let Some((_, account)) = reach(store, tenant_id, &campaign.customer_id).await? else {
             continue;
         };
-        let thresholds = launches
-            .load_launch()
-            .await?
-            .as_ref()
-            .map(LaunchState::thresholds)
-            .unwrap_or_default();
+        // What day 90 counts as placed is the country's to say too.
+        let thresholds = launches.country_thresholds(&country).await?;
         let reading = read(
             store,
             (db, rates),

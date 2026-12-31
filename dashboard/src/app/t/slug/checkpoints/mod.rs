@@ -9,8 +9,10 @@
 //!
 //! A country opened beside the first has checkpoints of its own, shown by
 //! the same page (`?country=DE`): days 21, 45 and 90 of that country's own
-//! Shopping campaign, judged on the shop's thresholds, each with its own
-//! decision. The target and the thresholds are the shop's.
+//! Shopping campaign, each with its own decision, judged on the country's
+//! thresholds: the ones a member with `tenant:manage` said for it there,
+//! and the shop's for each one left empty (#1219). The target is the
+//! shop's.
 
 pub mod decide;
 pub mod target;
@@ -19,8 +21,9 @@ pub mod thresholds;
 use timada_core::civil::format_date;
 use timada_core::format_money;
 use timada_launch::{
-    ADVICES, CHECKPOINTS, COUNTRY_CHECKPOINTS, D21_GO, D21_STOP, D21_STOP_CLICKS, D45_WITHIN,
-    D90_CATEGORIES, D90_POSITION, D120_GO, D120_STOP, FIX, GO_ON, MAX_NOTE_LEN, STOP, THRESHOLDS,
+    ADVICES, CHECKPOINTS, COUNTRY_CHECKPOINTS, COUNTRY_THRESHOLDS, D21_GO, D21_STOP,
+    D21_STOP_CLICKS, D45_WITHIN, D90_CATEGORIES, D90_POSITION, D120_GO, D120_STOP, FIX, GO_ON,
+    MAX_NOTE_LEN, STOP, THRESHOLDS,
 };
 use timada_tenancy::{PERMISSION_ORDERS_READ, PERMISSION_TENANT_MANAGE};
 use topcoat::{
@@ -159,7 +162,12 @@ struct Threshold {
     name: &'static str,
     label: &'static str,
     hint: &'static str,
+    /// What the field holds: the shop's value, or what a country said
+    /// for itself, empty where it follows the shop's.
     value: String,
+    /// On a country's page, the shop's value, which stands while the
+    /// field is empty.
+    shops: String,
 }
 
 /// A target as the page shows it.
@@ -365,22 +373,48 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             }
         })
         .collect();
-    let set = launch
-        .as_ref()
-        .map(|launch| launch.thresholds())
-        .unwrap_or_default();
+    // A country's are the ones it said for itself; the shop's stand for
+    // the fields it left empty, and are shown in them.
+    let shops = if abroad {
+        launches(&access)?
+            .load_launch()
+            .await
+            .map_err(failed)?
+            .as_ref()
+            .map(|launch| launch.thresholds())
+            .unwrap_or_default()
+    } else {
+        launch
+            .as_ref()
+            .map(|launch| launch.thresholds())
+            .unwrap_or_default()
+    };
     let thresholds: Vec<Threshold> = THRESHOLDS
         .iter()
+        .filter(|(name, _)| !abroad || COUNTRY_THRESHOLDS.contains(name))
         .map(|(name, _)| {
             let (label, hint) = threshold(name);
             Threshold {
                 name,
                 label,
                 hint,
-                value: set.value(name),
+                value: if abroad {
+                    launch
+                        .as_ref()
+                        .and_then(|launch| launch.said(name))
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    shops.value(name)
+                },
+                shops: shops.value(name),
             }
         })
         .collect();
+    let own = thresholds
+        .iter()
+        .filter(|threshold| abroad && !threshold.value.is_empty())
+        .count();
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let country_label = country_name(&country).to_owned();
@@ -395,7 +429,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         "Checkpoints".to_owned()
     };
     let counted = if abroad {
-        "Counted in days from the moment the country's own Shopping campaign went live, and judged on the shop's thresholds. Each is read from numbers timada holds and says to go on, to fix or to stop. That is advice: you record what you decide, and nothing is switched off by itself."
+        "Counted in days from the moment the country's own Shopping campaign went live, and judged on the thresholds below: the country's own, and the shop's where it said none. Each is read from numbers timada holds and says to go on, to fix or to stop. That is advice: you record what you decide, and nothing is switched off by itself."
     } else {
         "Counted in days from the moment the first campaign went live. Each is read from numbers timada holds and says to go on, to fix or to stop. That is advice: you record what you decide, and nothing is switched off by itself."
     };
@@ -550,17 +584,25 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 </ol>
             )
 
-            if !abroad {
             section_card(
                 title: Some("Thresholds"),
-                description: Some("What each checkpoint is judged on. They come from one case study: change them once your own numbers say otherwise. What was read already stays as it was read."),
-                <form method="post" action=(&thresholds_url) data-checkpoint-thresholds="">
+                description: Some(if abroad {
+                    "What this country's checkpoints are judged on. A field left empty follows the shop's, shown in it: fill one where the country is not the home country, as one opened with a smaller budget, which reaches fewer clicks in three weeks. What was read already stays as it was read."
+                } else {
+                    "What each checkpoint is judged on. They come from one case study: change them once your own numbers say otherwise. A country opened beside the first follows them, but for the ones it says for itself on its own page. What was read already stays as it was read."
+                }),
+                <form method="post" action=(&thresholds_url) data-checkpoint-thresholds=(own)>
+                    <input type="hidden" name="country" value=(&country) />
                     <fieldset disabled=(!can_manage) class="flex max-w-3xl flex-col gap-4">
                         for threshold in &thresholds {
                             field(
                                 label(attrs: attributes! { for=(format!("threshold-{}", threshold.name)) }, (threshold.label))
-                                field_description(attrs: attributes! { id=(format!("threshold-{}-hint", threshold.name)) }, (threshold.hint))
-                                input(attrs: attributes! { id=(format!("threshold-{}", threshold.name)) name=(threshold.name) type="text" inputmode="decimal" value=(&threshold.value) aria-describedby=(format!("threshold-{}-hint", threshold.name)) class="w-40" })
+                                field_description(
+                                    attrs: attributes! { id=(format!("threshold-{}-hint", threshold.name)) },
+                                    (threshold.hint)
+                                    if abroad { " The shop's: " (&threshold.shops) "." }
+                                )
+                                input(attrs: attributes! { id=(format!("threshold-{}", threshold.name)) name=(threshold.name) type="text" inputmode="decimal" value=(&threshold.value) placeholder=(abroad.then_some(threshold.shops.as_str())) aria-describedby=(format!("threshold-{}-hint", threshold.name)) class="w-40" })
                             )
                         }
                         if can_manage {
@@ -569,7 +611,6 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     </fieldset>
                 </form>
             )
-            }
         )
     })
 }

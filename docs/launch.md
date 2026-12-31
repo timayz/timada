@@ -325,7 +325,8 @@ offers a shopper of the country (the path's payments step asks a member).
 A country opened beside the first has checkpoints of its own, on the same
 page (`/t/{slug}/checkpoints?country=DE`): three, counted in days from the
 moment that country's own Shopping campaign went live (#964), and judged on
-the shop's thresholds.
+the country's thresholds: its own where it said one, the shop's otherwise
+(below).
 
 | Day | Reads |
 |---|---|
@@ -334,7 +335,32 @@ the shop's thresholds.
 | 90 | Search Console over the country's own pages: the categories in the first positions, and the impressions of those pages over the four weeks before and the four before those |
 
 Day 120, the margin of every channel together, stays the shop's alone, as
-do the target and the thresholds.
+do the target and the thresholds of day 120.
+
+### A country's own thresholds (#1219)
+
+A country opened with a smaller budget reaches fewer clicks in three weeks,
+and one whose costs are higher needs more of a sale: held to the home
+country's numbers, it would be told to stop, or to go on, on a verdict
+that is not its own. So each country may say its own thresholds, on its
+checkpoints page (`tenant:manage`), as it says its own costs (#970): the
+six of days 21, 45 and 90, each field left empty following the shop's,
+which the field shows. They are kept on the country's stream
+(`Launch::ThresholdsSet` there holds what the country said, whole; an
+empty list gives it back to the shop's), and
+`Command::country_thresholds` reads the two together
+(`Thresholds::in_country`).
+
+A country's bar to stop is never above its bar to go on, counting the
+shop's for the one it left empty: saying such a pair is refused. Should the
+shop move its own later and leave one of its bars on the wrong side of
+what a country said, the bar the country said stands and the other follows
+it, so no return reads as both. The days themselves (21, 45, 90) are the
+same in every country. A threshold changed later does not rewrite a
+checkpoint read before.
+
+The `checkpoints` tool says what each checkpoint is judged on
+(`thresholds`), and for a country which ones are its own (`own`).
 
 Day 45's break-even is known once every order delivered there over the
 period says what it left. Its tuning round is the country's own (#964).

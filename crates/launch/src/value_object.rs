@@ -209,6 +209,19 @@ pub const THRESHOLDS: [(&str, &str); 8] = [
     (D120_STOP, "5"),
 ];
 
+/// The thresholds a country opened beside the first may say for itself
+/// (#1219): the ones its own checkpoints are judged on. Day 120, the
+/// margin of every channel together, is the shop's alone, and so are its
+/// thresholds.
+pub const COUNTRY_THRESHOLDS: [&str; 6] = [
+    D21_GO,
+    D21_STOP,
+    D21_STOP_CLICKS,
+    D45_WITHIN,
+    D90_CATEGORIES,
+    D90_POSITION,
+];
+
 /// An amount as a person types it (`0.7`, `12,50`), in hundredths.
 pub fn parse_hundredths(value: &str) -> Option<u64> {
     let value = value.trim().replace(',', ".");
@@ -306,6 +319,66 @@ impl Thresholds {
     }
 }
 
+impl Thresholds {
+    /// These as a country that said `said` (name, value) is judged on
+    /// them: what the country said for itself, and the shop's for the
+    /// rest. Only [`COUNTRY_THRESHOLDS`] are a country's to say; a value
+    /// that does not read is passed over.
+    ///
+    /// The shop may move its own after a country spoke, and leave a bar to
+    /// stop above the bar to go on: the one the country said stands, and
+    /// the one it left to the shop follows it, so nothing reads as both.
+    pub fn in_country<'a>(&self, said: impl IntoIterator<Item = (&'a str, &'a str)>) -> Thresholds {
+        let mut theirs = *self;
+        let (mut said_go, mut said_stop) = (false, false);
+        for (name, value) in said {
+            if !COUNTRY_THRESHOLDS.contains(&name) {
+                continue;
+            }
+            let Ok(value) = normalize_threshold(name, value) else {
+                continue;
+            };
+            let amount = parse_hundredths(&value).map(|value| value as i64);
+            let whole = value.parse::<u64>().ok();
+            match name {
+                D21_GO => {
+                    theirs.d21_go = amount.unwrap_or(theirs.d21_go);
+                    said_go = true;
+                }
+                D21_STOP => {
+                    theirs.d21_stop = amount.unwrap_or(theirs.d21_stop);
+                    said_stop = true;
+                }
+                D21_STOP_CLICKS => {
+                    theirs.d21_stop_clicks = whole.unwrap_or(theirs.d21_stop_clicks);
+                }
+                D45_WITHIN => {
+                    theirs.d45_within = whole.map_or(theirs.d45_within, |within| within as i64);
+                }
+                D90_CATEGORIES => {
+                    theirs.d90_categories = whole.unwrap_or(theirs.d90_categories);
+                }
+                D90_POSITION => theirs.d90_position = whole.unwrap_or(theirs.d90_position),
+                _ => {}
+            }
+        }
+        if theirs.d21_stop > theirs.d21_go {
+            if said_stop && !said_go {
+                theirs.d21_go = theirs.d21_stop;
+            } else {
+                theirs.d21_stop = theirs.d21_go;
+            }
+        }
+        theirs
+    }
+
+    /// Whether the bar to go on is at or above the bar to stop, at day 21
+    /// and at day 120.
+    pub fn in_order(&self) -> bool {
+        self.d21_stop <= self.d21_go && self.d120_stop_bps <= self.d120_go_bps
+    }
+}
+
 /// The thresholds that `set` (name, value) say, the default for each one
 /// left out. The bar to go on is never under the bar to stop.
 pub fn thresholds_of<'a>(
@@ -343,8 +416,7 @@ pub fn thresholds_of<'a>(
         d120_go_bps: whole(D120_GO)? as i64 * 100,
         d120_stop_bps: whole(D120_STOP)? as i64 * 100,
     };
-    if thresholds.d21_stop > thresholds.d21_go || thresholds.d120_stop_bps > thresholds.d120_go_bps
-    {
+    if !thresholds.in_order() {
         return Err(LaunchError::InvalidThreshold);
     }
     Ok(thresholds)

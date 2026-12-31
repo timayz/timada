@@ -413,6 +413,45 @@ async fn germany(turso: &Turso, shop: &str) -> u64 {
     started
 }
 
+/// Germany said that a verdict takes more clicks there than the shop asks
+/// at home: the same three weeks say to fix, not to stop (#1219).
+#[tokio::test]
+async fn a_country_is_judged_on_the_thresholds_it_said_for_itself() {
+    let turso = store().await;
+    let store = Evento::new(turso.clone());
+    let db = Db::from(turso.clone());
+    let (shop, _) = shop(&turso).await;
+    let started = germany(&turso, &shop).await;
+    let launches = Launches::new(store.clone(), &shop);
+    launches
+        .set_country_thresholds(
+            "user-alice",
+            "DE",
+            vec![(timada_launch::D21_STOP_CLICKS.to_owned(), "1500".to_owned())],
+        )
+        .await
+        .unwrap();
+    let read = read_due_abroad(
+        &store,
+        (&db, &timada_invoicing::rates::RateTable::default()),
+        &shop,
+        started + 21 * DAY,
+    )
+    .await
+    .unwrap();
+    assert_eq!(read, vec![("DE".to_owned(), 21)]);
+    let german = launches.load_country_launch("DE").await.unwrap().unwrap();
+    let reached = german.reached(21).unwrap();
+    // 0.30 on 1,200 clicks: a verdict on the shop's 1,000, not on
+    // Germany's 1,500.
+    assert_eq!(reached.advice, FIX, "{}", reached.why);
+    assert!(
+        reached.why.contains("on 1200 clicks only"),
+        "{}",
+        reached.why
+    );
+}
+
 #[tokio::test]
 async fn a_country_opened_beside_the_first_is_read_on_its_own_campaigns_days() {
     let turso = store().await;

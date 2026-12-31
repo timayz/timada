@@ -37,7 +37,13 @@ pub enum Launch {
         set_by: String,
     },
     /// The thresholds the checkpoints are judged on, each named as
-    /// [`THRESHOLDS`](crate::THRESHOLDS) names it.
+    /// [`THRESHOLDS`](crate::THRESHOLDS) names it. On the shop's stream,
+    /// every one of them. On a country's
+    /// ([`country_launch_id`](crate::country_launch_id)), the ones that
+    /// country said for itself, whole
+    /// ([`COUNTRY_THRESHOLDS`](crate::COUNTRY_THRESHOLDS)): the shop's
+    /// stand for the others, and for all of them when the list is empty
+    /// (#1219).
     ThresholdsSet {
         thresholds: Vec<Figure>,
         set_by: String,

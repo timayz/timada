@@ -29,10 +29,10 @@ use crate::aggregator::{
 use crate::error::LaunchError;
 use crate::value_object::{
     ADVICES, CHECKPOINTS, CONFIRMED_COUNTRY_STEPS, CONFIRMED_STEPS, COUNTRY_CHECKPOINTS,
-    DEFAULT_PRODUCTS, DEFAULT_PRODUCTS_PER_CATEGORY, MARKET_CHECK_PATIENCE_SECS, MARKET_CHECKS,
-    MAX_MARKET_FOUND_LEN, MAX_NOTE_LEN, Reading, STEP_COUNTRY_MARKET, THRESHOLDS, Thresholds,
-    checkpoint_at, country_launch_id, judge, launch_id, normalize_country, normalize_threshold,
-    thresholds_of,
+    COUNTRY_THRESHOLDS, DEFAULT_PRODUCTS, DEFAULT_PRODUCTS_PER_CATEGORY,
+    MARKET_CHECK_PATIENCE_SECS, MARKET_CHECKS, MAX_MARKET_FOUND_LEN, MAX_NOTE_LEN, Reading,
+    STEP_COUNTRY_MARKET, THRESHOLDS, Thresholds, checkpoint_at, country_launch_id, judge,
+    launch_id, normalize_country, normalize_threshold, thresholds_of,
 };
 
 /// The command gateway. Cheap to clone when `E` is.
@@ -134,7 +134,8 @@ pub struct LaunchState {
     /// Every target set, the oldest first: the last one stands.
     pub targets: Vec<Target>,
     /// The thresholds set, each name with its value; empty for the
-    /// defaults.
+    /// defaults. On a country's stream: the ones the country said for
+    /// itself, the shop's standing for the others.
     pub thresholds: Vec<(String, String)>,
     /// The checkpoints read so far, in the order of their days.
     pub reached: Vec<Reached>,
@@ -165,6 +166,16 @@ impl LaunchState {
                 .map(|(name, value)| (name.as_str(), value.as_str())),
         )
         .unwrap_or_default()
+    }
+
+    /// What the stream says of the threshold `name`, as it is kept; `None`
+    /// for one it left alone. On a country's stream: what the country said
+    /// for itself.
+    pub fn said(&self, name: &str) -> Option<&str> {
+        self.thresholds
+            .iter()
+            .find(|(named, _)| named == name)
+            .map(|(_, value)| value.as_str())
     }
 
     /// Who said the step `step` holds, and when; `None` while nobody did.
@@ -544,6 +555,25 @@ impl<E: Executor> Command<E> {
         self.load_stream(&country_launch_id(country)).await
     }
 
+    /// The thresholds the checkpoints of `country` (two letters, upper
+    /// case) are judged on: what the country said for itself, and the
+    /// shop's for the rest ([`Thresholds::in_country`]). Two reads.
+    pub async fn country_thresholds(&self, country: &str) -> anyhow::Result<Thresholds> {
+        let shop = self
+            .load_launch()
+            .await?
+            .as_ref()
+            .map(LaunchState::thresholds)
+            .unwrap_or_default();
+        let theirs = self.load_country_launch(country).await?;
+        Ok(shop.in_country(
+            theirs
+                .iter()
+                .flat_map(|launch| &launch.thresholds)
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        ))
+    }
+
     async fn load_stream(&self, id: &str) -> anyhow::Result<Option<LaunchState>> {
         launch_projection()
             .load(id)
@@ -683,6 +713,75 @@ impl<E: Executor> Command<E> {
             });
             Ok(true)
         })
+        .await?;
+        Ok(())
+    }
+
+    /// Sets the thresholds the checkpoints of `country` are judged on
+    /// where they are not the shop's: each of [`COUNTRY_THRESHOLDS`] given
+    /// with a value, whole. One left out or left empty follows the shop's
+    /// again, and all of them do when none is given. Refused when, with
+    /// the shop's for the rest, the bar to stop would stand above the bar
+    /// to go on. The same again is a no-op. What was read already stays
+    /// as it was read.
+    pub async fn set_country_thresholds(
+        &self,
+        actor_user_id: &str,
+        country: &str,
+        thresholds: Vec<(String, String)>,
+        routing_key: Option<String>,
+    ) -> Result<(), LaunchError> {
+        let country = normalize_country(country).ok_or(LaunchError::InvalidCountry)?;
+        let mut kept = Vec::new();
+        for name in COUNTRY_THRESHOLDS {
+            let Some(value) = thresholds
+                .iter()
+                .find(|(named, _)| named == name)
+                .map(|(_, value)| value.trim())
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            kept.push((name.to_owned(), normalize_threshold(name, value)?));
+        }
+        // Together with the shop's, as they stand today. The clicks, the
+        // share and the positions hold whatever the shop says.
+        let shop = self
+            .load_launch()
+            .await?
+            .as_ref()
+            .map(LaunchState::thresholds)
+            .unwrap_or_default();
+        let said = |name: &str| -> Option<i64> {
+            let (_, value) = kept.iter().find(|(named, _)| named == name)?;
+            crate::value_object::parse_hundredths(value).map(|value| value as i64)
+        };
+        if said(crate::D21_STOP).unwrap_or(shop.d21_stop)
+            > said(crate::D21_GO).unwrap_or(shop.d21_go)
+        {
+            return Err(LaunchError::InvalidThreshold);
+        }
+        self.settle_on(
+            &country_launch_id(&country),
+            routing_key,
+            |launch, write| {
+                let held = launch.map_or(&[][..], |launch| launch.thresholds.as_slice());
+                if held == kept.as_slice() {
+                    return Ok(false);
+                }
+                write.event(&ThresholdsSet {
+                    thresholds: kept
+                        .iter()
+                        .map(|(name, value)| Figure {
+                            name: name.clone(),
+                            value: value.clone(),
+                        })
+                        .collect(),
+                    set_by: actor_user_id.to_owned(),
+                });
+                Ok(true)
+            },
+        )
         .await?;
         Ok(())
     }
@@ -828,7 +927,9 @@ impl<E: Executor> Command<E> {
 
     /// Records the checkpoint `reading` is of for `country`, whose own
     /// campaign started at `started_at`: its numbers, and what they say
-    /// against the shop's thresholds, on the country's stream. One of
+    /// against the country's thresholds (its own, the shop's where it said
+    /// none: [`country_thresholds`](Self::country_thresholds)), on the
+    /// country's stream. One of
     /// [`COUNTRY_CHECKPOINTS`]. Whether it was written: one read already
     /// for that start is left as it is.
     pub async fn record_country_checkpoint(
@@ -844,13 +945,8 @@ impl<E: Executor> Command<E> {
         if !COUNTRY_CHECKPOINTS.contains(&checkpoint) {
             return Err(LaunchError::UnknownCheckpoint);
         }
-        // The thresholds are the shop's: a country is judged as the shop is.
-        let thresholds = self
-            .load_launch()
-            .await?
-            .as_ref()
-            .map(LaunchState::thresholds)
-            .unwrap_or_default();
+        // What the country said for itself, the shop's for the rest.
+        let thresholds = self.country_thresholds(&country).await?;
         let (advice, why) = judge(&thresholds, &reading);
         self.settle_on(
             &country_launch_id(&country),

@@ -59,4 +59,35 @@ test("a shop sets its target, changes it, and sets what its checkpoints are judg
   await thresholds.getByRole("button", { name: "Save the thresholds" }).click();
   await expect(page.getByRole("alert")).toContainText("the bar to go on is never under the bar to stop");
   await expect(thresholds.getByLabel("Day 21: return to go on")).toHaveValue("0.80");
+
+  // A country opened beside the first says its own, where it is not the
+  // home country: the fields it leaves empty follow the shop's, which
+  // they show. Day 120 is the shop's alone.
+  await page.goto(`/t/${shop.slug}/checkpoints?country=DE`);
+  await expect(page.getByRole("heading", { name: "Checkpoints in Germany" })).toBeVisible();
+  await expect(thresholds).toHaveAttribute("data-checkpoint-thresholds", "0");
+  await expect(thresholds.getByLabel("Day 21: return to go on")).toHaveValue("");
+  await expect(thresholds.getByLabel("Day 21: return to go on")).toHaveAttribute("placeholder", "0.80");
+  await expect(thresholds.getByLabel("Day 120: margin to go on, in %")).toHaveCount(0);
+  await thresholds.getByLabel("Day 21: clicks that make it a verdict").fill("300");
+  await thresholds.getByRole("button", { name: "Save the thresholds" }).click();
+  await expect(page.getByRole("status")).toContainText("Thresholds saved.");
+  await expect(page).toHaveURL(/country=DE/);
+  await expect(thresholds).toHaveAttribute("data-checkpoint-thresholds", "1");
+  await expect(thresholds.getByLabel("Day 21: clicks that make it a verdict")).toHaveValue("300");
+  await expect(thresholds.getByLabel("Day 21: return to go on")).toHaveValue("");
+  // With the shop's bar to stop (0.40), a bar to go on under it is refused.
+  await thresholds.getByLabel("Day 21: return to go on").fill("0.10");
+  await thresholds.getByRole("button", { name: "Save the thresholds" }).click();
+  await expect(page.getByRole("alert")).toContainText("the bar to go on is never under the bar to stop");
+  await expect(thresholds.getByLabel("Day 21: clicks that make it a verdict")).toHaveValue("300");
+  // The shop's own are as they were.
+  await page.goto(`/t/${shop.slug}/checkpoints`);
+  await expect(thresholds.getByLabel("Day 21: clicks that make it a verdict")).toHaveValue("1000");
+  // Emptied, the country follows the shop's again.
+  await page.goto(`/t/${shop.slug}/checkpoints?country=DE`);
+  await thresholds.getByLabel("Day 21: clicks that make it a verdict").fill("");
+  await thresholds.getByRole("button", { name: "Save the thresholds" }).click();
+  await expect(page.getByRole("status")).toContainText("the country is judged on the shop's");
+  await expect(thresholds).toHaveAttribute("data-checkpoint-thresholds", "0");
 });
