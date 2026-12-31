@@ -52,6 +52,15 @@ pub enum Draft {
     },
     /// Nothing was drafted; `reason` says why, for the member.
     Failed { reason: String, failed_by: String },
+    /// The model was paid and nothing of what it gave was kept: no answer
+    /// worth the name, or texts the shop refused. `reason` says why, for
+    /// the member; the cost is the draft's all the same.
+    Unkept {
+        reason: String,
+        /// What the call cost, in millionths of a US dollar.
+        cost_usd_micros: u64,
+        recorded_by: String,
+    },
 }
 
 /// What the model was paid on a day (UTC), by every shop. Its id is made

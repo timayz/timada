@@ -335,6 +335,15 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
         KIND_STUDY_LINK => field == FIELD_LINK,
         KIND_WORDS => worded(field).is_some_and(|term| term.chars().count() <= MAX_WORD_LEN),
         KIND_SHIPPING_NAMES => named_method(field).is_some_and(|id| id.len() <= MAX_FIELD_LEN),
+        // What a product's picture shows, said in the language: the
+        // picture's id is the shop's own, capitals and all.
+        KIND_PRODUCT_TRANSLATION if described_picture(field).is_some() => {
+            field.len() <= MAX_FIELD_LEN
+                && described_picture(field).is_some_and(|id| {
+                    id.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                })
+        }
         KIND_ADS_BID
         | KIND_ADS_EXCLUSION
         | KIND_ADS_NEGATIVE_TERM
@@ -580,6 +589,14 @@ mod tests {
             assert!(is_field_of(kind, FIELD_SLUG));
             assert!(is_field_of(kind, &alt_field("i1")));
         }
+        // A picture's id is a ULID, in capitals: a product's translation
+        // words it, and no other kind has pictures.
+        let picture = alt_field("01JABCDEFGHJKMNPQRSTVWXYZ0");
+        assert!(is_field_of(KIND_PRODUCT, &picture));
+        assert!(is_field_of(KIND_PRODUCT_TRANSLATION, &picture));
+        assert!(!is_field_of(KIND_CATEGORY_TRANSLATION, &picture));
+        assert!(!is_field_of(KIND_PRODUCT_TRANSLATION, "alt:a b"));
+        assert!(!is_field_of(KIND_PRODUCT_TRANSLATION, "Name"));
         assert!(is_field_of(KIND_NEW_CATEGORY, FIELD_NAME));
         assert!(!is_field_of(KIND_NEW_CATEGORY, FIELD_DESCRIPTION));
         assert!(is_field_of(KIND_ADS_BID, "max_cpc"));

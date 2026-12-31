@@ -74,9 +74,18 @@ pub const NOTHING_LEFT: &str = "Nothing is left to translate: everything it says
 /// What the member reads when the texts are more than one call takes.
 const TOO_LONG: &str = "Its texts are too long for one draft: translate it by hand, or in parts.";
 
+/// What the member reads when a text is one no proposal can hold.
+const NOT_PROPOSED: &str =
+    "One of its texts cannot wait as a proposal: translate it by hand, on its translations page.";
+
 /// The most characters of texts one translation draft is asked for: what
 /// comes back fits an answer, and each text a proposal.
 const TRANSLATION_MOST_CHARS: usize = 24_000;
+
+/// The longest text a translation draft is asked for: three quarters of
+/// what a proposal carries in one field, since a language may say the same
+/// in more characters. A longer one is refused before the call is paid.
+const TRANSLATION_MOST_TEXT_CHARS: usize = timada_proposals::MAX_VALUE_LEN / 4 * 3;
 
 /// How many searches of the language's study the writer is given: the
 /// most searched main ones, then the most searched of the long tail.
@@ -310,13 +319,25 @@ pub async fn gather_translation(
             limit: limit_of(kind, field),
         })
         .collect();
-    if pieces
+    // What a proposal could not carry is not paid for: a text too long
+    // for one field, or a field its kind does not take.
+    let lengths: Vec<usize> = pieces
         .iter()
         .map(|piece| piece.text.chars().count())
-        .sum::<usize>()
-        > TRANSLATION_MOST_CHARS
+        .collect();
+    if lengths.iter().sum::<usize>() > TRANSLATION_MOST_CHARS
+        || lengths
+            .iter()
+            .any(|length| *length > TRANSLATION_MOST_TEXT_CHARS)
     {
         return Ok(Err(TOO_LONG));
+    }
+    if let Some(piece) = pieces
+        .iter()
+        .find(|piece| !timada_proposals::is_field_of(kind, &piece.field))
+    {
+        tracing::warn!(tenant = %tenant_id, %kind, field = %piece.field, "a translation's field no proposal takes");
+        return Ok(Err(NOT_PROPOSED));
     }
     // An address of its own, where the thing has one and none there yet:
     // written for the search, not derived from the name.
@@ -389,7 +410,8 @@ pub async fn gather_translation(
 /// with what the member reads when the call was not made or gave nothing.
 enum Paid<T> {
     Answered(T),
-    Not(String),
+    /// Why not, and what the call cost all the same.
+    Not(String, u64),
 }
 
 /// Makes one paid call for the draft `draft_id` within the day's caps:
@@ -420,7 +442,7 @@ async fn paid<T>(
         .await?;
     let hold = match room {
         Room::Held(hold) => hold,
-        Room::Refused { cap, frees_at } => return Ok(Paid::Not(cap_reached(cap, frees_at))),
+        Room::Refused { cap, frees_at } => return Ok(Paid::Not(cap_reached(cap, frees_at), 0)),
     };
     match call().await {
         Ok((answer, cost_usd_micros)) => {
@@ -440,7 +462,7 @@ async fn paid<T>(
             } else {
                 spend.release_spend(WRITER_ACTOR, &hold).await?;
             }
-            Ok(Paid::Not(failed.fault.to_string()))
+            Ok(Paid::Not(failed.fault.to_string(), failed.cost_usd_micros))
         }
     }
 }
@@ -513,6 +535,15 @@ pub async fn draft_one(
             .await?;
         Ok(())
     };
+    // Paid for and not kept: the draft says what it cost, so nothing asks
+    // for it again without a person deciding to.
+    let unkept = async |reason: &str, cost_usd_micros: u64| -> anyhow::Result<()> {
+        tracing::warn!(tenant = %tenant_id, draft = %draft_id, %reason, cost_usd_micros, "texts paid for and not kept");
+        drafts
+            .record_unkept_draft(WRITER_ACTOR, draft_id, reason, cost_usd_micros)
+            .await?;
+        Ok(())
+    };
     let Some(writer) = &writers.0 else {
         return fail(NO_WRITER).await;
     };
@@ -545,7 +576,8 @@ pub async fn draft_one(
         .await?
         {
             Paid::Answered(answer) => answer,
-            Paid::Not(why) => return fail(&why).await,
+            Paid::Not(why, 0) => return fail(&why).await,
+            Paid::Not(why, cost) => return unkept(&why, cost).await,
         };
         let to_check = timada_writer::facts::figures_added(&answer.all(), &ask.source());
         let mut facts = vec![(
@@ -593,7 +625,8 @@ pub async fn draft_one(
         .await?
         {
             Paid::Answered(answer) => answer,
-            Paid::Not(why) => return fail(&why).await,
+            Paid::Not(why, 0) => return fail(&why).await,
+            Paid::Not(why, cost) => return unkept(&why, cost).await,
         };
         let to_check = unfounded(&answer.texts.all(), &ask.source());
         let kind = if ask.product {
@@ -644,7 +677,13 @@ pub async fn draft_one(
         Err(Refusal::Other(err)) => Err(err),
         Err(Refusal::Catalog(err)) if err.is_store_fault() => Err(err.into()),
         Err(Refusal::Proposal(err)) if err.is_store_fault() => Err(err.into()),
-        Err(refusal) => fail(&format!("The draft was not kept: {refusal}.")).await,
+        Err(refusal) => {
+            unkept(
+                &format!("The draft was not kept: {refusal}."),
+                cost_usd_micros,
+            )
+            .await
+        }
     }
 }
 
@@ -1060,5 +1099,142 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(day.charged_to(&shop).calls, 1);
+    }
+
+    #[tokio::test]
+    async fn a_translation_words_the_pictures_and_pays_for_nothing_it_cannot_keep() {
+        use timada_catalog::{AddImage, new_image_id};
+        use timada_core::picture::{Picture, RenditionFile};
+        use timada_pages::CreatePage;
+        use timada_proposals::{
+            KIND_PAGE_TRANSLATION, KIND_PRODUCT_TRANSLATION, alt_field, translation_subject,
+        };
+
+        let (turso, store, shop) = shop().await;
+        let product_id = product(&store, &shop).await;
+        // A described picture, under an id as the shop makes them.
+        let image_id = new_image_id();
+        let file = RenditionFile {
+            width: 900,
+            height: 600,
+            size: 1_000,
+            sha256: [7; 32],
+        };
+        Catalog::new(store.clone(), &shop)
+            .add_image(
+                ALICE,
+                &product_id,
+                AddImage {
+                    image_id: image_id.clone(),
+                    picture: Picture {
+                        width: 900,
+                        height: 600,
+                        listing: file,
+                        page: file,
+                    },
+                    alt: "Gants noirs, de face".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        let pages = timada_pages::Command::new(store.clone(), &shop);
+        pages
+            .set_languages(ALICE, "fr", &["de".to_owned()])
+            .await
+            .unwrap();
+        let asked_for = async |kind: &str, id: &str| {
+            timada_writer::Command::new(store.clone(), &shop)
+                .request_draft(
+                    ALICE,
+                    RequestDraft {
+                        kind: kind.to_owned(),
+                        subject_id: translation_subject(id, "de"),
+                        subject_name: "Gants (German)".to_owned(),
+                        ..RequestDraft::default()
+                    },
+                )
+                .await
+                .unwrap()
+        };
+        let spent = async || {
+            Spend(store.clone())
+                .load_spend_day(&spend_day(crate::auth::now()))
+                .await
+                .unwrap()
+                .charged_to(&shop)
+                .calls
+        };
+
+        // The picture's text is asked for and waits with the others.
+        let id = asked_for(KIND_PRODUCT_TRANSLATION, &product_id).await;
+        let writer = Arc::new(FakeWriter::default());
+        pass(&turso, &store, Some(writer.clone()), ROOMY).await;
+        let drafted = draft(&store, &shop, &id).await;
+        assert_eq!(drafted.status, DraftStatus::Drafted, "{}", drafted.reason);
+        let proposal = Proposals::new(store.clone(), &shop)
+            .load_proposal(&drafted.proposal_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            proposal.change(&alt_field(&image_id)).unwrap().after,
+            "Gants noirs, de face [de]"
+        );
+        assert_eq!(spent().await, 1);
+
+        // A page longer than a proposal carries is refused before the
+        // model is asked: nothing is paid.
+        let long = pages
+            .create_page(
+                ALICE,
+                CreatePage {
+                    slug: String::new(),
+                    title: "Conditions de vente".to_owned(),
+                    body: "Texte. ".repeat(3_000),
+                },
+            )
+            .await
+            .unwrap();
+        let id = asked_for(KIND_PAGE_TRANSLATION, &long).await;
+        pass(&turso, &store, Some(writer.clone()), ROOMY).await;
+        let refused = draft(&store, &shop, &id).await;
+        assert_eq!(refused.status, DraftStatus::Failed);
+        assert_eq!(refused.reason, TOO_LONG);
+        assert_eq!(refused.cost_usd_micros, 0);
+        assert_eq!(writer.translations.lock().unwrap().len(), 1);
+        assert_eq!(spent().await, 1);
+
+        // A shorter one is told the most a proposal carries, and what
+        // comes back beyond what the shop takes is paid and not kept: the
+        // draft says what it cost.
+        let short = pages
+            .create_page(
+                ALICE,
+                CreatePage {
+                    slug: String::new(),
+                    title: "T".repeat(timada_pages::MAX_TITLE_LEN),
+                    body: "Texte.".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        let id = asked_for(KIND_PAGE_TRANSLATION, &short).await;
+        pass(&turso, &store, Some(writer.clone()), ROOMY).await;
+        let asked = writer.translations.lock().unwrap()[1].clone();
+        let text = asked
+            .pieces
+            .iter()
+            .find(|piece| piece.field == timada_proposals::FIELD_TEXT)
+            .unwrap();
+        assert_eq!(text.limit, timada_proposals::MAX_VALUE_LEN);
+        let unkept = draft(&store, &shop, &id).await;
+        assert_eq!(unkept.status, DraftStatus::Failed);
+        assert!(
+            unkept.reason.starts_with("The draft was not kept"),
+            "{}",
+            unkept.reason
+        );
+        assert_eq!(unkept.cost_usd_micros, COST_USD_MICROS);
+        assert_eq!(spent().await, 2);
     }
 }
