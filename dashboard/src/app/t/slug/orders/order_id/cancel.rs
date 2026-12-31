@@ -88,19 +88,24 @@ pub async fn cancel(cx: &Cx, Form(form): Form<CancelForm>) -> Result<SeeOther> {
         .await
         .map_err(topcoat::Error::from_anyhow)?;
     Ok(match settled {
-        CancelOutcome::Cancelled | CancelOutcome::Nothing => back(
-            None,
-            Some(match path {
-                CancelPath::Refund => "Order cancelled and refunded.",
-                CancelPath::Release { .. } => {
-                    "Order cancelled: the hold on the shopper's card was given back."
-                }
-                CancelPath::Done => "Order cancelled.",
-            }),
-        ),
+        CancelOutcome::Cancelled | CancelOutcome::Nothing => {
+            back(None, Some(cancelled_notice(&path)))
+        }
         CancelOutcome::Unanswered(reason) => {
             tracing::warn!(tenant = %slug, %order_id, %reason, "an order's cancellation is not settled with Stripe yet");
             back(Some("refund_failed"), None)
         }
     })
+}
+
+/// What the member reads once an order's cancellation is settled: its
+/// money refunded when it was taken, its hold given back when it was not.
+pub fn cancelled_notice(path: &CancelPath) -> &'static str {
+    match path {
+        CancelPath::Refund => "Order cancelled and refunded.",
+        CancelPath::Release { .. } => {
+            "Order cancelled: the hold on the shopper's payment was given back."
+        }
+        CancelPath::Done => "Order cancelled.",
+    }
 }

@@ -610,7 +610,7 @@ pub fn describe_error(code: &str) -> &'static str {
         }
         "payments_not_stopped" => "Payments are not stopped: stop them before forgetting the keys.",
         "payments_stopped_recently" => {
-            "The keys can be forgotten only eight days after payments were stopped: a card may hold money that long."
+            "The keys can be forgotten only eight days after payments were stopped: a payment may be held that long."
         }
         "account_in_use" => {
             "Payments are still held or owed under the current Stripe account: keep its keys until they are settled. A new secret key of the same account can be saved."
@@ -648,22 +648,22 @@ pub fn describe_error(code: &str) -> &'static str {
         "not_cancellable" => "A fulfilled order cannot be cancelled.",
         "capture_pending" => "The payment is being taken: try again in a moment.",
         "cancellation_pending" => "The order is being cancelled.",
-        "payment_not_captured" => "The payment is only held on the shopper's card: take it first.",
+        "payment_not_captured" => "The payment is only held: take it first.",
         "capture_failed" => {
             "Stripe would not take the payment: see why on the order. You may try again, or cancel the order."
         }
         "hold_expired" => {
-            "The hold on the shopper's card had expired: nothing was taken, and the order is cancelled."
+            "The hold on the shopper's payment had expired: nothing was taken, and the order is cancelled."
         }
         "hold_expired_supplier_ordered" => {
-            "The hold on the shopper's card had expired: nothing was taken. AliExpress may have the order, so it stays open: settle it with the shopper, then cancel it."
+            "The hold on the shopper's payment had expired: nothing was taken. AliExpress may have the order, so it stays open: settle it with the shopper, then cancel it."
         }
         "order_fulfilled" => "This order has left already.",
         "not_kept_open" => {
-            "Only an order whose card hold lapsed while AliExpress may have it is settled outside timada: take the payment instead."
+            "Only an order whose hold lapsed while AliExpress may have it is settled outside timada: take the payment instead."
         }
         "hold_expiring" => {
-            "The hold on the shopper's card ends too soon to buy the goods: take the payment first."
+            "The hold on the shopper's payment ends too soon to buy the goods: take the payment first."
         }
         "not_replaceable" => {
             "Goods are no longer replaced in this order: it left, is being cancelled, or its money was settled outside timada."

@@ -68,12 +68,12 @@ pub enum OrderError {
     CapturePending,
     #[error("the order is being cancelled")]
     CancellationPending,
-    #[error("the payment is only held on the shopper's card: take it first")]
+    #[error("the payment is only held: take it first")]
     PaymentNotCaptured,
     #[error("this order has left already")]
     OrderFulfilled,
     #[error(
-        "the hold on the shopper's card ends too soon to buy the goods: take the payment first"
+        "the hold on the shopper's payment ends too soon to buy the goods: take the payment first"
     )]
     HoldExpiring,
     #[error("the supplier may have this order already: say you will cancel it there")]
@@ -83,7 +83,7 @@ pub enum OrderError {
     #[error("the shop is preparing this order: it can no longer be cancelled")]
     OrderInPreparation,
     #[error(
-        "only an order whose card hold lapsed while the supplier may have it is settled outside timada"
+        "only an order whose hold lapsed while the supplier may have it is settled outside timada"
     )]
     NotKeptOpen,
     #[error(

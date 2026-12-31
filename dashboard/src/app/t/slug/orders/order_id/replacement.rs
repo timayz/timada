@@ -161,15 +161,19 @@ pub async fn replacement(cx: &Cx, Form(form): Form<ReplacementForm>) -> Result<S
                 Ok(declined) => declined,
                 Err(err) => return refused(err),
             };
-            if declined == Declined::Dropped {
-                return Ok(back(
-                    None,
-                    Some(
-                        "Taken out of the order: nothing of it is taken from the card, or, the money being taken already, what it was charged is refunded.",
-                    ),
-                ));
-            }
-            // All the order held: cancelled, its hold given back now.
+            let path = match declined {
+                Declined::Dropped => {
+                    return Ok(back(
+                        None,
+                        Some(
+                            "Taken out of the order: nothing of it is taken, or, the money being taken already, what it was charged is refunded.",
+                        ),
+                    ));
+                }
+                Declined::Cancelling(path) => path,
+            };
+            // All the order held: cancelled, its hold given back now, or
+            // its money refunded when it was taken already.
             let payments = context::<Arc<Payments>>(cx);
             let Some(account) = payments
                 .account_of(&access.tenant)
@@ -181,10 +185,9 @@ pub async fn replacement(cx: &Cx, Form(form): Form<ReplacementForm>) -> Result<S
                 .await
                 .map_err(topcoat::Error::from_anyhow)?;
             Ok(match settled {
-                CancelOutcome::Cancelled | CancelOutcome::Nothing => back(
-                    None,
-                    Some("Order cancelled: the hold on the shopper's card was given back."),
-                ),
+                CancelOutcome::Cancelled | CancelOutcome::Nothing => {
+                    back(None, Some(super::cancel::cancelled_notice(&path)))
+                }
                 CancelOutcome::Unanswered(reason) => {
                     tracing::warn!(tenant = %slug, %order_id, %reason, "an order's cancellation is not settled with Stripe yet");
                     back(Some("refund_failed"), None)
@@ -560,7 +563,7 @@ async fn drop_form(cx: &Cx, action: &str, goods: &str, paid: bool) -> Result<imp
                 if paid {
                     "Or offer nothing: these goods leave the order and what they were charged is refunded. When they are all it holds, the order is cancelled and refunded whole."
                 } else {
-                    "Or offer nothing: these goods leave the order and nothing is taken for them. When they are all it holds, the order is cancelled and the hold on the card given back."
+                    "Or offer nothing: these goods leave the order and nothing is taken for them. When they are all it holds, the order is cancelled and the hold on the payment given back."
                 }
             </p>
             <div>
@@ -586,7 +589,7 @@ pub async fn replacement_card(
     } else if card.paid {
         "Goods the supplier will not send: the shopper is offered up to three other products of the shop in their place, or their money back for them. The money is taken already: a cheaper product has its difference refunded, a dearer one is sent at the price they paid, and the documents issued say what was sent."
     } else {
-        "Goods the supplier no longer has: the shopper is offered up to three other products of the shop in their place, or their money back for them. A cheaper product leaves the difference on their card, a dearer one is sent at the price they paid."
+        "Goods the supplier no longer has: the shopper is offered up to three other products of the shop in their place, or their money back for them. A cheaper product costs them that much less, a dearer one is sent at the price they paid."
     };
     let place =
         href!(super::aliexpress::forward, slug: slug.to_owned(), order_id: order_id.to_owned())
@@ -610,7 +613,7 @@ pub async fn replacement_card(
                                 if card.paid {
                                     ": past that, these goods are refunded and the rest of the order goes on. Nothing is bought in their place meanwhile."
                                 } else {
-                                    ": past that, the order is cancelled and the hold on their card given back, as nothing could be bought in time. Nothing is placed with the supplier and nothing taken meanwhile."
+                                    ": past that, the order is cancelled and the hold on their payment given back, as nothing could be bought in time. Nothing is placed with the supplier and nothing taken meanwhile."
                                 }
                             </p>
                             <p class="text-sm text-muted-foreground" data-replacement-mail=(if offer.mailed_at.is_some() { "sent" } else { "waiting" })>

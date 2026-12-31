@@ -207,4 +207,29 @@ mod tests {
             }
         }
     }
+
+    /// A delivery time is set after « in » in Italian, so it does not
+    /// start with « da »; and one article is not « 1 articles » in French.
+    #[test]
+    fn a_range_of_days_and_a_count_read_right_in_their_sentence() {
+        use topcoat::l10n::locale;
+
+        let italian = Cx::new().with(locale!("it"));
+        let days = |min, max| {
+            crate::app::delivery_days(timada_storefront::DeliveryDays { min, max })
+                .resolve(&italian)
+        };
+        assert_eq!(
+            t!(cart_line_delivery, days: days(5, 10)).resolve(&italian),
+            "Consegna in 5-10 giorni"
+        );
+        assert_eq!(
+            t!(cart_delivery_estimate, days: days(5, 10)).resolve(&italian),
+            "Consegna stimata: 5-10 giorni dall'ordine"
+        );
+        let french = Cx::new().with(locale!("fr"));
+        let count = |count: u32| t!(home_tile_count, count: count).resolve(&french);
+        assert_eq!(count(1), "1 article");
+        assert_eq!(count(3), "3 articles");
+    }
 }

@@ -55,7 +55,7 @@ delivery_days =
         [one] { $days } giorno
        *[other] { $days } giorni
     }
-delivery_days_range = da { $min } a { $max } giorni
+delivery_days_range = { $min }-{ $max } giorni
 shell_search = Cerca
     .placeholder = Cerca un prodotto…
     .label = Cerca un prodotto

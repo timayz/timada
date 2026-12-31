@@ -15,8 +15,7 @@ pub mod tracking;
 
 use timada_storefront::{
     DocumentKind, MAX_BODY_LEN, MAX_PHOTOS, MAX_TITLE_LEN, OrderStatus, ReviewStatus,
-    documents as order_documents, format_amount_fr, menu, order, order_mark, order_parcels,
-    order_reviews, stars,
+    documents as order_documents, menu, order, order_mark, order_parcels, order_reviews, stars,
 };
 use topcoat::{
     Result,
@@ -615,7 +614,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     (t!(order_document_invoice, label: &doc.label))
                                 }
                             </a>
-                            " · " (format_amount_fr(doc.total_cents, &doc.currency)) " (PDF)"
+                            " · " (money(doc.total_cents as i64, &doc.currency)) " (PDF)"
                         </li>
                     }
                 </ul>
