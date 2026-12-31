@@ -676,6 +676,85 @@ async fn a_shop_picks_the_languages_it_mails_in() {
 }
 
 #[tokio::test]
+async fn the_mails_follow_the_storefront_languages_until_the_shop_picks() {
+    let cmd = command().await;
+    let alice = new_id();
+    let tenant = create_tenant(&cmd, "Acme", &alice).await;
+    let others =
+        |codes: &[&str]| -> Vec<String> { codes.iter().map(|code| (*code).to_owned()).collect() };
+
+    // The storefront is read in French, German and Dutch: so are the mails.
+    // Repeats and the main one among the others are dropped.
+    assert!(
+        cmd.follow_storefront_languages(&tenant.id, " FR ", &others(&["nl", "de", "fr", "de"]))
+            .await
+            .unwrap()
+    );
+    let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
+    assert!(state.mails_follow_storefront());
+    assert_eq!(state.mail_default_language(), "fr");
+    assert_eq!(state.mail_languages(), ["fr", "de", "nl"]);
+    assert!(state.mails_in("de") && !state.mails_in("en"));
+    // A German reader gets the built-in German wording, in German.
+    let kind = ShopMailKind::ShopperCode;
+    assert_eq!(state.mail_wording_for(kind, "de"), MailWording::BuiltIn);
+    assert_eq!(state.mail_language_for(kind, Some("de")), "de");
+    // A mail may be worded in a followed language.
+    cmd.save_mail_template(
+        &alice,
+        &tenant.id,
+        kind.key(),
+        "de",
+        wording("Code", "<p>{{ code }}</p>", None),
+    )
+    .await
+    .unwrap();
+
+    // The same again records nothing; a code not in the list is refused.
+    assert!(
+        !cmd.follow_storefront_languages(&tenant.id, "fr", &others(&["de", "nl"]))
+            .await
+            .unwrap()
+    );
+    let err = cmd
+        .follow_storefront_languages(&tenant.id, "zz", &[])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TenancyError::InvalidMailLanguages), "{err}");
+
+    // The storefront drops Dutch: the mails do too.
+    assert!(
+        cmd.follow_storefront_languages(&tenant.id, "fr", &others(&["de"]))
+            .await
+            .unwrap()
+    );
+    let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
+    assert_eq!(state.mail_languages(), ["fr", "de"]);
+
+    // The merchant picks: theirs go before, and stay whatever the
+    // storefront comes to be read in.
+    cmd.set_mail_languages(&alice, &tenant.id, languages("fr", &["es"]))
+        .await
+        .unwrap();
+    assert!(
+        cmd.follow_storefront_languages(&tenant.id, "fr", &others(&["de", "it"]))
+            .await
+            .unwrap()
+    );
+    let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
+    assert!(!state.mails_follow_storefront());
+    assert_eq!(state.mail_languages(), ["fr", "es"]);
+    assert!(!state.mails_in("de"));
+
+    // A shop that is not there is left alone.
+    assert!(
+        !cmd.follow_storefront_languages(&new_id(), "fr", &[])
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn a_mail_is_worded_per_language() {
     let cmd = command().await;
     let alice = new_id();
@@ -788,13 +867,37 @@ async fn a_mail_is_worded_per_language() {
     let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
     assert!(state.mail_template_in(kind, "fr").is_none());
     assert!(state.mail_template_in(kind, "en").is_some());
-    // French readers now get the English wording the merchant wrote,
-    // before the built-in French one.
+    // French readers now get the built-in French wording, not the English
+    // one the merchant wrote: the built-in one of their language goes first.
+    assert_eq!(state.mail_wording_for(kind, "fr"), MailWording::BuiltIn);
+    assert_eq!(state.mail_language_for(kind, Some("fr")), "fr");
+    assert!(state.mail_template_for(kind, Some("fr")).is_none());
+    // A language this build has no wording for: the merchant's English
+    // stands in, before the built-in English, and the mail is an English
+    // one. A mail the merchant never worded goes out built-in.
+    cmd.set_mail_languages(&alice, &tenant.id, languages("en", &["fr", "pt"]))
+        .await
+        .unwrap();
+    let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
     assert_eq!(
-        state.mail_wording_for(kind, "fr"),
+        state.mail_wording_for(kind, "pt"),
         MailWording::DefaultLanguage("en")
     );
-    assert_eq!(state.mail_language_for(kind, Some("fr")), "en");
+    assert_eq!(state.mail_language_for(kind, Some("pt")), "en");
+    assert_eq!(
+        state
+            .mail_template_for(kind, Some("pt"))
+            .map(|template| template.subject.as_str()),
+        Some("Code for {{ shop.name }}")
+    );
+    assert_eq!(
+        state.mail_language_for(ShopMailKind::OrderPaid, Some("pt")),
+        "pt"
+    );
+    // A reader of a language the shop does not mail in, and one whose
+    // language is unknown, get the default language's.
+    assert_eq!(state.mail_language_for(kind, Some("de")), "en");
+    assert_eq!(state.mail_language_for(kind, None), "en");
     let changes = |language: &str| -> Vec<bool> {
         state
             .mail_template_changes(kind, language)

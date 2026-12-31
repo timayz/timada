@@ -3,8 +3,9 @@
 
 pub use timada_core::languages::{LANGUAGES, is_language, language_name, language_rank};
 
-/// The language a shop mails in until it picks its own, and the one the
-/// built-in wording is written in.
+/// The language a shop mails in while neither it nor its storefront
+/// named any, and the one the built-in wording is written in for a
+/// language the build has no wording for.
 pub const DEFAULT_LANGUAGE: &str = "en";
 
 #[cfg(test)]

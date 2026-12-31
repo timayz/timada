@@ -142,12 +142,22 @@ pub enum Tenant {
         picked_by: String,
     },
     /// The languages the shop mails in, as ISO 639-1 codes: a shopper is
-    /// mailed in theirs when it is one of `others` and worded, else in
-    /// `default`. A shop that never set them mails in English.
+    /// mailed in theirs when it is one of `others`, else in `default`. A
+    /// shop that never set them mails in its storefront's languages
+    /// ([`MailLanguagesFollowed`]), and in English while those are not set
+    /// either.
     MailLanguagesSet {
         default: String,
         others: Vec<String>,
         set_by: String,
+    },
+    /// The languages the shop's storefront is read in, its main one as
+    /// `default`, as the mails follow them: a shop that never set its
+    /// mails' languages ([`MailLanguagesSet`]) mails in these. Written by
+    /// the host's saga each time the storefront's languages change.
+    MailLanguagesFollowed {
+        default: String,
+        others: Vec<String>,
     },
     /// The merchant's own wording of one of the shop's mails to its
     /// shoppers, in one of the shop's languages. `mail` is a

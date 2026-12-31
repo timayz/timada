@@ -296,7 +296,9 @@ derived from the HTML is sent with the merchant's HTML. The shopper always gets 
 
 A shop may word each mail in several languages. Under "Languages" on `/t/{slug}/mail`
 the merchant picks a default language and any others, from a fixed list of ISO 639-1
-codes with their English names. A shop that never picked any mails in English.
+codes with their English names. A shop that never picked any mails in the languages
+its storefront is read in (see [Following the storefront](#following-the-storefront)),
+and in English while those are not set either.
 
 ### The built-in wording
 
@@ -316,8 +318,8 @@ test checks (`the_shopper_mails_are_worded_in_each_language_and_validate`); anot
 language is its thirteen files and its arms in `default_subject_in` and
 `default_html_in`. An amount in a mail is written as the language it goes out in
 writes it (`timada_core::write_money`, the storefront's own): the language of the
-wording picked, so a merchant's wording in the default language alone carries the
-default language's amounts to every reader. A campaign's product prices follow the
+wording picked, so a merchant's wording in the default language that stands in for a
+language the build has no wording for carries the default language's amounts. A campaign's product prices follow the
 language of the subscribers it goes to, the shop's default when it goes to everyone;
 an automation's mail, written once, follows the shop's default.
 
@@ -334,24 +336,39 @@ sign-up, a message to the shop and the checkout, and kept on the order (`Cart::L
 `Order::LanguageSet`). The order page in the dashboard shows it. At send time a mail
 goes out:
 
-1. in the shopper's language, when the shop mails in it and has worded the mail in it;
-2. else in the shop's default language, when the merchant worded the mail in it;
-3. else in the built-in wording of the language the mail goes out in (the shopper's
-   when the shop mails in it, else the default), which is English for a language the
-   build has no wording for.
+1. in the merchant's wording of the shopper's language, when the shop mails in it and
+   has worded the mail in it;
+2. else in the built-in wording of the shopper's language, when the shop mails in it
+   and the build words it (`ShopMailKind::WORDED_IN`);
+3. else in the merchant's wording of the shop's default language, when there is one;
+4. else in the built-in wording, which is English for a language the build has no
+   wording for.
 
-The languages of the mails are a list of their own: opening a language on the
-storefront (`/t/{slug}/languages`) does not add it here. While a language the storefront
-is read in is not one of the mails', the Languages page, the Mail page and the
-country's path (step « The shop mails its shoppers in the language ») say so, and say
-which language its shoppers are mailed in (`crate::mail::not_mailed_in`).
+Rule 2 goes before rule 3 (#1108): a German reader is better served by the built-in
+German than by the wording the merchant wrote in French. The merchant's wording of the
+default language stands in only for a language the build has no wording for, before
+the built-in English. The list of mails and each language's editor say whose wording
+goes out (`TenantState::mail_wording_for`): « Your French wording goes out: none is
+written in this language ».
 
-Rule 2 goes before rule 3: a mail the merchant worded in the default language alone
-goes out in that wording to the readers of every language, before the built-in wording
-of theirs. The list of mails and each language's editor say whose wording goes out
-(`TenantState::mail_wording_for`): « Your French wording goes out: none is written in
-this language ». Saving the built-in wording of a language as it is makes it that
-language's own.
+### Following the storefront
+
+Until the merchant saves the mails' languages, they are the ones the storefront is
+read in (`/t/{slug}/languages`): its main language is the default, the others follow,
+a country's wording (`en-gb`) counted as its language. Opening German on the storefront
+is enough for the shoppers of `/de/…` to be mailed in German.
+
+The storefront's languages live on streams of their own, the mails' on the tenant's,
+which every send reads. A saga (`dashboard/src/mail_languages.rs`) copies the first to
+the second each time they change, as `Tenant::MailLanguagesFollowed`, a moment after
+the change. The copy is kept beside the languages a merchant picks, never over them:
+once a list is saved under "Languages" it goes before and stays, whatever the
+storefront comes to be read in. The Mail page says which of the two the list is.
+
+From then on the two lists may differ. While a language the storefront is read in is
+not one of the mails', the Languages page, the Mail page and the country's path (step
+« The shop mails its shoppers in the language ») say so, and say which language its
+shoppers are mailed in (`crate::mail::not_mailed_in`).
 
 A shopper whose language is unknown, or not one the shop mails in, gets the default
 language's wording. A mail worded only in a language that is not the default goes out

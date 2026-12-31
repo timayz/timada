@@ -86,8 +86,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let title = format!("Languages · {}", tenant.name);
-    // The mails have languages of their own: said here, where a language
-    // is opened, while they do not follow.
+    // The mails follow these languages until the shop picks their own:
+    // said here, where a language is opened, once theirs leave one out.
     let not_mailed = (state == "set")
         .then(|| crate::mail::not_mailed_notice(&tenant, &languages))
         .flatten();

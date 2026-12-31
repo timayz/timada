@@ -346,7 +346,7 @@ async fn editor(
         timada_tenancy::MailWording::DefaultLanguage(default) => {
             let default = language_name(default).unwrap_or(default);
             format!(
-                "In {name} it goes out in the wording you wrote in {default}, your default language, not in the built-in one below. Save a wording here, the built-in one as it is or your own, for its readers to get it in {name}."
+                "In {name} it goes out in the wording you wrote in {default}, your default language, not in the built-in one below, which is English: none is written in {name} yet. Save a wording here for its readers to get their own."
             )
         }
         timada_tenancy::MailWording::BuiltIn => {

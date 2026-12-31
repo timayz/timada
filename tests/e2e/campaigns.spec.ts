@@ -277,19 +277,33 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     );
     await expect(found("pages_translated")).toHaveText("Still to write in German: Mentions légales.");
     await expect(found("country_legal")).toHaveText("Still to write in German: Mentions légales.");
-    // The mails have languages of their own: until German is one of them,
-    // Germany's path says which language its shoppers are mailed in.
-    await expect(found("mails_language")).toContainText("The shop does not mail in German");
+    // The mails follow the storefront's languages: German's shoppers are
+    // mailed in German, and no page warns.
+    await expect(found("mails_language")).toHaveText("The shop's mails go out in German.");
+    await page.goto(`/t/${shop.slug}/languages`);
+    await expect(page.locator("[data-languages-not-mailed]")).toHaveCount(0);
+    // Until the shop saves a list of its own for its mails: French alone
+    // leaves German out, and Germany's path says which language its
+    // shoppers are mailed in.
+    const mails = page.locator("[data-mail-languages]");
+    await expect(async () => {
+      await page.goto(`/t/${shop.slug}/mail?tab=mails`);
+      await expect(mails.getByLabel("Default language")).toHaveValue("fr", { timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
+    await expect(mails.getByRole("checkbox", { name: "German" })).toBeChecked();
+    await mails.getByRole("checkbox", { name: "German" }).uncheck();
+    await mails.getByRole("button", { name: "Save languages" }).click();
+    await expect(page.getByRole("status")).toContainText("your mails go out in these languages");
+    await expect(page.locator("[data-mail-not-mailed]")).toContainText(
+      "Shoppers who read German are mailed in French",
+    );
     await page.goto(`/t/${shop.slug}/languages`);
     await expect(page.locator("[data-languages-not-mailed]")).toContainText(
-      "Shoppers who read French or German are mailed in English",
+      "Shoppers who read German are mailed in French",
     );
+    await page.goto(`/t/${shop.slug}/launch?country=DE`);
+    await expect(found("mails_language")).toContainText("The shop does not mail in German");
     await page.goto(`/t/${shop.slug}/mail?tab=mails`);
-    const mails = page.locator("[data-mail-languages]");
-    await expect(page.locator("[data-mail-not-mailed]")).toContainText(
-      "Shoppers who read French or German are mailed in English",
-    );
-    await mails.getByLabel("Default language").selectOption("fr");
     await mails.getByRole("checkbox", { name: "German" }).check();
     await mails.getByRole("button", { name: "Save languages" }).click();
     await expect(page.getByRole("status")).toContainText("your mails go out in these languages");
