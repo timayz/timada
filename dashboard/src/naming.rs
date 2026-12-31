@@ -25,9 +25,12 @@ use crate::campaigns::spoken_in;
 use crate::sales_report::countries::country_name;
 
 /// The words that tell a language, as [`search_key`] writes them, each
-/// with the languages it is a word of. A word English also has (« die »,
-/// « van », « pour », « con ») is left out: it would be held against an
-/// English name.
+/// with the languages it is a word of: every language of the list that has
+/// the word, so that « des » is not held against a German name nor « en »
+/// against a Danish one. A word English also has (« die », « van »,
+/// « pour », « con ») is left out: it would be held against an English
+/// name. « für » is told by its « ü » ([`languages_of`]): without it the
+/// word is English.
 const WORDS: &[(&str, &[&str])] = &[
     // French.
     ("l'", &["fr", "it"]),
@@ -37,13 +40,13 @@ const WORDS: &[(&str, &[&str])] = &[
     ("les", &["fr"]),
     ("un", &["fr", "es", "it"]),
     ("une", &["fr"]),
-    ("du", &["fr"]),
-    ("de", &["fr", "es", "pt", "nl"]),
-    ("des", &["fr"]),
+    ("du", &["fr", "de"]),
+    ("de", &["fr", "es", "pt", "nl", "da", "no", "sv"]),
+    ("des", &["fr", "de"]),
     ("au", &["fr"]),
     ("aux", &["fr"]),
-    ("et", &["fr"]),
-    ("en", &["fr", "es", "nl"]),
+    ("et", &["fr", "da", "no"]),
+    ("en", &["fr", "es", "nl", "da", "no", "sv"]),
     ("chez", &["fr"]),
     ("avec", &["fr"]),
     ("sous", &["fr"]),
@@ -56,7 +59,7 @@ const WORDS: &[(&str, &[&str])] = &[
     ("comptoir", &["fr"]),
     // German.
     ("der", &["de"]),
-    ("das", &["de"]),
+    ("das", &["de", "pt"]),
     ("dem", &["de"]),
     ("und", &["de"]),
     ("fur", &["de"]),
@@ -196,7 +199,7 @@ const PLACES: &[(&str, &[&str])] = &[
 const LETTERS: &[(&str, &str)] = &[
     ("en", ""),
     ("fr", "àâæçéèêëîïôœùûüÿ"),
-    ("de", "äöüß"),
+    ("de", "äöüßé"),
     ("nl", "éëèïóöü"),
     ("it", "àèéìíòóù"),
     ("es", "áéíñóúü"),
@@ -255,11 +258,16 @@ fn words(text: &str) -> Vec<Word> {
     found
 }
 
-/// The languages `key` is a word of; none for a word no list holds.
-fn languages_of(key: &str) -> &'static [&'static str] {
+/// The languages `word` is a word of; none for a word no list holds.
+/// « fur » is the German word only as it is written there, « für »: the
+/// key drops the accent, and « Fur & Feathers » is an English name.
+fn languages_of(word: &Word) -> &'static [&'static str] {
+    if word.key == "fur" && !word.written.to_lowercase().contains('ü') {
+        return &[];
+    }
     WORDS
         .iter()
-        .find(|(word, _)| *word == key)
+        .find(|(listed, _)| *listed == word.key)
         .map_or(&[], |(_, languages)| *languages)
 }
 
@@ -360,10 +368,10 @@ pub fn tied(name: &str) -> Option<String> {
     let mut said = Vec::new();
     let telling: Vec<&Word> = words
         .iter()
-        .filter(|word| !languages_of(&word.key).is_empty())
+        .filter(|word| !languages_of(word).is_empty())
         .collect();
     if !telling.is_empty() {
-        let told: Vec<_> = telling.iter().map(|word| languages_of(&word.key)).collect();
+        let told: Vec<_> = telling.iter().map(|word| languages_of(word)).collect();
         let row = quoted(telling.iter().map(|word| &word.written));
         said.push(match shared_language(&told, "").and_then(language_name) {
             Some(language) if telling.len() == 1 => format!("{row} is a {language} word"),
@@ -422,12 +430,12 @@ fn read_in(what: &str, text: &str, country: &str, main_language: &str) -> Vec<St
         let foreign: Vec<&Word> = words
             .iter()
             .filter(|word| {
-                let told = languages_of(&word.key);
+                let told = languages_of(word);
                 !told.is_empty() && !told.iter().any(|language| reads.contains(language))
             })
             .collect();
         if !foreign.is_empty() {
-            let told: Vec<_> = foreign.iter().map(|word| languages_of(&word.key)).collect();
+            let told: Vec<_> = foreign.iter().map(|word| languages_of(word)).collect();
             let row = quoted(foreign.iter().map(|word| &word.written));
             let read = reads
                 .iter()
@@ -569,6 +577,32 @@ mod tests {
         // No list holds « sabot »: the check reads small words, not nouns.
         assert!(abroad("Sabot", None, "DE", "fr").is_empty());
         assert_eq!(tied("Acme Moto"), None);
+    }
+
+    /// The false alarms of #1115: a small word is a word of every
+    /// language that has it, and « fur » is not « für ».
+    #[test]
+    fn a_small_word_the_countrys_own_language_has_passes() {
+        assert!(abroad("Haus des Tees", None, "AT", "de").is_empty());
+        assert!(abroad("Nur Du", None, "DE", "de").is_empty());
+        assert!(abroad("Fur & Feathers", None, "US", "en").is_empty());
+        assert!(abroad("Casa das Flores", None, "PT", "pt").is_empty());
+        assert!(abroad("Café Central", None, "DE", "de").is_empty());
+        assert!(abroad("En Lille Butik", None, "DK", "da").is_empty());
+        assert!(abroad("Hus et Hjem", None, "NO", "no").is_empty());
+        assert!(abroad("De Gode Ting", None, "DK", "da").is_empty());
+        // « für » is still German to who does not read it, and « des »
+        // still French to Spain.
+        let found = abroad("Alles für Katzen", None, "FR", "de");
+        assert!(
+            found[0].starts_with("The name holds German words (« für »)"),
+            "{found:?}"
+        );
+        let found = abroad("Maison des Fleurs", None, "ES", "fr");
+        assert!(
+            found[0].starts_with("The name holds French words"),
+            "{found:?}"
+        );
     }
 
     #[test]

@@ -340,8 +340,10 @@ study a country and language, the last linked for them: a study made again
 for another country (`fetch_keywords` with `country_of`) is linked beside
 the first one, not in its place. The launch path's first step reads the
 study of the country the shop started with (`study_of_shop`); a country's
-texts and campaigns are written for that country's
-(`study_of_shop_in`).
+launch path reads the study linked for that country, and the texts
+drafted in a language read the shop's study of that language
+(`shop_studies`). No campaign is written from a study: it advertises what
+the feed lists.
 
 ### What the shop says of itself
 

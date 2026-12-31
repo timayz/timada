@@ -128,6 +128,14 @@ days are over. So on a store that holds paid orders, after `migrate`, run
 `timada-dashboard rebuild orders` on each node (server stopped, one node at a time,
 the others serving meanwhile).
 
+A shop goes by the study linked last for a country and a language, read from a time
+the release starts to keep, written at a study's next event. Where a shop was linked
+two studies for the same country and language under an earlier release, the one that
+was replaced can become the one the shop goes by again, as soon as either gets an
+event (a rename is enough): its launch path and the drafts of its translations then
+read the wrong study. On a store with such a shop, run
+`timada-dashboard rebuild research` the same way.
+
 ## License
 
 Timada is source-available, in two parts:

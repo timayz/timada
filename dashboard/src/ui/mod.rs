@@ -810,6 +810,9 @@ pub fn describe_error(code: &str) -> &'static str {
         "study_same_place" => {
             "The study is searched there already: pick another country or another language."
         }
+        "study_words_without_sale" => {
+            "Nothing was said of this study's sale, so the new study starts bare and can keep no excluded words: leave them out, and say them with the new study's sale."
+        }
         "invalid_study_place" => "Pick the country and the language from the list.",
         "unknown_study_country" => {
             "The keyword source has no keywords for this country in this language: give the country's two letters, as MQ, and a language searched there."

@@ -181,6 +181,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .collect(),
     )
     .await?;
+    let user_id = access.user_id.clone();
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let done = steps
@@ -206,6 +207,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 false,
             ),
             Fix::Study(None) => (says, href!(crate::app::research::index).resolve(cx), false),
+            // The form is its owner's: anyone else is shown the studies.
+            Fix::StudyAgain { study_id, owner_id } if owner_id == user_id => (
+                says,
+                crate::app::research::study_id::country::country_url(cx, &study_id, None, None),
+                false,
+            ),
+            Fix::StudyAgain { .. } => (
+                "Open the studies",
+                href!(crate::app::research::index).resolve(cx),
+                false,
+            ),
             Fix::Campaigns => (
                 says,
                 href!(super::ads::campaigns::index, slug: slug.clone()).resolve(cx),

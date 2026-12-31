@@ -75,6 +75,9 @@ pub enum Fix {
     Section(&'static str),
     /// The niche studies, or the one linked to the shop.
     Study(Option<String>),
+    /// The form that makes a study again for another country: the study,
+    /// and who owns it, the only one the form opens for.
+    StudyAgain { study_id: String, owner_id: String },
     /// The page of the campaigns.
     Campaigns,
     /// The page of the campaigns of one country.
