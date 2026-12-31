@@ -59,16 +59,16 @@ pub async fn shop_filters(cx: &Cx) -> Result<Vec<ShopFilter>> {
 /// The panel of a listing: `link` is the page's own address for a filter
 /// state, at its first page. The bands are those of the currency the
 /// listing is priced in: the visitor's country's, when the shop prices it
-/// apart.
+/// apart, else the shop's own, which need not be the euro.
 pub async fn panel(
     cx: &Cx,
     filters: &Filters,
     offered: &[(ShopFilter, Vec<FacetValue>)],
     link: impl Fn(&Filters) -> String,
 ) -> Result<FilterPanel> {
-    let currency = timada_storefront::priced_for(cx)
+    let currency = timada_storefront::listing_currency(cx)
         .await?
-        .map_or_else(|| "EUR".to_owned(), |market| market.currency);
+        .unwrap_or_else(|| "EUR".to_owned());
     Ok(FilterPanel::build(
         filters,
         offered,

@@ -126,6 +126,10 @@ pub struct PageState {
     /// Unix seconds of the last event.
     pub updated_at: u64,
     pub deleted: bool,
+    /// The version of the page's stream at the last write of its title or
+    /// its body: what a seed's mark on its text is made at
+    /// ([`Command::mark_page_placeholder`]).
+    pub written_version: u16,
 }
 
 impl PageState {
@@ -173,6 +177,7 @@ async fn on_created(event: Event<Created>, page: &mut PageState) -> anyhow::Resu
     page.body = event.data.body.to_owned();
     page.created_at = event.timestamp;
     page.updated_at = event.timestamp;
+    page.written_version = event.version;
     Ok(())
 }
 
@@ -181,6 +186,7 @@ async fn on_edited(event: Event<Edited>, page: &mut PageState) -> anyhow::Result
     page.title = event.data.title.to_owned();
     page.body = event.data.body.to_owned();
     page.updated_at = event.timestamp;
+    page.written_version = event.version;
     Ok(())
 }
 

@@ -24,9 +24,13 @@ pub async fn new(cx: &Cx) -> Result<impl View> {
         .require_permission(cx, PERMISSION_NEWSLETTER_MANAGE)
         .await?;
     let nav = TenantNav::of(cx, &access).await?;
+    // The start is worded in the language the shop mails in by default,
+    // which a campaign to everyone goes out in (#1119): English only for
+    // a language the built-in wording does not have.
+    let language = access.tenant.mail_default_language();
     let draft = CampaignDraft {
-        subject: KIND.default_subject().to_owned(),
-        html: KIND.default_html().to_owned(),
+        subject: KIND.default_subject_in(language).to_owned(),
+        html: KIND.default_html_in(language).to_owned(),
         text: None,
         language: None,
     };

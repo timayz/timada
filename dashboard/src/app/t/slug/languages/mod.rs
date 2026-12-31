@@ -75,7 +75,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let others = languages.others.clone();
     // A country's wording reads its language's pages: the languages are
     // what there is to write, the one of a country alone among them.
-    let pages_left = language_pages::to_write(
+    let mut pages_left = language_pages::to_write(
         access.executor()?,
         context::<Db>(cx),
         access.tenant_id(),
@@ -83,6 +83,20 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     )
     .await
     .map_err(topcoat::Error::from_anyhow)?;
+    // The main language first, when a seed's words still stand in it:
+    // every visitor without a translation reads them.
+    if state == "set"
+        && let Some(seeded) = language_pages::main_to_write(
+            access.executor()?,
+            context::<Db>(cx),
+            access.tenant_id(),
+            &main,
+        )
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+    {
+        pages_left.insert(0, seeded);
+    }
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let title = format!("Languages · {}", tenant.name);
@@ -224,11 +238,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     <ul class="mt-2 flex flex-col gap-1.5">
                                         for page in &language.to_write {
                                             <li class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-page-to-write=(page.why.as_str())>
-                                                <a class=(LINK) lang=(&main) href=(format!(
-                                                    "{}#translation-{}",
-                                                    href!(translations::index, slug: slug.clone(), page_id: page.id.clone()).resolve(cx),
-                                                    language.language
-                                                ))>(&page.title)</a>
+                                                // A page to write in the main
+                                                // language is written on its own
+                                                // form, another on its card there.
+                                                <a class=(LINK) lang=(&main) href=(if language.language == main {
+                                                    href!(super::pages::page_id::index, slug: slug.clone(), page_id: page.id.clone()).resolve(cx).to_string()
+                                                } else {
+                                                    format!(
+                                                        "{}#translation-{}",
+                                                        href!(translations::index, slug: slug.clone(), page_id: page.id.clone()).resolve(cx),
+                                                        language.language
+                                                    )
+                                                })>(&page.title)</a>
                                                 status_badge(
                                                     tone: match page.why { ToWrite::Missing => Tone::Warning, ToWrite::Placeholder => Tone::Danger },
                                                     (page.why.label())

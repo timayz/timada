@@ -63,11 +63,172 @@ const OWN_PAGES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The same starting texts in the other languages the storefront speaks
+/// (`pages/{language}/`), by language and slug: the sample shop's pages
+/// read in each language as a seeded shop's do, not in French everywhere
+/// (#1119).
+const OWN_PAGES_WORDED: &[(&str, &str, &str)] = &[
+    (
+        "en",
+        own_page::MENTIONS_LEGALES,
+        include_str!("../../../pages/en/mentions-legales.md"),
+    ),
+    (
+        "en",
+        own_page::CONDITIONS_GENERALES_DE_VENTE,
+        include_str!("../../../pages/en/conditions-generales-de-vente.md"),
+    ),
+    (
+        "en",
+        own_page::POLITIQUE_DE_CONFIDENTIALITE,
+        include_str!("../../../pages/en/politique-de-confidentialite.md"),
+    ),
+    (
+        "en",
+        own_page::POLITIQUE_DE_REMBOURSEMENT,
+        include_str!("../../../pages/en/politique-de-remboursement.md"),
+    ),
+    (
+        "en",
+        own_page::POLITIQUE_DE_LIVRAISON,
+        include_str!("../../../pages/en/politique-de-livraison.md"),
+    ),
+    (
+        "en",
+        own_page::QUI_SOMMES_NOUS,
+        include_str!("../../../pages/en/qui-sommes-nous.md"),
+    ),
+    (
+        "de",
+        own_page::MENTIONS_LEGALES,
+        include_str!("../../../pages/de/mentions-legales.md"),
+    ),
+    (
+        "de",
+        own_page::CONDITIONS_GENERALES_DE_VENTE,
+        include_str!("../../../pages/de/conditions-generales-de-vente.md"),
+    ),
+    (
+        "de",
+        own_page::POLITIQUE_DE_CONFIDENTIALITE,
+        include_str!("../../../pages/de/politique-de-confidentialite.md"),
+    ),
+    (
+        "de",
+        own_page::POLITIQUE_DE_REMBOURSEMENT,
+        include_str!("../../../pages/de/politique-de-remboursement.md"),
+    ),
+    (
+        "de",
+        own_page::POLITIQUE_DE_LIVRAISON,
+        include_str!("../../../pages/de/politique-de-livraison.md"),
+    ),
+    (
+        "de",
+        own_page::QUI_SOMMES_NOUS,
+        include_str!("../../../pages/de/qui-sommes-nous.md"),
+    ),
+    (
+        "nl",
+        own_page::MENTIONS_LEGALES,
+        include_str!("../../../pages/nl/mentions-legales.md"),
+    ),
+    (
+        "nl",
+        own_page::CONDITIONS_GENERALES_DE_VENTE,
+        include_str!("../../../pages/nl/conditions-generales-de-vente.md"),
+    ),
+    (
+        "nl",
+        own_page::POLITIQUE_DE_CONFIDENTIALITE,
+        include_str!("../../../pages/nl/politique-de-confidentialite.md"),
+    ),
+    (
+        "nl",
+        own_page::POLITIQUE_DE_REMBOURSEMENT,
+        include_str!("../../../pages/nl/politique-de-remboursement.md"),
+    ),
+    (
+        "nl",
+        own_page::POLITIQUE_DE_LIVRAISON,
+        include_str!("../../../pages/nl/politique-de-livraison.md"),
+    ),
+    (
+        "nl",
+        own_page::QUI_SOMMES_NOUS,
+        include_str!("../../../pages/nl/qui-sommes-nous.md"),
+    ),
+    (
+        "it",
+        own_page::MENTIONS_LEGALES,
+        include_str!("../../../pages/it/mentions-legales.md"),
+    ),
+    (
+        "it",
+        own_page::CONDITIONS_GENERALES_DE_VENTE,
+        include_str!("../../../pages/it/conditions-generales-de-vente.md"),
+    ),
+    (
+        "it",
+        own_page::POLITIQUE_DE_CONFIDENTIALITE,
+        include_str!("../../../pages/it/politique-de-confidentialite.md"),
+    ),
+    (
+        "it",
+        own_page::POLITIQUE_DE_REMBOURSEMENT,
+        include_str!("../../../pages/it/politique-de-remboursement.md"),
+    ),
+    (
+        "it",
+        own_page::POLITIQUE_DE_LIVRAISON,
+        include_str!("../../../pages/it/politique-de-livraison.md"),
+    ),
+    (
+        "it",
+        own_page::QUI_SOMMES_NOUS,
+        include_str!("../../../pages/it/qui-sommes-nous.md"),
+    ),
+    (
+        "es",
+        own_page::MENTIONS_LEGALES,
+        include_str!("../../../pages/es/mentions-legales.md"),
+    ),
+    (
+        "es",
+        own_page::CONDITIONS_GENERALES_DE_VENTE,
+        include_str!("../../../pages/es/conditions-generales-de-vente.md"),
+    ),
+    (
+        "es",
+        own_page::POLITIQUE_DE_CONFIDENTIALITE,
+        include_str!("../../../pages/es/politique-de-confidentialite.md"),
+    ),
+    (
+        "es",
+        own_page::POLITIQUE_DE_REMBOURSEMENT,
+        include_str!("../../../pages/es/politique-de-remboursement.md"),
+    ),
+    (
+        "es",
+        own_page::POLITIQUE_DE_LIVRAISON,
+        include_str!("../../../pages/es/politique-de-livraison.md"),
+    ),
+    (
+        "es",
+        own_page::QUI_SOMMES_NOUS,
+        include_str!("../../../pages/es/qui-sommes-nous.md"),
+    ),
+];
+
 /// The sample shop with this storefront's own pages in it.
 pub fn pages(mut preview: Preview) -> Preview {
     for (slug, text) in OWN_PAGES {
         let (title, body) = titled(text);
         preview = preview.page(*slug, title.unwrap_or(slug), body);
+    }
+    for (language, slug, text) in OWN_PAGES_WORDED {
+        let (title, body) = titled(text);
+        preview = preview.page_in(slug, *language, title.unwrap_or(slug), body);
     }
     preview
 }
@@ -210,7 +371,7 @@ async fn groups(cx: &Cx, sample: &Sample) -> Vec<Group> {
                 case(
                     "Whole shop, one price band",
                     "The filters are open.",
-                    with(shop(), "min_price=0&max_price=5000"),
+                    with(shop(), "min_price=0&max_price=50"),
                 ),
                 case("Whole shop, one colour", "", with(shop(), "couleur=sable")),
                 case(
@@ -267,6 +428,16 @@ async fn groups(cx: &Cx, sample: &Sample) -> Vec<Group> {
                 ),
                 case("Reduced, two left", "", product(&sample.products.few_left)),
                 case("Sold out", "", product(&sample.products.sold_out)),
+                case(
+                    "Sold out, the nearest products",
+                    "Where a cart line of it leads.",
+                    p::slug::retire::retire_href(cx, &sample.products.sold_out),
+                ),
+                case(
+                    "Taken off sale, the nearest products",
+                    "Where its own address leads since.",
+                    p::slug::retire::retire_href(cx, &sample.products.retired),
+                ),
                 case("No picture", "", product(&sample.products.without_picture)),
                 case(
                     "Long name, long text, eight pictures",
@@ -775,6 +946,38 @@ async fn groups(cx: &Cx, sample: &Sample) -> Vec<Group> {
                     "At English's address.",
                     &format!("/c/{}", sample.in_english.category),
                 ),
+                // The country is priced apart: its address shows its
+                // prices, in pounds.
+                in_british(
+                    "Whole shop, in pounds",
+                    "The country's own prices, and the country chooser in the footer.",
+                    "/boutique",
+                ),
+                in_british(
+                    "Whole shop, one price band",
+                    "The bands are worded in pounds.",
+                    "/boutique?min_price=0&max_price=50",
+                ),
+                in_british(
+                    "Cart",
+                    "Holds what the browser's cart holds, in pounds.",
+                    "/cart",
+                ),
+                Case {
+                    name: "Checkout",
+                    note: "Priced in pounds, delivered in the United Kingdom; another \
+                           country prices it again.",
+                    href: through(
+                        cx,
+                        Scene {
+                            cart: Some(sample.carts.full.clone()),
+                            shopper: nobody(),
+                            to: english.write("en-gb", "/checkout"),
+                            ..Default::default()
+                        },
+                    ),
+                    language: Some("en-GB"),
+                },
             ],
         },
     ]
@@ -1160,6 +1363,32 @@ mod tests {
                 .unwrap();
             assert_eq!(asked.status(), status, "{name}: {value}");
         }
+
+        // The country is priced apart (#1119): its address shows its own
+        // prices, in pounds, and words the price bands in them; the shop's
+        // own address stays in euros.
+        let (_, british_shop) = product("/en-gb/shop").await;
+        assert!(british_shop.contains("data-price-band"), "{british_shop}");
+        assert!(british_shop.contains("£50"), "{british_shop}");
+        assert!(
+            british_shop.contains(r#"data-cart-total="">£0.00"#),
+            "{british_shop}"
+        );
+        // No price of it is left in euros; the shop's announcement names
+        // euros in its own words.
+        assert!(!british_shop.contains("€0.00"), "{british_shop}");
+        assert_eq!(british_shop.matches('€').count(), 1, "{british_shop}");
+        let (_, french_shop) = product("/boutique").await;
+        assert!(french_shop.contains("€"), "{french_shop}");
+        assert!(!french_shop.contains("£"), "{french_shop}");
+
+        // The shop's own pages read in each language, not in French
+        // everywhere.
+        let (_, german) = product("/de/mentions-legales").await;
+        assert!(german.contains("Impressum"), "{german}");
+        assert!(german.contains("Geben Sie hier"), "{german}");
+        let (_, french) = product("/mentions-legales").await;
+        assert!(french.contains("Indiquez ici"), "{french}");
 
         let _ = stop.send(());
         server.await.unwrap().unwrap();

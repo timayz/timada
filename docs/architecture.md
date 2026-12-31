@@ -844,7 +844,10 @@ closed with the first:
   (`timada_reviews::write_google_review`). Whole each time, read 200 reviews at a time
   off the table's key; each review names its product's page, GTINs, part numbers, brand
   and the ids of its items in the shopping feed. A review of a product the shopping
-  feed does not carry is left out.
+  feed does not carry is left out. `GET /feeds/{token}/{market}/google-reviews` is
+  the same feed for one country and language (`gb-en`): every review of the shop, each
+  product at the page that country's shopping feed gives for it (its address in the
+  language, under the country's own address or naming the country).
 
 An item's id is the variant's, or the product's when it is sold as is. The storefront's
 Google tag and Meta pixel, and the sale the dashboard sends to Meta, name what was seen

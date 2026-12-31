@@ -527,6 +527,64 @@ pub async fn source(
     })
 }
 
+/// Which of a page's texts are still a seed's placeholder, words that say
+/// what to write and not the shop's text (#1119).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Seeded {
+    /// The page itself, in the main language: a translation of it would
+    /// say what to write in one more language.
+    pub source: bool,
+    /// What it says in the language asked about: nothing of it is the
+    /// shop's, so everything is still to translate.
+    pub translation: bool,
+}
+
+/// How the texts of `thing_id` stand as a seed's, for a translation of
+/// `kind` into `language`. Only a page is seeded: nothing is read for
+/// any other kind.
+pub async fn seeded(
+    store: &Executor,
+    tenant_id: &str,
+    kind: &str,
+    thing_id: &str,
+    language: &str,
+) -> anyhow::Result<Seeded> {
+    if kind != KIND_PAGE_TRANSLATION {
+        return Ok(Seeded::default());
+    }
+    let pages = timada_pages::Command::new(store.clone(), tenant_id);
+    let source = match pages.load_page(thing_id).await? {
+        Some(page) => pages.page_is_placeholder(&page).await?,
+        None => false,
+    };
+    let translation = pages
+        .load_text_translation(timada_pages::TextKind::Page, thing_id, language)
+        .await?
+        .is_some_and(|held| held.placeholder);
+    Ok(Seeded {
+        source,
+        translation,
+    })
+}
+
+/// What is still to translate of `said` into a language whose translation
+/// is `held`: every text the main language has when the translation is a
+/// seed's placeholder, else the ones it leaves empty ([`untranslated`]).
+pub fn to_translate<'a>(
+    said: &'a [(String, String)],
+    held: &Subject,
+    seeded: Seeded,
+) -> Vec<&'a str> {
+    if seeded.translation {
+        return said
+            .iter()
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(field, _)| field.as_str())
+            .collect();
+    }
+    untranslated(said, held)
+}
+
 /// The fields of `said`, what a thing says in the main language, that
 /// `held`, its translation, leaves empty: what is still to translate.
 pub fn untranslated<'a>(said: &'a [(String, String)], held: &Subject) -> Vec<&'a str> {

@@ -53,6 +53,10 @@ pub(crate) const ACTOR: &str = "preview";
 /// The currency the sample shop sells in.
 pub(crate) const CURRENCY: &str = "EUR";
 
+/// The country the sample shop prices apart, and what it pays in.
+pub(crate) const MARKET_COUNTRY: &str = "GB";
+pub(crate) const MARKET_CURRENCY: &str = "GBP";
+
 /// The key that opens every sample order's tracking page
 /// (`…/tracking?key=`), as a mailed link would carry it.
 pub const TRACKING_KEY: &str = "preview";
@@ -75,6 +79,8 @@ struct SamplePage {
     slug: String,
     title: String,
     body: String,
+    /// What it says in another language: the language, a title, a body.
+    worded: Vec<(String, String, String)>,
 }
 
 impl Preview {
@@ -131,7 +137,26 @@ impl Preview {
             slug: slug.into(),
             title: title.into(),
             body: body.into(),
+            worded: Vec::new(),
         });
+        self
+    }
+
+    /// What the page given under `slug` ([`Self::page`]) says in
+    /// `language`, one of the sample shop's other languages (`en`, `de`,
+    /// `nl`, `it`, `es`): read there in place of the main language's
+    /// text. A slug no page was given under is left alone.
+    pub fn page_in(
+        mut self,
+        slug: &str,
+        language: impl Into<String>,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Self {
+        if let Some(page) = self.pages.iter_mut().find(|page| page.slug == slug) {
+            page.worded
+                .push((language.into(), title.into(), body.into()));
+        }
         self
     }
 }
@@ -175,6 +200,9 @@ pub struct SampleProducts {
     /// A reduced price and two left on the shelf.
     pub few_left: String,
     pub sold_out: String,
+    /// Taken off sale since a cart took it: its address leads to the
+    /// nearest products still on sale.
+    pub retired: String,
     pub without_picture: String,
     /// A name on three lines, a long description, eight pictures of every
     /// shape, many facts.
@@ -433,7 +461,25 @@ mod tests {
         assert_eq!(cart["quote"]["lines"].as_array().unwrap().len(), 3);
         // The mug in the cart brings the pencils' offer.
         assert_eq!(cart["quote"]["offers"].as_array().unwrap().len(), 1);
-        assert_eq!(cart["shipping_methods"].as_array().unwrap().len(), 2);
+        // The shop's two, and the United Kingdom's own.
+        assert_eq!(cart["shipping_methods"].as_array().unwrap().len(), 3);
+        assert_eq!(cart["priced_for"], serde_json::Value::Null);
+        assert_eq!(cart["markets"], serde_json::json!(["GB"]));
+        let euros = cart["quote"]["total_cents"].as_u64().unwrap();
+
+        // Asked for the country the sample shop prices apart, the same cart
+        // is quoted at that country's prices, in pounds; for any other, at
+        // the shop's own.
+        let (status, british) =
+            get(&store, &format!("carts/{}?country=gb", sample.carts.full)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(british["priced_for"], "GB");
+        assert_eq!(british["quote"]["currency"], "GBP");
+        let pounds = british["quote"]["total_cents"].as_u64().unwrap();
+        assert!(pounds > 0 && pounds < euros, "{pounds} £ for {euros} €");
+        let (_, german) = get(&store, &format!("carts/{}?country=DE", sample.carts.full)).await;
+        assert_eq!(german["priced_for"], serde_json::Value::Null);
+        assert_eq!(german["quote"]["currency"], "EUR");
 
         let (_, cart) = get(&store, &format!("carts/{}", sample.carts.discounted)).await;
         assert_eq!(cart["quote"]["discount"]["amount_cents"], 1290);

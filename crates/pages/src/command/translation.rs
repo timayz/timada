@@ -257,6 +257,15 @@ impl<E: Executor> Command<E> {
         Ok(Some(translation))
     }
 
+    /// Whether `page`'s own text, in the shop's main language, is still a
+    /// seed's placeholder: marked, and not written since.
+    pub async fn page_is_placeholder(&self, page: &super::PageState) -> anyhow::Result<bool> {
+        Ok(self
+            .load_translation_placeholder(&page.id)
+            .await?
+            .is_some_and(|mark| mark.version == page.written_version))
+    }
+
     async fn load_translation_placeholder(
         &self,
         translation_id: &str,
@@ -696,6 +705,44 @@ impl<E: Executor> Command<E> {
             .routing_key_opt(routing_key)
             .event(&Marked {
                 version: state.written_version,
+                marked_by: actor.to_owned(),
+            })
+            .tenant(&self.tenant)
+            .commit(&self.executor)
+            .await?;
+        Ok(())
+    }
+
+    /// Marks the text of the page `page_id`, in the shop's main language,
+    /// as a placeholder: a seed's words that say what to write, not the
+    /// merchant's text yet (#1119). The mark is of the same kind as a
+    /// translation's ([`Self::mark_text_placeholder`]), on a stream of its
+    /// own, and the next write of the page's title or body ends it. A page
+    /// that does not exist, or is marked already, is a no-op.
+    pub async fn mark_page_placeholder(
+        &self,
+        actor: &str,
+        page_id: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), PageError> {
+        let Some(page) = self.load_page(page_id).await? else {
+            return Ok(());
+        };
+        // On the mark's own stream, under the page's id, as a
+        // translation's is under the translation's.
+        let mut write = match self.load_translation_placeholder(&page.id).await? {
+            Some(mark) if mark.version == page.written_version => return Ok(()),
+            Some(mark) => mark.write()?,
+            None => {
+                let mut write = evento::append(&page.id);
+                write.original_version(0);
+                write
+            }
+        };
+        write
+            .routing_key_opt(routing_key)
+            .event(&Marked {
+                version: page.written_version,
                 marked_by: actor.to_owned(),
             })
             .tenant(&self.tenant)

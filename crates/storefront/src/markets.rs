@@ -62,6 +62,34 @@ pub async fn priced_for(cx: &Cx) -> Result<Option<ShopMarket>> {
         .find(|market| market.country == country))
 }
 
+/// The currency the shop's own prices are in: the one a published
+/// product of it carries; `None` while nothing priced is on sale. A shop
+/// prices its catalogue in one currency, and the copy holds no word of it
+/// but the products' own: the first one found says it, so a page pays one
+/// row for it, not a pass over the catalogue.
+pub async fn published_currency(db: &Db) -> anyhow::Result<Option<String>> {
+    let row: Option<(String,)> = db
+        .fetch_optional(
+            "SELECT currency FROM storefront_products
+             WHERE status = 'published' AND currency IS NOT NULL LIMIT 1",
+            (),
+        )
+        .await?;
+    Ok(row.map(|(currency,)| currency))
+}
+
+/// The currency a listing of this request is priced in: the market's when
+/// its visitor's country is priced apart ([`priced_for`]), else the shop's
+/// own ([`published_currency`]). What a host words a price band in.
+pub async fn listing_currency(cx: &Cx) -> Result<Option<String>> {
+    if let Some(market) = priced_for(cx).await? {
+        return Ok(Some(market.currency));
+    }
+    published_currency(store(cx).db())
+        .await
+        .map_err(Error::from_anyhow)
+}
+
 /// What a product costs in a country: the amount of each thing it sells
 /// there, in `currency`; `None` while nothing was copied for it.
 pub async fn published_country_prices(
@@ -496,6 +524,31 @@ mod tests {
                 ]
             ),
             Some((1790, 2190))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_shops_own_currency_is_the_one_its_published_products_carry() {
+        let db = copy().await;
+        // Nothing priced yet.
+        assert_eq!(published_currency(&db).await.unwrap(), None);
+        db.execute("UPDATE storefront_products SET currency = 'CHF'", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            published_currency(&db).await.unwrap().as_deref(),
+            Some("CHF")
+        );
+        // A draft left in another currency does not speak for the shop.
+        db.execute(
+            "UPDATE storefront_products SET currency = 'EUR', status = 'draft' WHERE id = 'mug'",
+            (),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            published_currency(&db).await.unwrap().as_deref(),
+            Some("CHF")
         );
     }
 

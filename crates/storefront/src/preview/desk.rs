@@ -169,14 +169,25 @@ impl Store {
     /// Answers one call to `/store/{path}` as a dashboard would.
     pub(crate) async fn desk_answer(&self, call: Call<'_>) -> anyhow::Result<Answer> {
         // A cart may be asked for a country (`?country=GB`): the sample
-        // shop prices none apart.
+        // shop prices one apart, and quotes it as a dashboard does.
         let path = call.path.split('?').next().unwrap_or_default();
         let segments: Vec<&str> = path.split('/').collect();
         let get = *call.method == Method::GET;
         let post = *call.method == Method::POST;
         match segments.as_slice() {
             ["carts"] if post => self.desk_start_cart(&call).await,
-            ["carts", cart_id] if get => self.desk_cart(cart_id).await,
+            ["carts", cart_id] if get => {
+                let country = call
+                    .path
+                    .split_once('?')
+                    .map_or(call.query, |(_, query)| query);
+                let country = serde_urlencoded::from_str::<Vec<(String, String)>>(country)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .find_map(|(key, value)| (key == "country").then_some(value));
+                self.desk_cart(cart_id, country.as_deref()).await
+            }
             ["carts", cart_id, rest @ ..] => self.desk_cart_call(&call, cart_id, rest).await,
             ["orders", order_id, rest @ ..] => self.desk_order_call(&call, order_id, rest).await,
             ["shoppers", rest @ ..] => self.desk_shopper_call(&call, rest).await,
@@ -226,14 +237,30 @@ impl Store {
         }
     }
 
-    /// The cart priced from the catalogue as it stands.
-    async fn desk_cart(&self, cart_id: &str) -> anyhow::Result<Answer> {
+    /// The cart priced from the catalogue as it stands, for `country` when
+    /// the storefront says where the shopper is: at that country's prices
+    /// and in its currency when the sample shop prices it apart, which the
+    /// answer then says, as a dashboard's does.
+    async fn desk_cart(&self, cart_id: &str, country: Option<&str>) -> anyhow::Result<Answer> {
         let orders = self.desk_orders();
         let Some(cart) = orders.load_cart(cart_id).await? else {
             return not_found("cart_not_found");
         };
+        let markets: Vec<String> = timada_catalog::Command::unscoped(self.local().clone())
+            .load_markets()
+            .await?
+            .into_iter()
+            .map(|market| market.country)
+            .collect();
+        let country = country.map(str::to_ascii_uppercase).filter(|country| {
+            country.len() == 2 && country.bytes().all(|byte| byte.is_ascii_uppercase())
+        });
+        let priced_for = country.clone().filter(|country| markets.contains(country));
         let catalog = StoreCatalog(&orders);
-        let quote = match orders.quote_from(&cart, None, &catalog, &catalog).await {
+        let quote = match orders
+            .quote_from(&cart, country.as_deref(), &catalog, &catalog)
+            .await
+        {
             Ok(quote) => quote,
             Err(err) => return refused(err),
         };
@@ -242,8 +269,8 @@ impl Store {
             cart,
             quote,
             shipping_methods,
-            priced_for: None,
-            markets: Vec::new(),
+            priced_for,
+            markets,
             tax: None,
         })
     }

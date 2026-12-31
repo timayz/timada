@@ -663,10 +663,12 @@ impl ShopMailKind {
 
     /// The built-in subject of a mail that goes out in `language`: in it
     /// when this build words the mail in it ([`WORDED_IN`](Self::WORDED_IN)),
-    /// in English otherwise. A campaign and an automation's mail start
-    /// from English in any language: the merchant writes them.
+    /// in English otherwise. A campaign starts from that wording too
+    /// (#1119); an automation's mail starts from English in any language:
+    /// the merchant writes it.
     pub fn default_subject_in(self, language: &str) -> &'static str {
         match (self, language) {
+            (Self::Newsletter, "fr") => "Des nouvelles de {{ shop.name }}",
             (Self::ShopperCode, "fr") => "Votre code de connexion à {{ shop.name }}",
             (Self::OrderConfirmation, "fr") => {
                 "Votre commande {{ order.reference }} chez {{ shop.name }}"
@@ -710,6 +712,7 @@ impl ShopMailKind {
             (Self::NewsletterConfirmation, "fr") => {
                 "Confirmez votre inscription à la newsletter de {{ shop.name }}"
             }
+            (Self::Newsletter, "de") => "Neuigkeiten von {{ shop.name }}",
             (Self::ShopperCode, "de") => "Ihr Anmeldecode für {{ shop.name }}",
             (Self::OrderConfirmation, "de") => {
                 "Ihre Bestellung {{ order.reference }} bei {{ shop.name }}"
@@ -753,6 +756,7 @@ impl ShopMailKind {
             (Self::NewsletterConfirmation, "de") => {
                 "Bestätigen Sie Ihre Anmeldung zum Newsletter von {{ shop.name }}"
             }
+            (Self::Newsletter, "nl") => "Nieuws van {{ shop.name }}",
             (Self::ShopperCode, "nl") => "Je inlogcode voor {{ shop.name }}",
             (Self::OrderConfirmation, "nl") => {
                 "Je bestelling {{ order.reference }} bij {{ shop.name }}"
@@ -796,6 +800,7 @@ impl ShopMailKind {
             (Self::NewsletterConfirmation, "nl") => {
                 "Bevestig je inschrijving voor het nieuws van {{ shop.name }}"
             }
+            (Self::Newsletter, "it") => "Novità da {{ shop.name }}",
             (Self::ShopperCode, "it") => "Il tuo codice di accesso per {{ shop.name }}",
             (Self::OrderConfirmation, "it") => {
                 "Il tuo ordine {{ order.reference }} su {{ shop.name }}"
@@ -839,6 +844,7 @@ impl ShopMailKind {
             (Self::NewsletterConfirmation, "it") => {
                 "Conferma la tua iscrizione alle novità di {{ shop.name }}"
             }
+            (Self::Newsletter, "es") => "Noticias de {{ shop.name }}",
             (Self::ShopperCode, "es") => "Tu código para iniciar sesión en {{ shop.name }}",
             (Self::OrderConfirmation, "es") => "Tu pedido {{ order.reference }} en {{ shop.name }}",
             (Self::OrderPaid, "es") => {
@@ -888,6 +894,7 @@ impl ShopMailKind {
     /// [`default_subject_in`](Self::default_subject_in)).
     pub fn default_html_in(self, language: &str) -> &'static str {
         match (self, language) {
+            (Self::Newsletter, "fr") => include_str!("mail_templates/newsletter.fr.html"),
             (Self::ShopperCode, "fr") => {
                 include_str!("mail_templates/shopper_code.fr.html")
             }
@@ -933,6 +940,7 @@ impl ShopMailKind {
             (Self::NewsletterConfirmation, "fr") => {
                 include_str!("mail_templates/newsletter_confirmation.fr.html")
             }
+            (Self::Newsletter, "de") => include_str!("mail_templates/newsletter.de.html"),
             (Self::ShopperCode, "de") => {
                 include_str!("mail_templates/shopper_code.de.html")
             }
@@ -978,6 +986,7 @@ impl ShopMailKind {
             (Self::NewsletterConfirmation, "de") => {
                 include_str!("mail_templates/newsletter_confirmation.de.html")
             }
+            (Self::Newsletter, "nl") => include_str!("mail_templates/newsletter.nl.html"),
             (Self::ShopperCode, "nl") => {
                 include_str!("mail_templates/shopper_code.nl.html")
             }
@@ -1023,6 +1032,7 @@ impl ShopMailKind {
             (Self::NewsletterConfirmation, "nl") => {
                 include_str!("mail_templates/newsletter_confirmation.nl.html")
             }
+            (Self::Newsletter, "it") => include_str!("mail_templates/newsletter.it.html"),
             (Self::ShopperCode, "it") => {
                 include_str!("mail_templates/shopper_code.it.html")
             }
@@ -1068,6 +1078,7 @@ impl ShopMailKind {
             (Self::NewsletterConfirmation, "it") => {
                 include_str!("mail_templates/newsletter_confirmation.it.html")
             }
+            (Self::Newsletter, "es") => include_str!("mail_templates/newsletter.es.html"),
             (Self::ShopperCode, "es") => {
                 include_str!("mail_templates/shopper_code.es.html")
             }
@@ -2187,8 +2198,9 @@ mod tests {
             assert_eq!(kind.default_subject_in("pt"), kind.default_subject());
             assert_eq!(kind.default_html_in("pt"), kind.default_html());
         }
+        // An automation's mail is the merchant's to write: it starts from
+        // English in every language. A campaign starts worded (below).
         for kind in [
-            ShopMailKind::Newsletter,
             ShopMailKind::AutomationOrder,
             ShopMailKind::AutomationCustomer,
         ] {
@@ -2674,6 +2686,31 @@ mod tests {
              {% if order.billing_address %}{{ order.billing_address.city }}{% endif %}",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_campaign_starts_worded_in_each_language() {
+        let kind = ShopMailKind::Newsletter;
+        let mut subjects = std::collections::HashSet::new();
+        for language in ShopMailKind::WORDED_IN {
+            let (subject, html) = (
+                kind.default_subject_in(language),
+                kind.default_html_in(language),
+            );
+            if language != "en" {
+                assert_ne!(html, kind.default_html(), "{language}");
+            }
+            assert!(subjects.insert(subject), "{language}: {subject}");
+            validate(kind, subject, html).unwrap_or_else(|err| panic!("{language}: {err}"));
+            for full in [true, false] {
+                render(subject, html, None, &kind.check_sample(full))
+                    .unwrap_or_else(|err| panic!("{language}: {err}"));
+            }
+            // Only the words differ from the English start.
+            assert_eq!(skeleton(html), skeleton(kind.default_html()), "{language}");
+        }
+        // A language this build has no wording for starts from English.
+        assert_eq!(kind.default_html_in("pt"), kind.default_html());
     }
 
     #[test]

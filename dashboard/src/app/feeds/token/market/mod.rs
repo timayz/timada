@@ -4,6 +4,7 @@
 //! without a market stays the whole shop's, in its main language.
 
 pub mod google;
+pub mod google_reviews;
 pub mod meta;
 pub mod tiktok;
 

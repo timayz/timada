@@ -3966,6 +3966,28 @@ async fn an_agent_lists_what_a_language_lacks_and_proposes_translations() {
     assert_eq!(listed["pages"][0]["untranslated"], false, "{listed}");
     assert_eq!(listed["pages"][0]["missing"], json!(["title", "text"]));
     assert!(listed["pages"][0]["source"]["text"].is_string(), "{listed}");
+    assert!(
+        listed["pages"][0].get("main_placeholder").is_none(),
+        "{listed}"
+    );
+    // The page's own text, a seed's too: said, and what the writer goes
+    // by reads the same (#1119).
+    pages
+        .mark_page_placeholder("user-owner", &page)
+        .await
+        .unwrap();
+    let listed = pages_listed().await;
+    assert_eq!(listed["pages"][0]["main_placeholder"], true, "{listed}");
+    let seeded = crate::translating::seeded(
+        &rig.store,
+        &rig.shop,
+        timada_proposals::KIND_PAGE_TRANSLATION,
+        &page,
+        "de",
+    )
+    .await
+    .unwrap();
+    assert!(seeded.source && seeded.translation, "{seeded:?}");
     // Written over, it is the shop's text again.
     pages
         .translate_text(

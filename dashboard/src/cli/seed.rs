@@ -299,8 +299,13 @@ pub async fn seed(config: Config, args: SeedArgs) -> Result<()> {
 
     if let Some(dir) = &args.pages {
         let pages = timada_pages::Command::new(executor.clone(), &tenant.id);
-        let (created, skipped) = seed_pages(&pages, &owner.id, dir).await?;
-        tracing::info!(created, skipped, "pages loaded");
+        let (created, skipped, marked) = seed_pages(&pages, &owner.id, dir).await?;
+        tracing::info!(
+            created,
+            skipped,
+            marked,
+            "pages loaded, as placeholders to write over"
+        );
         let (translated, kept, marked) = seed_page_translations(&pages, &owner.id, dir).await?;
         tracing::info!(
             translated,
@@ -631,15 +636,26 @@ fn parse_page(slug: String, text: &str) -> Result<SeedPage> {
 }
 
 /// Writes and publishes the pages of `dir`, leaving alone those whose
-/// address is taken: how many it created, and skipped.
+/// address is taken: how many it created, skipped, and marked among those
+/// skipped. What it writes says what to write, in the main language as in
+/// the others ([`seed_page_translations`]): it is marked a placeholder, so
+/// the back office and the writer tell it from the merchant's own text
+/// (#1119). A page an earlier run left unmarked that still reads as its
+/// file is marked by this one.
 async fn seed_pages(
     pages: &timada_pages::Command<Executor>,
     actor: &str,
     dir: &std::path::Path,
-) -> Result<(usize, usize)> {
-    let (mut created, mut skipped) = (0, 0);
+) -> Result<(usize, usize, usize)> {
+    let (mut created, mut skipped, mut marked) = (0, 0, 0);
     for page in read_pages(dir)? {
-        if pages.load_page_by_slug(&page.slug).await?.is_some() {
+        if let Some(held) = pages.load_page_by_slug(&page.slug).await? {
+            let as_the_file = held.title == page.title.trim()
+                && timada_pages::normalize_body(&page.body).is_ok_and(|body| held.body == body);
+            if as_the_file && !pages.page_is_placeholder(&held).await? {
+                pages.mark_page_placeholder(actor, &held.id).await?;
+                marked += 1;
+            }
             skipped += 1;
             continue;
         }
@@ -657,9 +673,10 @@ async fn seed_pages(
             .set_page_seo(actor, &id, &page.meta_title, &page.meta_description)
             .await?;
         pages.publish_page(actor, &id).await?;
+        pages.mark_page_placeholder(actor, &id).await?;
         created += 1;
     }
-    Ok((created, skipped))
+    Ok((created, skipped, marked))
 }
 
 /// The directories of `dir` named after a language a shop may pick, with
@@ -846,6 +863,47 @@ mod tests {
             (1, 1, 0)
         );
         assert!(held(&terms.id).await);
+
+        // The main language's pages are a seed's words too (#1119): marked
+        // when written, until the merchant writes over them, and by a later
+        // run for one an earlier run left unmarked.
+        let seeded = async |slug: &str| {
+            let page = pages.load_page_by_slug(slug).await.unwrap().unwrap();
+            pages.page_is_placeholder(&page).await.unwrap()
+        };
+        assert!(seeded("mentions-legales").await);
+        assert!(seeded("cgv").await);
+        pages
+            .edit_page(
+                "owner",
+                &terms.id,
+                "Conditions de vente",
+                "Muster SARL vend.",
+            )
+            .await
+            .unwrap();
+        assert!(!seeded("cgv").await);
+        assert_eq!(seed_pages(&pages, "owner", &dir).await.unwrap(), (0, 2, 0));
+        assert!(
+            !seeded("cgv").await,
+            "the merchant's text is not marked again"
+        );
+        let earlier = pages
+            .create_page(
+                "owner",
+                timada_pages::CreatePage {
+                    slug: "retours".into(),
+                    title: "Retours".into(),
+                    body: "Comment rendre.".into(),
+                },
+            )
+            .await
+            .unwrap();
+        file("retours.md", "Retours", "Comment rendre.");
+        assert!(!seeded("retours").await);
+        assert_eq!(seed_pages(&pages, "owner", &dir).await.unwrap(), (0, 3, 1));
+        assert!(seeded("retours").await);
+        let _ = earlier;
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

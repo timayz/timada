@@ -42,7 +42,7 @@ struct MarketFeeds {
     /// What their addresses name the market by: `be-fr`.
     code: String,
     /// A reader's name, then the address it fetches.
-    addresses: [(&'static str, String); 3],
+    addresses: [(&'static str, String); 4],
 }
 
 /// The page, with a flash error code or message.
@@ -163,6 +163,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     (
                         "TikTok",
                         at(href!(feeds::market::tiktok::tiktok, feeds::token: token.clone(), feeds::market::market: code.clone()).resolve(cx)),
+                    ),
+                    // The shop's reviews, with each product at the page
+                    // this country's listings lead to.
+                    (
+                        "Reviews",
+                        at(href!(feeds::market::google_reviews::google_reviews, feeds::token: token.clone(), feeds::market::market: code.clone()).resolve(cx)),
                     ),
                 ],
             });

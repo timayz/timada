@@ -27,7 +27,7 @@ use timada_tenancy::TenantState;
 use super::tools::{needed, text};
 use super::{Caller, Refused};
 use crate::proposals::{Draft, Refusal, prepare_marked};
-use crate::translating::{fields, permissions, source, subject, untranslated};
+use crate::translating::{fields, permissions, source, subject};
 
 /// How many things a page of the list holds at most, and how many when
 /// each comes with its texts.
@@ -155,25 +155,23 @@ pub async fn untranslated_list(
             return Ok(None);
         };
         // A page a seed worded says what to write, not the shop's text:
-        // everything the main language says is still to translate.
-        if *kind == KIND_PAGE_TRANSLATION
-            && timada_pages::Command::new(store.clone(), tenant_id)
-                .load_text_translation(timada_pages::TextKind::Page, id, &language)
-                .await?
-                .is_some_and(|held| held.placeholder)
-        {
-            let missing: Vec<&str> = said
-                .iter()
-                .filter(|(_, text)| !text.trim().is_empty())
-                .map(|(field, _)| field.as_str())
-                .collect();
-            let mut row = listed(id_name, id, name, &said, &missing, with_texts);
+        // everything the main language says is still to translate. One
+        // whose own text is a seed's is told so: there is nothing of the
+        // shop's to translate from yet.
+        let seeded = crate::translating::seeded(store, tenant_id, kind, id, &language).await?;
+        let missing = crate::translating::to_translate(&said, &held, seeded);
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        let mut row = listed(id_name, id, name, &said, &missing, with_texts);
+        if seeded.translation {
             row["untranslated"] = json!(false);
             row["placeholder"] = json!(true);
-            return Ok(Some(row));
         }
-        let missing = untranslated(&said, &held);
-        Ok((!missing.is_empty()).then(|| listed(id_name, id, name, &said, &missing, with_texts)))
+        if seeded.source {
+            row["main_placeholder"] = json!(true);
+        }
+        Ok(Some(row))
     };
     let mut things: Vec<Value> = Vec::new();
     let mut read = 0;

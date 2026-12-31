@@ -345,7 +345,10 @@ pub mod translation {
     /// its own, not one more event of [`Translation`]: a storefront built
     /// before it reads that one whole, and would stop at an event it does
     /// not know; and a placeholder is the back office's business, shoppers
-    /// read it as it stands.
+    /// read it as it stands. A page's own text, in the shop's main
+    /// language, is marked the same way, on the stream of the page's id:
+    /// `version` is then the page's version at the last write of its title
+    /// or body (#1119).
     #[evento::aggregate(name = "timada-pages/TranslationPlaceholder")]
     pub enum TranslationPlaceholder {
         /// `version` is the version of the translation at its last
