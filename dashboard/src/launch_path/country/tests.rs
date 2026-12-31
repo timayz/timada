@@ -10,6 +10,9 @@ use timada_tenancy::CreateTenant;
 use super::super::{State, blocking};
 use super::*;
 
+/// No source of rates: every country here pays in the shop's currency.
+const NO_RATES: timada_invoicing::rates::RateTable = timada_invoicing::rates::RateTable::new();
+
 const ALICE: &str = "user-alice";
 
 #[test]
@@ -80,7 +83,9 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
     // Nothing names a country yet.
     assert!(countries(&store, &db, &tenant.id).await.unwrap().is_empty());
 
-    let germany = country_path(&store, &db, &tenant, "DE").await.unwrap();
+    let germany = country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+        .await
+        .unwrap();
     assert_eq!(germany.country, "DE");
     assert_eq!(germany.language, None);
     let keys: Vec<&str> = germany.steps.iter().map(|step| step.key).collect();
@@ -96,6 +101,7 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
             "mails_language",
             "shipping",
             "currency",
+            "margins",
             "country_payments",
             "country_vat",
             "country_legal",
@@ -140,6 +146,7 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
             "Every product is translated",
             "Every category is translated",
             "A shipping method names the country",
+            "Every product leaves something when it is sold there",
             "Shoppers there are offered the payment methods they expect",
             "The VAT of a sale there is settled",
             "The legal pages and the return terms read in the language",
@@ -151,13 +158,17 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
     // The storefront read in French only: Germany reads German.
     let pages = timada_pages::Command::new(store.clone(), &tenant.id);
     pages.set_languages(ALICE, "fr", &[]).await.unwrap();
-    let germany = country_path(&store, &db, &tenant, "DE").await.unwrap();
+    let germany = country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+        .await
+        .unwrap();
     assert_eq!(
         state(&germany, "language").detail,
         "Germany reads German; the storefront is read in French."
     );
     // Belgium reads French too: nothing to translate there.
-    let belgium = country_path(&store, &db, &tenant, "BE").await.unwrap();
+    let belgium = country_path(&store, (&db, &NO_RATES), &tenant, "BE")
+        .await
+        .unwrap();
     assert_eq!(belgium.language.as_deref(), Some("fr"));
     for key in [
         "language",
@@ -196,7 +207,9 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
         countries(&store, &db, &tenant.id).await.unwrap(),
         vec!["DE"]
     );
-    let germany = country_path(&store, &db, &tenant, "DE").await.unwrap();
+    let germany = country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+        .await
+        .unwrap();
     assert_eq!(germany.language.as_deref(), Some("de"));
     assert_eq!(
         state(&germany, "language").detail,
@@ -232,7 +245,9 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
         .await
         .unwrap();
     let tenant = tenancy.load_tenant(&tenant.id).await.unwrap().unwrap();
-    let germany = country_path(&store, &db, &tenant, "DE").await.unwrap();
+    let germany = country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+        .await
+        .unwrap();
     assert_eq!(state(&germany, "mails_language").state, State::ToDo);
     assert_eq!(
         state(&germany, "mails_language").detail,
@@ -250,7 +265,9 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
         .await
         .unwrap();
     let tenant = tenancy.load_tenant(&tenant.id).await.unwrap().unwrap();
-    let germany = country_path(&store, &db, &tenant, "DE").await.unwrap();
+    let germany = country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+        .await
+        .unwrap();
     assert_eq!(state(&germany, "mails_language").state, State::Done);
     assert_eq!(
         state(&germany, "mails_language").detail,
@@ -264,7 +281,9 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
         .confirm_country_step(ALICE, "DE", STEP_COUNTRY_VAT, true)
         .await
         .unwrap();
-    let germany = country_path(&store, &db, &tenant, "DE").await.unwrap();
+    let germany = country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+        .await
+        .unwrap();
     let vat = state(&germany, STEP_COUNTRY_VAT);
     assert_eq!(vat.state, State::ToDo);
     assert_eq!(
@@ -286,7 +305,9 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
         )
         .await
         .unwrap();
-    let kingdom = country_path(&store, &db, &tenant, "GB").await.unwrap();
+    let kingdom = country_path(&store, (&db, &NO_RATES), &tenant, "GB")
+        .await
+        .unwrap();
     let currency = state(&kingdom, "currency");
     assert_eq!(currency.state, State::ToDo);
     assert!(!currency.before_ads);
@@ -347,7 +368,9 @@ async fn the_vat_step_says_what_the_import_one_stop_shop_covers() {
                 .await
                 .unwrap()
                 .unwrap();
-            let path = country_path(&store, &db, &tenant, country).await.unwrap();
+            let path = country_path(&store, (&db, &NO_RATES), &tenant, country)
+                .await
+                .unwrap();
             path.steps
                 .iter()
                 .find(|step| step.key == STEP_COUNTRY_VAT)
@@ -408,6 +431,110 @@ async fn the_vat_step_says_what_the_import_one_stop_shop_covers() {
 
 /// The feed step reads where Merchant Center has the products in the
 /// country itself: what France accepts says nothing of Germany.
+/// A country's path reads what a sale leaves there (#1114): a product
+/// that earns at home and loses money once the country's own costs are
+/// paid holds the country's ads back, and the shop's own path says
+/// nothing of it.
+#[tokio::test]
+async fn a_product_sold_at_a_loss_in_the_country_holds_its_ads_back() {
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso);
+    let tenant = timada_tenancy::Command(store.clone())
+        .create_tenant(CreateTenant {
+            name: "Acme".to_owned(),
+            owner_user_id: ALICE.to_owned(),
+        })
+        .await
+        .unwrap();
+    let catalog = timada_catalog::Command::new(store.clone(), &tenant.id);
+    let margins = async || {
+        timada_catalog::read_model_subscription::<Evento>(db.clone())
+            .run_once(&store)
+            .await
+            .unwrap();
+        country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+            .await
+            .unwrap()
+            .steps
+            .into_iter()
+            .find(|step| step.key == "margins")
+            .unwrap()
+    };
+    let nothing = margins().await;
+    assert_eq!(nothing.state, State::ToDo);
+    assert_eq!(nothing.detail, "No product is on sale in Germany.");
+    assert!(nothing.before_ads);
+
+    // A mug sold 20.00 that costs 8.00, and 4.00 to send.
+    let mug = catalog
+        .create_product(
+            ALICE,
+            timada_catalog::CreateProduct {
+                name: "Blue Mug".into(),
+                slug: None,
+            },
+        )
+        .await
+        .unwrap();
+    catalog
+        .price_product(ALICE, &mug.id, 2_000, "EUR")
+        .await
+        .unwrap();
+    catalog.publish_product(ALICE, &mug.id).await.unwrap();
+    let unknown = margins().await;
+    assert_eq!(unknown.state, State::ToDo);
+    assert_eq!(
+        unknown.detail,
+        "The cost is not known of: Blue Mug. Without it there is no break-even."
+    );
+    catalog.set_cost(ALICE, &mug.id, Some(800)).await.unwrap();
+    catalog
+        .set_sale_costs(
+            ALICE,
+            timada_catalog::ShopCosts {
+                currency: "EUR".to_owned(),
+                shipping_cents: 400,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let earns = margins().await;
+    assert_eq!(earns.state, State::Done, "{}", earns.detail);
+    assert_eq!(
+        earns.detail,
+        "Every product on sale in Germany leaves something once its costs there are paid."
+    );
+
+    // Sending a parcel to Germany costs 15.00: the mug loses money there.
+    catalog
+        .set_country_costs(
+            ALICE,
+            "DE",
+            timada_catalog::CountryCosts {
+                shipping_cents: Some(1_500),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let loses = margins().await;
+    assert_eq!(loses.state, State::ToDo);
+    assert_eq!(loses.detail, "Sold at a loss in Germany: Blue Mug.");
+    // Another country still pays the shop's usual.
+    let belgium = country_path(&store, (&db, &NO_RATES), &tenant, "BE")
+        .await
+        .unwrap();
+    let there = belgium
+        .steps
+        .iter()
+        .find(|step| step.key == "margins")
+        .unwrap();
+    assert_eq!(there.state, State::Done, "{}", there.detail);
+}
+
 #[tokio::test]
 async fn the_feed_step_holds_once_the_country_accepts_every_product() {
     const ACCOUNT: &str = "5550001";
@@ -444,7 +571,7 @@ async fn the_feed_step_holds_once_the_country_accepts_every_product() {
             .run_once(&store)
             .await
             .unwrap();
-        country_path(&store, &db, &tenant, "DE")
+        country_path(&store, (&db, &NO_RATES), &tenant, "DE")
             .await
             .unwrap()
             .steps
@@ -604,7 +731,9 @@ async fn a_name_tied_elsewhere_is_told_and_a_member_may_keep_it() {
             .unwrap()
     };
 
-    let germany = country_path(&store, &db, &tenant, "DE").await.unwrap();
+    let germany = country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+        .await
+        .unwrap();
     assert!(!blocking(&germany.steps).contains(&"The shop's name and its address read well there"));
     let step = named(germany);
     assert_eq!(step.state, State::ToDo);
@@ -614,7 +743,11 @@ async fn a_name_tied_elsewhere_is_told_and_a_member_may_keep_it() {
         "The name holds French words (« Chez »): Germany reads German. The storefront's address ends in .fr, the ending of France: search engines show such a site there before Germany, and a shopper in Germany reads a shop from abroad. Rename the shop or move its storefront before Germany knows it under this name, or say they stay as they are."
     );
     // Belgium reads French: the ending alone is told there.
-    let belgium = named(country_path(&store, &db, &tenant, "BE").await.unwrap());
+    let belgium = named(
+        country_path(&store, (&db, &NO_RATES), &tenant, "BE")
+            .await
+            .unwrap(),
+    );
     assert_eq!(belgium.state, State::ToDo);
     assert!(
         belgium
@@ -628,7 +761,11 @@ async fn a_name_tied_elsewhere_is_told_and_a_member_may_keep_it() {
         .confirm_country_step(ALICE, "DE", STEP_COUNTRY_NAME, true)
         .await
         .unwrap();
-    let step = named(country_path(&store, &db, &tenant, "DE").await.unwrap());
+    let step = named(
+        country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+            .await
+            .unwrap(),
+    );
     assert_eq!(step.state, State::Done);
     assert_eq!(
         step.confirmed.as_ref().map(|(by, _)| by.as_str()),
@@ -639,7 +776,11 @@ async fn a_name_tied_elsewhere_is_told_and_a_member_may_keep_it() {
             .ends_with("A member said they stay as they are.")
     );
     assert!(step.detail.starts_with("The name holds French words"));
-    let belgium = named(country_path(&store, &db, &tenant, "BE").await.unwrap());
+    let belgium = named(
+        country_path(&store, (&db, &NO_RATES), &tenant, "BE")
+            .await
+            .unwrap(),
+    );
     assert_eq!(belgium.state, State::ToDo);
 
     // Renamed and moved: nothing is found, and the word is not shown.
@@ -653,7 +794,11 @@ async fn a_name_tied_elsewhere_is_told_and_a_member_may_keep_it() {
         .await
         .unwrap();
     let tenant = tenancy.load_tenant_any(&tenant_id).await.unwrap().unwrap();
-    let step = named(country_path(&store, &db, &tenant, "DE").await.unwrap());
+    let step = named(
+        country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+            .await
+            .unwrap(),
+    );
     assert_eq!(step.state, State::Done);
     assert!(!step.confirms);
     assert_eq!(step.confirmed, None);

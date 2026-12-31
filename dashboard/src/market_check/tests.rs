@@ -7,6 +7,9 @@ use timada_tenancy::CreateTenant;
 use super::*;
 use crate::google::tests::StandIn;
 
+/// No source of rates: every country here pays in the shop's currency.
+const NO_RATES: timada_invoicing::rates::RateTable = timada_invoicing::rates::RateTable::new();
+
 const ALICE: &str = "user-alice";
 
 #[test]
@@ -245,7 +248,7 @@ async fn a_check_asked_for_is_answered_once_and_shows_on_the_countrys_path() {
     let tenant = shop(&turso, &storefront.url).await;
     let checker = std::sync::Arc::new(Checker::new(true).unwrap());
     let step = async || {
-        crate::launch_path::country::country_path(&store, &db, &tenant, "DE")
+        crate::launch_path::country::country_path(&store, (&db, &NO_RATES), &tenant, "DE")
             .await
             .unwrap()
             .steps

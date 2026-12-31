@@ -78,6 +78,80 @@ pub fn priced_in(subject_id: &str) -> Option<(&str, &str)> {
         .filter(|(product_id, country)| !product_id.is_empty() && !country.is_empty())
 }
 
+/// What one of the product `product_id` (`variant_id` `None`) or of one of
+/// its variants leaves when it is sold at `price_cents` in the country of
+/// `market`, in the product's own currency, which is named with it
+/// (#1114): with the VAT of a sale there, what a sale there costs the
+/// shop, what its supplier asks for it delivered there where a read said,
+/// and the price read at the day's rate when the country pays in another
+/// currency. `None` when its cost is not known, the product has no price
+/// of its own, or no rate could be read: nothing is told then.
+pub async fn left_there(
+    store: &Executor,
+    tenant_id: &str,
+    product_id: &str,
+    market: &Market,
+    variant_id: Option<&str>,
+    price_cents: u64,
+    rates: &dyn crate::ecb::EuroRates,
+) -> anyhow::Result<Option<(i64, String)>> {
+    let catalog = timada_catalog::Command::new(store.clone(), tenant_id);
+    let Some(product) = catalog.load_product(product_id).await? else {
+        return Ok(None);
+    };
+    let Some(own_currency) = product.currency().map(str::to_owned) else {
+        return Ok(None);
+    };
+    let Some(tenant) = timada_tenancy::Command(store.clone())
+        .load_tenant(tenant_id)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let own = catalog.load_product_costs(product_id).await?;
+    let costs = match catalog
+        .load_supplier_costs(product_id, &market.country)
+        .await?
+    {
+        Some(there) => own.in_country(&there),
+        None => own,
+    };
+    let vat = crate::margins::PriceVat::of(store, &tenant).await?;
+    // Where its goods leave from only counts for a company with the
+    // Import One-Stop Shop: no other is asked whose item it is.
+    let supplied = vat.profile.ioss_registered
+        && timada_aliexpress::Command::new(store.clone(), tenant_id)
+            .load_link_of_product(product_id)
+            .await?
+            .is_some();
+    let sale_costs = catalog.load_sale_costs().await?;
+    let day = timada_core::civil::format_date(crate::auth::now());
+    let sale = crate::margins::sale_in(
+        rates,
+        &sale_costs,
+        std::slice::from_ref(market),
+        &market.country,
+        &own_currency,
+        &day,
+    )
+    .await;
+    let vat_bps = vat.rate_of_in(
+        &sale.country,
+        product.tax_category(),
+        costs.leaves_from_outside(supplied),
+        price_cents,
+        &sale.currency,
+    );
+    Ok(sale
+        .margin(
+            price_cents,
+            &own_currency,
+            vat_bps,
+            costs.unit_costs(variant_id),
+        )
+        .map(|margin| (margin.margin_cents(), own_currency)))
+}
+
 /// `value` as a proposal of `kind` keeps it in `field`: as the command
 /// that writes it would keep it.
 pub fn normalized(kind: &str, field: &str, value: &str) -> Result<String, NotTaken> {

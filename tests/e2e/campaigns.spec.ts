@@ -248,7 +248,7 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     await expect(page.getByRole("heading", { name: "Opening Germany" })).toBeVisible();
     const step = (key: string) => page.locator(`[data-launch-step=${key}]`);
     const found = (key: string) => step(key).locator("[data-launch-detail]");
-    await expect(page.locator("[data-launch-step]")).toHaveCount(16);
+    await expect(page.locator("[data-launch-step]")).toHaveCount(17);
     await expect(found("study")).toContainText("No study of Germany is linked to the shop");
     await expect(found("language")).toHaveText("The shop has not said which languages its storefront is read in.");
     await expect(step("shipping")).toHaveAttribute("data-launch-state", "done");

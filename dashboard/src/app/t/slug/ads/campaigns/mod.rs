@@ -358,7 +358,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             notes: Vec::new(),
         };
         if card.created.is_none() && !proposed {
-            let ready = ready(&store, db, &access.tenant, kind, &country)
+            let rates = context::<std::sync::Arc<dyn crate::ecb::EuroRates>>(cx);
+            let ready = ready(&store, (db, rates.as_ref()), &access.tenant, kind, &country)
                 .await
                 .map_err(failed)?;
             card.ready = ready.is_ready();

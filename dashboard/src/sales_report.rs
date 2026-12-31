@@ -923,7 +923,7 @@ pub async fn sales_lines(
                     .map(cents)
                     .unwrap_or_default(),
                 decimal(row.return_hundredths()),
-                String::new(),
+                decimal(row.break_even_hundredths()),
                 row.after_ads_cents()
                     .filter(|_| !report.spend_unread)
                     .filter(|_| row.orders > 0 || row.spend_cents.is_some_and(|spend| spend > 0))

@@ -97,6 +97,7 @@ where to start.
 | | The shop mails its shoppers in the language | the mails follow the storefront's languages, so it is done, until the shop saves a list of its own on the Mail page (#1108): from then on the language has to be one of that list, otherwise a shopper there is mailed in the default language | |
 | Delivery | A shipping method names the country | a method lists it (one that ships everywhere names none: a feed gives a price a country) | yes |
 | | Prices and delivery are in the country's currency | the currency of those methods and of the published products | |
+| | Every product leaves something when it is sold there | the margin of every thing on sale in the country: at the price it pays (its market's, when priced apart), with the VAT of a sale there, what a sale there costs and what the supplier asks for it delivered there (#1114) | yes |
 | Payments | Shoppers there are offered the payment methods they expect | the shop takes payments, and a member's word | yes |
 | VAT | The VAT of a sale there is settled | the company is registered with the One-Stop Shop (the step says what an Import One-Stop Shop number covers beside it), or, for the United Kingdom, for its VAT; a member's word otherwise | yes |
 | Legal | The legal pages and the return terms read in the language | a page is published, the return terms are set, no page is left to write, and a member's word | yes |
@@ -185,6 +186,15 @@ Why some steps are a member's word:
   threshold, or says the shop sends nothing from inside the EU.
 - **Legal pages.** timada can tell that a page is written in the language,
   not that it says what is true of a sale there.
+
+The margin step reads the country alone (`margins::on_sale_in`, the rule
+the country's feed grades its labels with): a product that earns at home
+and loses money once the country's delivery, its border or its fee is paid
+holds the country's ads back, where the shop's own path, which reads its
+usual sale, passes. A country paid in another currency is read at the
+day's reference rate; while none can be read the step says so and waits:
+nothing tells what a sale there leaves. A product with no price in a country priced apart is not on
+sale there.
 
 The currency step does not hold a campaign back: a shop that sells in
 euros to the United Kingdom is told, and decides. Neither does the market

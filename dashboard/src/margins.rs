@@ -283,6 +283,23 @@ impl PriceVat {
             .collect()
     }
 
+    /// What whoever reads a margin in `country` is told of the United
+    /// Kingdom's VAT, when the country is in its area (#1114): a company
+    /// registered there is read for a parcel worth 135 £ or less, the
+    /// only one it charges that VAT on; one that is not charges none,
+    /// and its buyers are asked for it when the parcel arrives, which a
+    /// margin with no VAT in it does not say by itself.
+    pub fn britain_note(&self, country: &str) -> Option<&'static str> {
+        if !in_britain(&country.to_ascii_uppercase()) {
+            return None;
+        }
+        Some(if self.profile.uk_vat_registered {
+            " Read for a parcel worth 135 £ or less: a dearer one carries no VAT at the sale, and is taxed when it is imported."
+        } else {
+            " The company is not registered for the United Kingdom's VAT: it charges none there, and the buyer is asked for the VAT, and the duty, when the parcel arrives."
+        })
+    }
+
     /// Whether the margins are read for a sale to Great Britain under the
     /// United Kingdom's VAT, the only place the shop sells.
     pub fn uk_only(&self) -> bool {
@@ -510,6 +527,151 @@ pub async fn sales_by_country(
     sales
 }
 
+/// How the margins of a sale in `country` are read (#970, #1114): the VAT
+/// a price there carries, what a sale there costs beyond the goods, and,
+/// where the country pays in another currency than what the shop pays
+/// for its goods, the day's rate between the two. The one rule of
+/// whatever speaks of a country: its feed's labels, its step of the
+/// launch path. `priced` is the country's market when the shop prices it
+/// apart.
+pub async fn grading_in(
+    store: &Executor,
+    tenant: &TenantState,
+    priced: Option<&timada_catalog::FeedMarket>,
+    country: &str,
+    rates: &dyn EuroRates,
+) -> anyhow::Result<FeedMargin> {
+    let costs = timada_catalog::load_sale_costs(store, &tenant.id).await?;
+    let own_currency = costs
+        .costs
+        .as_ref()
+        .map_or(timada_catalog::CURRENCIES[0], |costs| {
+            costs.currency.as_str()
+        })
+        .to_owned();
+    let markets: Vec<Market> = priced
+        .iter()
+        .map(|priced| Market {
+            country: priced.country.clone(),
+            currency: priced.currency.clone(),
+            multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+            ending: timada_catalog::PriceEnding::default(),
+        })
+        .collect();
+    let day = timada_core::civil::format_date(crate::auth::now());
+    let sale = sale_in(rates, &costs, &markets, country, &own_currency, &day).await;
+    Ok(FeedMargin {
+        label: 0,
+        tiers: costs.tiers(),
+        vat: PriceVat::of(store, tenant).await?.in_prices_in(country),
+        rate: sale.feed_rate(&own_currency),
+        costs: sale.costs,
+        country: Some(sale.country),
+    })
+}
+
+/// What the things on sale in a country leave there ([`on_sale_in`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OnSale {
+    /// How many things are sold there: a product sold as is, or each of
+    /// its variants.
+    pub on_sale: usize,
+    /// The products with a thing whose margin cannot be told: its cost is
+    /// not known.
+    pub unknown: Vec<String>,
+    /// The products with a thing sold at a loss there.
+    pub losing: Vec<String>,
+    /// No rate could be read between what the country pays in and what
+    /// the shop pays for its goods: nothing is told of a sale there.
+    pub no_rate: bool,
+}
+
+/// How many products one read of a country's margins takes.
+const ON_SALE_PAGE: i64 = 200;
+
+/// What every thing on sale leaves when it is sold in `country` (two
+/// letters, upper case): at the price the country pays, where the shop
+/// prices it apart, with the VAT a sale there carries, what a sale there
+/// costs and what its supplier asks for it delivered there, where a read
+/// said. A product with no price in a country priced apart is not on sale
+/// there, and is not counted.
+pub async fn on_sale_in(
+    store: &Executor,
+    db: &Db,
+    tenant: &TenantState,
+    country: &str,
+    rates: &dyn EuroRates,
+) -> anyhow::Result<OnSale> {
+    let tenant_id = tenant.id.as_str();
+    let priced = timada_catalog::markets_of_tenant(db, tenant_id)
+        .await?
+        .into_iter()
+        .find(|market| market.country == country)
+        .map(|market| timada_catalog::FeedMarket {
+            country: market.country,
+            currency: market.currency,
+        });
+    let grading = grading_in(store, tenant, priced.as_ref(), country, rates).await?;
+    let mut said = OnSale {
+        no_rate: grading
+            .rate
+            .as_ref()
+            .is_some_and(|rate| rate.micros.is_none()),
+        ..OnSale::default()
+    };
+    if said.no_rate {
+        return Ok(said);
+    }
+    let mut after: Option<String> = None;
+    loop {
+        let mut page =
+            timada_catalog::feed_products(db, tenant_id, after.as_deref(), ON_SALE_PAGE).await?;
+        let read = page.len() as i64;
+        let last = page.last().map(|product| product.id.clone());
+        mark_supplied(db, tenant_id, grading.vat.outside.is_some(), &mut page).await?;
+        for product in page {
+            let product =
+                match timada_catalog::supplier_costs(db, tenant_id, &product.id, country).await? {
+                    Some(there) => product.costed_in(&there),
+                    None => product,
+                };
+            let product = match &priced {
+                Some(market) => {
+                    let prices = timada_catalog::market_prices(
+                        db,
+                        tenant_id,
+                        &product.id,
+                        &market.country,
+                        &market.currency,
+                    )
+                    .await?;
+                    match product.priced_in(&prices) {
+                        Some(product) => product,
+                        None => continue,
+                    }
+                }
+                None => product,
+            };
+            let margins = grading.item_margins(&product);
+            said.on_sale += margins.len();
+            if margins.iter().any(Option::is_none) {
+                said.unknown.push(product.name.clone());
+            } else if margins
+                .iter()
+                .flatten()
+                .any(|margin| margin.margin_cents() <= 0)
+            {
+                said.losing.push(product.name.clone());
+            }
+        }
+        match last {
+            Some(last) if read == ON_SALE_PAGE => after = Some(last),
+            _ => break,
+        }
+    }
+    Ok(said)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +695,31 @@ mod tests {
             profile: REGISTERED,
             sells,
         }
+    }
+
+    #[test]
+    fn a_margin_in_great_britain_says_how_the_company_stands_there() {
+        let unregistered = vat(Sells::Both);
+        assert!(
+            unregistered
+                .britain_note("gb")
+                .is_some_and(|note| note.contains("not registered"))
+        );
+        let registered = PriceVat {
+            profile: TaxProfile {
+                uk_vat_registered: true,
+                ..REGISTERED
+            },
+            sells: Sells::Both,
+        };
+        assert!(
+            registered
+                .britain_note("GB")
+                .is_some_and(|note| note.contains("135 £"))
+        );
+        // Nothing to say of a country the United Kingdom's VAT is not for.
+        assert_eq!(registered.britain_note("DE"), None);
+        assert_eq!(unregistered.britain_note("US"), None);
     }
 
     #[test]

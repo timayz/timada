@@ -185,6 +185,36 @@ pub async fn price_draft(
             format_money(worked.amount_cents, &market.currency),
         ));
     }
+    // What a sale at that price leaves there, as the shop's own price is
+    // told of (#1114): a loss is a warning for whoever answers. Without a
+    // source of rates, a country paid in another currency is told
+    // nothing.
+    let mut warnings = Vec::new();
+    if let Ok(price_cents) = timada_catalog::parse_amount(price) {
+        let no_rates = timada_invoicing::rates::RateTable::new();
+        let rates = caller.deps.rates.unwrap_or(&no_rates);
+        if let Some((left_cents, own_currency)) = Box::pin(crate::market_proposals::left_there(
+            caller.store,
+            tenant_id,
+            &product.id,
+            market,
+            variant_id,
+            price_cents,
+            rates,
+        ))
+        .await?
+        {
+            let left = format_money(left_cents.unsigned_abs(), &own_currency);
+            let there = format_money(price_cents, &market.currency);
+            if left_cents < 0 {
+                warnings.push(format!(
+                    "Below break-even in {country}: at {there}, a sale loses {left} once its cost, the VAT of a sale there, sending it and the payment fee are taken off."
+                ));
+            } else {
+                facts.push((format!("What a sale leaves there at {there}"), left));
+            }
+        }
+    }
     let field = match variant_id {
         Some(variant_id) => variant_price_field(variant_id),
         None => FIELD_PRICE.to_owned(),
@@ -194,6 +224,7 @@ pub async fn price_draft(
         subject_id: country_price_subject(&product.id, &country),
         values: vec![(field, price.to_owned())],
         reason,
+        warnings,
         facts,
         ..Draft::default()
     })

@@ -138,7 +138,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .unwrap_or_default();
     let abroad = !country.is_empty();
     let steps = if abroad {
-        country_path(&store, db, &access.tenant, &country)
+        let rates = context::<std::sync::Arc<dyn crate::ecb::EuroRates>>(cx);
+        country_path(&store, (db, rates.as_ref()), &access.tenant, &country)
             .await
             .map_err(failed)?
             .steps

@@ -384,7 +384,11 @@ An agent prepares the first with `propose_pricing_rule` and a `country`
 yet starts from its own currency, × 1.00, to the cent), the second with
 `propose_product_change`, a `country` and a `price`, and `variant_id` for
 a product that sells variants. The second says beside the change what the
-shop charges and what the country's rule gives. A price proposed for a
+shop charges and what the country's rule gives, and what a sale at the
+price proposed leaves there: with the VAT of a sale there, what a sale
+there costs, and the price read at the day's rate when the country pays in
+another currency. One below break-even carries a warning for whoever
+answers, as a price proposed for the shop does (#1114). A price proposed for a
 country that is no market is refused: its rule comes first. Typing a price
 keeps the one a reduction is shown against while it is still above the new
 price. Preparing asks `products:read`, approving `products:manage`, as the
