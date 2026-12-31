@@ -27,8 +27,13 @@ use crate::db::Db;
 use crate::ecb::EuroRates;
 
 /// What a country is called: `Germany`, or its two letters when they name
-/// none.
+/// none. Northern Ireland is named too: no country of the standard, but
+/// the code VAT gives it (`XI`), which the IOSS return and an order's note
+/// read here.
 pub fn country_name(code: &str) -> &str {
+    if code == timada_invoicing::tax::NORTHERN_IRELAND {
+        return "Northern Ireland";
+    }
     rust_iso3166::from_alpha2(code).map_or(code, |country| country.name)
 }
 

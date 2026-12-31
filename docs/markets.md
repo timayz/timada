@@ -13,7 +13,9 @@ works the prices out is `dashboard/src/country_prices.rs`.
 
 ## A market
 
-`/t/{slug}/markets` (Settings, for `products:manage`) lists them. One
+`/t/{slug}/markets` (Settings) lists them, for members who read the products
+(`products:read`, what the menu asks to show the entry); its forms, and the
+routes they post to, are for `products:manage`. One
 stream a shop (`timada-catalog/Markets`, id `markets_id()`):
 
 | Event | What it says |

@@ -58,6 +58,11 @@ pub struct CountryCard {
     /// The market's rule, in words.
     pub rule: String,
     pub rows: Vec<CountryRow>,
+    /// The prices nobody typed started from what the supplier asks for the
+    /// product delivered there (an imported product, in a country the
+    /// Markets page prices from the supplier's cost), not from the shop's
+    /// price.
+    pub from_cost: bool,
 }
 
 impl CountryCard {
@@ -107,6 +112,7 @@ impl CountryCard {
                 ending_label(market.ending)
             ),
             rows,
+            from_cost: held.is_some_and(|held| held.from_cost),
         }
     }
 }
@@ -135,7 +141,7 @@ pub async fn countries_tab(cx: &Cx, editable: bool, cards: &[CountryCard]) -> Re
 
     Ok(view! {
         <p class="text-sm text-muted-foreground">
-            "A price left empty is worked out from the shop's price by the country's rule, once, and kept until the shop's price or the rule changes. The countries and their rules are on the "
+            "A price left empty is worked out from the shop's price by the country's rule, once, and kept until the shop's price or the rule changes. Where a country starts from the supplier's cost, a product imported from AliExpress is priced there from what its supplier asks for it delivered to that country instead: the shop's price rule makes a price of that cost, the country's rule turns it into the country's, and it moves when that cost does. The countries and their rules are on the "
             <a class=(LINK) href=(&markets)>"Markets"</a> " page."
         </p>
         for card in cards {
@@ -176,7 +182,13 @@ pub async fn countries_tab(cx: &Cx, editable: bool, cards: &[CountryCard]) -> Re
                                         )
                                         table_cell(
                                             attrs: attributes! { data-country-set="" },
-                                            if row.by_hand { "By hand" } else { "By the rule" }
+                                            if row.by_hand {
+                                                "By hand"
+                                            } else if card.from_cost {
+                                                "By the rule, from the supplier's cost there"
+                                            } else {
+                                                "By the rule"
+                                            }
                                         )
                                         table_cell(
                                             input(attrs: attributes! {

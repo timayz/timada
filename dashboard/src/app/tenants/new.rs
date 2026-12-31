@@ -68,7 +68,7 @@ pub async fn new(cx: &Cx) -> Result<impl View> {
                             "A name in one language, or one that names a country or a city, is read as a shop from there once the shop opens other countries: its settings say what ties it."
                         )
                         field_description(
-                            "The tenant's pages live at /t/" <em>"name-as-a-slug"</em> ", derived from the name (a short suffix is added when that address is taken). The address cannot be changed later."
+                            "The tenant's pages live at /t/" <em>"name-as-a-slug"</em> ", derived from the name (a short suffix is added when that address is taken). The address can be changed later in the tenant's settings; the former one then leads to the new one for ninety days."
                         )
                     )
                     <div>

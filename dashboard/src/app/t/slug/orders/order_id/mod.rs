@@ -380,10 +380,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let placed = forward.as_ref().is_some_and(|forward| {
         matches!(forward.status, ForwardStatus::Placed | ForwardStatus::Done)
     });
-    let replacements =
-        ReplacementCard::of(db, access.tenant_id(), &order, placed, can_manage, &sent)
-            .await
-            .map_err(topcoat::Error::from_anyhow)?;
+    let replacements = ReplacementCard::of(
+        db,
+        access.tenant_id(),
+        &order,
+        placed,
+        (can_manage, manages_aliexpress),
+        &sent,
+    )
+    .await
+    .map_err(topcoat::Error::from_anyhow)?;
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let lines: Vec<LineRow> = order
@@ -497,7 +503,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .pending_refund
         .as_ref()
         .map(|pending| format_money(pending.amount_cents, &order.currency));
-    let cancel_label = if cancelling.is_some() || pending_refund.is_some() {
+    // A refund on its way is not a cancellation asked for: since #1000 it
+    // may be what a replacement left the shopper owed.
+    let cancel_label = if cancelling.is_some() {
         "Retry the cancellation"
     } else if order.settled_outside.is_some() {
         "Cancel"
@@ -1117,7 +1125,7 @@ impl AliexpressCard {
                     shown.notes.push("AliExpress closed the order: nothing ships of what it held. What became of its goods is told under Replacements.");
                 } else if closed {
                     shown.notes.push(
-                        "AliExpress closed part of the order: refund or cancel the rest yourself.",
+                        "AliExpress closed its order for part of this one: nothing ships of those goods. What became of them is told under Replacements; the others ship as ordered.",
                     );
                 }
             }
@@ -1165,9 +1173,19 @@ fn bill_label(bill: &timada_aliexpress::AeBill) -> String {
 ///
 /// Said only where the two are the same thing: every line was bought on
 /// AliExpress, each of its orders still open says what it asks in the
-/// order's currency, and the shop knew what every line cost.
+/// order's currency, and the shop knew what every line cost. Not once a
+/// replacement was taken after the order was placed there: the order then
+/// holds goods another forward buys, whose cost is counted and whose bill
+/// is not among these.
 fn bill_against(forward: &ForwardState, order: &OrderState) -> Option<(String, i64)> {
     if !forward.complete {
+        return None;
+    }
+    let bought_apart = order
+        .replacements
+        .iter()
+        .any(|answer| answer.accepted.is_some() && order.answered_since_ordered(answer));
+    if bought_apart {
         return None;
     }
     let costs = order.costs.as_ref()?;

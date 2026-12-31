@@ -276,7 +276,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("What a sale costs in a country"),
-                description: Some("Only where a country differs from the above: a card from abroad costs more to take, a parcel costs more or less to send there, the border there charges its own way, a payment in another currency costs something to turn into the shop's. A field left empty counts the shop's usual. The margins of that country, the tiers of its feed and the profit of an order delivered there are worked out from it."),
+                description: Some("Only where a country differs from the above: a card from abroad costs more to take, a parcel costs more or less to send there, the border there charges its own way, a payment in another currency costs something to turn into the shop's. A field left empty counts the shop's usual. The margins of that country, the tiers of its feed and the profit of an order delivered there are worked out from it. A country recorded here is also one every product imported from AliExpress is read for, as delivered there, to know what its supplier asks for it there: two more calls a product at each read, out of the day's calls to AliExpress."),
                 attrs: attributes! { data-country-costs="" },
                 if !said {
                     <p class="text-sm text-muted-foreground" data-country-costs-wait="">"Save what a sale costs the shop first: a country's costs are read against them."</p>

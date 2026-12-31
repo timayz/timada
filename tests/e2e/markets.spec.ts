@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { registerWithEmail, uniqueEmail } from "./email";
+import { invite, inviteLink } from "./invitations";
 import { productTab } from "./forms";
 import { addShippingMethod } from "./shop";
 import { createTenant, uniqueTenant } from "./tenants";
@@ -233,4 +234,50 @@ test("a country's rule is changed from what it is, and a change that stops its s
   await expect(ask.locator("[data-market-stops]")).toContainText("Standard (EUR)");
   await page.getByRole("link", { name: "Cancel" }).click();
   await expect(row.locator("[data-market-currency]")).toHaveText("EUR");
+});
+
+test("a member who reads the products reads the markets, without their forms", async ({ browser, request }) => {
+  const ownerContext = await browser.newContext();
+  const owner = await ownerContext.newPage();
+  await registerWithEmail(owner, uniqueEmail("owner"));
+  const { name, slug } = uniqueTenant("Read Markets");
+  await createTenant(owner, name);
+  await owner.goto(`/t/${slug}/markets`);
+  await owner.getByLabel("Country").selectOption("DE");
+  await owner.getByLabel("Multiplier").fill("1,10");
+  await owner.getByRole("button", { name: "Price this country apart" }).click();
+  await expect(owner.getByRole("status")).toContainText("Country priced apart.");
+
+  await owner.getByRole("link", { name: "Roles", exact: true }).click();
+  const define = owner.locator("form", { has: owner.getByRole("button", { name: "Define role" }) });
+  await define.getByLabel("Role name").fill("reader");
+  await define.getByLabel("Label").fill("Reader");
+  await define.getByLabel(/See the products/).check();
+  await define.getByRole("button", { name: "Define role" }).click();
+  await expect(owner.getByRole("status")).toContainText("Role defined.");
+  const readerEmail = uniqueEmail("reader");
+  await owner.getByRole("link", { name: "Members", exact: true }).click();
+  await invite(owner, readerEmail, "Reader");
+  const link = await inviteLink(request, readerEmail);
+
+  const readerContext = await browser.newContext();
+  const reader = await readerContext.newPage();
+  await registerWithEmail(reader, readerEmail);
+  await reader.goto(link);
+  await reader.getByRole("button", { name: "Accept the invitation" }).click();
+  await expect(reader).toHaveURL(new RegExp(`/t/${slug}`));
+
+  // The menu's entry opens: the country and its rule, and nothing to press.
+  await reader.getByRole("link", { name: "Markets", exact: true }).click();
+  await expect(reader).toHaveURL(new RegExp(`/t/${slug}/markets$`));
+  const germany = reader.locator('[data-market="DE"]');
+  await expect(germany.locator("[data-market-multiplier]")).toHaveText("× 1.10");
+  await expect(germany.locator("[data-market-basis]")).toHaveText("The shop's price");
+  await expect(germany.getByRole("button")).toHaveCount(0);
+  await expect(reader.getByRole("link", { name: "Price a country apart" })).toHaveCount(0);
+  await expect(germany.getByRole("link", { name: /Change how/ })).toHaveCount(0);
+  await expect(reader.locator("[data-market-form]")).toHaveCount(0);
+
+  await ownerContext.close();
+  await readerContext.close();
 });

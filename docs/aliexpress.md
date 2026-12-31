@@ -658,7 +658,12 @@ refund in place of a smaller amount taken, and a credit note.
   the money is taken, names what is sent, and the cost kept for the order's profit
   is the cost of what is sent. The product taken leaves the shop's shelf, as many
   as it replaces, when it is chosen, and comes back if the order is cancelled; what
-  it replaces stays counted as the supplier's reads have it.
+  it replaces stays counted as the supplier's reads have it. An offer holds
+  nothing on the shelf (three choices would be held for as long as the answer
+  may take): what the shop counts of a choice is looked at when the offer is made
+  and again when it is taken (`replacements::take`). With too few left by then,
+  the choice is refused as a cart's line is (`out_of_stock`) and the offer
+  stands: another choice, or the money back.
 - **Nothing offered.** A member may also offer nothing (*Take out of the order* on
   the card, under the choices, or alone when the shop has nothing to send in their
   place): the goods leave the order as if the shopper had taken their money back for
