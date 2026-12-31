@@ -214,25 +214,36 @@ pub async fn held(
 /// it (`/en-gb`), else under the language, but for the main one and for a
 /// language the shop has no address in alone, whose ad leads to the shop's
 /// own address rather than to one that is not there.
+///
+/// An address that is not the country's own names the country
+/// (`?country=GB`), as the links of the country's feed do, unless it is
+/// the one the shop started in (`home`): a country priced apart is shown
+/// its prices from the first page, not the shop's own (#1118).
 fn brand_address(
     address: &str,
     languages: Option<&timada_pages::ShopLanguages>,
     language: &str,
-    country: &str,
+    (country, home): (&str, &str),
 ) -> String {
+    let named = |address: String| {
+        if country == home {
+            address
+        } else {
+            format!("{address}?country={country}")
+        }
+    };
     let Some(languages) = languages else {
-        return address.to_owned();
+        return named(address.to_owned());
     };
     let theirs = format!("{language}-{}", country.to_ascii_lowercase());
-    let under = if languages.countries.contains(&theirs) {
-        theirs.as_str()
-    } else if languages.main == language || !languages.others.iter().any(|other| other == language)
-    {
-        return address.to_owned();
-    } else {
-        language
-    };
-    format!("{}/{under}", address.trim_end_matches('/'))
+    if languages.countries.contains(&theirs) {
+        // The address says the country.
+        return format!("{}/{theirs}", address.trim_end_matches('/'));
+    }
+    if languages.main == language || !languages.others.iter().any(|other| other == language) {
+        return named(address.to_owned());
+    }
+    named(format!("{}/{language}", address.trim_end_matches('/')))
 }
 
 /// The shop's first campaign of `kind`, in the Google Ads account its
@@ -932,6 +943,9 @@ pub enum NotDrafted {
     Settings(GoogleError),
     /// The shop's pages are not read in the language asked for the ad.
     Language(String),
+    /// Another campaign of the shop already has this name: the name, and
+    /// the country that campaign is for.
+    NameTaken(String, String),
 }
 
 impl NotDrafted {
@@ -942,6 +956,7 @@ impl NotDrafted {
             Self::Waits(_) => "campaign_waits",
             Self::Settings(err) => err.code().unwrap_or("google_invalid_campaign"),
             Self::Language(_) => "campaign_language",
+            Self::NameTaken(..) => "campaign_name_taken",
         }
     }
 }
@@ -964,6 +979,10 @@ impl std::fmt::Display for NotDrafted {
             Self::Language(language) => write!(
                 f,
                 "the shop's pages are not read in « {language} »: the ad would lead to a page that is not there"
+            ),
+            Self::NameTaken(name, country) => write!(
+                f,
+                "the shop's campaign for {country} is already named « {name} »: Google Ads knows a campaign by its name, so each has its own"
             ),
         }
     }
@@ -1016,6 +1035,12 @@ pub async fn draft(
         Ok(plan) => plan,
         Err(err) => return Ok(Err(NotDrafted::Settings(err))),
     };
+    // Google Ads knows a campaign by its name, and creating one adopts the
+    // campaign of that name it finds: two of the shop's under one name
+    // would be one (#1118).
+    if let Some(there) = name_taken_by(store, tenant_id, (kind, country), &plan.name).await? {
+        return Ok(Err(NotDrafted::NameTaken(plan.name, there)));
+    }
     let mut reason = match (why, kind) {
         (Some(why), _) => why.trim().to_owned(),
         (None, CAMPAIGN_SHOPPING) => format!(
@@ -1081,6 +1106,25 @@ pub async fn draft(
         name: Some(format!("{} · {country}", kind_label(kind))),
         ..Draft::default()
     }))
+}
+
+/// The country of the campaign of the shop that already goes by `name`,
+/// whatever the case, when it is another than the campaign of `kind` in
+/// `country`: the name is that one's.
+async fn name_taken_by(
+    store: &Executor,
+    tenant_id: &str,
+    (kind, country): (&str, &str),
+    name: &str,
+) -> anyhow::Result<Option<String>> {
+    let name = name.trim().to_lowercase();
+    Ok(held_all(store, tenant_id)
+        .await?
+        .into_iter()
+        .find(|(there, held)| {
+            held.name.trim().to_lowercase() == name && !(held.kind == kind && there == country)
+        })
+        .map(|(there, _)| there))
 }
 
 /// The shop's campaign of `kind` made before each country had its own,
@@ -1286,7 +1330,13 @@ pub async fn create(
         let languages = timada_pages::Command::new(store.clone(), tenant_id)
             .languages()
             .await?;
-        context.final_url = brand_address(&address, languages.as_ref(), &plan.language, country);
+        let home = home_country(store, tenant_id).await?;
+        context.final_url = brand_address(
+            &address,
+            languages.as_ref(),
+            &plan.language,
+            (country, &home),
+        );
     }
     // A campaign of that name already there is this one, created by an
     // attempt that did not get to record it, or it is someone else's.
@@ -1302,12 +1352,42 @@ pub async fn create(
             plan.name
         ))
     };
+    // The campaign found may be one the shop already holds for another
+    // country, made under the same name: adopted, this country would be
+    // recorded with that one's number, and pausing or bidding here would
+    // act there (#1118). The name is refused when a campaign is prepared;
+    // this holds for the ones prepared before, and for two approved at
+    // once.
+    let held_elsewhere = |campaign_id: String| {
+        let held = held_all(store, tenant_id);
+        async move {
+            Ok::<_, anyhow::Error>(
+                held.await?
+                    .into_iter()
+                    .find(|(there, held)| {
+                        held.campaign_id == campaign_id && !(held.kind == kind && there == country)
+                    })
+                    .map(|(there, _)| there),
+            )
+        }
+    };
+    let another_countrys = |there: &str| {
+        refused(format!(
+            "« {} » is the name of the shop's campaign for {there}: prepare this one again under a name of its own.",
+            plan.name
+        ))
+    };
     let (campaign_id, ad_groups) = match find().await {
         Err(fault) => return refused(said(&fault)),
-        Ok(Some(found)) => match adopted(&plan, &found) {
-            Some(ad_groups) => (found.campaign_id, ad_groups),
-            None => return not_this_one(),
-        },
+        Ok(Some(found)) => {
+            if let Some(there) = held_elsewhere(found.campaign_id.clone()).await? {
+                return another_countrys(&there);
+            }
+            match adopted(&plan, &found) {
+                Some(ad_groups) => (found.campaign_id, ad_groups),
+                None => return not_this_one(),
+            }
+        }
         Ok(None) => {
             let created = asked(google, store, &connection, |access| {
                 let (account, plan, context) = (&account, &plan, &context);
@@ -1348,10 +1428,15 @@ pub async fn create(
                 // answering it, or by an earlier try whose answer was lost.
                 // The campaign is looked for again, and taken as this one.
                 Err(fault) if crate::google::name_is_taken(&fault) => match find().await {
-                    Ok(Some(found)) => match adopted(&plan, &found) {
-                        Some(ad_groups) => (found.campaign_id, ad_groups),
-                        None => return not_this_one(),
-                    },
+                    Ok(Some(found)) => {
+                        if let Some(there) = held_elsewhere(found.campaign_id.clone()).await? {
+                            return another_countrys(&there);
+                        }
+                        match adopted(&plan, &found) {
+                            Some(ad_groups) => (found.campaign_id, ad_groups),
+                            None => return not_this_one(),
+                        }
+                    }
                     Ok(None) => return refused(said(&fault)),
                     Err(fault) => return refused(said(&fault)),
                 },

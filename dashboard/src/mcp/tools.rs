@@ -998,7 +998,12 @@ pub const TOOLS: &[Tool] = &[
         arguments: &[
             SHOP,
             ("kind", "string", true, "shopping, brand or demand."),
-            ("name", "string", false, "What Google Ads calls it."),
+            (
+                "name",
+                "string",
+                false,
+                "What Google Ads calls it: a name no other campaign of the shop has, each country's its own (the one proposed when left out carries the country).",
+            ),
             (
                 "daily_budget",
                 "string",
