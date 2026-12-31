@@ -17,7 +17,7 @@ use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Ev
 
 pub use spend::*;
 
-use crate::aggregator::{Brief, BriefSet, Draft, Drafted, Failed, Requested, Started};
+use crate::aggregator::{Brief, BriefSet, Draft, Drafted, Failed, Requested, Started, Unkept};
 use crate::error::WriterError;
 use crate::value_object::{
     DRAFT_STALE_SECS, DraftStatus, KINDS, MAX_BRIEF_LEN, MAX_KEYWORD_LEN, MAX_REASON_LEN,
@@ -125,6 +125,7 @@ pub fn draft_projection<E: Executor>() -> Projection<E, DraftState> {
         .handler(on_started())
         .handler(on_drafted())
         .handler(on_failed())
+        .handler(on_unkept())
         .strict()
 }
 
@@ -164,6 +165,15 @@ async fn on_drafted(event: Event<Drafted>, draft: &mut DraftState) -> anyhow::Re
 async fn on_failed(event: Event<Failed>, draft: &mut DraftState) -> anyhow::Result<()> {
     draft.status = DraftStatus::Failed;
     draft.reason = event.data.reason.clone();
+    draft.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_unkept(event: Event<Unkept>, draft: &mut DraftState) -> anyhow::Result<()> {
+    draft.status = DraftStatus::Failed;
+    draft.reason = event.data.reason.clone();
+    draft.cost_usd_micros = event.data.cost_usd_micros;
     draft.updated_at = event.timestamp;
     Ok(())
 }
@@ -397,6 +407,33 @@ impl<E: Executor> Command<E> {
             write.event(&Failed {
                 reason: reason.clone(),
                 failed_by: actor.to_owned(),
+            });
+            true
+        })
+        .await
+    }
+
+    /// Records that the model was paid `cost_usd_micros` and that nothing
+    /// of what it gave was kept, with why: the draft failed and cost that
+    /// much. Whether it was written: a draft that ended already is left
+    /// alone.
+    pub async fn record_unkept_draft(
+        &self,
+        actor: &str,
+        draft_id: &str,
+        reason: &str,
+        cost_usd_micros: u64,
+        routing_key: Option<String>,
+    ) -> Result<bool, WriterError> {
+        let reason = cut(reason, MAX_REASON_LEN);
+        self.settle(draft_id, routing_key, |draft, write| {
+            if draft.status.is_settled() {
+                return false;
+            }
+            write.event(&Unkept {
+                reason: reason.clone(),
+                cost_usd_micros,
+                recorded_by: actor.to_owned(),
             });
             true
         })

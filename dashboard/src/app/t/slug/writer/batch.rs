@@ -33,8 +33,9 @@ pub const BATCH_MOST: usize = 50;
 const PAGE: i64 = 100;
 const MOST_PAGES: usize = 10;
 
-/// A product drafted since this long is passed over: asking again for a
-/// category goes on where the last click stopped.
+/// A product drafted since this long is passed over, and so is one whose
+/// draft was paid for and not kept: asking again for a category goes on
+/// where the last click stopped, and pays for nothing twice.
 const RECENT_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Deserialize)]
@@ -114,7 +115,11 @@ pub async fn batch(cx: &Cx, Form(form): Form<BatchForm>) -> Result<SeeOther> {
         let recent = latest_draft_of(db, &tenant_id, id, since)
             .await
             .map_err(topcoat::Error::from_anyhow)?
-            .is_some_and(|row| row.is_open(now()) || !row.proposal_id.is_empty());
+            // One that was paid for and not kept is not paid for again
+            // by a batch: a person asks for it alone, having read why.
+            .is_some_and(|row| {
+                row.is_open(now()) || !row.proposal_id.is_empty() || row.cost_usd_micros > 0
+            });
         if recent {
             return Ok(false);
         }

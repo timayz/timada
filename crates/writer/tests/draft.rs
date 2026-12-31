@@ -106,6 +106,31 @@ async fn a_draft_fails_with_why_before_or_after_it_is_taken_on() {
     let failed = writer.load_draft(&late).await.unwrap().unwrap();
     assert_eq!(failed.status, DraftStatus::Failed);
     assert_eq!(failed.reason, "The model did not answer.");
+    assert_eq!(failed.cost_usd_micros, 0);
+}
+
+#[tokio::test]
+async fn a_draft_paid_for_and_not_kept_fails_with_what_it_cost() {
+    let writer = command().await;
+    let id = writer.request_draft(ALICE, gloves()).await.unwrap();
+    writer.start_draft("node-a", &id).await.unwrap();
+    assert!(
+        writer
+            .record_unkept_draft("saga", &id, " The draft was not kept. ", 21_500)
+            .await
+            .unwrap()
+    );
+    let unkept = writer.load_draft(&id).await.unwrap().unwrap();
+    assert_eq!(unkept.status, DraftStatus::Failed);
+    assert_eq!(unkept.reason, "The draft was not kept.");
+    assert_eq!(unkept.cost_usd_micros, 21_500);
+    // Ended: said once.
+    assert!(
+        !writer
+            .record_unkept_draft("saga", &id, "again", 1)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]

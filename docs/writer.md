@@ -167,7 +167,16 @@ language.
 A thing that says everything in the language already is not sent to the
 model and costs nothing: the draft ends saying so. To have one text
 written again, empty it on the translations page first. Texts of more than
-24,000 characters together are not drafted in one call.
+24,000 characters together are not drafted in one call, nor is one text of
+more than 15,000: a proposal carries 20,000 characters in a field, and a
+language may say the same in more. Both are refused before the model is
+asked, so they cost nothing.
+
+A call that was paid for and gave nothing that could be kept (an answer
+the shop refuses, a text longer than its field) ends the draft as failed
+**with what it cost**. A category's batch passes such a product over for a
+day, as it does one that was drafted: asking again is a person's choice,
+on the product itself.
 
 A translated name or description the writer drafted is declared as written
 by a machine in that language's feed once its proposal is applied (see

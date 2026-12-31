@@ -354,7 +354,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if enabled {
                 section_card(
                     title: Some("Draft a category's products"),
-                    description: Some("One draft per product, fifty at a time, written for the product's own name. A product drafted in the last day, or whose draft is on its way, is passed over; so is one that says everything already in the language its translation is asked in."),
+                    description: Some("One draft per product, fifty at a time, written for the product's own name. A product drafted in the last day, whose draft is on its way, or whose draft was paid for and not kept, is passed over; so is one that says everything already in the language its translation is asked in."),
                     if categories.is_empty() {
                         <p class="text-sm text-muted-foreground">"The shop has no category yet. A product's own page drafts its texts too."</p>
                     } else {
