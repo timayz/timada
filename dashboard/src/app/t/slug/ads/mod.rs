@@ -1,7 +1,8 @@
 //! `/t/{slug}/ads`: what the shop's Google Ads account cost and brought
 //! over a period, for members with `orders:read`: its totals, then the
-//! same by campaign, by kind of device, by ad group, by category, by
-//! product and by search, each with its return on ad spend. Read once a
+//! same by campaign, by country (each country's own campaigns added up, as
+//! the `ads_report` tool tells them), by kind of device, by ad group, by
+//! category, by product and by search, each with its return on ad spend. Read once a
 //! day through the shop's Google connection (`crate::ads_passes`), in the
 //! account's currency and on the account's days, so a period ends on the
 //! last day read: yesterday on the account's clock. Summed from the read
@@ -33,6 +34,7 @@ use topcoat::{
 
 use super::google::{customer_number, google};
 use super::{TenantAccess, TenantNav, require_tenant, slug};
+use crate::cluster::Executor;
 use crate::components::alert::{AlertVariant, alert, alert_description};
 use crate::components::button::{ButtonSize, ButtonVariant, button, button_variants};
 use crate::components::select::select;
@@ -40,6 +42,7 @@ use crate::components::table::{
     table, table_body, table_cell, table_head, table_header, table_row,
 };
 use crate::db::Db;
+use crate::sales_report::countries::{ads_by_country, campaign_countries, country_name};
 use crate::ui::{
     LINK, Shell, document, empty_row, fact, facts, filter_bar, format_time, icons, page_header,
     section_card,
@@ -296,6 +299,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map(|last| (day_before(last, span - 1), last.clone()));
     let mut totals = None;
     let mut campaigns = Vec::new();
+    let mut countries = Vec::new();
+    // What the campaigns that name no country cost, and how many of the
+    // shop's campaigns name one.
+    let mut of_no_country = AdsFigures::default();
+    let mut held = 0;
     let mut devices = Vec::new();
     let mut ad_groups = Vec::new();
     let mut categories = Vec::new();
@@ -313,6 +321,25 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             .map_err(failed)?
         {
             campaigns.push(Row::of(&line, line.name.clone()));
+        }
+        // The campaigns added up by the country each is for: the ones
+        // timada holds for the shop. One made at Google Ads itself names
+        // no country.
+        let theirs = campaign_countries(context::<Executor>(cx), &tenant_id)
+            .await
+            .map_err(failed)?;
+        held = theirs.len();
+        let (spent, other) = ads_by_country(db, &theirs, &tenant_id, customer_id, (first, last))
+            .await
+            .map_err(failed)?;
+        of_no_country = other;
+        for country in spent {
+            countries.push(Row {
+                label: country_name(&country.country).to_owned(),
+                key: country.country,
+                href: None,
+                figures: country.figures,
+            });
         }
         for line in ads_by_device(db, &tenant_id, customer_id, first, last)
             .await
@@ -524,6 +551,21 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 section_card(
                     title: Some("By campaign"),
                     figures_table(name: "campaigns", head: "Campaign", currency: &currency, rows: &campaigns)
+                )
+                section_card(
+                    title: Some("By country"),
+                    description: Some("Each country's own campaigns added up: the ones created from the campaigns page, which are for one country each. The campaign made before each country had its own counts whole for the country it stands for."),
+                    attrs: attributes! { data-ads-countries=(held) },
+                    figures_table(name: "countries", head: "Country", currency: &currency, rows: &countries)
+                    if of_no_country.cost_micros > 0 || of_no_country.impressions > 0 {
+                        <p class="mt-4 text-sm text-muted-foreground" data-ads-no-country=(of_no_country.cost_cents())>
+                            (money(of_no_country.cost_cents(), &currency))
+                            " more went to campaigns that were not created from the "
+                            <a href=(href!(campaigns::index, slug: slug.clone())) class=(LINK)>"campaigns page"</a>
+                            ": they say no country, and count in none ("
+                            (count(of_no_country.clicks)) " clicks, a return of " (ratio(of_no_country.return_hundredths())) ")."
+                        </p>
+                    }
                 )
                 section_card(
                     title: Some("By device"),

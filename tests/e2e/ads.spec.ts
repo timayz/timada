@@ -87,6 +87,12 @@ test("a shop chooses its Google Ads account and reads what its ads cost and brou
     await expect(table("campaigns").locator("[data-ads-row]")).toHaveCount(1);
     await expect(table("campaigns").locator('[data-ads-row="11"]')).toContainText("Shopping");
     await expect(table("campaigns").locator('[data-ads-row="11"] [data-cost]')).toHaveAttribute("data-cost", "2400");
+    // The campaign was made at Google Ads itself: it names no country, so
+    // no country has a row and its cost is told apart.
+    await expect(page.locator("[data-ads-countries]")).toHaveAttribute("data-ads-countries", "0");
+    await expect(table("countries").locator("[data-ads-row]")).toHaveCount(0);
+    await expect(page.locator("[data-ads-no-country]")).toHaveAttribute("data-ads-no-country", "2400");
+    await expect(page.locator("[data-ads-no-country]")).toContainText("80 clicks, a return of 3.33");
     await expect(table("devices").locator("[data-ads-row]").nth(0)).toContainText("Phones");
     await expect(table("devices").locator('[data-ads-row="desktop"] [data-clicks]')).toHaveAttribute("data-clicks", "20");
     await expect(table("ad-groups").locator('[data-ads-row="21"]')).toContainText("Arbres à chat");

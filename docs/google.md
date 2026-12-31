@@ -242,7 +242,12 @@ The browser suite runs against a stand-in (`tests/e2e/google.ts`), which
 `/t/{slug}/ads`, for members with `orders:read`: what the shop's Google Ads account
 cost and brought over the last 7, 28 or 90 days (cost, impressions, clicks,
 conversions, conversion value and return on ad spend), then the same by campaign, by
-kind of device, by ad group, by category, by product and by search. The page only
+country, by kind of device, by ad group, by category, by product and by search. By
+country, each country's own campaigns are added up as the `ads_report` tool adds them
+(#1220): the ones created from the campaigns page, each for one country, the campaign
+made before each country had its own counting whole for the country it stands for;
+what the campaigns made at Google Ads itself cost is told under the table, since they
+name no country. The page only
 reads; what timada creates in Google Ads is [the first campaign](#the-first-campaign-691).
 
 ### The account
