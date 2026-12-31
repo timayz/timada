@@ -2623,6 +2623,21 @@ async fn a_checkout_estimates_the_vat_of_goods_sent_from_outside_the_eu() {
     // is above the 150 € too.
     let parcel = cart_of(&[&sofa, &tree]).await;
     assert_eq!(said(&parcel, "DE"), None);
+    // What the shopper is told before paying (#1094): taxes are asked for
+    // at the door for the dear parcel, alone or beside the mug, and for
+    // nothing the total holds the VAT of, nor outside the EU, where the
+    // storefront's general word covers it.
+    for (cart, country, asked) in [
+        (&sofas, "DE", true),
+        (&sofas, "FR", true),
+        (&mixed, "DE", true),
+        (&parcel, "de", true),
+        (&trees, "DE", false),
+        (&both, "FR", false),
+        (&sofas, "US", false),
+    ] {
+        assert_eq!(cart.taxed_at_delivery(country, None), asked, "{country}");
+    }
 
     store.shutdown().await;
     h.finish().await;

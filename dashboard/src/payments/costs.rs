@@ -34,6 +34,95 @@ pub(crate) struct Sold<'a> {
     pub shipping_cents: u64,
 }
 
+/// Which of `lines` leave from outside the EU for `destination`, as the
+/// invoice will ask: a company with the Import One-Stop Shop has them
+/// taxed apart, and no other sale is asked (the list is then empty).
+async fn outside_of<E: evento::Executor + Clone>(
+    store: &E,
+    tenant_id: &str,
+    profile: TaxProfile,
+    destination: &Destination,
+    lines: &[OrderLine],
+) -> anyhow::Result<Vec<bool>> {
+    let mut outside = Vec::new();
+    if tax::takes_imports(profile, destination) {
+        let mut known: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
+        for line in lines {
+            let product_id = line.product_id.as_str();
+            let sent = match known.get(product_id) {
+                Some(sent) => *sent,
+                None => {
+                    let sent = crate::invoicing::sent_from_outside(
+                        store,
+                        tenant_id,
+                        product_id,
+                        &destination.country,
+                    )
+                    .await?;
+                    known.insert(product_id, sent);
+                    sent
+                }
+            };
+            outside.push(sent);
+        }
+    }
+    Ok(outside)
+}
+
+/// Whether the shopper of `order` is asked for VAT and customs duty when
+/// the parcel arrives, on goods the total they paid holds none for
+/// ([`tax::ExpectedVat::at_delivery`]): what the order's confirmation
+/// tells them (#1094). Reckoned as their checkout did, without the day's
+/// rates: a parcel priced in another currency than its limit's is taken
+/// to be under it, so the mail says what the page they paid on said.
+/// `false` for a shop that sells as no company.
+pub(crate) async fn taxed_at_delivery<E: evento::Executor + Clone>(
+    store: &E,
+    tenant_id: &str,
+    order: &timada_orders::OrderState,
+) -> anyhow::Result<bool> {
+    let tenancy = timada_tenancy::Command(store.clone());
+    let company = match tenancy.load_tenant_any(tenant_id).await? {
+        Some(tenant) => tenancy.load_company_of(&tenant).await?,
+        None => None,
+    };
+    let Some(company) = company else {
+        return Ok(false);
+    };
+    let profile = crate::invoicing::tax_profile_of(&company);
+    let destination = Destination {
+        country: order.shipping.country.clone(),
+        postal_code: order.shipping.postal_code.clone(),
+        vat_number: None,
+    };
+    let lines: Vec<(&str, u64)> = order
+        .lines
+        .iter()
+        .map(|line| (line.tax_category(), line.amount_cents()))
+        .collect();
+    let outside = outside_of(store, tenant_id, profile, &destination, &order.lines).await?;
+    Ok(tax::expected_vat(
+        profile,
+        &destination,
+        &tax::Charged {
+            lines: &lines,
+            outside: &outside,
+            currency: &order.currency,
+            discount_cents: order
+                .discount
+                .as_ref()
+                .map_or(0, |discount| discount.amount_cents),
+            shipping_cents: order
+                .shipping_charge
+                .as_ref()
+                .map_or(0, |shipping| shipping.amount_cents),
+            euro_rate: None,
+            pound_rate: None,
+        },
+    )
+    .at_delivery)
+}
+
 /// The VAT a sale of `sold` going to `destination` at `now` is expected to
 /// carry, taxed as its invoice will be: the discount off the lines and the
 /// shipping on them before a parcel is held against its limit, the goods
@@ -56,31 +145,7 @@ pub(crate) async fn expected_vat(
         .iter()
         .map(|line| (line.tax_category(), line.amount_cents()))
         .collect();
-    // Which goods leave from outside the EU, as the invoice will ask: a
-    // company with the Import One-Stop Shop has them taxed apart, and no
-    // other sale is asked.
-    let mut outside = Vec::new();
-    if tax::takes_imports(profile, destination) {
-        let mut known: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
-        for line in sold.lines {
-            let product_id = line.product_id.as_str();
-            let sent = match known.get(product_id) {
-                Some(sent) => *sent,
-                None => {
-                    let sent = crate::invoicing::sent_from_outside(
-                        store,
-                        tenant_id,
-                        product_id,
-                        &destination.country,
-                    )
-                    .await?;
-                    known.insert(product_id, sent);
-                    sent
-                }
-            };
-            outside.push(sent);
-        }
-    }
+    let outside = outside_of(store, tenant_id, profile, destination, sold.lines).await?;
     let day = timada_core::civil::format_date(now);
     let rate_of = async |currency: &str| match rates.rate_on(currency, &day).await {
         RateAnswer::Rate(rate) => Some(rate),

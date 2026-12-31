@@ -60,6 +60,9 @@ const form = document.querySelector("[data-checkout-form]");
 const button = form.querySelector("button.place");
 const error = document.querySelector("[data-payment-error]");
 let vat = document.querySelector("[data-checkout-vat]");
+// The word on taxes asked for at delivery, for the countries and the
+// shipping methods the total holds none of them for.
+let atDelivery = document.querySelector("[data-checkout-at-delivery]");
 const country = form.elements.country;
 // Absent when the shop does not sell to businesses.
 const vatNumber = form.elements.vat_number;
@@ -77,6 +80,10 @@ let goods = Number(form.dataset.goods);
 const picked = () => methods.find((method) => method.checked && !method.disabled);
 
 function showVat() {
+  if (atDelivery) {
+    const asked = JSON.parse(country.selectedOptions[0]?.dataset.atDelivery || "[]");
+    atDelivery.hidden = !asked.includes(picked()?.value || "");
+  }
   if (!vat) return;
   const texts = JSON.parse(country.selectedOptions[0]?.dataset.vat || "{}");
   const text = texts[picked()?.value || ""];
@@ -493,6 +500,7 @@ async function reprice() {
   goods = Number(form.dataset.goods);
   rates = JSON.parse(form.dataset.shipping || "[]");
   vat = document.querySelector("[data-checkout-vat]");
+  atDelivery = document.querySelector("[data-checkout-at-delivery]");
   shippingLine = document.querySelector("[data-checkout-shipping]");
   totalLine = document.querySelector("[data-checkout-total]");
   methods = [...form.querySelectorAll("input[name=shipping_method]")];
@@ -849,16 +857,24 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let billing_countries: Vec<(&str, Cow<'static, str>)> = countries_for(&cart.shipping_options)
         .map(|code| (code, country_name(cx, code)))
         .collect();
-    let countries: Vec<(&str, Cow<'static, str>, String, bool)> = cart
+    let countries: Vec<(&str, Cow<'static, str>, String, bool, String)> = cart
         .delivery_countries()
         .map(|code| {
             // Priced for elsewhere, these amounts say nothing of its VAT.
             let apart = cart.priced_apart_in(code);
             let mut texts = serde_json::Map::new();
+            // The shipping methods (none is `""`) the total is paid with
+            // while taxes are still asked for at delivery.
+            let mut at_delivery = Vec::new();
             for option in std::iter::once(None)
                 .chain(cart.shipping_options_to(code).map(Some))
                 .filter(|_| !apart)
             {
+                if cart.taxed_at_delivery(code, option) {
+                    at_delivery.push(serde_json::Value::from(
+                        option.map(|option| option.id.clone()).unwrap_or_default(),
+                    ));
+                }
                 if let Some(estimate) = cart.vat_estimate_with(code, option) {
                     texts.insert(
                         option.map(|option| option.id.clone()).unwrap_or_default(),
@@ -871,6 +887,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 country_name(cx, code),
                 serde_json::Value::Object(texts).to_string(),
                 apart,
+                serde_json::Value::Array(at_delivery).to_string(),
             )
         })
         .collect();
@@ -879,6 +896,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .as_ref()
         .map(|estimate| vat_text(cx, estimate))
         .filter(|_| draft.vat_number.trim().is_empty() || country == "FR");
+    let at_delivery = cart.taxed_at_delivery(&country, shipping.as_ref());
     let total_cents = cart.total_with(shipping.as_ref());
     let total = cart.total_with_label(shipping.as_ref()).unwrap_or_default();
     // The total without shipping, for the script when no method ships to
@@ -966,6 +984,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     <small data-checkout-vat="" hidden=(vat.is_none())>
                                         if let Some(vat) = &vat { "(" (vat) ")" }
                                     </small>
+                                    // Always there, for the script to show
+                                    // for the country and the method picked.
+                                    <p class="hint" data-checkout-at-delivery="" hidden=(!at_delivery)>(t!(checkout_tax_at_delivery))</p>
                                 </dd>
                             </dl>
                         </section>
@@ -1079,8 +1100,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     <span>
                                         <label for="checkout-country">(t!(checkout_country))</label>
                                         <select id="checkout-country" name="country" required="" autocomplete="country" aria-describedby=(elsewhere.then_some("checkout-elsewhere"))>
-                                            for (code, name, text, apart) in &countries {
-                                                <option value=(*code) selected=(*code == country) data-vat=(text) data-elsewhere=(*apart)>(name.as_ref())</option>
+                                            for (code, name, text, apart, asked) in &countries {
+                                                <option value=(*code) selected=(*code == country) data-vat=(text) data-at-delivery=(asked) data-elsewhere=(*apart)>(name.as_ref())</option>
                                             }
                                         </select>
                                         if elsewhere {

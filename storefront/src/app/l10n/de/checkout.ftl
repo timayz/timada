@@ -78,6 +78,7 @@ checkout_billing_postal_code = Postleitzahl der Rechnungsadresse
 checkout_billing_country = Land der Rechnungsadresse
 checkout_billing_save = Diese Rechnungsadresse in meinem Konto speichern
 checkout_import_notice = Lieferung außerhalb der EU? Bei Erhalt können Zölle und Steuern anfallen.
+checkout_tax_at_delivery = Diese Summe enthält nicht alle Abgaben: Mehrwertsteuer und Zoll für diese Bestellung werden bei der Zustellung des Pakets erhoben, zuzüglich der Bearbeitungsgebühr des Zustellers.
 checkout_address_save = Diese Adresse in meinem Konto speichern
 checkout_note = Anmerkung für den Shop (optional)
 checkout_newsletter = Ich möchte Neuheiten und Angebote des Shops per E-Mail erhalten (Sie bekommen einen Bestätigungslink)

@@ -78,6 +78,7 @@ checkout_billing_postal_code = Postcode van het factuuradres
 checkout_billing_country = Land van het factuuradres
 checkout_billing_save = Dit factuuradres opslaan in mijn account
 checkout_import_notice = Bezorging buiten de EU? Bij ontvangst kunnen invoerrechten en belastingen verschuldigd zijn.
+checkout_tax_at_delivery = Dit totaal bevat niet alle belastingen: de btw en de invoerrechten voor deze bestelling worden bij de bezorging van het pakket gevraagd, samen met de afhandelingskosten van de vervoerder.
 checkout_address_save = Dit adres opslaan in mijn account
 checkout_note = Opmerking voor de winkel (optioneel)
 checkout_newsletter = Ik wil het nieuws en de aanbiedingen van de winkel per e-mail ontvangen (je krijgt een bevestigingslink toegestuurd)
