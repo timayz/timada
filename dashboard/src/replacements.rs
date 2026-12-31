@@ -207,6 +207,37 @@ impl Refused {
     }
 }
 
+/// The product as the country of `order` buys it, and the currency the shop
+/// itself prices it in (what it pays for it is told in that one): at that
+/// country's prices where the shop prices it apart in the currency the
+/// order was paid in, at the shop's own otherwise, as for an order made
+/// before the country was priced apart. `None` for no such product. What
+/// has no price in the order's currency is left for
+/// [`ReplacementChoice::of`] and the caller to refuse.
+///
+/// The one reading of a choice's price: the offer is made from it, and a
+/// proposal is checked and worded from it (#1111), so that what is listed
+/// as a candidate is not refused as a choice.
+pub(crate) async fn sold_there(
+    catalog: &timada_catalog::Command<Executor>,
+    product_id: &str,
+    order: &OrderState,
+) -> anyhow::Result<Option<(Sellable, Option<String>)>> {
+    let Some(product) = catalog.load_product(product_id).await? else {
+        return Ok(None);
+    };
+    let sellable = Sellable::of(&product);
+    let own_currency = sellable.currency().map(str::to_owned);
+    let there = catalog
+        .load_country_prices(product_id, &order.shipping.country)
+        .await?
+        .filter(|there| there.currency == order.currency);
+    Ok(Some(match there {
+        Some(there) => (sellable.priced_in(&there), own_currency),
+        None => (sellable, own_currency),
+    }))
+}
+
 /// Offers the shopper of `order_id` the products `picks` name in place of
 /// its goods of that product and variant, once each is checked where it is
 /// sold and where it is bought; the unix seconds their answer is due before.
@@ -249,22 +280,11 @@ pub async fn offer(
     for (n, pick) in picks.iter().enumerate() {
         let place = n + 1;
         let variant = pick.variant_id.as_deref();
-        let Some(product) = catalog.load_product(&pick.product_id).await? else {
+        let Some((mut sellable, own_currency)) =
+            sold_there(&catalog, &pick.product_id, &order).await?
+        else {
             return Ok(Err(Refused::NotSold(place)));
         };
-        let mut sellable = Sellable::of(&product);
-        // What the shop pays is told in the currency it prices in.
-        let own_currency = sellable.currency().map(str::to_owned);
-        // As the order's country buys it, where the shop prices that
-        // country apart in the currency the order was paid in: an order
-        // made before that is replaced at the shop's own prices.
-        if let Some(there) = catalog
-            .load_country_prices(&pick.product_id, country)
-            .await?
-            .filter(|there| there.currency == order.currency)
-        {
-            sellable = sellable.priced_in(&there);
-        }
         if let Some(days) = catalog
             .load_country_delivery_days(&pick.product_id, country)
             .await?

@@ -1290,3 +1290,37 @@ async fn a_file_says_the_days_whose_ad_spend_is_not_read_yet() {
         "total,,,EUR,1,1,100.00,0.00,40.00,0.00,,,40.00,,,,"
     );
 }
+
+/// What a supplier could not fill, and what the replacements kept of it,
+/// is in the file as on the page (#1111).
+#[tokio::test]
+async fn the_file_says_what_a_supplier_could_not_fill() {
+    let db = shop().await;
+    order(&db, "o1", None, ("01TREE", "Cat tree"), 9900, None).await;
+    let file = sales_lines(&db, None, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
+    assert!(!file.contains("goods_unfilled"), "{file}");
+    assert!(!file.contains("replacements"), "{file}");
+
+    db.execute(
+        "UPDATE orders_sales SET unfilled = 3, replacements_offered = 2,
+            replacements_accepted = 1, replacements_refunded = 1
+         WHERE tenant_id = ?1 AND order_id = 'o1'",
+        (SHOP,),
+    )
+    .await
+    .unwrap();
+    let file = sales_lines(&db, None, &BTreeMap::new(), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
+    let lines: Vec<&str> = file.lines().collect();
+    for line in [
+        "goods_unfilled,,Goods a supplier could not fill in the orders placed over the period,EUR,,3,,,,,,,,,,,",
+        "replacements,offered,Of those goods the ones replacements were offered for,EUR,,2,,,,,,,,,,,",
+        "replacements,taken,The ones the shopper took another product for,EUR,,1,,,,,,,,,,,",
+        "replacements,refunded,The ones the shopper took their money back for,EUR,,1,,,,,,,,,,,",
+    ] {
+        assert!(lines.contains(&line), "{file}");
+    }
+}

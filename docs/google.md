@@ -772,7 +772,10 @@ What to keep in mind when reading it:
 
 The same numbers leave as a CSV file from the page, and on a schedule like the other
 exports (#625), seventeen columns a line (`SALES_COLUMNS`), the sections told apart
-by their first cell: a row a currency for the totals (`total`), each source
+by their first cell: a row a currency for the totals (`total`), what a supplier
+could not fill in the period's orders and what the replacements kept of it, where
+anything went missing (`goods_unfilled`, then `replacements` with `offered`, `taken`
+and `refunded` in the second cell, the count in `quantity`), each source
 (`source`), each kind of channel and each AI assistant (`channel_kind`, `assistant`),
 the products each kind's orders bought and the pages they landed on
 (`channel_product`, `channel_landing`), each kind of click (`channel`), each product,

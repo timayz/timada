@@ -442,7 +442,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sales_report",
-        description: "What a shop sold over the last days, a row a currency: orders, revenue, refunds, profit where every sale says what it left, and what Google Ads cost over the same days. Then the same by the country the orders were delivered in (by_country), each beside what its own campaigns cost: the return on what the orders an ad brought there were paid, and what the country left once its ads are paid. By country, everything is in one currency (the Google Ads account's): a sale in another is counted in it at the euro reference rate of the day it was placed. A campaign timada did not create says no country (ad_spend_of_no_country). Then each country since the day it was opened, whatever the days asked for (since_opened): opened the first day one of its own campaigns cost something, what its campaigns cost since and what its orders left before ads since, how far ahead or behind it stands, the furthest it fell behind, and the first day what it left reached what it cost (paid_back_on), when it has. And the same sales by the kind of channel that brought the shopper last (by_channel_kind): paid-search, other-paid, organic-search, ai-assistants, social, mail, referral, direct, each with its part of the revenue, the products its orders bought and the pages of the shop their shoppers landed on (a page's revenue in the currency paid), and the AI assistants one by one (ai_assistants: ChatGPT, Perplexity, Gemini, Copilot, Claude…), known by the address they tag their links with or the site the shopper came from. Only orders are read: the shop counts no visits (visits is null), and a shopper who did not allow measuring, or an assistant that does not say where it comes from, counts as direct.",
+        description: "What a shop sold over the last days, a row a currency: orders, revenue, refunds, profit where every sale says what it left, the goods a supplier could not fill in the orders placed over those days with the replacements offered for them, taken and refunded, and what Google Ads cost over the same days. Then the same by the country the orders were delivered in (by_country), each beside what its own campaigns cost: the return on what the orders an ad brought there were paid, and what the country left once its ads are paid. By country, everything is in one currency (the Google Ads account's): a sale in another is counted in it at the euro reference rate of the day it was placed. A campaign timada did not create says no country (ad_spend_of_no_country). Then each country since the day it was opened, whatever the days asked for (since_opened): opened the first day one of its own campaigns cost something, what its campaigns cost since and what its orders left before ads since, how far ahead or behind it stands, the furthest it fell behind, and the first day what it left reached what it cost (paid_back_on), when it has. And the same sales by the kind of channel that brought the shopper last (by_channel_kind): paid-search, other-paid, organic-search, ai-assistants, social, mail, referral, direct, each with its part of the revenue, the products its orders bought and the pages of the shop their shoppers landed on (a page's revenue in the currency paid; the ten that brought the most of each, products_not_listed and landing_pages_not_listed say how many more there are), and the AI assistants one by one (ai_assistants: ChatGPT, Perplexity, Gemini, Copilot, Claude…), known by the address they tag their links with or the site the shopper came from. Only orders are read: the shop counts no visits (visits is null), and a shopper who did not allow measuring, or an assistant that does not say where it comes from, counts as direct.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
         arguments: &[SHOP, DAYS],
@@ -615,7 +615,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_discounts",
-        description: "A shop's discount codes, active or not: what each takes off, its first and last day, how many orders it serves at most, and how many orders used it.",
+        description: "A shop's discount codes, active or not: what each takes off, for a fixed amount what it is worth in each other currency the shop sells in (« other_currencies »: worked out once at the euro reference rate of the day, or typed by a person; no amount there means shoppers who pay in that currency get nothing off yet), its first and last day, how many orders it serves at most, and how many orders used it.",
         permissions: &[PERMISSION_DISCOUNTS_READ],
         writes: false,
         arguments: &[SHOP],
@@ -637,7 +637,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_unfilled_orders",
-        description: "The orders of a shop that hold goods their supplier can no longer fill, nothing offered to the shopper for them yet, while the payment is only held and the supplier has no order: the oldest placed first, 25 at most. Each with its id and reference, the country it ships to, its currency, the time an offer must be made before, and for each of the goods missing what it is, how many, what one was sold for, why the supplier cannot fill it, and the candidates: the shop's products that could go in its place (another combination of the same product, then what its categories hold), the nearest in price first, with what is on hand. propose_order_replacement takes one to three of them.",
+        description: "The orders of a shop that hold goods their supplier can no longer fill, nothing offered to the shopper for them yet, while goods may still be replaced: an order whose payment is only held, until its supplier has an order for it, and a paid one (« paid »), whose shopper is refunded what a replacement leaves them owed. The oldest placed first, 25 at most. Each with its id and reference, the country it ships to, its currency, the time an offer must be made before (none for a paid order), and for each of the goods missing what it is, how many, what one was sold for, why the supplier cannot fill it, and the candidates: the shop's products that could go in its place (another combination of the same product, then what its categories hold), the nearest in price first, with what is on hand, each at what the order's country pays for it in the order's currency where the shop prices that country apart. propose_order_replacement takes one to three of them.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
         arguments: &[SHOP],
@@ -1765,11 +1765,31 @@ pub(super) fn needed<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, Re
         .ok_or_else(|| Refused::Arguments(format!("Give « {name} ».")))
 }
 
-/// The days a report looks back over.
 /// How many products, and how many landing pages, a kind of channel lists
-/// in `sales_report`.
+/// in `sales_report`: the answer says how many more there are.
 const KIND_ROWS: usize = 10;
 
+/// What `sales_report` says of the sales paid in one currency.
+pub(super) fn sales_said(total: &timada_orders::SalesTotals) -> Value {
+    json!({
+        "currency": total.currency,
+        "orders": total.orders,
+        "revenue": amount(total.revenue_cents),
+        "refunded": amount(total.refunded_cents),
+        "items": total.items,
+        // Known only when every order says what it left.
+        "profit": (total.orders > 0 && total.costed_orders == total.orders)
+            .then(|| amount(total.profit_cents)),
+        // In every order placed over the days, cancelled since or not:
+        // the sales at stake, and what the replacements kept of them.
+        "goods_supplier_could_not_fill": total.unfilled,
+        "replacements_offered": total.replacements_offered,
+        "replacements_taken": total.replacements_accepted,
+        "replacements_refunded": total.replacements_refunded,
+    })
+}
+
+/// The days a report looks back over.
 fn days(arguments: &Value) -> Result<u32, Refused> {
     match &arguments["days"] {
         Value::Null => Ok(28),
@@ -1846,6 +1866,208 @@ fn given(arguments: &Value, named: &[&str]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What `sales_report` answers for `shop`. A function of its own, called
+/// on the heap: its reading holds a great deal, and the tools' own function
+/// is close to what a thread's stack holds.
+async fn sales_report(
+    caller: &Caller<'_>,
+    shop: &timada_tenancy::TenantState,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let (db, tenant_id) = (caller.db, shop.id.as_str());
+    let days = days(arguments)?;
+    let period = timada_orders::Period {
+        from: caller.now.saturating_sub(u64::from(days) * 86_400) as i64,
+        to: caller.now as i64 + 1,
+    };
+    let totals: Vec<Value> = timada_orders::sales_totals(db, tenant_id, period)
+        .await?
+        .iter()
+        .map(sales_said)
+        .collect();
+    let last = timada_core::civil::format_date(caller.now);
+    let first = day_before(&last, days - 1);
+    let ads = match ads_account_of(db, tenant_id).await? {
+        Some(customer_id) => {
+            let spent = ads_totals(db, tenant_id, &customer_id, &first, &last).await?;
+            json!({ "currency": spent.currency, "cost": amount(spent.figures().cost_cents()), "days_read": spent.days })
+        }
+        None => Value::Null,
+    };
+    // Country by country, each beside what its own campaigns cost.
+    let campaigns = campaign_countries(caller.store, tenant_id).await?;
+    let countries = country_report(
+        db,
+        caller.deps.rates,
+        &campaigns,
+        tenant_id,
+        period,
+        (&first, &last),
+    )
+    .await?;
+    let by_country: Vec<Value> = countries
+        .rows
+        .iter()
+        .map(|row| {
+            json!({
+                "country": row.country,
+                "name": row.name(),
+                "orders": row.orders,
+                "revenue": amount(row.revenue_cents),
+                "refunded": amount(row.refunded_cents),
+                "items": row.items,
+                // Known only when every order says what it left.
+                "profit": (row.orders > 0 && row.costed_orders == row.orders)
+                    .then(|| amount(row.profit_cents)),
+                "orders_from_google_ads": row.ad_orders,
+                "revenue_from_google_ads": amount(row.ad_revenue_cents),
+                // None for a country with no campaign of its own.
+                "ad_spend": row.spend_cents.map(amount),
+                "return_on_ad_spend": row.return_hundredths().map(|back| back as f64 / 100.0),
+                "profit_after_ads": row.after_ads_cents().map(amount),
+            })
+        })
+        .collect();
+    // Each country since the day it was opened, up to today.
+    let opened = openings(db, caller.deps.rates, &campaigns, tenant_id, &last).await?;
+    let since_opened: Vec<Value> = opened
+        .rows
+        .iter()
+        .map(|row| {
+            json!({
+                "country": row.country,
+                "name": row.name(),
+                // The first day one of its campaigns cost something.
+                "opened_on": row.opened_on,
+                "may_have_opened_earlier": row.or_earlier,
+                "days_open": row.days,
+                "orders": row.orders,
+                "orders_without_costs": row.orders - row.costed_orders,
+                "revenue": amount(row.revenue_cents),
+                "ad_spend": amount(row.spend_cents),
+                "left_before_ads": amount(row.margin_cents),
+                "ahead_or_behind": amount(row.ahead_cents()),
+                "furthest_behind": amount(row.deepest_cents),
+                "paid_back_on": row.paid_back_on,
+                "paid_back_after_days": row.paid_back_after_days,
+            })
+        })
+        .collect();
+    // By the kind of channel that brought the shopper, the AI
+    // assistants one by one.
+    // On the heap: the report's reading is a large future, and this
+    // function's own is close to what a thread's stack holds.
+    let report = Box::pin(crate::sales_report::ad_report(
+        db,
+        caller.deps.rates,
+        tenant_id,
+        period,
+        &first,
+        &last,
+    ))
+    .await?;
+    let kinds = &report.kinds;
+    let summed = |sums: &crate::sales_report::kinds::Sums| {
+        json!({
+            "orders": sums.orders,
+            "revenue": amount(sums.revenue_cents),
+            "refunded": amount(sums.refunded_cents),
+            // Known only when every order says what it left.
+            "profit": sums.whole_profit_cents().map(amount),
+        })
+    };
+    let by_channel_kind: Vec<Value> = kinds
+        .rows
+        .iter()
+        .map(|row| {
+            let mut said = summed(&row.sums);
+            said["kind"] = json!(row.kind.key());
+            said["name"] = json!(row.kind.label());
+            said["share_of_revenue_percent"] =
+                json!(kinds.share_bps(row.kind).map(|bps| bps as f64 / 100.0));
+            // What the cut leaves out is counted, so ten are not
+            // read as all there is.
+            said["products_not_listed"] =
+                json!(kinds.products_of(row.kind).skip(KIND_ROWS).count());
+            said["landing_pages_not_listed"] =
+                json!(kinds.landings_of(row.kind).skip(KIND_ROWS).count());
+            said["products"] = kinds
+                .products_of(row.kind)
+                .take(KIND_ROWS)
+                .map(|product| {
+                    json!({
+                        "product_id": product.product_id,
+                        "name": product.name,
+                        "assistant": product.channel.assistant,
+                        "quantity": product.quantity,
+                        "sales": amount(product.sales_cents),
+                        "profit": product.whole_profit_cents().map(amount),
+                    })
+                })
+                .collect();
+            said["landing_pages"] = kinds
+                .landings_of(row.kind)
+                .take(KIND_ROWS)
+                .map(|page| {
+                    json!({
+                        // None when the arrival did not say.
+                        "path": page.landing,
+                        "assistant": page.channel.assistant,
+                        "orders": page.orders,
+                        "revenue": amount(page.revenue_cents),
+                        "currency": page.currency,
+                    })
+                })
+                .collect();
+            said
+        })
+        .collect();
+    let assistants: Vec<Value> = kinds
+        .assistants
+        .iter()
+        .map(|row| {
+            let mut said = summed(&row.sums);
+            said["assistant"] = json!(row.name);
+            said
+        })
+        .collect();
+    Ok(json!({
+        "days": days,
+        "sales": totals,
+        "google_ads": ads,
+        "by_channel_kind": {
+            "currency": report.currency,
+            "products_and_landing_pages_listed_a_kind": KIND_ROWS,
+            "kinds": by_channel_kind,
+            "ai_assistants": assistants,
+            "ai_assistants_told_apart": timada_orders::known_assistants().collect::<Vec<_>>(),
+            // Nothing counts who came and did not buy.
+            "visits": Value::Null,
+            "currencies_counted_in_it": report.converted,
+            "currencies_left_out": report.left_out,
+            "sales_left_out": report.left_out_said,
+        },
+        "since_opened": {
+            "currency": opened.currency,
+            "countries": since_opened,
+            "currencies_counted_in_it": opened.converted,
+            "currencies_left_out": opened.left_out,
+            "sales_left_out": opened.left_out_said,
+        },
+        "by_country": {
+            "currency": countries.currency,
+            "countries": by_country,
+            "ad_spend_of_no_country": amount(countries.other_spend_cents),
+            // Counted in the currency above, each sale at the
+            // euro reference rate of its day.
+            "currencies_counted_in_it": countries.converted,
+            // No rate says what they are worth: not counted.
+            "currencies_left_out": countries.left_out,
+            "sales_left_out": countries.left_out_said,
+        },
+    }))
+}
+
 /// Answers the tool `name` for `caller`.
 pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<Value, Refused> {
     let Some(tool) = TOOLS.iter().find(|tool| tool.name == name) else {
@@ -1911,201 +2133,8 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             super::products::supplier_settings(shop.as_ref().expect("a tool that takes a shop"))
         }
         "sales_report" => {
-            let days = days(arguments)?;
-            let period = timada_orders::Period {
-                from: caller.now.saturating_sub(u64::from(days) * 86_400) as i64,
-                to: caller.now as i64 + 1,
-            };
-            let totals: Vec<Value> = timada_orders::sales_totals(db, tenant_id, period)
-                .await?
-                .iter()
-                .map(|total| {
-                    json!({
-                        "currency": total.currency,
-                        "orders": total.orders,
-                        "revenue": amount(total.revenue_cents),
-                        "refunded": amount(total.refunded_cents),
-                        "items": total.items,
-                        // Known only when every order says what it left.
-                        "profit": (total.orders > 0 && total.costed_orders == total.orders)
-                            .then(|| amount(total.profit_cents)),
-                    })
-                })
-                .collect();
-            let last = timada_core::civil::format_date(caller.now);
-            let first = day_before(&last, days - 1);
-            let ads = match ads_account_of(db, tenant_id).await? {
-                Some(customer_id) => {
-                    let spent = ads_totals(db, tenant_id, &customer_id, &first, &last).await?;
-                    json!({ "currency": spent.currency, "cost": amount(spent.figures().cost_cents()), "days_read": spent.days })
-                }
-                None => Value::Null,
-            };
-            // Country by country, each beside what its own campaigns cost.
-            let campaigns = campaign_countries(caller.store, tenant_id).await?;
-            let countries = country_report(
-                db,
-                caller.deps.rates,
-                &campaigns,
-                tenant_id,
-                period,
-                (&first, &last),
-            )
-            .await?;
-            let by_country: Vec<Value> = countries
-                .rows
-                .iter()
-                .map(|row| {
-                    json!({
-                        "country": row.country,
-                        "name": row.name(),
-                        "orders": row.orders,
-                        "revenue": amount(row.revenue_cents),
-                        "refunded": amount(row.refunded_cents),
-                        "items": row.items,
-                        // Known only when every order says what it left.
-                        "profit": (row.orders > 0 && row.costed_orders == row.orders)
-                            .then(|| amount(row.profit_cents)),
-                        "orders_from_google_ads": row.ad_orders,
-                        "revenue_from_google_ads": amount(row.ad_revenue_cents),
-                        // None for a country with no campaign of its own.
-                        "ad_spend": row.spend_cents.map(amount),
-                        "return_on_ad_spend": row.return_hundredths().map(|back| back as f64 / 100.0),
-                        "profit_after_ads": row.after_ads_cents().map(amount),
-                    })
-                })
-                .collect();
-            // Each country since the day it was opened, up to today.
-            let opened = openings(db, caller.deps.rates, &campaigns, tenant_id, &last).await?;
-            let since_opened: Vec<Value> = opened
-                .rows
-                .iter()
-                .map(|row| {
-                    json!({
-                        "country": row.country,
-                        "name": row.name(),
-                        // The first day one of its campaigns cost something.
-                        "opened_on": row.opened_on,
-                        "may_have_opened_earlier": row.or_earlier,
-                        "days_open": row.days,
-                        "orders": row.orders,
-                        "orders_without_costs": row.orders - row.costed_orders,
-                        "revenue": amount(row.revenue_cents),
-                        "ad_spend": amount(row.spend_cents),
-                        "left_before_ads": amount(row.margin_cents),
-                        "ahead_or_behind": amount(row.ahead_cents()),
-                        "furthest_behind": amount(row.deepest_cents),
-                        "paid_back_on": row.paid_back_on,
-                        "paid_back_after_days": row.paid_back_after_days,
-                    })
-                })
-                .collect();
-            // By the kind of channel that brought the shopper, the AI
-            // assistants one by one.
-            // On the heap: the report's reading is a large future, and this
-            // function's own is close to what a thread's stack holds.
-            let report = Box::pin(crate::sales_report::ad_report(
-                db,
-                caller.deps.rates,
-                tenant_id,
-                period,
-                &first,
-                &last,
-            ))
-            .await?;
-            let kinds = &report.kinds;
-            let summed = |sums: &crate::sales_report::kinds::Sums| {
-                json!({
-                    "orders": sums.orders,
-                    "revenue": amount(sums.revenue_cents),
-                    "refunded": amount(sums.refunded_cents),
-                    // Known only when every order says what it left.
-                    "profit": sums.whole_profit_cents().map(amount),
-                })
-            };
-            let by_channel_kind: Vec<Value> = kinds
-                .rows
-                .iter()
-                .map(|row| {
-                    let mut said = summed(&row.sums);
-                    said["kind"] = json!(row.kind.key());
-                    said["name"] = json!(row.kind.label());
-                    said["share_of_revenue_percent"] =
-                        json!(kinds.share_bps(row.kind).map(|bps| bps as f64 / 100.0));
-                    said["products"] = kinds
-                        .products_of(row.kind)
-                        .take(KIND_ROWS)
-                        .map(|product| {
-                            json!({
-                                "product_id": product.product_id,
-                                "name": product.name,
-                                "assistant": product.channel.assistant,
-                                "quantity": product.quantity,
-                                "sales": amount(product.sales_cents),
-                                "profit": product.whole_profit_cents().map(amount),
-                            })
-                        })
-                        .collect();
-                    said["landing_pages"] = kinds
-                        .landings_of(row.kind)
-                        .take(KIND_ROWS)
-                        .map(|page| {
-                            json!({
-                                // None when the arrival did not say.
-                                "path": page.landing,
-                                "assistant": page.channel.assistant,
-                                "orders": page.orders,
-                                "revenue": amount(page.revenue_cents),
-                                "currency": page.currency,
-                            })
-                        })
-                        .collect();
-                    said
-                })
-                .collect();
-            let assistants: Vec<Value> = kinds
-                .assistants
-                .iter()
-                .map(|row| {
-                    let mut said = summed(&row.sums);
-                    said["assistant"] = json!(row.name);
-                    said
-                })
-                .collect();
-            json!({
-                "days": days,
-                "sales": totals,
-                "google_ads": ads,
-                "by_channel_kind": {
-                    "currency": report.currency,
-                    "kinds": by_channel_kind,
-                    "ai_assistants": assistants,
-                    "ai_assistants_told_apart": timada_orders::known_assistants().collect::<Vec<_>>(),
-                    // Nothing counts who came and did not buy.
-                    "visits": Value::Null,
-                    "currencies_counted_in_it": report.converted,
-                    "currencies_left_out": report.left_out,
-                    "sales_left_out": report.left_out_said,
-                },
-                "since_opened": {
-                    "currency": opened.currency,
-                    "countries": since_opened,
-                    "currencies_counted_in_it": opened.converted,
-                    "currencies_left_out": opened.left_out,
-                    "sales_left_out": opened.left_out_said,
-                },
-                "by_country": {
-                    "currency": countries.currency,
-                    "countries": by_country,
-                    "ad_spend_of_no_country": amount(countries.other_spend_cents),
-                    // Counted in the currency above, each sale at the
-                    // euro reference rate of its day.
-                    "currencies_counted_in_it": countries.converted,
-                    // No rate says what they are worth: not counted.
-                    "currencies_left_out": countries.left_out,
-                    "sales_left_out": countries.left_out_said,
-                },
-            })
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            Box::pin(sales_report(caller, shop, arguments)).await?
         }
         "ads_report" => {
             let days = days(arguments)?;

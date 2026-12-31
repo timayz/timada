@@ -689,7 +689,8 @@ pub async fn sales_lines(
             ),
         );
     }
-    for total in sales_totals(db, tenant_id, period).await? {
+    let totals = sales_totals(db, tenant_id, period).await?;
+    for total in &totals {
         let spend = (total.currency == report.currency && report.connected && !report.spend_unread)
             .then_some(report.spend_cents);
         line(
@@ -713,6 +714,42 @@ pub async fn sales_lines(
                     .unwrap_or_default(),
             ],
         );
+    }
+    // What a supplier could not fill and what became of it, as the page
+    // says it: counted in every order placed over the period, cancelled
+    // since or not, a currency at a time. No line where nothing went
+    // missing.
+    for total in totals.iter().filter(|total| total.unfilled > 0) {
+        for (section, key, says, count) in [
+            (
+                "goods_unfilled",
+                "",
+                "Goods a supplier could not fill in the orders placed over the period",
+                total.unfilled,
+            ),
+            (
+                "replacements",
+                "offered",
+                "Of those goods the ones replacements were offered for",
+                total.replacements_offered,
+            ),
+            (
+                "replacements",
+                "taken",
+                "The ones the shopper took another product for",
+                total.replacements_accepted,
+            ),
+            (
+                "replacements",
+                "refunded",
+                "The ones the shopper took their money back for",
+                total.replacements_refunded,
+            ),
+        ] {
+            let mut cells = sums_cells(section, key, says);
+            cells.extend([total.currency.clone(), String::new(), count.to_string()]);
+            line(&mut out, &cells);
+        }
     }
     // The cells that say which kind of channel a line is of, and which
     // assistant: the file's last two.

@@ -303,6 +303,11 @@ async fn a_changed_key_answers_by_the_change_from_the_next_call_on() {
         "ChatGPT"
     );
     assert_eq!(said["by_channel_kind"]["visits"], Value::Null);
+    // How many products and landing pages a kind lists is said.
+    assert_eq!(
+        said["by_channel_kind"]["products_and_landing_pages_listed_a_kind"],
+        10
+    );
 
     // And takes them back.
     tenancy
@@ -2412,9 +2417,74 @@ async fn an_agent_proposes_an_offer_and_a_discount_and_reads_what_the_shop_holds
         listed["discounts"],
         json!([{
             "id": held.id, "code": "ETE", "percent": "5", "amount": null, "currency": null,
+            "other_currencies": [],
             "starts": null, "ends": null, "max_uses": null, "once_per_email": false,
             "status": "active", "orders_that_used_it": 0,
         }])
+    );
+    // A fixed amount says what it is worth in the other currencies the
+    // shop sells in: nothing yet in zlotys, four pounds typed (#1111).
+    let fixed = discounts
+        .create_discount(
+            ALICE,
+            timada_discounts::CreateDiscount {
+                code: "CINQ".to_owned(),
+                value: timada_discounts::DiscountValue::Amount {
+                    cents: 500,
+                    currency: "EUR".to_owned(),
+                },
+                starts_at: None,
+                ends_at: None,
+                max_uses: None,
+                once_per_email: false,
+            },
+        )
+        .await
+        .unwrap();
+    for (country, currency) in [("PL", "PLN"), ("GB", "GBP"), ("DE", "EUR")] {
+        catalog
+            .open_market(
+                ALICE,
+                timada_catalog::Market {
+                    country: country.into(),
+                    currency: currency.into(),
+                    multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                    ending: timada_catalog::PriceEnding::Cent,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    discounts
+        .set_discount_amount(ALICE, &fixed.id, "GBP", Some(400))
+        .await
+        .unwrap();
+    timada_discounts::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let (refused, listed) = rig
+        .call_with(&token, "list_discounts", json!({ "shop": "acme-moto" }))
+        .await;
+    assert!(!refused, "{listed}");
+    let cinq = listed["discounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|discount| discount["code"] == "CINQ")
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(
+        (&cinq["amount"], &cinq["currency"]),
+        (&json!("5.00"), &json!("EUR"))
+    );
+    let mut others = cinq["other_currencies"].as_array().unwrap().clone();
+    others.sort_by_key(|other| other["currency"].as_str().unwrap().to_owned());
+    assert_eq!(
+        others,
+        vec![
+            json!({ "currency": "GBP", "amount": "4.00", "typed": true }),
+            json!({ "currency": "PLN", "amount": null, "typed": false }),
+        ]
     );
     // Stopping it is prepared too, alone.
     let (refused, prepared) = rig
@@ -4793,6 +4863,201 @@ async fn an_approved_replacement_is_offered_to_the_shopper_once() {
         .unwrap()
         .unwrap();
     assert_eq!(kept, order);
+}
+
+/// An order paid in a country the shop prices apart takes the candidates
+/// its listing gave: a choice is checked, and worded for the person who
+/// approves, at the price that country pays, as the offer is made (#1111).
+#[tokio::test]
+async fn a_replacement_is_proposed_at_the_price_of_the_orders_country() {
+    let rig = Rig::new().await;
+    let unfilled = unfilled_order(&rig).await;
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    catalog
+        .open_market(
+            ALICE,
+            timada_catalog::Market {
+                country: "PL".into(),
+                currency: "PLN".into(),
+                multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                ending: timada_catalog::PriceEnding::Cent,
+            },
+        )
+        .await
+        .unwrap();
+    // The cup is sold in Poland, the bowl is not.
+    catalog
+        .set_country_prices(
+            ALICE,
+            &unfilled.cup,
+            "PL",
+            &[timada_catalog::HandPrice {
+                variant_id: None,
+                amount_cents: Some(4300),
+                compare_at_cents: None,
+            }],
+        )
+        .await
+        .unwrap();
+    // An order to Poland, paid in zlotys, whose mugs went.
+    evento::append("a-polish-order")
+        .tenant(&rig.shop)
+        .original_version(0)
+        .event(&timada_orders::aggregator::Placed {
+            reference: "P7Q4-MZP2".to_owned(),
+            cart_id: "a-polish-cart".to_owned(),
+            email: "ada@example.com".to_owned(),
+            shipping: timada_orders::ShippingAddress {
+                name: "Ada Lovelace".into(),
+                line1: "ul. Nowy Swiat 1".into(),
+                postal_code: "00-001".into(),
+                city: "Warszawa".into(),
+                country: "PL".into(),
+                phone: Some("600 100 200".into()),
+                ..Default::default()
+            },
+            note: None,
+            lines: vec![timada_orders::OrderLine {
+                product_id: unfilled.mug.clone(),
+                variant_id: None,
+                name: "Mug".to_owned(),
+                unit_amount_cents: 5000,
+                quantity: 1,
+                ..Default::default()
+            }],
+            currency: "PLN".to_owned(),
+            total_cents: 5000,
+            payment: timada_orders::Payment {
+                provider: timada_orders::PROVIDER_STRIPE.to_owned(),
+                payment_id: "pi_a-polish-cart".to_owned(),
+                amount_cents: 5000,
+                currency: "PLN".to_owned(),
+                capture_before: None,
+            },
+            supplier: None,
+            placed_by: "storefront".to_owned(),
+        })
+        .commit(&rig.store)
+        .await
+        .unwrap();
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .record_unfilled_line(
+            "timada-dashboard",
+            "a-polish-order",
+            &unfilled.mug,
+            None,
+            "",
+            "",
+        )
+        .await
+        .unwrap();
+    read_models(&rig).await;
+
+    // What is listed for it is what Poland buys, at Poland's price.
+    let (refused, listed) = rig
+        .call_with(
+            &unfilled.token,
+            "list_unfilled_orders",
+            json!({ "shop": "acme-moto" }),
+        )
+        .await;
+    assert!(!refused, "{listed}");
+    let polish = listed["orders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|order| order["order_id"] == "a-polish-order")
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(polish["currency"], "PLN");
+    let candidates = &polish["missing"][0]["candidates"];
+    assert_eq!(candidates.as_array().unwrap().len(), 1, "{candidates}");
+    assert_eq!(candidates[0]["product_id"], json!(unfilled.cup));
+    assert_eq!(candidates[0]["price"], "43.00");
+
+    let propose = async |product_id: &str| {
+        rig.call_with(
+            &unfilled.token,
+            "propose_order_replacement",
+            json!({
+                "shop": "acme-moto", "order_id": "a-polish-order",
+                "product_id": unfilled.mug,
+                "choices": [{ "product_id": product_id }], "reason": "x",
+            }),
+        )
+        .await
+    };
+    // What has no price in Poland is not a choice there.
+    let (refused, why) = propose(&unfilled.bowl).await;
+    assert!(refused, "{why}");
+    assert!(why.as_str().unwrap().contains("first choice"), "{why}");
+    // The candidate listed is taken, and said at what the shopper is
+    // offered it for: 43.00 zlotys, not the shop's 10.00 euros.
+    let (refused, prepared) = propose(&unfilled.cup).await;
+    assert!(!refused, "{prepared}");
+    let id = prepared["proposal_id"].as_str().unwrap().to_owned();
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let waiting = proposals.load_proposal(&id).await.unwrap().unwrap();
+    let choice = waiting
+        .facts
+        .iter()
+        .find(|fact| fact.label == "First choice")
+        .unwrap();
+    assert!(choice.value.starts_with("Cup: 43.00"), "{}", choice.value);
+    assert!(!choice.value.contains('€'), "{}", choice.value);
+
+    // Approved, it is checked again the same way, and offered.
+    crate::proposals::approve(&rig.store, &rig.shop, ALICE, &waiting, Vec::new(), rig.now)
+        .await
+        .unwrap();
+    let google = crate::google::Google::new(None, &Default::default());
+    let aliexpress = no_aliexpress(&rig);
+    crate::proposals::apply::settle_with(
+        &rig.store,
+        &google,
+        (Some(&aliexpress), None),
+        &rig.shop,
+        &id,
+    )
+    .await
+    .unwrap();
+    let applied = proposals.load_proposal(&id).await.unwrap().unwrap();
+    assert_eq!(applied.status, ProposalStatus::Applied, "{}", applied.note);
+    let order = timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .load_order("a-polish-order")
+        .await
+        .unwrap()
+        .unwrap();
+    let offer = order.replacement_offer(&unfilled.mug, None).unwrap();
+    assert_eq!(offer.choices[0].unit_amount_cents, 4300);
+}
+
+/// The report says what a supplier could not fill and what the
+/// replacements kept of it, as the sales page does (#1111).
+#[test]
+fn the_sales_report_says_what_a_supplier_could_not_fill() {
+    let said = super::tools::sales_said(&timada_orders::SalesTotals {
+        currency: "PLN".to_owned(),
+        orders: 4,
+        revenue_cents: 20_000,
+        refunded_cents: 5_000,
+        items: 5,
+        cancelled: 1,
+        costed_orders: 3,
+        profit_cents: 4_000,
+        unfilled: 3,
+        replacements_offered: 2,
+        replacements_accepted: 1,
+        replacements_refunded: 1,
+    });
+    assert_eq!(
+        said,
+        json!({
+            "currency": "PLN", "orders": 4, "revenue": "200.00", "refunded": "50.00",
+            "items": 5, "profit": null,
+            "goods_supplier_could_not_fill": 3, "replacements_offered": 2,
+            "replacements_taken": 1, "replacements_refunded": 1,
+        })
+    );
 }
 
 /// The launch path takes a country: the path for opening it beside the

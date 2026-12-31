@@ -82,30 +82,64 @@ pub async fn offers(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refus
 pub async fn discounts(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refused> {
     let rows = timada_discounts::discounts_of_tenant(caller.db, tenant_id, false).await?;
     let used = timada_orders::discount_use_counts(caller.db, tenant_id).await?;
-    let listed: Vec<Value> = rows
-        .iter()
-        .map(|row| {
-            let (percent, amount, currency) = match row.value() {
-                DiscountValue::Percent(bps) => (Some(format_percent(bps)), None, None),
-                DiscountValue::Amount { cents, currency } => {
-                    (None, Some(format_amount(cents)), Some(currency))
+    let discounts = timada_discounts::Command::new(caller.store.clone(), tenant_id);
+    // The currencies the shop sells in beside a discount's own.
+    let mut sold_in: Vec<String> = Vec::new();
+    for market in timada_catalog::Command::new(caller.store.clone(), tenant_id)
+        .load_markets()
+        .await?
+    {
+        if !sold_in.contains(&market.currency) {
+            sold_in.push(market.currency);
+        }
+    }
+    let mut listed = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let (percent, amount, currency) = match row.value() {
+            DiscountValue::Percent(bps) => (Some(format_percent(bps)), None, None),
+            DiscountValue::Amount { cents, currency } => {
+                (None, Some(format_amount(cents)), Some(currency))
+            }
+        };
+        // What a fixed amount is worth elsewhere is kept by the
+        // discount's own stream: the currencies of the shop's markets,
+        // then those an amount is held for without a market left.
+        let mut other_currencies: Vec<Value> = Vec::new();
+        if let Some(own) = &currency
+            && let Some(discount) = discounts.load_discount(&row.id).await?
+        {
+            let held = discount.amounts.iter().map(|held| &held.currency);
+            let mut said: Vec<&String> = Vec::new();
+            for other in sold_in.iter().chain(held) {
+                if other == own || said.contains(&other) {
+                    continue;
                 }
-            };
-            json!({
-                "id": row.id,
-                "code": row.code,
-                "percent": percent,
-                "amount": amount,
-                "currency": currency,
-                "starts": row.starts_at.map(|at| format_date(at.max(0) as u64)),
-                "ends": last_day(row.ends_at.map(|at| at.max(0) as u64)),
-                "max_uses": row.max_uses,
-                "once_per_email": row.once_per_email,
-                "status": row.status,
-                "orders_that_used_it": used.get(&row.id).copied().unwrap_or(0),
-            })
-        })
-        .collect();
+                said.push(other);
+                let held = discount.amount_in(other);
+                other_currencies.push(json!({
+                    "currency": other,
+                    // None while it is worked out, or where no rate is
+                    // published and nobody typed one.
+                    "amount": held.and_then(|held| held.cents()).map(format_amount),
+                    "typed": held.is_some_and(|held| held.by_hand.is_some()),
+                }));
+            }
+        }
+        listed.push(json!({
+            "id": row.id,
+            "code": row.code,
+            "percent": percent,
+            "amount": amount,
+            "currency": currency,
+            "other_currencies": other_currencies,
+            "starts": row.starts_at.map(|at| format_date(at.max(0) as u64)),
+            "ends": last_day(row.ends_at.map(|at| at.max(0) as u64)),
+            "max_uses": row.max_uses,
+            "once_per_email": row.once_per_email,
+            "status": row.status,
+            "orders_that_used_it": used.get(&row.id).copied().unwrap_or(0),
+        }));
+    }
     Ok(json!({ "discounts": listed }))
 }
 
