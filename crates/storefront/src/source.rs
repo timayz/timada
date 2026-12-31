@@ -122,6 +122,26 @@ pub fn request_referrer(cx: &Cx) -> Option<String> {
     external_referrer(referrer, &hosts)
 }
 
+/// Whether `path` is the page of one of `orders`, the ones this browser
+/// placed: where a bank's or the payment provider's page sends the shopper
+/// back to once they paid.
+pub fn own_order_page(path: &str, orders: &[String]) -> bool {
+    path.split('/')
+        .any(|part| !part.is_empty() && orders.iter().any(|id| id == part))
+}
+
+/// `click` as the page of an order the browser placed keeps it: without
+/// the site it was reached from. The browser shows that page after a
+/// redirect from the checkout and keeps the first page's referrer across
+/// it (and across a reload), so it arrives with the bank's address as
+/// where the shopper came from, which is not what brought them (#1116).
+/// A click id or a campaign on the address still is an arrival: a link in
+/// a mail of the shop.
+pub fn without_referrer(mut click: Click) -> Option<Click> {
+    click.referrer = None;
+    click.tells().then_some(click)
+}
+
 /// The arrival this request tells of, if any: see [`click_of`].
 pub fn arriving_click(cx: &Cx) -> Option<Click> {
     let uri = original_uri(cx);
@@ -220,6 +240,34 @@ pub fn remember_click(source: Option<OrderSource>, click: Click) -> OrderSource 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bank_sending_the_shopper_back_to_their_order_is_no_arrival() {
+        let orders = ["01JORDER".to_owned()];
+        assert!(own_order_page("/orders/01JORDER", &orders));
+        assert!(own_order_page("/en/orders/01JORDER", &orders));
+        // Another page, another order, or a browser that placed none.
+        assert!(!own_order_page("/", &orders));
+        assert!(!own_order_page("/orders/01JOTHER", &orders));
+        assert!(!own_order_page("/orders/01JORDER", &[]));
+        assert!(!own_order_page("/orders/", &[String::new()]));
+
+        // The bank's page alone tells of nothing there.
+        let from_bank = click_of("", Some("https://bank.example/pay"), "/orders/01JORDER", 1);
+        assert_eq!(from_bank.and_then(without_referrer), None);
+        // A link in a mail of the shop still does.
+        let from_mail = click_of(
+            "utm_source=newsletter&utm_medium=email",
+            Some("https://mail.example/inbox"),
+            "/orders/01JORDER",
+            1,
+        )
+        .and_then(without_referrer)
+        .expect("a campaign is an arrival");
+        assert_eq!(from_mail.utm_source.as_deref(), Some("newsletter"));
+        assert_eq!(from_mail.referrer, None);
+        assert_eq!(from_mail.landing.as_deref(), Some("/orders/01JORDER"));
+    }
 
     const ADS_ONLY: Consent = Consent {
         analytics: false,

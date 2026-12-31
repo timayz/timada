@@ -442,7 +442,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sales_report",
-        description: "What a shop sold over the last days, a row a currency: orders, revenue, refunds, profit where every sale says what it left, the goods a supplier could not fill in the orders placed over those days with the replacements offered for them, taken and refunded, and what Google Ads cost over the same days. Then the same by the country the orders were delivered in (by_country), each beside what its own campaigns cost: the return on what the orders an ad brought there were paid, and what the country left once its ads are paid. By country, everything is in one currency (the Google Ads account's): a sale in another is counted in it at the euro reference rate of the day it was placed. A campaign timada did not create says no country (ad_spend_of_no_country). Then each country since the day it was opened, whatever the days asked for (since_opened): opened the first day one of its own campaigns cost something, what its campaigns cost since and what its orders left before ads since, how far ahead or behind it stands, the furthest it fell behind, and the first day what it left reached what it cost (paid_back_on), when it has. And the same sales by the kind of channel that brought the shopper last (by_channel_kind): paid-search, other-paid, organic-search, ai-assistants, social, mail, referral, direct, each with its part of the revenue, the products its orders bought and the pages of the shop their shoppers landed on (a page's revenue in the currency paid; the ten that brought the most of each, products_not_listed and landing_pages_not_listed say how many more there are), and the AI assistants one by one (ai_assistants: ChatGPT, Perplexity, Gemini, Copilot, Claude…), known by the address they tag their links with or the site the shopper came from. Only orders are read: the shop counts no visits (visits is null), and a shopper who did not allow measuring, or an assistant that does not say where it comes from, counts as direct.",
+        description: "What a shop sold over the last days (whole days of the shop's clock, today the last: from and to say which, and the sales and Google Ads' spend are of those same days), a row a currency: orders, revenue, refunds, profit where every sale says what it left, the goods a supplier could not fill in the orders placed over those days with the replacements offered for them, taken and refunded, and what Google Ads cost over the same days (the account is read once a day: spend_read_up_to is the last day read when that is before « to », today's spend never being there yet, and spend_held_from the first day held when the days asked for start before it). Then the same by the country the orders were delivered in (by_country), each beside what its own campaigns cost: the return on what the orders an ad brought there were paid, and what the country left once its ads are paid. By country, everything is in one currency (the Google Ads account's): a sale in another is counted in it at the euro reference rate of the day it was placed. A campaign timada did not create says no country (ad_spend_of_no_country). Then each country since the day it was opened, whatever the days asked for (since_opened): opened the first day one of its own campaigns cost something, what its campaigns cost since and what its orders left before ads since, how far ahead or behind it stands, the furthest it fell behind, and the first day what it left reached what it cost (paid_back_on), when it has. And the same sales by the kind of channel that brought the shopper last (by_channel_kind): paid-search, other-paid, organic-search, ai-assistants, social, mail, referral, direct, each with its part of the revenue, the products its orders bought and the pages of the shop their shoppers landed on (a page's revenue in the currency paid; the ten that brought the most of each, products_not_listed and landing_pages_not_listed say how many more there are), and the AI assistants one by one (ai_assistants: ChatGPT, Perplexity, Gemini, Copilot, Claude…), known by the address they tag their links with or the site the shopper came from. Only orders are read: the shop counts no visits (visits is null), and a shopper who did not allow measuring, or an assistant that does not say where it comes from, counts as direct.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
         arguments: &[SHOP, DAYS],
@@ -1876,18 +1876,31 @@ async fn sales_report(
 ) -> Result<Value, Refused> {
     let (db, tenant_id) = (caller.db, shop.id.as_str());
     let days = days(arguments)?;
-    let period = timada_orders::Period {
-        from: caller.now.saturating_sub(u64::from(days) * 86_400) as i64,
-        to: caller.now as i64 + 1,
+    // The same days for the sales and for what the ads cost: whole
+    // days of the shop's clock, today the last, as its sales page
+    // counts them. Hours back from now on one side and dates on
+    // the other set a day's sales against no spend (#1116).
+    let (first_day, today, period) = {
+        use jiff::ToSpan;
+        let zone =
+            jiff::tz::TimeZone::get(shop.shop_time_zone()).unwrap_or(jiff::tz::TimeZone::UTC);
+        let today = jiff::Timestamp::from_second(caller.now as i64)
+            .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+            .to_zoned(zone.clone())
+            .date();
+        let first = today
+            .checked_sub((i64::from(days) - 1).days())
+            .unwrap_or(today);
+        let period = crate::app::t::slug::sales::period_of_days(&zone, first, today);
+        (first, today, period)
     };
     let totals: Vec<Value> = timada_orders::sales_totals(db, tenant_id, period)
         .await?
         .iter()
         .map(sales_said)
         .collect();
-    let last = timada_core::civil::format_date(caller.now);
-    let first = day_before(&last, days - 1);
-    let ads = match ads_account_of(db, tenant_id).await? {
+    let (first, last) = (first_day.to_string(), today.to_string());
+    let mut ads = match ads_account_of(db, tenant_id).await? {
         Some(customer_id) => {
             let spent = ads_totals(db, tenant_id, &customer_id, &first, &last).await?;
             json!({ "currency": spent.currency, "cost": amount(spent.figures().cost_cents()), "days_read": spent.days })
@@ -1966,6 +1979,13 @@ async fn sales_report(
         &last,
     ))
     .await?;
+    // The account is read once a day: where its days do not cover
+    // the ones asked for, the answer says which it holds.
+    if !ads.is_null() {
+        ads["spend_read_up_to"] = json!(report.spend_read_to);
+        ads["spend_held_from"] = json!(report.spend_from);
+        ads["spend_not_read_yet"] = json!(report.spend_unread);
+    }
     let kinds = &report.kinds;
     let summed = |sums: &crate::sales_report::kinds::Sums| {
         json!({
@@ -2033,6 +2053,8 @@ async fn sales_report(
         .collect();
     Ok(json!({
         "days": days,
+        "from": first,
+        "to": last,
         "sales": totals,
         "google_ads": ads,
         "by_channel_kind": {

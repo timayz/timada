@@ -220,11 +220,8 @@ pub async fn country_report(
         report.other_spend_cents = other.cost_cents();
     }
     if report.currency.is_empty() {
-        // The rows come the one that brought the most first.
-        report.currency = sales
-            .first()
-            .map(|row| row.currency.clone())
-            .unwrap_or_default();
+        report.currency =
+            super::most_ordered_in(sales.iter().map(|row| (row.currency.as_str(), row.orders)));
     }
 
     let mut rows: BTreeMap<Option<String>, CountryRow> = BTreeMap::new();

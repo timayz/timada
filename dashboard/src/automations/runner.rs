@@ -794,6 +794,12 @@ impl<E: Store> Runner<E> {
             subject: &settings.subject,
             html: &settings.html,
             text: settings.text.as_deref(),
+            links: Some(crate::mail_links::LinkTag {
+                storefront,
+                source: "automation",
+                campaign: &run.scenario_id,
+                leave: "/emails/opt-out/",
+            }),
         };
         let rendered = match render_automated(&copy, &vars) {
             Ok(rendered) => rendered,

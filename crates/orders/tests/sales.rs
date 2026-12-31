@@ -100,7 +100,7 @@ async fn a_period_s_sales_are_summed_by_currency_product_category_and_source() {
     assert_eq!(eur.costed_orders, 1);
     assert_eq!(eur.profit_cents, 2500 - 800 - 500);
 
-    let sellers = best_sellers(&pool, TENANT, EVER, 10).await.unwrap();
+    let sellers = best_sellers(&pool, TENANT, EVER, "EUR", 10).await.unwrap();
     assert_eq!(sellers.len(), 2);
     assert_eq!(sellers[0].product_id, mug);
     assert_eq!(sellers[0].name, "Mug");
@@ -111,7 +111,20 @@ async fn a_period_s_sales_are_summed_by_currency_product_category_and_source() {
     assert_eq!(sellers[1].product_id, plate);
     assert_eq!(sellers[1].quantity, 1);
     assert_eq!(sellers[1].costed_quantity, 0);
-    assert_eq!(best_sellers(&pool, TENANT, EVER, 1).await.unwrap().len(), 1);
+    assert_eq!(
+        best_sellers(&pool, TENANT, EVER, "EUR", 1)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    // A currency at a time: nothing was paid in kronor.
+    assert!(
+        best_sellers(&pool, TENANT, EVER, "SEK", 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     let categories = sales_by_category(&pool, TENANT, EVER).await.unwrap();
     assert_eq!(categories.len(), 2);
@@ -162,7 +175,7 @@ async fn a_period_s_sales_are_summed_by_currency_product_category_and_source() {
             .is_empty()
     );
     assert!(
-        best_sellers(&pool, TENANT, before, 10)
+        best_sellers(&pool, TENANT, before, "EUR", 10)
             .await
             .unwrap()
             .is_empty()
@@ -184,6 +197,8 @@ async fn a_period_s_sales_are_summed_by_currency_product_category_and_source() {
         ];
         if limit {
             params.push(timada_core::db::Value::from(10i64));
+            // The best sellers are read a currency at a time.
+            params.push(timada_core::db::Value::from("EUR"));
         }
         let plan: Vec<(i64, i64, i64, String)> = pool
             .fetch_all(

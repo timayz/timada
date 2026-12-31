@@ -898,6 +898,29 @@ async fn a_country_is_read_since_the_day_it_was_opened() {
             .all(|line| line.split(',').count() == SALES_COLUMNS.len()),
         "{file}"
     );
+
+    // An order that kept no costs counts in no profit: the file says how
+    // many a country has, as the page and the tool do (#1116).
+    assert!(!file.contains("since_opened_without_costs"), "{file}");
+    delivered_on(&db, "de-3", ("DE", NOV_1 + 12), ("EUR", 1_000), None).await;
+    let file = sales_lines(&db, Some(&rates), &campaigns(), SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
+    let without: Vec<&str> = file
+        .lines()
+        .filter(|line| line.starts_with("since_opened_without_costs,"))
+        .collect();
+    assert_eq!(
+        without,
+        vec![
+            "since_opened_without_costs,DE,Orders of the country since it was opened that did not keep their costs: the profit of its line counts none of them,EUR,1,,,,,,,,,,,,"
+        ]
+    );
+    assert!(
+        file.lines()
+            .all(|line| line.split(',').count() == SALES_COLUMNS.len()),
+        "{file}"
+    );
 }
 
 #[tokio::test]
@@ -1323,4 +1346,46 @@ async fn the_file_says_what_a_supplier_could_not_fill() {
     ] {
         assert!(lines.contains(&line), "{file}");
     }
+}
+
+/// With no Google Ads account to say it, a report is told in the currency
+/// most orders were paid in: amounts of two currencies do not compare
+/// (#1116).
+#[tokio::test]
+async fn a_report_without_an_ads_account_is_told_in_the_currency_most_orders_paid_in() {
+    assert_eq!(
+        most_ordered_in([("SEK", 1), ("EUR", 2), ("EUR", 1)].into_iter()),
+        "EUR"
+    );
+    // Level: the first by its letters.
+    assert_eq!(most_ordered_in([("SEK", 2), ("EUR", 2)].into_iter()), "EUR");
+    assert_eq!(most_ordered_in(std::iter::empty()), "");
+
+    // 45,000 kronor from one source, 9,000 euros from three.
+    let db = shop().await;
+    delivered(
+        &db,
+        "se-1",
+        "SE",
+        Some("google / organic"),
+        ("SEK", 4_500_000, 0),
+        None,
+    )
+    .await;
+    for (id, source) in [
+        ("fr-1", "google / organic"),
+        ("fr-2", "newsletter / email"),
+        ("fr-3", "blog.example / referral"),
+    ] {
+        delivered(&db, id, "FR", Some(source), ("EUR", 300_000, 0), None).await;
+    }
+    let report = ad_report(&db, None, SHOP, EVER, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
+    assert_eq!(report.currency, "EUR");
+    assert_eq!(report.left_out, vec!["SEK".to_owned()]);
+    let countries = countries::country_report(&db, None, &BTreeMap::new(), SHOP, EVER, DAYS)
+        .await
+        .unwrap();
+    assert_eq!(countries.currency, "EUR");
 }

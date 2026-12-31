@@ -1012,7 +1012,8 @@ its total, and one sold at a loss at zero (`OrderState::conversion_value_cents`)
 
 `/t/{slug}/sales` sums a period's orders: revenue, orders, average basket, refunds and
 profit, then the same by the channel that brought the shopper, by the kind of
-channel, by country, by product (the best sellers) and by category. The orders
+channel, by country, by product (the best sellers, twenty at most in each currency
+paid in) and by category. The orders
 read-model subscription writes, in the transaction that writes an order's row, what the order counts for (`orders_sales`) and
 what each of its lines does (`orders_sale_lines`): narrow rows, summed at the time of
 asking off their `placed_at` indexes (`crates/orders/src/query/sales.rs`). Nothing is
@@ -1042,7 +1043,9 @@ worked out when the report is read and kept nowhere, so a host added to the list
 names the orders it already brought. The assistants are told one by one (ChatGPT,
 Perplexity, Gemini and the others, each known by its hosts and by the bare names a
 campaign gives as `utm_source`); a paid medium wins, so `chatgpt.com / cpc` is a paid
-click. For the kind picked (`?kind=`, the assistants at first) the page lists the
+click, and a source Google Ads names itself by (`GOOGLE_ADS_SOURCES`: `google`,
+`adwords`, `googleads`, `google_ads`) is a search engine's, so the click *Paid and
+free* counts under Google Ads is a paid search here. For the kind picked (`?kind=`, the assistants at first) the page lists the
 products its orders bought and the pages of the shop its shoppers landed on: a sale
 keeps the path its shopper last arrived on (`orders_sales.landing`,
 `sales_by_landing`), empty on the rows written before it was kept until the read
@@ -1064,7 +1067,8 @@ day and is not listed there.
 **Another currency.** The totals and the sources stay a row a currency, as sold. What
 is set against the ad spend (paid and free, the kinds of channel, the products, the
 categories, the countries) is counted in the report's currency (the Google Ads
-account's when spend was read, else the one the shop sold the most in): a sale in another
+account's when spend was read, else the one most orders were paid in: orders count the
+same in every currency, where 45,000 kronor are fewer than 9,000 euros): a sale in another
 one at the euro reference rate of the UTC day it was placed, its refunds at the same (`sales_report/convert.rs`; `sales_by_day` and
 `product_sales_by_day` read only those sales, a row a day). The page names the
 currencies counted that way, and those left out because no rate says. A landing
@@ -1458,7 +1462,12 @@ from `newsletter_subscribers`).
 A campaign is a `Campaign` stream (a ULID): the subject, HTML and optional plain text
 the merchant writes on `/t/{slug}/newsletter/campaigns` (`newsletter:manage`), as
 templates over the shop's variables and `{{ unsubscribe_url }}`, which every campaign
-must link to; it may go to the subscribers of one language only. It is a draft
+must link to; it may go to the subscribers of one language only. Every link of a
+mail to the storefront's own address says where it comes from
+(`utm_source=newsletter&utm_medium=email&utm_campaign={campaign id}`,
+`dashboard/src/mail_links.rs`), so the order it brings counts under *Mail* in the sales
+report; a link that names a campaign already keeps its own words, and the link off
+the list says nothing. It is a draft
 (`Drafted`, `Edited`) until sent (`SendRequested`), and can then no longer be edited.
 Nothing in the event store fires later, so every node looks at the campaigns going
 out every `[newsletter] send_check_secs` (from `newsletter_campaigns`) and mails its

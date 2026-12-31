@@ -98,6 +98,20 @@ const LANES: usize = 16;
 /// How many owed subscribers one read of the read model takes.
 const PAGE: u32 = 100;
 
+/// What the links of a campaign's mails say of where they come from: the
+/// newsletter, and which campaign. The link off the list says nothing.
+fn newsletter_links<'a>(
+    storefront: &'a str,
+    campaign_id: &'a str,
+) -> crate::mail_links::LinkTag<'a> {
+    crate::mail_links::LinkTag {
+        storefront,
+        source: "newsletter",
+        campaign: campaign_id,
+        leave: "/newsletter/unsubscribe/",
+    }
+}
+
 /// The shop's published products made after `since` (unix seconds), as a
 /// campaign shows them: linked to their page on the storefront (their
 /// default address, under their main category), with their first picture
@@ -550,6 +564,7 @@ pub async fn send_batch<E: evento::Executor + Clone>(
         subject: &campaign.subject,
         html: &campaign.html,
         text: campaign.text.as_deref(),
+        links: Some(newsletter_links(&storefront, &campaign.id)),
     };
     let since = campaign.sent_at.unwrap_or(campaign.created_at) as i64 - NEW_PRODUCTS_LOOKBACK_SECS;
     let language = amounts_language(tenant, campaign.language.as_deref());
@@ -990,6 +1005,7 @@ pub async fn send_edition_batch<E: evento::Executor + Clone>(
         subject: &edition.subject,
         html: &edition.html,
         text: edition.text.as_deref(),
+        links: Some(newsletter_links(&storefront, &campaign.id)),
     };
     // New since the edition before this one opened; the first looks back a
     // month.
@@ -1814,6 +1830,21 @@ mod tests {
         let wire = wire.replace("&#x2f;", "/").replace("=\r\n", "");
         assert!(wire.contains("Blue mug"), "{wire}");
         assert!(wire.contains("https://shop.example/p/blue-mug"), "{wire}");
+        // The link to the shop says it comes from this newsletter, so the
+        // order it brings counts as a mail's; the way off the list says
+        // nothing (#1116).
+        let html = wire.replace("=3D", "=");
+        assert!(
+            html.contains(&format!(
+                "https://shop.example/p/blue-mug?utm_source=newsletter&amp;utm_medium=email&amp;utm_campaign={campaign}"
+            )),
+            "{wire}"
+        );
+        assert_eq!(
+            html.matches("utm_source=newsletter&amp;").count(),
+            1,
+            "{wire}"
+        );
         assert!(!wire.contains("Secret teapot"));
     }
 
