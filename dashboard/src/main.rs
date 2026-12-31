@@ -92,6 +92,7 @@ mod translating;
 mod tuning;
 mod ui;
 mod unsent_notices;
+mod vat_returns;
 mod vies;
 mod wording;
 mod workers;

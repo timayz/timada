@@ -28,6 +28,7 @@ mod error;
 pub mod pdf;
 mod query;
 pub mod rates;
+pub mod returns;
 pub mod tax;
 mod value_object;
 

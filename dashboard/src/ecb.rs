@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use openidconnect::reqwest;
 use timada_invoicing::rates::{ExchangeRate, RateTable};
+use timada_invoicing::returns::PeriodRate;
 use tokio::sync::Mutex;
 
 /// Where the Bank publishes its reference rates.
@@ -157,6 +158,65 @@ pub async fn cross(
             .map_err(|_| NoCross::Unavailable("a rate out of range".to_owned()))?,
         day: if to_day.is_empty() { from_day } else { to_day },
     })
+}
+
+/// The rate a return to the One-Stop Shop or to the Import One-Stop Shop
+/// declares `currency` at, for a period whose last day is `last_day`, asked
+/// on `today` (both `YYYY-MM-DD`): the one published for that day, or for
+/// the next day one was (directive 2006/112/EC, art. 369h and 369u; #1095).
+///
+/// A day's own answer is the last rate published on or before it, so the
+/// days from the last one on are asked in turn until one says a rate of
+/// its own day: the Bank is never silent longer than
+/// [`RATE_MAX_AGE_DAYS`](timada_invoicing::rates::RATE_MAX_AGE_DAYS). While
+/// none is out yet (the period is not over, or its last day's rate is
+/// published tomorrow), the last one known stands in, as an estimate.
+pub async fn period_rate(
+    rates: &dyn EuroRates,
+    currency: &str,
+    last_day: &str,
+    today: &str,
+) -> PeriodRate {
+    let mut day = last_day.to_owned();
+    for _ in 0..=timada_invoicing::rates::RATE_MAX_AGE_DAYS {
+        if day.as_str() > today {
+            // Not published yet: what the return would come to today.
+            return match rates.rate_on(currency, today).await {
+                RateAnswer::Rate(rate) => PeriodRate::Estimate(rate),
+                RateAnswer::NoSuchCurrency | RateAnswer::Unavailable(_) => PeriodRate::Unread,
+            };
+        }
+        match rates.rate_on(currency, &day).await {
+            RateAnswer::Rate(rate) if rate.date.as_str() >= last_day => {
+                return PeriodRate::Closing(rate);
+            }
+            RateAnswer::NoSuchCurrency => return PeriodRate::Unread,
+            RateAnswer::Rate(_) | RateAnswer::Unavailable(_) => {}
+        }
+        let Some(next) = day_after(&day) else {
+            return PeriodRate::Unread;
+        };
+        day = next;
+    }
+    // A week of days past the period, and none the source has a rate of:
+    // it cannot say.
+    PeriodRate::Unread
+}
+
+/// [`period_rate`] for each of `currencies`, by its letters in capitals.
+pub async fn period_rates(
+    rates: &dyn EuroRates,
+    currencies: &[String],
+    last_day: &str,
+    today: &str,
+) -> std::collections::BTreeMap<String, PeriodRate> {
+    let mut read = std::collections::BTreeMap::new();
+    for currency in currencies {
+        let currency = currency.to_ascii_uppercase();
+        let rate = period_rate(rates, &currency, last_day, today).await;
+        read.insert(currency, rate);
+    }
+    read
 }
 
 struct Cache {
@@ -394,6 +454,59 @@ mod tests {
         <Cube time='2026-10-14'><Cube currency='USD' rate='1.0850'/></Cube>
         <Cube time='2026-10-13'><Cube currency='USD' rate='1.0900'/><Cube currency='GBP' rate='0.86'/></Cube>
     </Cube></Envelope>"#;
+
+    /// What a return declares a currency at: the rate of the period's
+    /// last day, the next one published when that day had none, and the
+    /// last one known while neither is out.
+    #[tokio::test]
+    async fn a_period_is_declared_at_the_rate_of_its_last_day() {
+        let mut table = RateTable::default();
+        // Thursday the 31st has none (the Bank is closed), nor the 1st nor
+        // the weekend: Monday the 4th is the next.
+        table.insert("2026-12-30", "SEK", "11.1000");
+        table.insert("2027-01-04", "SEK", "11.3000");
+        table.insert("2026-11-30", "SEK", "10.9000");
+        let source: &dyn EuroRates = &table;
+        let asked =
+            async |last_day: &str, today: &str| period_rate(source, "SEK", last_day, today).await;
+        // A month that ends on a day with a rate.
+        assert_eq!(
+            asked("2026-11-30", "2026-12-20").await,
+            PeriodRate::Closing(ExchangeRate::ecb("SEK", "10.9000", "2026-11-30"))
+        );
+        // One that ends on a day without: the next published, not the last
+        // before.
+        assert_eq!(
+            asked("2026-12-31", "2027-01-10").await,
+            PeriodRate::Closing(ExchangeRate::ecb("SEK", "11.3000", "2027-01-04"))
+        );
+        // Asked before it is out, during the month or just after it: the
+        // last known, as an estimate.
+        assert_eq!(
+            asked("2026-12-31", "2026-12-30").await,
+            PeriodRate::Estimate(ExchangeRate::ecb("SEK", "11.1000", "2026-12-30"))
+        );
+        assert_eq!(
+            asked("2026-12-31", "2027-01-02").await,
+            PeriodRate::Estimate(ExchangeRate::ecb("SEK", "11.1000", "2026-12-30"))
+        );
+        // A currency the Bank does not publish, and a period the source
+        // has nothing of.
+        assert_eq!(
+            period_rate(source, "AED", "2026-12-31", "2027-01-10").await,
+            PeriodRate::Unread
+        );
+        assert_eq!(asked("2026-06-30", "2027-01-10").await, PeriodRate::Unread);
+        let both = period_rates(
+            source,
+            &["sek".to_owned(), "AED".to_owned()],
+            "2026-11-30",
+            "2026-12-20",
+        )
+        .await;
+        assert!(matches!(both["SEK"], PeriodRate::Closing(_)));
+        assert_eq!(both["AED"], PeriodRate::Unread);
+    }
 
     /// A fixed table is a rate source: the day's rate, the day before's for
     /// a day without one, and what it cannot say.

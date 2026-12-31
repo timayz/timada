@@ -98,7 +98,9 @@ pub struct OssRow {
 
 /// A company's One-Stop Shop return of `[from, to)` (Unix seconds), every
 /// tenant of it together: the VAT of other EU countries charged to their
-/// consumers, by country and rate.
+/// consumers, by country, rate and currency: what
+/// [`returns::declared`](crate::returns::declared) turns into the euros
+/// the scheme is declared in.
 pub async fn oss_return(
     db: &Db,
     company_id: &str,
@@ -151,21 +153,25 @@ pub async fn uk_vat_return(
 }
 
 /// One line of a return to the Import One-Stop Shop: the goods sent from
-/// outside the EU to consumers of a country, taxed there at a rate, in
-/// euro cents, credit notes deducted.
+/// outside the EU to consumers of a country, taxed there at a rate, in the
+/// currency they were invoiced in, credit notes deducted.
 #[derive(Debug, Clone, FromRow, PartialEq, Eq)]
 pub struct IossRow {
     pub country: String,
     pub rate_bps: i64,
-    pub base_eur_cents: i64,
-    pub vat_eur_cents: i64,
+    pub currency: String,
+    pub base_cents: i64,
+    pub vat_cents: i64,
 }
 
 /// What a company declares to the Import One-Stop Shop for `[from, to)`
 /// (Unix seconds), every tenant of it together: the VAT of each EU country
 /// charged on the goods sent there from outside the EU in parcels worth
-/// 150 € or less, by country and rate, in euros (a document in another
-/// currency counts for what it is worth at its own euro rate).
+/// 150 € or less, by country, rate and currency. The scheme is declared in
+/// euros at one rate a currency, the one of the period's last day, not at
+/// the rate each document states its own euros at: so the sums are kept
+/// in the documents' currency, which their own row says, for
+/// [`returns::declared`](crate::returns::declared) to turn (#1095).
 pub async fn ioss_return(
     db: &Db,
     company_id: &str,
@@ -173,15 +179,14 @@ pub async fn ioss_return(
     to: i64,
 ) -> anyhow::Result<Vec<IossRow>> {
     db.fetch_all(
-        "SELECT country, rate_bps,
-            SUM(CASE credit_note WHEN 1 THEN -1 ELSE 1 END * coalesce(base_eur_cents, 0))
-                AS base_eur_cents,
-            SUM(CASE credit_note WHEN 1 THEN -1 ELSE 1 END * coalesce(vat_eur_cents, 0))
-                AS vat_eur_cents
-         FROM invoicing_import_lines INDEXED BY invoicing_import_lines_company
-         WHERE company_id = ?1 AND regime = 'ioss' AND issued_at >= ?2 AND issued_at < ?3
-         GROUP BY country, rate_bps
-         ORDER BY country, rate_bps DESC",
+        "SELECT l.country AS country, l.rate_bps AS rate_bps, d.currency AS currency,
+            SUM(CASE l.credit_note WHEN 1 THEN -l.base_cents ELSE l.base_cents END) AS base_cents,
+            SUM(CASE l.credit_note WHEN 1 THEN -l.vat_cents ELSE l.vat_cents END) AS vat_cents
+         FROM invoicing_import_lines l INDEXED BY invoicing_import_lines_company
+         JOIN invoicing_documents d ON d.tenant_id = l.tenant_id AND d.id = l.document_id
+         WHERE l.company_id = ?1 AND l.regime = 'ioss' AND l.issued_at >= ?2 AND l.issued_at < ?3
+         GROUP BY l.country, l.rate_bps, d.currency
+         ORDER BY l.country, l.rate_bps DESC, d.currency",
         (company_id, from, to),
     )
     .await

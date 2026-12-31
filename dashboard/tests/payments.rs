@@ -5993,8 +5993,9 @@ async fn imported_goods_are_on_the_ioss_return_and_off_the_one_stop_shops() {
         vec![timada_invoicing::IossRow {
             country: "DE".into(),
             rate_bps: 1900,
-            base_eur_cents: 10_000 - 2_500,
-            vat_eur_cents: 1_900 - 475,
+            currency: "EUR".into(),
+            base_cents: 10_000 - 2_500,
+            vat_cents: 1_900 - 475,
         }]
     );
     assert!(

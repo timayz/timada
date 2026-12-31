@@ -4,11 +4,17 @@
 //! EU in parcels worth 150 € or less, by country and rate, in euros,
 //! credit notes deducted (#1063). From the shared read model.
 //!
+//! What was invoiced in another currency is turned at the rate of the
+//! month's last day, as the scheme asks, and the page says which rate and
+//! which day; a month that is not over is told at the last rate known, as
+//! an estimate (#1095, [`crate::vat_returns`]).
+//!
 //! The scheme's return is monthly: a period is a calendar month
 //! (`2026-12`).
 
 use timada_core::civil::{civil_date, unix_of_date};
 use timada_invoicing::rates::EURO;
+use timada_invoicing::returns::Sold;
 use timada_invoicing::{format_rate_fr, format_signed_amount_fr};
 use topcoat::{
     Result,
@@ -136,14 +142,30 @@ pub async fn ioss_return(cx: &Cx) -> Result<impl View> {
     let rows = timada_invoicing::ioss_return(context::<Db>(cx), &company.id, from, to)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
+    // In euros, each other currency at the rate of the month's last day.
+    let rates = context::<std::sync::Arc<dyn crate::ecb::EuroRates>>(cx);
+    let sold: Vec<Sold> = rows.into_iter().map(Sold::from).collect();
+    let said = crate::vat_returns::declared_at(&**rates, sold, (from, to), now).await;
+    let last_day = said.last_day;
+    let said = said.declared;
+    let due_term = if said.estimated() {
+        "VAT due (estimate)"
+    } else {
+        "VAT due"
+    };
     // Signed: a month whose credit notes come to more than its sales in a
     // country is a correction of an earlier one, and is written as one.
     let euros = |cents: i64| format_signed_amount_fr(cents, EURO);
+    let sales = said.base_eur_cents();
+    let vat = said.vat_eur_cents();
+    let timada_invoicing::returns::Declared {
+        lines: rows,
+        currencies,
+        unturned,
+    } = said;
     let corrects = rows
         .iter()
         .any(|row| row.base_eur_cents < 0 || row.vat_eur_cents < 0);
-    let sales: i64 = rows.iter().map(|row| row.base_eur_cents).sum();
-    let vat: i64 = rows.iter().map(|row| row.vat_eur_cents).sum();
     let id = company.id.clone();
     let link = |month: Month| {
         href!(ioss_return, company_id: id.clone())
@@ -178,7 +200,7 @@ pub async fn ioss_return(cx: &Cx) -> Result<impl View> {
                 )
             }
             section_card(
-                description: Some("Goods every tenant of the company sent to consumers in the EU from outside it, in parcels worth 150 € or less, under the Import One-Stop Shop, as invoiced in the month (UTC), credit notes deducted, in euros. A document in another currency counts at the European Central Bank's rate of the day it was issued: the scheme asks for the rate of the last day of the month, so check those lines against it. Parcels worth more are taxed at import and are not here."),
+                description: Some("Goods every tenant of the company sent to consumers in the EU from outside it, in parcels worth 150 € or less, under the Import One-Stop Shop, as invoiced in the month (UTC), credit notes deducted, in euros. What was invoiced in another currency counts at the European Central Bank's rate of the last day of the month, as the scheme asks, not at the rate each invoice states its own VAT in euros at. Parcels worth more are taxed at import and are not here."),
                 <nav class="mb-4 flex flex-wrap items-center gap-3 text-sm" aria-label="Months">
                     <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(previous)>"Previous month"</a>
                     <strong class="px-2 text-base" data-ioss-month=(month.code())>(&label)</strong>
@@ -187,7 +209,7 @@ pub async fn ioss_return(cx: &Cx) -> Result<impl View> {
                 <div class="mb-6">
                     facts(
                         fact(
-                            term: "VAT due",
+                            term: due_term,
                             attrs: attributes! { class="tabular-nums font-semibold" data-ioss-due=(vat) },
                             (euros(vat))
                         )
@@ -208,7 +230,7 @@ pub async fn ioss_return(cx: &Cx) -> Result<impl View> {
                         )
                     )
                     table_body(
-                        if rows.is_empty() {
+                        if rows.is_empty() && unturned.is_empty() {
                             table_row(
                                 table_cell(attrs: attributes! { colspan="4" class="text-muted-foreground" data-ioss-empty="" }, "Nothing to declare for this month.")
                             )
@@ -229,6 +251,32 @@ pub async fn ioss_return(cx: &Cx) -> Result<impl View> {
                         }
                     )
                 )
+                if !currencies.is_empty() {
+                    <div class="mt-4 text-sm" data-return-currencies="">
+                        <p class="font-medium">"Invoiced in another currency, and the rate it is declared at"</p>
+                        <ul class="mt-1 space-y-1 text-muted-foreground">
+                            for part in &currencies {
+                                <li data-return-currency=(&part.currency) data-return-rate=(part.rate.rate().map_or("", |rate| rate.per_euro.as_str())) data-return-estimate=(matches!(part.rate, timada_invoicing::returns::PeriodRate::Estimate(_)))>
+                                    <span class="tabular-nums">(format_signed_amount_fr(part.base_cents, &part.currency)) " excluding VAT, " (format_signed_amount_fr(part.vat_cents, &part.currency)) " of VAT. "</span>
+                                    (crate::vat_returns::rate_said(part, &last_day))
+                                </li>
+                            }
+                        </ul>
+                    </div>
+                }
+                if !unturned.is_empty() {
+                    <div class="mt-4 text-sm" data-return-unturned="">
+                        <p class="font-medium">"Not in the figures in euros, for want of a rate"</p>
+                        <ul class="mt-1 space-y-1 text-muted-foreground">
+                            for row in &unturned {
+                                <li class="tabular-nums">
+                                    (country_name(&row.country)) ", " (format_rate_fr(row.rate_bps.max(0) as u32)) ": "
+                                    (format_signed_amount_fr(row.base_cents, &row.currency)) " excluding VAT, " (format_signed_amount_fr(row.vat_cents, &row.currency)) " of VAT"
+                                </li>
+                            }
+                        </ul>
+                    </div>
+                }
                 if corrects {
                     <p class="mt-4 text-sm text-muted-foreground" data-ioss-corrections="">
                         "A negative figure is a correction of an earlier month: the credit notes issued this month for sales to that country declared before come to more than the month's sales there. The scheme takes it by country and by the period the sale was declared in: enter it among the return's corrections of earlier periods, not as a negative sale. The totals above count it."
