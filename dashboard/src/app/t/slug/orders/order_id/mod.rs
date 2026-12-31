@@ -567,7 +567,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     alert_description(
                         "Check AliExpress and take the payment before "
                         <time datetime=(lapses_at)>(format_time(lapses_at))</time>
-                        ", or the shopper's card hold lapses: the shop would then have paid AliExpress for goods the shopper was never charged for. If the order is not on AliExpress, say so below."
+                        ", or the hold on the shopper's payment lapses: the shop would then have paid AliExpress for goods the shopper was never charged for. If the order is not on AliExpress, say so below."
                     )
                 )
             }
@@ -930,7 +930,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     <div class="grid gap-6 md:grid-cols-2">
                         if can_settle_outside {
                             <form method="post" action=(href!(settle_outside::settle_outside, slug: slug.clone(), order_id: order_id.clone())) class="flex flex-col gap-4" data-order-settle-outside="">
-                                <p class="text-sm text-muted-foreground">"The hold on the shopper's card lapsed while AliExpress may have this order: nothing can be taken through Stripe any more. Once the shopper paid you another way, say so here: the order counts as paid, its invoice is issued, and AliExpress's tracking fulfils it."</p>
+                                <p class="text-sm text-muted-foreground">"The hold on the shopper's payment lapsed while AliExpress may have this order: nothing can be taken through Stripe any more. Once the shopper paid you another way, say so here: the order counts as paid, its invoice is issued, and AliExpress's tracking fulfils it."</p>
                                 field(
                                     field_label(attrs: attributes! { for="order-settle-note" }, "How it was paid (optional)")
                                     input(attrs: attributes! { id="order-settle-note" name="note" type="text" maxlength=(MAX_NOTE_LEN) })
@@ -945,7 +945,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 <p class="text-sm text-muted-foreground">(if awaits_supplier {
                                     "Taken on its own once the goods are bought on AliExpress. Take it now when you buy them by hand."
                                 } else {
-                                    "The money is held on the shopper's card until it is taken."
+                                    "The money is only held until it is taken."
                                 })</p>
                                 <div>
                                     button(attrs: attributes! { type="submit" }, (capture_label))

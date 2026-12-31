@@ -1557,7 +1557,7 @@ fn not_placeable(err: OrderError) -> Result<Refusal, OrderError> {
             OrderError::OrderFulfilled => "The order is already fulfilled.",
             OrderError::CancellationPending => "The order is being cancelled.",
             OrderError::HoldExpiring => {
-                "The hold on the shopper's card ends too soon to buy the goods: take the payment first, then place it again."
+                "The hold on the shopper's payment ends too soon to buy the goods: take the payment first, then place it again."
             }
             OrderError::OrderNotFound => "The order does not exist.",
             OrderError::ReplacementPending => {

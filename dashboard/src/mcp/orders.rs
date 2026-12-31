@@ -99,7 +99,7 @@ pub async fn unfilled(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Ref
     }
     Ok(json!({
         "orders": listed,
-        "note": "The oldest placed first, 25 at most. « candidates » are the shop's products nearest in price that could go in place of the goods, as last counted: propose_order_replacement takes one to three of them. An offer is made and the shopper told only once a person approved, and no later than « offer_before »: past it the hold on the shopper's card ends too soon. A « paid » order has no such limit (its money is taken): the shopper answers within the days the shop gives, and what they are owed back is refunded.",
+        "note": "The oldest placed first, 25 at most. « candidates » are the shop's products nearest in price that could go in place of the goods, as last counted: propose_order_replacement takes one to three of them. An offer is made and the shopper told only once a person approved, and no later than « offer_before »: past it the hold on the shopper's payment ends too soon. A « paid » order has no such limit (its money is taken): the shopper answers within the days the shop gives, and what they are owed back is refunded.",
     }))
 }
 

@@ -13,4 +13,8 @@ home_about_text = Racontez ici en quelques lignes qui vous êtes et comment vous
 home_about_link = En savoir plus
 home_reviews_title = Ils nous font confiance
 home_picks_title = Rien que pour vous
-home_tile_count = { $count } articles
+home_tile_count =
+    { $count ->
+        [one] { $count } article
+       *[other] { $count } articles
+    }

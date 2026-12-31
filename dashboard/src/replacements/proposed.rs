@@ -260,7 +260,7 @@ fn sentence(why: &Refused) -> String {
                 .to_owned()
         }
         Refused::Order(OrderError::HoldExpiring) => {
-            "The hold on the shopper's card ends too soon for them to answer and the goods to be bought."
+            "The hold on the shopper's payment ends too soon for them to answer and the goods to be bought."
                 .to_owned()
         }
         Refused::Order(OrderError::OrderNotFound | OrderError::LineNotFound) => {

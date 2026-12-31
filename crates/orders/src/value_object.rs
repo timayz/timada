@@ -718,7 +718,7 @@ pub const HOLD_REMINDER_BEFORE_SECS: u64 = 2 * 24 * 60 * 60;
 /// Why an order is cancelled when the hold on the shopper's card lapsed
 /// before the money was taken.
 pub const HOLD_EXPIRED_REASON: &str =
-    "The hold on the shopper's card expired before the payment was taken.";
+    "The hold on the shopper's payment expired before the payment was taken.";
 /// What names, in the catalog's stock, what the product taken in place of
 /// goods of the order `order_id` took off the shelf, by the answer written
 /// at `version` of the order's stream: a take of its own, beside the one of

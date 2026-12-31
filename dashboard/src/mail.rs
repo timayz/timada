@@ -389,7 +389,7 @@ pub async fn send_hold_lapse_reminder(
         .html(
             cx,
             view! {
-                <p>"The shopper's card holds the money of order " <strong>(reference)</strong> " for " <strong>(tenant_name)</strong> " until " <strong>(&until)</strong> ", and AliExpress may have the order."</p>
+                <p>"The money of order " <strong>(reference)</strong> " for " <strong>(tenant_name)</strong> " is held for the shop until " <strong>(&until)</strong> ", and AliExpress may have the order."</p>
                 <p>"Check AliExpress and take the payment before then. Once the hold lapses, the money can no longer be taken, while AliExpress ships goods the shop paid for."</p>
                 <p>"If the order is not on AliExpress, say so on the order's page: the shopper may then cancel it, and the hold lapses harmlessly."</p>
                 <p><a href=(link)>"Open the order"</a></p>
