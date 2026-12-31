@@ -669,7 +669,7 @@ fn cut(text: &str, max: usize) -> String {
 /// nothing is asked of Google.
 pub async fn ready(
     store: &Executor,
-    db: &Db,
+    (db, rates): (&Db, &dyn crate::ecb::EuroRates),
     tenant: &timada_tenancy::TenantState,
     kind: &str,
     country: &str,
@@ -776,8 +776,13 @@ pub async fn ready(
             ));
             // What opening a country asks before ads start there.
             if abroad {
-                let abroad =
-                    crate::launch_path::country::country_path(store, db, tenant, country).await?;
+                let abroad = Box::pin(crate::launch_path::country::country_path(
+                    store,
+                    (db, rates),
+                    tenant,
+                    country,
+                ))
+                .await?;
                 let waits = crate::launch_path::blocking(&abroad.steps);
                 checks.push(Check::of(
                     "country_path",
@@ -997,7 +1002,7 @@ impl std::fmt::Display for NotDrafted {
 /// is said first in the proposal's reason, in place of the usual sentence.
 pub async fn draft(
     store: &Executor,
-    db: &Db,
+    (db, rates): (&Db, &dyn crate::ecb::EuroRates),
     tenant: &timada_tenancy::TenantState,
     (kind, country): (&str, &str),
     mut values: Vec<(String, String)>,
@@ -1007,7 +1012,7 @@ pub async fn draft(
     if geo_target_of(country).is_none() {
         return Ok(Err(NotDrafted::Settings(GoogleError::InvalidCountry)));
     }
-    let ready = ready(store, db, tenant, kind, country).await?;
+    let ready = ready(store, (db, rates), tenant, kind, country).await?;
     if !ready.is_ready() {
         let missing = ready
             .checks

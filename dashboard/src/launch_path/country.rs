@@ -222,9 +222,12 @@ pub async fn countries(store: &Executor, db: &Db, tenant_id: &str) -> anyhow::Re
 
 /// The steps of the path for opening `country` (two letters, upper case),
 /// in their order, as they stand.
+///
+/// `rates` turn what a country pays in into what the shop pays for its
+/// goods, for the step that reads what a sale there leaves.
 pub async fn country_path(
     store: &Executor,
-    db: &Db,
+    (db, rates): (&Db, &dyn crate::ecb::EuroRates),
     tenant: &TenantState,
     country: &str,
 ) -> anyhow::Result<CountryPath> {
@@ -557,6 +560,47 @@ pub async fn country_path(
             },
         )
         .fix("Shipping", Fix::Section("shipping")),
+    );
+    // What a sale there leaves (#1114): at the price the country pays,
+    // with the VAT, the costs and the supplier's price of a sale there.
+    // The shop's own path reads its usual sale, and says nothing of a
+    // product sold at a loss in this country alone.
+    // Kept off the stack of whoever reads a path: a tool's whole call
+    // holds this future.
+    let there = Box::pin(crate::margins::on_sale_in(
+        store, db, tenant, country, rates,
+    ))
+    .await?;
+    steps.push(
+        checked(
+            "margins",
+            "Delivery",
+            "Every product leaves something when it is sold there",
+            if there.no_rate {
+                Some(format!(
+                    "No rate could be read between what {name} pays in and what the shop pays for its goods: what a sale there leaves cannot be told for now."
+                ))
+            } else if there.on_sale == 0 {
+                Some(format!("No product is on sale in {name}."))
+            } else if !there.unknown.is_empty() {
+                Some(format!(
+                    "The cost is not known of: {}. Without it there is no break-even.",
+                    listed(&there.unknown)
+                ))
+            } else if !there.losing.is_empty() {
+                Some(format!(
+                    "Sold at a loss in {name}: {}.",
+                    listed(&there.losing)
+                ))
+            } else {
+                None
+            },
+            &format!(
+                "Every product on sale in {name} leaves something once its costs there are paid."
+            ),
+        )
+        .fix("Costs", Fix::Section("costs"))
+        .before_ads(),
     );
 
     // Payments.

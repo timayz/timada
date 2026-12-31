@@ -208,6 +208,9 @@ impl CountryMargins {
         if outside && vat.imports_apart(Some(&sale.country)) {
             read_with.push_str(IMPORTS_APART);
         }
+        if let Some(note) = vat.britain_note(&sale.country) {
+            read_with.push_str(note);
+        }
         if supplier_read {
             read_with.push_str(" Cost: what the supplier asks for it delivered there.");
         }

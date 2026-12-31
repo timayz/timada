@@ -601,9 +601,9 @@ async fn each_country_s_sales_are_set_against_what_its_own_campaigns_cost() {
     assert_eq!(
         lines,
         vec![
-            "country,FR,France,EUR,2,4,300.00,10.00,80.00,50.00,4.00,,30.00,,,,",
+            "country,FR,France,EUR,2,4,300.00,10.00,80.00,50.00,4.00,3.75,30.00,,,,",
             "country,BE,Belgium,EUR,2,4,70.00,0.00,,,,,,,,,",
-            "country,DE,Germany,EUR,1,2,50.00,0.00,15.00,25.00,2.00,,-10.00,,,,",
+            "country,DE,Germany,EUR,1,2,50.00,0.00,15.00,25.00,2.00,3.33,-10.00,,,,",
         ]
     );
 }
@@ -626,6 +626,11 @@ async fn a_shop_without_an_ads_account_still_reads_its_sales_by_country() {
         .map(|row| (row.key(), row.revenue_cents, row.spend_cents))
         .collect();
     assert_eq!(rows, vec![("DE", 5000, None), ("FR", 2000, None)]);
+    // What has to be sold there for 1 left before ads, to hold a return
+    // against (#1114): told by the country whose orders all know what
+    // they left.
+    assert_eq!(report.row("DE").unwrap().break_even_hundredths(), Some(333));
+    assert_eq!(report.row("FR").unwrap().break_even_hundredths(), None);
 }
 
 /// The euro's rates on the day the tests' orders are placed (the first of

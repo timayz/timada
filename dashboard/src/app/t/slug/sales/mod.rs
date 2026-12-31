@@ -790,7 +790,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("By country"),
-                description: Some("The orders by the country they were delivered in, each beside what its own campaigns cost on Google Ads over the same days. The return is what the orders an ad brought there were paid for 1 spent; what is left after ads is the profit of every order delivered there less that spend, told when each of them kept what its goods cost. A campaign made for several countries counts whole for the shop's home country."),
+                description: Some("The orders by the country they were delivered in, each beside what its own campaigns cost on Google Ads over the same days. The return is what the orders an ad brought there were paid for 1 spent, and the break-even what has to be sold there for 1 left before ads, from the country's own orders: a return above it earns. What is left after ads is the profit of every order delivered there less that spend, told when each of them kept what its goods cost. A campaign made for several countries counts whole for the shop's home country."),
                 attrs: attributes! { data-sales-countries=(&by_country.currency) },
                 table(
                     table_header(
@@ -802,12 +802,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             table_head(attrs: attributes! { class="text-right" }, "Profit")
                             table_head(attrs: attributes! { class="text-right" }, "Ad spend")
                             table_head(attrs: attributes! { class="text-right" }, "Return")
+                            table_head(attrs: attributes! { class="text-right" }, "Break-even")
                             table_head(attrs: attributes! { class="text-right" }, "After ads")
                         )
                     )
                     table_body(
                         if by_country.rows.is_empty() {
-                            empty_row(colspan: 8, text: "Nothing sold or spent over these days.")
+                            empty_row(colspan: 9, text: "Nothing sold or spent over these days.")
                         }
                         for row in &by_country.rows {
                             table_row(
@@ -836,6 +837,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     }
                                 )
                                 table_cell(attrs: attributes! { class="text-right tabular-nums" data-return="" }, if row.spend_cents.is_some() { (ratio(row.return_hundredths())) })
+                                table_cell(attrs: attributes! { class="text-right tabular-nums" data-break-even=(row.break_even_hundredths().map(|even| even.to_string()).unwrap_or_default()) }, if row.orders > 0 { (ratio(row.break_even_hundredths())) })
                                 table_cell(
                                     attrs: attributes! { class="text-right tabular-nums" data-after-ads=(row.after_ads_cents().map(|cents| cents.to_string()).unwrap_or_default()) },
                                     if let Some(left) = row.after_ads_cents() {

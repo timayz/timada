@@ -115,9 +115,17 @@ pub async fn prepare(cx: &Cx, Form(form): Form<CampaignForm>) -> Result<SeeOther
         .iter()
         .map(|field| ((*field).to_owned(), form.value(field).to_owned()))
         .collect();
-    let draft = match draft(store, db, &access.tenant, (kind, &country), values, None)
-        .await
-        .map_err(failed)?
+    let rates = context::<std::sync::Arc<dyn crate::ecb::EuroRates>>(cx);
+    let draft = match draft(
+        store,
+        (db, rates.as_ref()),
+        &access.tenant,
+        (kind, &country),
+        values,
+        None,
+    )
+    .await
+    .map_err(failed)?
     {
         Ok(draft) => draft,
         Err(not) => return refused(not.code()),

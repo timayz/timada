@@ -1942,6 +1942,11 @@ async fn sales_report(
                 // None for a country with no campaign of its own.
                 "ad_spend": row.spend_cents.map(amount),
                 "return_on_ad_spend": row.return_hundredths().map(|back| back as f64 / 100.0),
+                // What has to be sold there for 1 left before ads, from
+                // the country's own orders: a return above it earns.
+                "break_even_return_on_ad_spend": row
+                    .break_even_hundredths()
+                    .map(|even| even as f64 / 100.0),
                 "profit_after_ads": row.after_ads_cents().map(amount),
             })
         })
@@ -2404,8 +2409,15 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             .filter(|country| *country != home);
             let (steps, language) = match &country {
                 Some(country) => {
-                    let path =
-                        crate::launch_path::country::country_path(store, db, shop, country).await?;
+                    let no_rates = timada_invoicing::rates::RateTable::default();
+                    let rates = caller.deps.rates.unwrap_or(&no_rates);
+                    let path = Box::pin(crate::launch_path::country::country_path(
+                        store,
+                        (db, rates),
+                        shop,
+                        country,
+                    ))
+                    .await?;
                     (path.steps, path.language)
                 }
                 None => (crate::launch_path::path(store, db, shop).await?, None),

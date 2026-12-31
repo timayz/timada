@@ -156,6 +156,14 @@ pub struct RateTable {
 }
 
 impl RateTable {
+    /// A table with no day in it: every question is answered « not
+    /// published », and nothing is converted.
+    pub const fn new() -> Self {
+        Self {
+            days: BTreeMap::new(),
+        }
+    }
+
     /// Reads the Bank's `eurofxref-daily.xml` (one day) or
     /// `eurofxref-hist-90d.xml` (the last ninety days): every `<Cube
     /// time='…'>` and the `<Cube currency='…' rate='…'/>` under it. An

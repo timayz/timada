@@ -247,7 +247,11 @@ pub async fn campaign(
         Some(country) => country.trim().to_ascii_uppercase(),
         None => home_country(store, &shop.id).await?,
     };
-    let ready = crate::campaigns::ready(store, db, shop, kind, &country).await?;
+    // Without a source of rates, a country paid in another currency says
+    // nothing of what a sale there leaves.
+    let no_rates = timada_invoicing::rates::RateTable::default();
+    let rates = caller.deps.rates.unwrap_or(&no_rates);
+    let ready = crate::campaigns::ready(store, (db, rates), shop, kind, &country).await?;
     let values: Vec<(String, String)> = campaign_fields(kind)
         .iter()
         .map(|field| {
@@ -263,7 +267,16 @@ pub async fn campaign(
             ((*field).to_owned(), value)
         })
         .collect();
-    match crate::campaigns::draft(store, db, shop, (kind, &country), values, Some(reason)).await? {
+    match crate::campaigns::draft(
+        store,
+        (db, rates),
+        shop,
+        (kind, &country),
+        values,
+        Some(reason),
+    )
+    .await?
+    {
         Ok(draft) => Ok(draft),
         Err(not) => Err(Refused::Tool(format!("Not prepared: {not}."))),
     }

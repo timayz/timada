@@ -149,6 +149,17 @@ impl CountryRow {
         ratio(self.ad_revenue_cents, self.spend_cents?)
     }
 
+    /// What has to be sold there for 1 left before ads, in hundredths: the
+    /// return its campaigns must reach to earn, to hold its own return
+    /// against (#970, #1114). From the country's own sales, at its own
+    /// prices and costs; `None` unless every order delivered there knows
+    /// what it left, and they left something.
+    pub fn break_even_hundredths(&self) -> Option<i64> {
+        (self.orders > 0 && self.costed_orders == self.orders)
+            .then(|| ratio(self.revenue_cents, self.profit_cents))
+            .flatten()
+    }
+
     /// What the country left once its ads are paid; `None` unless every
     /// order delivered there knows what it left, and the spend is known.
     pub fn after_ads_cents(&self) -> Option<i64> {

@@ -284,9 +284,11 @@ pub async fn quote(
 }
 
 /// [`quote`], read for the country `ships_to` in place of the one the
-/// shop buys for: what the item would cost and take delivered there. The
-/// price is still the shop's rule's, and what a sale would leave is still
-/// read with the VAT of where the shop sells.
+/// shop buys for: what the item would cost and take delivered there, and
+/// what a sale there would leave, with the VAT of a sale in that country
+/// and what a sale there costs the shop (#1114). The price is still the
+/// shop's rule's: a country priced apart has its own once the item is
+/// imported, and a product's page tells its margin there.
 pub async fn quote_for(
     aliexpress: &Aliexpress,
     store: &Executor,
@@ -408,9 +410,28 @@ pub async fn quote_for(
     // border, which a company with the Import One-Stop Shop taxes apart.
     let vat = crate::margins::PriceVat::of(store, tenant).await?;
     let outside = borders != Borders::Free;
-    let shop = timada_catalog::load_sale_costs(store, &tenant.id)
-        .await?
-        .costs;
+    let sale_costs = timada_catalog::load_sale_costs(store, &tenant.id).await?;
+    // Asked about a country, the sale read is one there: its VAT and what
+    // a sale there costs. Else the shop's usual sale.
+    let shop = match ships_to {
+        Some(country) => sale_costs.costs_in(&country.to_ascii_uppercase()),
+        None => sale_costs.costs,
+    };
+    let vat_of = |price: u64| match ships_to {
+        Some(country) => vat.rate_of_in(
+            &country.to_ascii_uppercase(),
+            timada_catalog::TAX_CATEGORY_STANDARD,
+            outside,
+            price,
+            &currency,
+        ),
+        None => vat.rate_of(
+            timada_catalog::TAX_CATEGORY_STANDARD,
+            outside,
+            price,
+            &currency,
+        ),
+    };
     let left: Vec<i64> = prices
         .iter()
         .zip(&mapped.skus)
@@ -418,12 +439,7 @@ pub async fn quote_for(
             Margin::of(
                 *price,
                 &currency,
-                vat.rate_of(
-                    timada_catalog::TAX_CATEGORY_STANDARD,
-                    outside,
-                    *price,
-                    &currency,
-                ),
+                vat_of(*price),
                 UnitCosts {
                     cost_cents: Some(sku.cost_cents),
                     border_free: borders == Borders::Free,
@@ -445,7 +461,14 @@ pub async fn quote_for(
         } else {
             format!("{} to {} {currency}", signed(low), signed(high))
         };
-        facts.push(("What a sale would leave".to_owned(), value));
+        let label = match ships_to {
+            Some(country) => format!(
+                "What a sale in {} would leave",
+                country.to_ascii_uppercase()
+            ),
+            None => "What a sale would leave".to_owned(),
+        };
+        facts.push((label, value));
     }
     let skus = product
         .skus
