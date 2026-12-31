@@ -235,6 +235,18 @@ signature of the order under `auth.secret_key`: it opens that order in that shop
 no other, for as long as the order exists, and changing `auth.secret_key` breaks the
 links already mailed. In the other order mails `link` stays the order's own page.
 
+A link leads under the address its reader reads the shop at (#1109,
+`mail_links::read_at`). In a shop read in several languages that is the language the
+shopper ordered in (`/de/orders/…`), and the country's own address when the shop words
+that language for the country the order is delivered in (`/en-gb/orders/…`); when the
+shop is no longer read in that language, the language the mail is written in; the
+shop's address as it is for its main language, and for a shop read in one. The same
+goes for the review request's link, the newsletter's confirmation and the link that
+leaves the list (the language the subscriber asked in, else the campaign's), and an
+automated mail's order page and opt-out link (the order's language, else the shop's
+default). Links a merchant typed in a campaign or an automated mail are left as
+typed, and the new products a campaign lists keep the main language's address.
+
 Every mail also has `shop.logo_url`, `shop.accent` and `shop.footer`. Set them under
 "Look of your mails" on the same page. Each is empty until set, so check it with
 `{% if %}`. The built-in wording shows the logo, the accent colour and the footer once

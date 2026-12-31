@@ -569,6 +569,7 @@ pub async fn send_batch<E: evento::Executor + Clone>(
     let since = campaign.sent_at.unwrap_or(campaign.created_at) as i64 - NEW_PRODUCTS_LOOKBACK_SECS;
     let language = amounts_language(tenant, campaign.language.as_deref());
     let new_products = new_products(db, cx, tenant, &storefront, since, language).await?;
+    let read_in = crate::mail_links::languages_of(store, &tenant.id).await?;
     let out = Outgoing {
         newsletter: &newsletter,
         db,
@@ -577,6 +578,7 @@ pub async fn send_batch<E: evento::Executor + Clone>(
         tenant,
         keys,
         storefront: &storefront,
+        read_in: read_in.as_ref(),
         copy: &copy,
         new_products: &new_products,
         language: campaign.language.as_deref(),
@@ -669,6 +671,9 @@ struct Outgoing<'a, E: evento::Executor> {
     tenant: &'a timada_tenancy::TenantState,
     keys: &'a dyn Keys,
     storefront: &'a str,
+    /// The languages the storefront is read in: the link off the list
+    /// leads under the subscriber's (#1109).
+    read_in: Option<&'a timada_pages::ShopLanguages>,
     copy: &'a CampaignCopy<'a>,
     new_products: &'a [NewProductVars],
     /// Only the subscribers in this language get it; none is everyone.
@@ -832,7 +837,19 @@ impl<E: evento::Executor> Outgoing<'_, E> {
             pass.walk.zone(zone).claimed = true;
             // Claimed, then sent: a failure is recorded, not retried, since a
             // subscriber mailed twice is worse off than one missed.
-            let link = unsubscribe_link(self.storefront, &token);
+            // Under the address the subscriber asked at, else the one of
+            // the language the mail is written in.
+            let there = crate::mail_links::read_at(
+                self.storefront,
+                self.read_in,
+                &[
+                    row.language.as_deref(),
+                    self.language,
+                    Some(self.tenant.mail_default_language()),
+                ],
+                None,
+            );
+            let link = unsubscribe_link(&there, &token);
             let reason = match crate::mail_fault::attempt(send_campaign(
                 self.cx,
                 self.sender,
@@ -1018,6 +1035,7 @@ pub async fn send_edition_batch<E: evento::Executor + Clone>(
         .unwrap_or(edition.opened_at as i64 - NEW_PRODUCTS_LOOKBACK_SECS);
     let language = amounts_language(tenant, edition.language.as_deref());
     let new_products = new_products(db, cx, tenant, &storefront, since, language).await?;
+    let read_in = crate::mail_links::languages_of(store, &tenant.id).await?;
     let out = Outgoing {
         newsletter: &newsletter,
         db,
@@ -1026,6 +1044,7 @@ pub async fn send_edition_batch<E: evento::Executor + Clone>(
         tenant,
         keys,
         storefront: &storefront,
+        read_in: read_in.as_ref(),
         copy: &copy,
         new_products: &new_products,
         language: edition.language.as_deref(),

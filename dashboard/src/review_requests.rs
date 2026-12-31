@@ -151,6 +151,7 @@ pub async fn ask_buyers<E: evento::Executor + Clone>(
     let Some(address) = shop.storefront_address().await? else {
         return Ok(0);
     };
+    let read_in = crate::mail_links::languages_of(store, &tenant.id).await?;
     let mut mailed = 0;
     for request in due {
         // A request mailed is not listed; one mailed a moment ago, which the
@@ -178,6 +179,19 @@ pub async fn ask_buyers<E: evento::Executor + Clone>(
         // Claimed, then sent: a failure here is not retried, since a buyer
         // asked twice is worse off than one never asked.
         let token = reviews.issue_review_link(&order.id, MAILER, now).await?;
+        // Under the address the buyer read the shop at (#1109).
+        let address = crate::mail_links::read_at(
+            &address,
+            read_in.as_ref(),
+            &[
+                order.language.as_deref(),
+                Some(tenant.mail_language_for(
+                    timada_tenancy::ShopMailKind::ReviewRequest,
+                    order.language.as_deref(),
+                )),
+            ],
+            Some(&order.shipping.country),
+        );
         let link = format!("{address}/reviews/{token}");
         match send_review_request(cx, tenant, &order, &products, &link).await {
             Ok(()) => {

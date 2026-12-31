@@ -225,6 +225,21 @@ pub(crate) async fn send(room: &Mailroom, owed: &OwedMail, now: u64) -> anyhow::
     else {
         return Ok(Outcome::Left);
     };
+    // Under the address the shopper asked at, else the one of the
+    // language the mail is written in (#1109).
+    let read_in = crate::mail_links::languages_of(&room.store, tenant).await?;
+    let storefront = crate::mail_links::read_at(
+        &storefront,
+        read_in.as_ref(),
+        &[
+            mail_to.language.as_deref(),
+            Some(shop.mail_language_for(
+                timada_tenancy::ShopMailKind::NewsletterConfirmation,
+                mail_to.language.as_deref(),
+            )),
+        ],
+        None,
+    );
     let cx = Cx::new().with_shared(room.mail.clone());
     let sent = attempt(send_newsletter_confirmation(
         &cx,
@@ -330,6 +345,40 @@ mod tests {
 
     async fn sending(store: &Turso, email: &str) -> Sending {
         subscriber(store, email).await.mail
+    }
+
+    /// The link leads under the language its reader asked in, when the
+    /// storefront is read in it (#1109): the page that confirms is then
+    /// read in French, not in the shop's main language.
+    #[tokio::test]
+    async fn the_link_leads_under_the_language_the_shopper_asked_in() {
+        let store = store().await;
+        let vault = vault();
+        shop(&store).await;
+        with_storefront(&store).await;
+        timada_pages::Command::new(Evento::new(store.clone()), TENANT)
+            .set_languages("user-alice", "en", &["fr".to_owned()])
+            .await
+            .unwrap();
+        let now = crate::auth::now();
+        let token = request(&store, &vault, "ada@example.com", now).await;
+        let transport = MemoryTransport::new();
+        let room = room_with(
+            &store,
+            mail_context(transport.clone()),
+            vault.clone(),
+            "node-a",
+        );
+        assert_eq!(run(&store, &room, now).await, 1);
+
+        let sent = transport.sent();
+        let wire = String::from_utf8(sent[0].formatted())
+            .unwrap()
+            .replace("=\r\n", "")
+            .replace("&#x2f;", "/");
+        let there = format!("{STOREFRONT}/fr");
+        assert!(wire.contains(&confirm_link(&there, &token)), "{wire}");
+        assert!(!wire.contains(&confirm_link(STOREFRONT, &token)), "{wire}");
     }
 
     #[tokio::test]
