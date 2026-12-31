@@ -1123,7 +1123,9 @@ into the tenant's store whenever the merchant changes the Stripe settings.
   Refusals: `no_replacement_offered`, `replacement_expired` past `answer_before` (an
   order whose money is held is then cancelled, nothing charged; a paid one has those
   goods refunded and the rest goes on), `refund_pending` while another refund of
-  the order is on its way, `not_replaceable`. The template's order page
+  the order is on its way, `not_replaceable`, and `out_of_stock` for a choice the
+  shop has too few left of by the time it is taken (the offer stands: another
+  choice, or the money back). The template's order page
   shows the offer and both answers; like cancelling, offer it only on an order the shopper holds.
 - Shipping: when the merchant set up shipping methods (`/t/{slug}/shipping`),
   `CartView::shipping_options` lists them, priced for the cart (`amount_cents` is 0

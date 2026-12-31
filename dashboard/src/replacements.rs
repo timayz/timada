@@ -241,7 +241,9 @@ pub(crate) async fn sold_there(
 /// Offers the shopper of `order_id` the products `picks` name in place of
 /// its goods of that product and variant, once each is checked where it is
 /// sold and where it is bought; the unix seconds their answer is due before.
-/// An error is the store's.
+/// An error is the store's. Nothing is held on the shelf for an offer (up
+/// to three choices would be, for as long as the answer may take): what
+/// the shop counts is looked at again when one is taken ([`take`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn offer(
     aliexpress: &Aliexpress,
@@ -360,6 +362,65 @@ pub async fn offer(
         Err(err) if err.is_store_fault() => Err(err.into()),
         Err(err) => Ok(Err(Refused::Order(err))),
     }
+}
+
+/// The shopper of `order_id` takes `choice` in place of its goods of that
+/// product and variant, once what the shop counts of it is looked at again
+/// (#1112). An offer holds nothing on the shelf, and a choice may be taken
+/// up to the last day to answer: with less of it left than the goods it
+/// replaces, it is refused as a cart's line is (`out_of_stock`, with what
+/// is left), and the offer stands, so the shopper takes another choice or
+/// their money back. What the shop does not count has no limit, and what
+/// is bought on AliExpress is checked there when the order is placed.
+#[allow(clippy::too_many_arguments)]
+pub async fn take(
+    store: &Executor,
+    tenant_id: &str,
+    actor: &str,
+    order_id: &str,
+    product_id: &str,
+    variant_id: Option<&str>,
+    choice: &Pick,
+    now: u64,
+) -> Result<(), OrderError> {
+    let orders = timada_orders::Command::new(store.clone(), tenant_id);
+    let chosen = choice.variant_id.as_deref();
+    // Only an offer that stands and holds the choice is looked at: every
+    // other answer is the order's own to give.
+    if let Some(order) = orders.load_order(order_id).await?
+        && order
+            .replacement_offer(product_id, variant_id)
+            .is_some_and(|offer| {
+                offer
+                    .choices
+                    .iter()
+                    .any(|offered| offered.is(&choice.product_id, chosen))
+            })
+        && let Some(missing) = Missing::of(&order, product_id, variant_id)
+    {
+        let left = timada_catalog::Command::new(store.clone(), tenant_id)
+            .load_stock(&choice.product_id, chosen)
+            .await?
+            .and_then(|stock| stock.available_at(now));
+        if let Some(available) = left.filter(|left| *left < missing.quantity) {
+            tracing::info!(tenant = %tenant_id, order = %order_id, product = %choice.product_id, available, wanted = missing.quantity, "a replacement offered is no longer on the shelf: the choice is refused, the offer stands");
+            return Err(OrderError::OutOfStock {
+                product_id: choice.product_id.clone(),
+                available,
+            });
+        }
+    }
+    orders
+        .accept_replacement(
+            actor,
+            order_id,
+            product_id,
+            variant_id,
+            &choice.product_id,
+            chosen,
+            now,
+        )
+        .await
 }
 
 #[cfg(test)]

@@ -5111,6 +5111,124 @@ async fn goods_replaced_on_a_paid_order_are_refunded_the_difference_and_document
     h.finish().await;
 }
 
+/// A paid order is cancelled while what a replacement left its shopper owed
+/// is still to be refunded (#1112): that refund is made first, under its own
+/// key, then the rest of what was taken, and the order is cancelled by the
+/// one press. Before, the small refund was made and the cancellation failed
+/// on what was still outstanding, until the sweep finished it.
+#[tokio::test]
+async fn an_order_is_cancelled_while_a_replacement_s_refund_is_still_to_make() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let store = h.store(&acme);
+    let orders = timada_orders::Command::new(store.clone(), &acme.id);
+    let catalog = timada_catalog::Command::new(store.clone(), &acme.id);
+    let account = h.account(&acme).await;
+    *h.goods.supplier.lock().unwrap() = Some("aliexpress".into());
+    let cup = catalog
+        .create_product(
+            "alice",
+            CreateProduct {
+                name: "Cup".into(),
+                slug: None,
+            },
+        )
+        .await
+        .unwrap();
+    catalog
+        .price_product("alice", &cup.id, 1000, "EUR")
+        .await
+        .unwrap();
+    catalog.publish_product("alice", &cup.id).await.unwrap();
+    let cup = catalog.load_product(&cup.id).await.unwrap().unwrap();
+    let choice =
+        timada_orders::ReplacementChoice::of(&timada_catalog::Sellable::of(&cup), None, None, None)
+            .unwrap();
+    // An order placed with the supplier, its money taken.
+    let (cart_id, mug) = h.cart(&acme).await;
+    let PaymentAnswer::Requested(payment) = h.ask(&acme, &cart_id, Some(2500)).await else {
+        panic!("a payment is opened");
+    };
+    h.stripe.authorize(&payment.payment_id);
+    let body = authorized(&payment.payment_id);
+    let Outcome::Placed { order_id } = h.webhook(&acme, &body, signed(&body)).await else {
+        panic!("the order is placed");
+    };
+    orders
+        .begin_supplier_order("timada-aliexpress", &order_id, "aliexpress", now() as u64)
+        .await
+        .unwrap();
+    orders
+        .request_capture("timada-aliexpress", &order_id)
+        .await
+        .unwrap();
+    payments::settle::capture(&h.payments, &account, &orders, &order_id)
+        .await
+        .unwrap();
+    h.paid(&acme, &order_id).await;
+    let at = now() as u64;
+    orders
+        .record_unfilled_line(
+            "timada-aliexpress",
+            &order_id,
+            &mug,
+            None,
+            "aliexpress",
+            "Closed.",
+        )
+        .await
+        .unwrap();
+    orders
+        .offer_replacement("alice", &order_id, &mug, None, vec![choice], at, 7 * 86_400)
+        .await
+        .unwrap();
+
+    // Stripe does not answer when the shopper takes the cheaper cup: the
+    // difference stays asked for, not made.
+    h.stripe.unreachable.store(true, SeqCst);
+    let asked_before = h.stripe.refund_attempts.load(SeqCst);
+    orders
+        .accept_replacement(STOREFRONT_ACTOR, &order_id, &mug, None, &cup.id, None, at)
+        .await
+        .unwrap();
+    eventually(async || (h.stripe.refund_attempts.load(SeqCst) > asked_before).then_some(())).await;
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(
+        order
+            .pending_refund
+            .as_ref()
+            .map(|pending| pending.amount_cents),
+        Some(500)
+    );
+    assert_eq!(order.refunded_cents, 0);
+    h.stripe.unreachable.store(false, SeqCst);
+
+    // The merchant cancels the order now.
+    orders
+        .request_cancellation("alice", &order_id, "Changed their mind".into(), true)
+        .await
+        .unwrap();
+    let settled = payments::settle::settle_cancellation(&h.payments, &account, &orders, &order_id)
+        .await
+        .unwrap();
+    assert!(matches!(settled, CancelOutcome::Cancelled));
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.status, OrderStatus::Cancelled);
+    assert_eq!(order.refunded_cents, 2500);
+    assert!(order.pending_refund.is_none());
+    assert_eq!(
+        h.stripe.refunds.lock().unwrap().as_slice(),
+        [
+            (payment.payment_id.clone(), 500),
+            (payment.payment_id.clone(), 2000)
+        ]
+    );
+    h.finish().await;
+}
+
 /// An order whose money was taken and that waits with goods nobody will
 /// send does not keep the shopper's money for ever (#1096). Paid at
 /// checkout and never given to the supplier, it is cancelled and refunded

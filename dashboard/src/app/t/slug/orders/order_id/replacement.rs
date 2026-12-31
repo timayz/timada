@@ -128,17 +128,17 @@ pub async fn replacement(cx: &Cx, Form(form): Form<ReplacementForm>) -> Result<S
             let Some(choice) = Pick::parse(&form.choice) else {
                 return Ok(back(Some("no_replacement_offered"), None));
             };
-            match gateway
-                .accept_replacement(
-                    actor,
-                    &order_id,
-                    &goods.product_id,
-                    variant_id,
-                    &choice.product_id,
-                    choice.variant_id.as_deref(),
-                    now,
-                )
-                .await
+            match crate::replacements::take(
+                access.executor()?,
+                access.tenant_id(),
+                actor,
+                &order_id,
+                &goods.product_id,
+                variant_id,
+                &choice,
+                now,
+            )
+            .await
             {
                 Ok(()) => Ok(back(
                     None,
@@ -253,6 +253,9 @@ pub struct ReplacementCard {
     /// A replacement taken waits to be placed on AliExpress.
     to_place: bool,
     can_manage: bool,
+    /// The member may place an order on AliExpress (`aliexpress:manage`,
+    /// which the form that places asks).
+    can_place: bool,
 }
 
 /// What the forward that buys a replacement came to on AliExpress, for the
@@ -324,7 +327,7 @@ impl ReplacementCard {
         tenant_id: &str,
         order: &OrderState,
         on_aliexpress: bool,
-        can_manage: bool,
+        (can_manage, can_place): (bool, bool),
         sent: &[OrderMailRow],
     ) -> anyhow::Result<Option<Self>> {
         let open = order.may_replace();
@@ -547,6 +550,7 @@ impl ReplacementCard {
                 && order.replacement_offers.is_empty()
                 && taken > placed,
             can_manage,
+            can_place,
         }))
     }
 }
@@ -724,11 +728,15 @@ pub async fn replacement_card(
                         }
                     </ul>
                 }
-                if card.can_manage && card.to_place {
+                if card.to_place && card.can_place {
                     <form method="post" action=(place.clone()) data-replacement-place="">
                         <input type="hidden" name="replacements" value="1">
                         button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Place the replacements on AliExpress")
                     </form>
+                } else if card.to_place {
+                    <p class="text-sm text-muted-foreground" data-replacement-place-waits="">
+                        "A replacement taken waits to be placed on AliExpress: a member who manages the AliExpress connection places it from here."
+                    </p>
                 }
                 if card.can_manage && !card.others.is_empty() {
                     <details class="text-sm" data-replacement-mark="">

@@ -5060,6 +5060,89 @@ fn the_sales_report_says_what_a_supplier_could_not_fill() {
     );
 }
 
+/// An offer holds nothing on the shelf: what the shop counts of a choice is
+/// looked at again when the shopper takes it, and a choice it has too few
+/// of is refused as a cart's line is, the offer left standing (#1112).
+#[tokio::test]
+async fn a_replacement_the_shop_ran_out_of_is_not_taken() {
+    use crate::replacements::{Pick, take};
+    use timada_orders::{OrderError, STOREFRONT_ACTOR};
+
+    let rig = Rig::new().await;
+    let unfilled = unfilled_order(&rig).await;
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    let cup = timada_orders::ReplacementChoice {
+        product_id: unfilled.cup.clone(),
+        name: "Cup".to_owned(),
+        unit_amount_cents: 1000,
+        ..Default::default()
+    };
+    orders
+        .offer_replacement(
+            ALICE,
+            &unfilled.order_id,
+            &unfilled.mug,
+            None,
+            vec![cup],
+            rig.now,
+            7 * 86_400,
+        )
+        .await
+        .unwrap();
+    let taking = async || {
+        take(
+            &rig.store,
+            &rig.shop,
+            STOREFRONT_ACTOR,
+            &unfilled.order_id,
+            &unfilled.mug,
+            None,
+            &Pick {
+                product_id: unfilled.cup.clone(),
+                variant_id: None,
+            },
+            rig.now,
+        )
+        .await
+    };
+
+    // Two mugs went missing, and one cup is left when the shopper answers.
+    catalog
+        .set_stock(ALICE, &unfilled.cup, None, 1)
+        .await
+        .unwrap();
+    let refused = taking().await;
+    assert!(
+        matches!(
+            &refused,
+            Err(OrderError::OutOfStock { product_id, available: 1 }) if *product_id == unfilled.cup
+        ),
+        "{refused:?}"
+    );
+    let order = orders
+        .load_order(&unfilled.order_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(order.replacement_offer(&unfilled.mug, None).is_some());
+    assert!(order.replacements.is_empty());
+
+    // Counted again with enough: taken. Told twice, the answer stands.
+    catalog
+        .set_stock(ALICE, &unfilled.cup, None, 2)
+        .await
+        .unwrap();
+    taking().await.unwrap();
+    taking().await.unwrap();
+    let order = orders
+        .load_order(&unfilled.order_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(order.lines[0].name, "Cup");
+}
+
 /// The launch path takes a country: the path for opening it beside the
 /// one the shop started in (#966).
 #[tokio::test]

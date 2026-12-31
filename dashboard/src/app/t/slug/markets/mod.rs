@@ -21,7 +21,7 @@ use timada_catalog::{
     Market, PriceEnding, SAME_PRICE_BPS,
 };
 use timada_orders::ShippingMethod;
-use timada_tenancy::PERMISSION_PRODUCTS_MANAGE;
+use timada_tenancy::{PERMISSION_PRODUCTS_MANAGE, PERMISSION_PRODUCTS_READ};
 use topcoat::{
     Result,
     context::Cx,
@@ -252,12 +252,17 @@ pub fn ending_label(ending: PriceEnding) -> &'static str {
     }
 }
 
+/// The countries the shop prices apart, for members who read the products
+/// (the menu shows the page to them, as it does the Costs page); the forms
+/// that open, change or close one are for those who manage them, and the
+/// routes they post to ask it again.
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let access = require_tenant(cx).await?;
     access
-        .require_permission(cx, PERMISSION_PRODUCTS_MANAGE)
+        .require_permission(cx, PERMISSION_PRODUCTS_READ)
         .await?;
+    let can_manage = access.can(cx, PERMISSION_PRODUCTS_MANAGE).await?;
     let query = query_params::<MarketsQuery>(cx)?;
     let nav = TenantNav::of(cx, &access).await?;
     let markets = catalog(&access)?
@@ -374,7 +379,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             page_header(
                 title: "Markets",
                 subtitle: Some("The countries the shop prices apart, each in its currency."),
-                jump_link(label: "Price a country apart", target: "open-market")
+                if can_manage {
+                    jump_link(label: "Price a country apart", target: "open-market")
+                }
             )
             notice(error: query.error.as_deref(), message: query.message.as_deref())
 
@@ -414,6 +421,13 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 )
                                 table_cell(
                                     attrs: attributes! { data-market-basis=(if cost_based.contains(&market.country) { "cost" } else { "price" }) },
+                                    if !can_manage {
+                                        if cost_based.contains(&market.country) {
+                                            "The supplier's cost there"
+                                        } else {
+                                            "The shop's price"
+                                        }
+                                    } else {
                                     <form method="post" action=(href!(basis::basis, slug: slug.clone())) class="flex items-center gap-2">
                                         <input type="hidden" name="country" value=(&market.country) />
                                         if cost_based.contains(&market.country) {
@@ -434,9 +448,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                             )
                                         }
                                     </form>
+                                    }
                                 )
                                 table_cell(
                                     attrs: attributes! { class="text-right" },
+                                    if can_manage {
                                     <form method="post" action=(href!(close::close, slug: slug.clone())) class="flex items-center justify-end gap-3">
                                         <a
                                             class=(LINK)
@@ -450,6 +466,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                             "Stop"
                                         )
                                     </form>
+                                    }
                                 )
                             )
                         }
@@ -457,6 +474,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 )
             )
 
+            if can_manage {
             section_card(
                 title: Some(&form_title),
                 description: Some("Opens a country, or changes one already open from its present rule: every product is priced there again by the new rule, save the prices typed by hand. A country that changes currency forgets those too: they were typed in the other one."),
@@ -548,6 +566,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     </div>
                 </form>
             )
+            }
         )
     })
 }

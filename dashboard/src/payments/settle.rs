@@ -206,12 +206,20 @@ pub async fn settle_cancellation(
             }
         }
     }
-    let order = orders
-        .load_order(order_id)
-        .await?
-        .ok_or(OrderError::OrderNotFound)?;
-    let outstanding = order.outstanding_cents();
-    if outstanding > 0 || order.pending_refund.is_some() {
+    // Twice at most: a refund asked for before the cancellation was (what a
+    // replacement left the shopper owed, #1000) is made first, under its
+    // own key, and the rest of what was taken is the cancellation's own
+    // refund. One pass would make the small one and find the order still
+    // owing (#1112).
+    for _ in 0..2 {
+        let order = orders
+            .load_order(order_id)
+            .await?
+            .ok_or(OrderError::OrderNotFound)?;
+        let outstanding = order.outstanding_cents();
+        if outstanding == 0 && order.pending_refund.is_none() {
+            break;
+        }
         let pending = orders
             .request_refund(&asked.requested_by, order_id, outstanding)
             .await?;

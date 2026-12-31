@@ -6,7 +6,9 @@
 //! or gone from it, or the order cancelled when they were all it held (its
 //! hold given back with Stripe at once, or still cancelling while Stripe did
 //! not answer); 404 for an id the tenant has no order under; 422
-//! `no_replacement_offered`, `replacement_expired` or `not_replaceable`.
+//! `no_replacement_offered`, `replacement_expired`, `not_replaceable`, or
+//! `out_of_stock` for a choice the shop has not enough left of (the offer
+//! stands: another choice, or the money back).
 
 use std::sync::Arc;
 
@@ -45,18 +47,21 @@ pub async fn replacement(cx: &Cx, bytes: Bytes) -> Result<Answer> {
     let now = crate::auth::now();
     match &reply.choice {
         Some(choice) => {
-            if let Err(err) = orders
-                .accept_replacement(
-                    STOREFRONT_ACTOR,
-                    order_id,
-                    &reply.product_id,
-                    variant_id,
-                    &choice.product_id,
-                    choice.variant_id.as_deref(),
-                    now,
-                )
-                .await
-            {
+            let taken = crate::replacements::take(
+                store.executor(),
+                store.tenant_id(),
+                STOREFRONT_ACTOR,
+                order_id,
+                &reply.product_id,
+                variant_id,
+                &crate::replacements::Pick {
+                    product_id: choice.product_id.clone(),
+                    variant_id: choice.variant_id.clone(),
+                },
+                now,
+            )
+            .await;
+            if let Err(err) = taken {
                 return deliver(store_carts::refused(err));
             }
         }
