@@ -6,6 +6,8 @@
 
 pub mod answer;
 
+use std::collections::HashMap;
+
 use timada_proposals::{
     FIELD_BODY, FIELD_DESCRIPTION, FIELD_QUESTIONS, MAX_NOTE_LEN, ProposalState, ProposalStatus,
 };
@@ -13,7 +15,7 @@ use topcoat::{
     Result,
     context::Cx,
     router::{error::not_found, href, module_param, page, query_params},
-    view::{View, attributes, view},
+    view::{View, attributes, component, view},
 };
 
 use super::{
@@ -87,8 +89,27 @@ struct Edit {
 
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
-    let (access, rights) = require_reader(cx).await?;
     let query = query_params::<ProposalQuery>(cx)?;
+    let typed = HashMap::new();
+    Ok(view! {
+        proposal_page(error: query.error.as_deref(), message: query.message.as_deref(), typed: &typed)
+    })
+}
+
+/// The page of the proposal the URL names. `typed` holds what the member
+/// posted in the form that answers it (each field under
+/// [`AFTER_PREFIX`]), and `refused` why the shop would not take it: an
+/// approval that was not taken comes back as it was typed, with the
+/// reason.
+#[component]
+pub async fn proposal_page(
+    cx: &Cx,
+    #[default] error: Option<&str>,
+    #[default] message: Option<&str>,
+    #[default] refused: Option<&str>,
+    typed: &HashMap<String, String>,
+) -> Result<impl View> {
+    let (access, rights) = require_reader(cx).await?;
     let proposal = require_proposal(cx, &access).await?;
     let nav = TenantNav::of(cx, &access).await?;
     let expired = proposal.is_expired(now());
@@ -181,7 +202,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 || crate::translating::is_long(&change.field),
             field: change.field.clone(),
             before: change.before.clone(),
-            after: change.after.clone(),
+            after: typed
+                .get(&format!("{AFTER_PREFIX}{}", change.field))
+                .cloned()
+                .unwrap_or_else(|| change.after.clone()),
         })
         .collect();
     let answer_url =
@@ -197,7 +221,15 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 status_badge(tone: tone, attrs: attributes! { data-proposal-status=(status_key) }, (status))
                 <a class=(button_variants(ButtonVariant::Outline, ButtonSize::Sm)) href=(back)>"Back to Proposals"</a>
             )
-            notice(error: query.error.as_deref(), message: query.message.as_deref())
+            notice(error: error, message: message)
+            if let Some(why) = refused {
+                alert(
+                    variant: AlertVariant::Destructive,
+                    attrs: attributes! { role="alert" class="mb-4" data-proposal-refused="" },
+                    icon(data: icons::ERROR)
+                    alert_description("Not approved, the shop would not take it: " (why) ". What you typed is kept below.")
+                )
+            }
 
             section_card(
                 facts(

@@ -80,6 +80,9 @@ Prepared ──► Approved ──► Applied
   they typed instead. The event carries the values approved and who
   approved them. A field set back to what the shop holds leaves the
   proposal.
+  A value the shop would not take (an address with an accent, a name too
+  long) leaves the proposal waiting: the page comes back with the shop's
+  own reason and everything as it was typed.
 - **Withdrawn.** What prepared a proposal takes it back while it waits:
   the member who prepared it, through the same source (a key takes back
   what that key prepared, not what its user wrote by hand or another key
