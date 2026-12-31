@@ -585,7 +585,19 @@ pub(crate) async fn send(
     }
     // The order's page asks who reads it; the mails about a parcel link to
     // the page that says where it is, which their link alone opens.
+    // Under the address the shopper read the shop at, else the one of the
+    // language the mail is written in (#1109).
+    let read_in = crate::mail_links::languages_of(&room.store, tenant_id).await?;
     let link = orders.storefront_address().await?.map(|address| {
+        let address = crate::mail_links::read_at(
+            &address,
+            read_in.as_ref(),
+            &[
+                order.language.as_deref(),
+                Some(shop.mail_language_for(kind, order.language.as_deref())),
+            ],
+            Some(&order.shipping.country),
+        );
         if kind == ShopMailKind::OrderShipped || kind.is_parcel_mail() {
             context::<ParcelLinks>(&cx).page(&address, tenant_id, &order.id)
         } else {

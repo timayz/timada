@@ -11,6 +11,54 @@
 //! link that takes the reader off the list is left as it is: it is no
 //! visit.
 
+/// The address of the storefront a mail's links lead under (#1109): where
+/// its reader reads the shop.
+///
+/// `read` names the languages to look for, nearest first: the one the
+/// shopper read the shop in, then the one the mail is written in. The
+/// first the storefront has an address for wins: the country's own
+/// (`/en-gb`) for a reader delivered in `country` (two letters), else the
+/// language's (`/de`); the main language is the address as it is. A shop
+/// read in one language, or in none of `read`, keeps its address: a link
+/// under a prefix the storefront does not know would answer « not found ».
+pub fn read_at(
+    storefront: &str,
+    languages: Option<&timada_pages::ShopLanguages>,
+    read: &[Option<&str>],
+    country: Option<&str>,
+) -> String {
+    let storefront = storefront.trim_end_matches('/');
+    let Some(languages) = languages else {
+        return storefront.to_owned();
+    };
+    for language in read.iter().flatten() {
+        if let Some(country) = country {
+            let theirs = format!("{language}-{}", country.to_ascii_lowercase());
+            if languages.countries.contains(&theirs) {
+                return format!("{storefront}/{theirs}");
+            }
+        }
+        if languages.main == *language {
+            return storefront.to_owned();
+        }
+        if languages.others.iter().any(|other| other == language) {
+            return format!("{storefront}/{language}");
+        }
+    }
+    storefront.to_owned()
+}
+
+/// The languages `tenant_id`'s storefront is read in; none for a shop that
+/// never said.
+pub async fn languages_of<E: evento::Executor + Clone>(
+    store: &E,
+    tenant_id: &str,
+) -> anyhow::Result<Option<timada_pages::ShopLanguages>> {
+    timada_pages::Command::new(store.clone(), tenant_id)
+        .languages()
+        .await
+}
+
 /// What a mail's links say of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkTag<'a> {
@@ -44,7 +92,10 @@ impl LinkTag<'_> {
             return false;
         };
         let leave = self.leave.trim_start_matches('/');
-        if !leave.is_empty() && path.trim_start_matches('/').starts_with(leave) {
+        // At the shop's address, or under a language's (`/de/…`).
+        let below = path.trim_start_matches('/');
+        let under_a_language = below.split_once('/').map_or("", |(_, rest)| rest);
+        if !leave.is_empty() && (below.starts_with(leave) || under_a_language.starts_with(leave)) {
             return false;
         }
         matches!(path.chars().next(), None | Some('/' | '?' | '#'))
@@ -194,6 +245,79 @@ fn encoded(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_in(main: &str, others: &[&str], countries: &[&str]) -> timada_pages::ShopLanguages {
+        timada_pages::ShopLanguages {
+            main: main.to_owned(),
+            others: others.iter().map(|code| (*code).to_owned()).collect(),
+            countries: countries.iter().map(|code| (*code).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_link_leads_under_the_language_its_reader_reads_the_shop_in() {
+        let shop = "https://shop.example/";
+        let languages = read_in("fr", &["de", "en"], &["en-gb"]);
+        let at = |read: &[Option<&str>], country| read_at(shop, Some(&languages), read, country);
+        // The shopper's own language, whatever the mail is written in.
+        assert_eq!(
+            at(&[Some("de"), Some("fr")], Some("DE")),
+            "https://shop.example/de"
+        );
+        // The main language has no prefix.
+        assert_eq!(at(&[Some("fr")], Some("FR")), "https://shop.example");
+        // A country's own address, for who is delivered there.
+        assert_eq!(at(&[Some("en")], Some("GB")), "https://shop.example/en-gb");
+        assert_eq!(at(&[Some("en")], Some("IE")), "https://shop.example/en");
+        assert_eq!(at(&[Some("en")], None), "https://shop.example/en");
+        // A language the shop is not read in: the mail's, then the main one.
+        assert_eq!(
+            at(&[Some("es"), Some("de")], Some("ES")),
+            "https://shop.example/de"
+        );
+        assert_eq!(at(&[Some("es"), None], Some("ES")), "https://shop.example");
+        assert_eq!(
+            at(&[None, Some("en")], Some("GB")),
+            "https://shop.example/en-gb"
+        );
+    }
+
+    #[test]
+    fn a_language_read_for_some_countries_only_has_no_address_elsewhere() {
+        // `/en-gb` and no `/en`: an English reader in Ireland has the
+        // shop's own address.
+        let languages = read_in("fr", &[], &["en-gb", "fr-be"]);
+        let at = |read: &[Option<&str>], country| {
+            read_at("https://shop.example", Some(&languages), read, country)
+        };
+        assert_eq!(at(&[Some("en")], Some("IE")), "https://shop.example");
+        assert_eq!(at(&[Some("en")], Some("GB")), "https://shop.example/en-gb");
+        // The main language as one country reads it.
+        assert_eq!(at(&[Some("fr")], Some("BE")), "https://shop.example/fr-be");
+        assert_eq!(at(&[Some("fr")], Some("FR")), "https://shop.example");
+    }
+
+    #[test]
+    fn a_shop_that_never_said_its_languages_keeps_its_address() {
+        assert_eq!(
+            read_at("https://shop.example/", None, &[Some("de")], Some("DE")),
+            "https://shop.example"
+        );
+    }
+
+    #[test]
+    fn the_link_off_the_list_is_left_alone_under_a_language_too() {
+        let html = r#"<a href="https://shop.example/de/newsletter/unsubscribe/tok">x</a> <a href="https://shop.example/de/p/kratzbaum">y</a>"#;
+        let tagged = TAG.html(html);
+        assert!(
+            tagged.contains(r#"href="https://shop.example/de/newsletter/unsubscribe/tok""#),
+            "{tagged}"
+        );
+        assert!(
+            tagged.contains("/de/p/kratzbaum?utm_source=newsletter"),
+            "{tagged}"
+        );
+    }
 
     const TAG: LinkTag<'static> = LinkTag {
         storefront: "https://shop.example/",

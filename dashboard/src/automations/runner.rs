@@ -776,8 +776,23 @@ impl<E: Store> Runner<E> {
             .await?
             .unwrap_or_default();
         let storefront = storefront.trim_end_matches('/');
+        // The mail's own links lead under the address the customer read
+        // the shop at when an order says it, else under the one of the
+        // language the merchant wrote the mail in (#1109). What the
+        // merchant typed is left as typed, and is told apart by the
+        // shop's address as it gave it.
+        let read_in = crate::mail_links::languages_of(&self.store, &tenant.id).await?;
+        let there = crate::mail_links::read_at(
+            storefront,
+            read_in.as_ref(),
+            &[
+                order.as_ref().and_then(|order| order.language.as_deref()),
+                Some(tenant.mail_default_language()),
+            ],
+            order.as_ref().map(|order| order.shipping.country.as_str()),
+        );
         let unsubscribe = format!(
-            "{storefront}/emails/opt-out/{}",
+            "{there}/emails/opt-out/{}",
             opt_out_token(&key.0, &tenant.id, &address)
         );
         let cx = Cx::new().with_shared(self.mail.clone());
@@ -788,7 +803,7 @@ impl<E: Store> Runner<E> {
         };
         let about = order
             .as_ref()
-            .map(|order| (order, Some(format!("{storefront}/orders/{}", order.id))));
+            .map(|order| (order, Some(format!("{there}/orders/{}", order.id))));
         let vars = automation_vars(&cx, tenant, about, &unsubscribe, made_code(run));
         let copy = CampaignCopy {
             subject: &settings.subject,
