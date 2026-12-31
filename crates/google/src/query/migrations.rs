@@ -19,7 +19,9 @@ pub const MIGRATION_APP: &str = "google";
 /// left behind, to age out, when the shop chooses another.
 /// `google_ads_accounts`: one row per shop whose connection reads Google Ads
 /// and has an account chosen: where the daily pass looks for shops.
-/// `google_ads_watch`: where each shop's pass stands. `google_ads_calls`:
+/// `google_ads_watch`: where each shop's pass stands, and the days of the
+/// account it has read so far (the oldest and the newest: a report says
+/// which days of its period have no spend read, #1100). `google_ads_calls`:
 /// how many questions each shop's passes asked Google Ads on a day (UTC),
 /// which the platform's daily allowance is counted in.
 /// `google_ads_days`: what an account cost and brought on a day, added up
@@ -275,6 +277,11 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             );
             CREATE INDEX google_merchant_country_products_rank
                 ON google_merchant_country_products (tenant_id, account_id, country, rank, item_id);",
+        ),
+        Migration::up(
+            "0007_ads_days_read",
+            "ALTER TABLE google_ads_watch ADD COLUMN read_from TEXT NOT NULL DEFAULT '';
+            ALTER TABLE google_ads_watch ADD COLUMN read_to TEXT NOT NULL DEFAULT '';",
         ),
     ],
 );

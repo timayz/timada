@@ -29,7 +29,10 @@ use std::collections::BTreeMap;
 
 use timada_catalog::{FeedItems, feed_items};
 use timada_core::format_amount;
-use timada_google::{MAX_ADS_PRODUCT_ROWS, ads_account_of, ads_by_product, ads_totals};
+use timada_google::{
+    KEPT_ROW_DAYS, MAX_ADS_PRODUCT_ROWS, ads_account_of, ads_by_product, ads_days_read, ads_totals,
+    day_before,
+};
 use timada_orders::{
     PAID_MEDIUMS, Period, SourceSales, sales_by_landing, sales_by_product_source, sales_by_source,
     sales_by_us_state, sales_totals, us_state_name,
@@ -220,6 +223,24 @@ pub struct AdReport {
     /// over how many days it holds numbers.
     pub spend_cents: i64,
     pub spend_days: i64,
+    /// The first day of the period Google Ads was read for
+    /// (`timada_google::ads_days_read`), when it is later than the
+    /// period's first: an account connected since, whose earlier days were
+    /// not read back. The sales before it are set against no spend.
+    pub spend_from: Option<String>,
+    /// The last day Google Ads was read for, when it is before the
+    /// period's last: the days after it count no spend yet (the account
+    /// is read once a day).
+    pub spend_read_to: Option<String>,
+    /// No day of the period has its spend read: what the ads cost over it
+    /// is not known, which is not nothing.
+    pub spend_unread: bool,
+    /// The first day [`products`](Self::products) and
+    /// [`categories`](Self::categories) count, when it is later than the
+    /// period's first: what Google Ads was paid for each product is kept
+    /// [`KEPT_ROW_DAYS`] days, and the sales set against it are those of
+    /// the same days (#1100).
+    pub products_from: Option<String>,
     /// By kind of click, the paid ones first; a kind with neither order
     /// nor spend is left out.
     pub channels: Vec<ChannelRow>,
@@ -344,6 +365,21 @@ fn not_counted<'a>(currency: &str, sold: impl Iterator<Item = &'a str>) -> Vec<S
     left_out
 }
 
+/// `period`, which starts on the day `first`, from the day `from` on
+/// (both `2026-11-20`): as many days later. `None` when either is no day,
+/// or nothing of the period is left. Whole days are added: across a
+/// change of the clocks the start moves by that hour.
+fn later_period(period: Period, first: &str, from: &str) -> Option<Period> {
+    let days = (timada_core::civil::parse_date(from)?
+        .checked_sub(timada_core::civil::parse_date(first)?)?
+        / 86_400) as i64;
+    let from = period.from + days * 86_400;
+    (from < period.to).then_some(Period {
+        from,
+        to: period.to,
+    })
+}
+
 /// The sales of `tenant_id` placed over `period` against what its ads cost
 /// on the days from `first` to `last` (`2026-11-20`, both included): the
 /// same days, as the Google Ads account counts them. With `rates`, the
@@ -369,6 +405,16 @@ pub async fn ad_report(
         report.spend_cents = totals.figures().cost_cents();
         report.spend_days = totals.days;
         report.currency = totals.currency;
+        // The days both sides have: which days of the period the account
+        // was read for, and how far back its spend is kept by product.
+        if let Some((read_from, read_to)) = ads_days_read(db, tenant_id, customer_id).await? {
+            report.spend_unread = read_to.as_str() < first || read_from.as_str() > last;
+            report.products_from = Some(day_before(&read_to, KEPT_ROW_DAYS).max(read_from.clone()))
+                .filter(|from| from.as_str() > first && from.as_str() <= last);
+            report.spend_from =
+                Some(read_from).filter(|from| from.as_str() > first && from.as_str() <= last);
+            report.spend_read_to = Some(read_to).filter(|to| to.as_str() < last);
+        }
         spend_by_item = ads_by_product(
             db,
             tenant_id,
@@ -418,7 +464,7 @@ pub async fn ad_report(
     report.channels = channels(
         &sources,
         &report.currency,
-        account.is_some().then_some(report.spend_cents),
+        (account.is_some() && !report.spend_unread).then_some(report.spend_cents),
     );
     report.kinds = kinds::kind_report(
         &sources,
@@ -458,6 +504,24 @@ pub async fn ad_report(
             }
         }
     }
+    // Set against the spend of the same days: what was sold before the
+    // spend by product is kept would make a year of sales of three months
+    // of spend.
+    let sold = match report
+        .products_from
+        .as_deref()
+        .and_then(|from| later_period(period, first, from))
+    {
+        Some(narrowed) => {
+            let mut sold = sales_by_product_source(db, tenant_id, narrowed).await?;
+            if let Some(rates) = rates.filter(|_| !report.currency.is_empty()) {
+                let mut converter = Converter::new(rates, &report.currency);
+                sold.extend(foreign_products(db, &mut converter, tenant_id, narrowed).await?);
+            }
+            sold
+        }
+        None => sold,
+    };
     for sold in sold {
         if sold.currency != report.currency || paid_of(sold.source.as_deref()) != Paid::GoogleAds {
             continue;
@@ -590,9 +654,44 @@ pub async fn sales_lines(
     };
     let cents = |cents: i64| format_amount(cents.max(0) as u64);
     let report = ad_report(db, rates, tenant_id, period, first, last).await?;
+    // The days the ad spend does not cover, said before any amount: a
+    // file that goes out an hour after its period ended has no spend for
+    // its last day yet, and one over a year has three months of spend by
+    // product.
+    for (section, day, says) in [
+        (
+            "ad_spend_from",
+            &report.spend_from,
+            "Google Ads' spend is held from this day: the sales before it are set against no spend",
+        ),
+        (
+            "ad_spend_to",
+            &report.spend_read_to,
+            "Google Ads' spend is read up to this day: the days after it count no spend yet",
+        ),
+        (
+            "product_ad_spend_from",
+            &report.products_from,
+            "The product and category lines count the sales and the ad spend from this day: spend by product is not kept further back",
+        ),
+    ] {
+        if let Some(day) = day {
+            line(&mut out, &sums_cells(section, day, says));
+        }
+    }
+    if report.connected && report.spend_unread && report.spend_read_to.is_none() {
+        line(
+            &mut out,
+            &sums_cells(
+                "ad_spend_to",
+                "",
+                "Google Ads' spend was not read yet: the ad columns are left empty",
+            ),
+        );
+    }
     for total in sales_totals(db, tenant_id, period).await? {
-        let spend =
-            (total.currency == report.currency && report.connected).then_some(report.spend_cents);
+        let spend = (total.currency == report.currency && report.connected && !report.spend_unread)
+            .then_some(report.spend_cents);
         line(
             &mut out,
             &[
@@ -763,10 +862,14 @@ pub async fn sales_lines(
                 cents(row.revenue_cents),
                 cents(row.refunded_cents),
                 whole(row.profit_cents, row.costed_orders, row.orders),
-                row.spend_cents.map(cents).unwrap_or_default(),
+                row.spend_cents
+                    .filter(|_| !report.spend_unread)
+                    .map(cents)
+                    .unwrap_or_default(),
                 decimal(row.return_hundredths()),
                 String::new(),
                 row.after_ads_cents()
+                    .filter(|_| !report.spend_unread)
                     .filter(|_| row.orders > 0 || row.spend_cents.is_some_and(|spend| spend > 0))
                     .map(signed)
                     .unwrap_or_default(),

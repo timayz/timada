@@ -1065,3 +1065,228 @@ async fn sales_are_read_by_kind_of_channel_and_assistant_by_assistant() {
         assert_eq!(line.matches(',').count() + 1, SALES_COLUMNS.len(), "{line}");
     }
 }
+
+/// The days the shop's passes read of its Google Ads account, as the read
+/// model keeps them.
+async fn read_days(db: &Db, first: &str, last: &str) {
+    db.execute(
+        "INSERT INTO google_ads_watch (tenant_id, customer_id, next_at, read_from, read_to)
+         VALUES (?1, ?2, 0, ?3, ?4)
+         ON CONFLICT (tenant_id) DO UPDATE SET
+            read_from = excluded.read_from, read_to = excluded.read_to",
+        (SHOP, ACCOUNT, first, last),
+    )
+    .await
+    .unwrap();
+}
+
+/// An order of one cat tree a Google ad brought, placed on `day` (days
+/// since 1970-01-01): 100.00, of which 40.00 are left.
+async fn tree_sold_on(db: &Db, id: &str, day: i64) {
+    for (table, columns, values) in [
+        (
+            "orders_sales",
+            "total_cents, refunded_cents, item_count, profit_cents, source",
+            "10000, 0, 1, 4000, 'google / cpc'",
+        ),
+        (
+            "orders_sale_lines",
+            "line, product_id, name, quantity, amount_cents, profit_cents",
+            "0, '01TREE', 'Cat tree', 1, 10000, 4000",
+        ),
+    ] {
+        db.execute(
+            &format!(
+                "INSERT INTO {table} (tenant_id, order_id, placed_at, currency, counted, {columns})
+                 VALUES (?1, ?2, ?3, 'EUR', 1, {values})"
+            ),
+            (SHOP, id, day * 86_400 + 9 * 3_600),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+/// « Last 12 months »: what Google Ads was paid for each product is kept
+/// 92 days. A product that sells 100.00 a month through ads that cost
+/// 50.00 a month returns 2.00, not twelve months of sales over three of
+/// spend (#1100).
+#[tokio::test]
+async fn ads_by_product_set_the_sales_against_the_spend_of_the_same_days() {
+    let db = shop().await;
+    // 50.00 of spend on 20 November, the one day of spend kept by
+    // product; the account read from January to 30 November.
+    spend(&db, "EUR", 50_000_000, &[("01tree", 50_000_000)]).await;
+    read_days(&db, "2026-01-01", "2026-11-30").await;
+    // A tree a month, from January to November.
+    let months = [
+        20_454, 20_485, 20_513, 20_544, 20_574, 20_605, 20_635, 20_666, 20_697, 20_727,
+    ];
+    for (n, day) in months.iter().enumerate() {
+        tree_sold_on(&db, &format!("old-{n}"), *day).await;
+    }
+    tree_sold_on(&db, "november", NOV_1 + 19).await;
+    let year = Period {
+        from: 20_454 * 86_400,
+        to: (NOV_1 + 30) * 86_400,
+    };
+    let report = ad_report(&db, None, SHOP, year, "2026-01-01", "2026-11-30")
+        .await
+        .unwrap();
+    // Every sale of the year in the totals of the channel.
+    let ads = report.channel(Paid::GoogleAds).unwrap();
+    assert_eq!((ads.orders, ads.revenue_cents), (11, 110_000));
+    assert_eq!(ads.spend_cents, Some(5_000));
+    // By product: from 30 August on, the 92 days before the last read.
+    assert_eq!(report.products_from.as_deref(), Some("2026-08-30"));
+    let tree = &report.products[0];
+    assert_eq!((tree.quantity, tree.sales_cents), (3, 30_000));
+    assert_eq!(tree.spend_cents, 5_000);
+    assert_eq!(report.categories[0].sales_cents, 30_000);
+    // The account read through the period: nothing else to say.
+    assert_eq!(report.spend_from, None);
+    assert_eq!(report.spend_read_to, None);
+    assert!(!report.spend_unread);
+    let file = sales_lines(
+        &db,
+        None,
+        &BTreeMap::new(),
+        SHOP,
+        year,
+        "2026-01-01",
+        "2026-11-30",
+    )
+    .await
+    .unwrap();
+    let said: Vec<&str> = file
+        .lines()
+        .filter(|line| line.contains("ad_spend"))
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            "product_ad_spend_from,2026-08-30,The product and category lines count the sales and the ad spend from this day: spend by product is not kept further back,,,,,,,,,,,,,,"
+        ]
+    );
+
+    // Within the days kept, the period is counted whole.
+    let month = Period {
+        from: NOV_1 * 86_400,
+        to: (NOV_1 + 30) * 86_400,
+    };
+    let report = ad_report(&db, None, SHOP, month, DAYS.0, DAYS.1)
+        .await
+        .unwrap();
+    assert_eq!(report.products_from, None);
+    assert_eq!(report.products[0].sales_cents, 10_000);
+
+    // An account connected in October, its days read back from the 1st:
+    // the year's sales before it are set against no spend, and that is
+    // said.
+    read_days(&db, "2026-10-01", "2026-11-30").await;
+    let report = ad_report(&db, None, SHOP, year, "2026-01-01", "2026-11-30")
+        .await
+        .unwrap();
+    assert_eq!(report.spend_from.as_deref(), Some("2026-10-01"));
+    assert_eq!(report.products_from.as_deref(), Some("2026-10-01"));
+    assert_eq!(report.products[0].quantity, 2);
+}
+
+/// The file posted every day goes out an hour after the day ended, before
+/// Google Ads is read for it: its ad columns are left empty and a line
+/// says up to which day the spend is read, where they said 0.00 and a
+/// profit after ads that no ad had cost (#1100).
+#[tokio::test]
+async fn a_file_says_the_days_whose_ad_spend_is_not_read_yet() {
+    let db = shop().await;
+    spend(&db, "EUR", 50_000_000, &[("01tree", 50_000_000)]).await;
+    read_days(&db, "2026-10-01", "2026-11-20").await;
+    tree_sold_on(&db, "a", NOV_1 + 20).await;
+    let day = Period {
+        from: (NOV_1 + 20) * 86_400,
+        to: (NOV_1 + 21) * 86_400,
+    };
+    // 21 November alone: not read yet.
+    let report = ad_report(&db, None, SHOP, day, "2026-11-21", "2026-11-21")
+        .await
+        .unwrap();
+    assert!(report.spend_unread);
+    assert_eq!(report.spend_read_to.as_deref(), Some("2026-11-20"));
+    assert_eq!(report.channel(Paid::GoogleAds).unwrap().spend_cents, None);
+    assert_eq!(
+        report.channel(Paid::GoogleAds).unwrap().after_ads_cents(),
+        None
+    );
+    let file = sales_lines(
+        &db,
+        None,
+        &BTreeMap::new(),
+        SHOP,
+        day,
+        "2026-11-21",
+        "2026-11-21",
+    )
+    .await
+    .unwrap();
+    let lines: Vec<&str> = file.lines().collect();
+    assert_eq!(
+        lines[0],
+        "ad_spend_to,2026-11-20,Google Ads' spend is read up to this day: the days after it count no spend yet,,,,,,,,,,,,,,"
+    );
+    // No spend, no return, nothing after ads: not known.
+    assert_eq!(lines[1], "total,,,EUR,1,1,100.00,0.00,40.00,,,,,,,,");
+    let channel = lines
+        .iter()
+        .find(|line| line.starts_with("channel,google-ads,"))
+        .unwrap();
+    assert!(
+        channel.ends_with(",EUR,1,,100.00,0.00,40.00,,,,,,,,"),
+        "{channel}"
+    );
+
+    // A week that ends on that day: six of its days are read, their spend
+    // is told, and the line says which day is missing.
+    let week = Period {
+        from: (NOV_1 + 14) * 86_400,
+        to: (NOV_1 + 21) * 86_400,
+    };
+    let file = sales_lines(
+        &db,
+        None,
+        &BTreeMap::new(),
+        SHOP,
+        week,
+        "2026-11-15",
+        "2026-11-21",
+    )
+    .await
+    .unwrap();
+    let lines: Vec<&str> = file.lines().collect();
+    assert!(
+        lines[0].starts_with("ad_spend_to,2026-11-20,"),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(
+        lines[1],
+        "total,,,EUR,1,1,100.00,0.00,40.00,50.00,2.00,,-10.00,,,,"
+    );
+
+    // Read since: nothing is said, the day's spend is nothing.
+    read_days(&db, "2026-10-01", "2026-11-21").await;
+    let file = sales_lines(
+        &db,
+        None,
+        &BTreeMap::new(),
+        SHOP,
+        day,
+        "2026-11-21",
+        "2026-11-21",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        file.lines().next().unwrap(),
+        "total,,,EUR,1,1,100.00,0.00,40.00,0.00,,,40.00,,,,"
+    );
+}

@@ -2002,14 +2002,16 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 .collect();
             // By the kind of channel that brought the shopper, the AI
             // assistants one by one.
-            let report = crate::sales_report::ad_report(
+            // On the heap: the report's reading is a large future, and this
+            // function's own is close to what a thread's stack holds.
+            let report = Box::pin(crate::sales_report::ad_report(
                 db,
                 caller.deps.rates,
                 tenant_id,
                 period,
                 &first,
                 &last,
-            )
+            ))
             .await?;
             let kinds = &report.kinds;
             let summed = |sums: &crate::sales_report::kinds::Sums| {

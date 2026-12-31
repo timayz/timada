@@ -373,14 +373,17 @@ async fn on_ads_watch_event<E: Executor>(
         Box::pin(async move {
             execute(
                 tx,
-                "INSERT INTO google_ads_watch (tenant_id, customer_id, next_at)
-                 VALUES (?1, ?2, ?3)
+                "INSERT INTO google_ads_watch (tenant_id, customer_id, next_at, read_from, read_to)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (tenant_id) DO UPDATE SET
-                    customer_id = excluded.customer_id, next_at = excluded.next_at",
+                    customer_id = excluded.customer_id, next_at = excluded.next_at,
+                    read_from = excluded.read_from, read_to = excluded.read_to",
                 (
                     watch.tenant_id.as_str(),
                     watch.customer_id.as_str(),
                     watch.next_at as i64,
+                    watch.read_from.as_str(),
+                    watch.read_to.as_str(),
                 ),
             )
             .await?;
