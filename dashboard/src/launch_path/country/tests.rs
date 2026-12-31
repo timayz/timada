@@ -214,14 +214,30 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
         state(&germany, "shipping").detail,
         "« Paket »: 6.90 €, free from 50.00 €."
     );
-    // The mails have languages of their own: German is not one of them
-    // until the shop picks it, and its shoppers are mailed in the default.
+    // The mails follow the storefront's languages while the shop picked
+    // none of its own: German's shoppers are mailed in German.
+    assert_eq!(state(&germany, "mails_language").state, State::Done);
+    // A list of the shop's own without German leaves its shoppers to the
+    // default language, until German is ticked.
+    let tenancy = timada_tenancy::Command(store.clone());
+    tenancy
+        .set_mail_languages(
+            ALICE,
+            &tenant.id,
+            timada_tenancy::SetMailLanguages {
+                default: "fr".to_owned(),
+                others: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let tenant = tenancy.load_tenant(&tenant.id).await.unwrap().unwrap();
+    let germany = country_path(&store, &db, &tenant, "DE").await.unwrap();
     assert_eq!(state(&germany, "mails_language").state, State::ToDo);
     assert_eq!(
         state(&germany, "mails_language").detail,
-        "The shop does not mail in German: a shopper of Germany gets their sign-in code, their order's confirmation and their parcels' news in English. Tick German among the mails' languages."
+        "The shop does not mail in German: a shopper of Germany gets their sign-in code, their order's confirmation and their parcels' news in French. Tick German among the mails' languages."
     );
-    let tenancy = timada_tenancy::Command(store.clone());
     tenancy
         .set_mail_languages(
             ALICE,

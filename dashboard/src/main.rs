@@ -33,6 +33,7 @@ mod launch_path;
 mod live;
 mod mail;
 mod mail_fault;
+mod mail_languages;
 mod mail_links;
 mod mailroom;
 mod margins;

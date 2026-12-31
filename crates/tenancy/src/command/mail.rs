@@ -1,8 +1,8 @@
 use evento::{Executor, ProjectionAggregate};
 
 use crate::aggregator::{
-    MailBrandingCleared, MailBrandingSet, MailLanguagesSet, MailServerAdded, MailServerChanged,
-    MailServerDeleted, MailServersPicked, MailTemplateReset, MailTemplateSaved,
+    MailBrandingCleared, MailBrandingSet, MailLanguagesFollowed, MailLanguagesSet, MailServerAdded,
+    MailServerChanged, MailServerDeleted, MailServersPicked, MailTemplateReset, MailTemplateSaved,
     MailTemplateTextSaved, ParcelMailsSet,
 };
 use crate::command::MailLogo;
@@ -95,6 +95,10 @@ pub struct SaveMailTemplate {
     /// The plain-text part; `None` or blank derives it from the HTML.
     pub text: Option<String>,
 }
+
+/// How many times the storefront's languages are written again over
+/// another write to the tenant.
+const FOLLOW_ATTEMPTS: usize = 5;
 
 /// The longest footer a shop's mails may carry, in characters.
 pub const MAX_MAIL_FOOTER_LEN: usize = 500;
@@ -337,6 +341,64 @@ impl<E: Executor> super::Command<E> {
             .commit(&self.0)
             .await?;
         Ok(())
+    }
+
+    /// Records the languages the shop's storefront is read in, for its
+    /// mails to follow while it picked none of its own
+    /// ([`set_mail_languages`](Self::set_mail_languages) goes before, and
+    /// stays): `main` is the default, `others` the rest, as codes of the
+    /// list, repeats and `main` dropped. No member asked, so no permission
+    /// applies; the host's saga calls it each time the storefront's
+    /// languages change. Whether it was written: the same languages again,
+    /// and a shop that is gone, are left alone.
+    pub async fn follow_storefront_languages(
+        &self,
+        tenant_id: &str,
+        main: &str,
+        others: &[String],
+        routing_key: Option<String>,
+    ) -> Result<bool, TenancyError> {
+        let default = normalize_language(main)?;
+        let mut others = others
+            .iter()
+            .map(|code| normalize_language(code))
+            .collect::<Result<Vec<_>, _>>()?;
+        others.sort_by_key(|code| language_rank(code));
+        others.dedup();
+        others.retain(|code| *code != default);
+        let mut attempt = 1;
+        loop {
+            let Some(tenant) = self.load_tenant(tenant_id).await? else {
+                return Ok(false);
+            };
+            let same = tenant
+                .storefront_languages
+                .as_ref()
+                .is_some_and(|followed| followed.default == default && followed.others == others);
+            if same {
+                return Ok(false);
+            }
+            let written = tenant
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&MailLanguagesFollowed {
+                    default: default.clone(),
+                    others: others.clone(),
+                })
+                .commit(&self.0)
+                .await;
+            match written {
+                // Another write to the tenant landed first (a member's, or
+                // another node's saga), or this one's outcome is unknown:
+                // read again, the tenant tells.
+                Err(
+                    evento::WriteError::InvalidOriginalVersion | evento::WriteError::Unknown(_),
+                ) if attempt < FOLLOW_ATTEMPTS => {
+                    attempt += 1;
+                }
+                written => return written.map(|_| true).map_err(TenancyError::from),
+            }
+        }
     }
 
     /// Picks the mails about a parcel's journey the shop sends its shoppers

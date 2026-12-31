@@ -94,7 +94,7 @@ where to start.
 | | Every product is translated | each published product has a translation in that language | yes |
 | | Every category is translated | each category shoppers see has one | yes |
 | | Every page is written in the language | no published page is missing there, or still a placeholder (#991) | |
-| | The shop mails its shoppers in the language | the language is one of the mails' (the Mail page has a list of its own, #1108); otherwise a shopper there is mailed in the default language | |
+| | The shop mails its shoppers in the language | the mails follow the storefront's languages, so it is done, until the shop saves a list of its own on the Mail page (#1108): from then on the language has to be one of that list, otherwise a shopper there is mailed in the default language | |
 | Delivery | A shipping method names the country | a method lists it (one that ships everywhere names none: a feed gives a price a country) | yes |
 | | Prices and delivery are in the country's currency | the currency of those methods and of the published products | |
 | Payments | Shoppers there are offered the payment methods they expect | the shop takes payments, and a member's word | yes |

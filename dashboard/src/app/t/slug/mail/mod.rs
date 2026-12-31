@@ -185,9 +185,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map(|code| language_name(code).unwrap_or(code))
         .collect();
     let languages_hint = format!(
-        "Your shop mails each shopper in the language they browse in when it is one of these, and in the default language otherwise. Every mail has a built-in wording in {}: ticking one of them is enough. In another language the built-in wording is English until you word the mail. A mail you worded in the default language alone goes out in that wording to every reader.",
+        "Your shop mails each shopper in the language they browse in when it is one of these, and in the default language otherwise. Every mail has a built-in wording in {}: ticking one of them is enough, and its readers get that wording unless you write your own in their language. In another language a mail goes out in the wording you wrote in the default language, and in the built-in English one until you write any.",
         worded_in.join(", ")
     );
+    // Whether the list below is the storefront's, no other having been saved.
+    let follows_storefront = tenant.mails_follow_storefront();
     // The storefront's languages the mails do not follow.
     let not_mailed = storefront_languages
         .as_ref()
@@ -413,6 +415,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             icon(data: icons::WARNING)
                             alert_description((not_mailed) " Tick them below for their shoppers to be mailed in their language.")
                         )
+                    }
+                    if follows_storefront {
+                        <p class="mb-4 text-sm text-muted-foreground" data-mail-follows-storefront="">
+                            "These are the languages your storefront is read in: your mails follow them, and a language you open there becomes one of these. Saving a list here ends that: your mails then keep the languages you saved."
+                        </p>
                     }
                     <form method="post" action=(href!(languages::save, slug: slug.clone())) class="flex flex-col gap-4">
                         field(

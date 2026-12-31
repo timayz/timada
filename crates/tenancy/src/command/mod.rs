@@ -49,12 +49,12 @@ use crate::aggregator::api_key::{
 use crate::aggregator::{
     Accepted, Claimed, CompanyLinked, CompanyUnlinked, Created, Deleted, DeletionCancelled,
     DeletionRequested, MailBrandingCleared, MailBrandingSet, MailClaimed, MailDeferred, MailFailed,
-    MailLanguagesSet, MailSent, MailServerAdded, MailServerChanged, MailServerDeleted,
-    MailServersPicked, MailTemplateReset, MailTemplateSaved, MailTemplateTextSaved,
-    MailUndeliverable, MediaQuotaSet, MemberGranted, MemberRevoked, MemberRoleChanged,
-    ParcelMailsSet, PaymentsConfigured, PaymentsForgotten, PaymentsStopped, Released, Renamed,
-    Resumed, Revoked, RoleDefined, RoleRemoved, RoleUpdated, SeatGranted, SeatRefused, Sent,
-    Suspended,
+    MailLanguagesFollowed, MailLanguagesSet, MailSent, MailServerAdded, MailServerChanged,
+    MailServerDeleted, MailServersPicked, MailTemplateReset, MailTemplateSaved,
+    MailTemplateTextSaved, MailUndeliverable, MediaQuotaSet, MemberGranted, MemberRevoked,
+    MemberRoleChanged, ParcelMailsSet, PaymentsConfigured, PaymentsForgotten, PaymentsStopped,
+    Released, Renamed, Resumed, Revoked, RoleDefined, RoleRemoved, RoleUpdated, SeatGranted,
+    SeatRefused, Sent, Suspended,
 };
 use crate::value_object::{
     ROLE_OWNER, api_key_id, api_key_scope_implies, implies, invitation_id, tenant_slug_id,
@@ -116,8 +116,13 @@ pub struct TenantState {
     /// The server the shop's marketing goes out through; `None`: no
     /// marketing goes out. Read it through [`TenantState::marketing_server`].
     pub marketing_server_id: Option<String>,
-    /// The languages the shop mails in, once picked; English until then.
+    /// The languages the shop mails in, once picked; its storefront's
+    /// until then ([`storefront_languages`](Self::storefront_languages)).
     pub mail_languages: Option<MailLanguages>,
+    /// The languages the storefront is read in, as the mails follow them
+    /// while the shop picked none of its own; `None` while the storefront
+    /// set none either, and the mails are in English.
+    pub storefront_languages: Option<FollowedLanguages>,
     /// The merchant's wording of the shop's mails, by
     /// [`ShopMailKind`](crate::ShopMailKind) key and language code. A mail
     /// not here is sent in the built-in wording.
@@ -256,17 +261,28 @@ pub struct MailLanguages {
     pub set_at: u64,
 }
 
+/// The languages a shop's storefront is read in, as its mails follow them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub struct FollowedLanguages {
+    /// The storefront's main language.
+    pub default: String,
+    /// The other languages it is read in, a country's wording counted as
+    /// its language, without `default`.
+    pub others: Vec<String>,
+}
+
 /// Whose wording a mail goes out in to the readers of one language
 /// ([`TenantState::mail_wording_for`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailWording<'a> {
     /// The merchant's, written in that language.
     Own,
-    /// The merchant's wording of the shop's default language, named here:
-    /// it goes before the built-in one of the reader's language.
-    DefaultLanguage(&'a str),
     /// The built-in one, in that language.
     BuiltIn,
+    /// The merchant's wording of the shop's default language, named here:
+    /// this build has no wording in the reader's language, and the
+    /// merchant's goes before the built-in English one.
+    DefaultLanguage(&'a str),
     /// The built-in one, in English: this build has none in that language.
     BuiltInEnglish,
 }
@@ -508,6 +524,7 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
         .handler(on_aliexpress_duty_paid_set())
         .handler(on_aliexpress_replacement_days_set())
         .handler(on_mail_languages_set())
+        .handler(on_mail_languages_followed())
         .handler(on_mail_template_saved())
         .handler(on_mail_template_text_saved())
         .handler(on_mail_template_reset())
@@ -519,8 +536,9 @@ pub fn tenant_projection<E: Executor>() -> Projection<E, TenantState> {
         .handler(on_deleted())
         // The state gained `parcel_mails`, then kept the ones off instead,
         // then `aliexpress_duty_paid`, then `former_slugs`, then `deletion`
-        // and `deleted_at`, then `aliexpress_replacement_days`.
-        .revision(6)
+        // and `deleted_at`, then `aliexpress_replacement_days`, then
+        // `storefront_languages`.
+        .revision(7)
         .strict()
 }
 
@@ -950,20 +968,34 @@ impl TenantState {
     }
 
     /// The language the shop mails in when a shopper's is not one of its
-    /// others, or unknown: the one it picked, else English.
+    /// others, or unknown: the one it picked, else its storefront's main
+    /// one, else English.
     pub fn mail_default_language(&self) -> &str {
-        self.mail_languages
-            .as_ref()
-            .map_or(crate::DEFAULT_LANGUAGE, |languages| &languages.default)
+        match (&self.mail_languages, &self.storefront_languages) {
+            (Some(picked), _) => &picked.default,
+            (None, Some(followed)) => &followed.default,
+            (None, None) => crate::DEFAULT_LANGUAGE,
+        }
     }
 
-    /// Every language the shop mails in, the default first.
+    /// Every language the shop mails in, the default first: the ones it
+    /// picked, else the ones its storefront is read in.
     pub fn mail_languages(&self) -> Vec<&str> {
         let mut languages = vec![self.mail_default_language()];
-        if let Some(picked) = &self.mail_languages {
-            languages.extend(picked.others.iter().map(String::as_str));
+        match (&self.mail_languages, &self.storefront_languages) {
+            (Some(picked), _) => languages.extend(picked.others.iter().map(String::as_str)),
+            (None, Some(followed)) => {
+                languages.extend(followed.others.iter().map(String::as_str));
+            }
+            (None, None) => {}
         }
         languages
+    }
+
+    /// Whether the mails' languages are the storefront's, the shop having
+    /// picked none of its own: they change when the storefront's do.
+    pub fn mails_follow_storefront(&self) -> bool {
+        self.mail_languages.is_none() && self.storefront_languages.is_some()
     }
 
     /// Whether the shop mails in `language`.
@@ -992,39 +1024,58 @@ impl TenantState {
             .get(&(kind.key().to_owned(), language.to_owned()))
     }
 
-    /// The wording `kind` goes out in to a shopper speaking `language`:
-    /// theirs when the shop mails in it and worded it, else the default
-    /// language's, else `None` for the built-in wording. A shopper whose
-    /// language is unknown gets the default language's.
+    /// The merchant's wording `kind` goes out in to a shopper speaking
+    /// `language`, `None` for the built-in one:
+    ///
+    /// 1. theirs, when the shop mails in it and worded the mail in it;
+    /// 2. else the built-in one of their language, when the shop mails in
+    ///    it and this build words it ([`ShopMailKind::WORDED_IN`]): a
+    ///    German reader is better served by the built-in German than by
+    ///    the merchant's French;
+    /// 3. else the default language's, when the merchant worded it;
+    /// 4. else the built-in one.
+    ///
+    /// A shopper whose language is unknown, or not one the shop mails in,
+    /// gets the default language's.
+    ///
+    /// [`ShopMailKind::WORDED_IN`]: crate::ShopMailKind::WORDED_IN
     pub fn mail_template_for(
         &self,
         kind: crate::ShopMailKind,
         language: Option<&str>,
     ) -> Option<&MailTemplate> {
-        language
-            .and_then(|language| self.mail_template_in(kind, language))
-            .or_else(|| self.mail_template_in(kind, self.mail_default_language()))
+        let default = self.mail_default_language();
+        match language.filter(|language| self.mails_in(language)) {
+            Some(theirs) => self.mail_template_in(kind, theirs).or_else(|| {
+                if crate::ShopMailKind::WORDED_IN.contains(&theirs) {
+                    None
+                } else {
+                    self.mail_template_in(kind, default)
+                }
+            }),
+            None => self.mail_template_in(kind, default),
+        }
     }
 
     /// The language `kind` goes out in to a shopper who reads `language`
-    /// (as the storefront reported it, if it did): the one of the wording
-    /// [`mail_template_for`](Self::mail_template_for) picks when the
-    /// merchant wrote one, else the shopper's when the shop mails in it,
-    /// else the shop's default. What the mail carries besides its wording
-    /// (an amount, a day written out) is written as this language does.
+    /// (as the storefront reported it, if it did): the shopper's when the
+    /// shop mails in it, but the default's when only the merchant's
+    /// wording of the default language stands in for it
+    /// ([`mail_template_for`](Self::mail_template_for)'s third rule); the
+    /// shop's default for any other shopper. What the mail carries besides
+    /// its wording (an amount, a day written out) is written as this
+    /// language does.
     pub fn mail_language_for<'a>(
         &'a self,
         kind: crate::ShopMailKind,
         language: Option<&'a str>,
     ) -> &'a str {
         let default = self.mail_default_language();
-        let theirs = language.filter(|language| self.mails_in(language));
-        match theirs {
-            Some(theirs) if self.mail_template_in(kind, theirs).is_some() => theirs,
-            // The merchant worded the default language only: that wording
-            // goes out, rather than the built-in one of the shopper's.
-            _ if self.mail_template_in(kind, default).is_some() => default,
-            Some(theirs) => theirs,
+        match language.filter(|language| self.mails_in(language)) {
+            Some(theirs) => match self.mail_wording_for(kind, theirs) {
+                MailWording::DefaultLanguage(_) => default,
+                MailWording::Own | MailWording::BuiltIn | MailWording::BuiltInEnglish => theirs,
+            },
             None => default,
         }
     }
@@ -1036,10 +1087,10 @@ impl TenantState {
         let default = self.mail_default_language();
         if self.mail_template_in(kind, language).is_some() {
             MailWording::Own
-        } else if language != default && self.mail_template_in(kind, default).is_some() {
-            MailWording::DefaultLanguage(default)
         } else if crate::ShopMailKind::WORDED_IN.contains(&language) {
             MailWording::BuiltIn
+        } else if language != default && self.mail_template_in(kind, default).is_some() {
+            MailWording::DefaultLanguage(default)
         } else {
             MailWording::BuiltInEnglish
         }
@@ -1111,6 +1162,18 @@ async fn on_mail_languages_set(
         others: event.data.others.to_owned(),
         set_by: event.data.set_by.to_owned(),
         set_at: event.timestamp,
+    });
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_mail_languages_followed(
+    event: Event<MailLanguagesFollowed>,
+    tenant: &mut TenantState,
+) -> anyhow::Result<()> {
+    tenant.storefront_languages = Some(FollowedLanguages {
+        default: event.data.default.to_owned(),
+        others: event.data.others.to_owned(),
     });
     Ok(())
 }

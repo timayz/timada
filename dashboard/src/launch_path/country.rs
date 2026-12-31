@@ -429,14 +429,17 @@ pub async fn country_path(
         .fix("Pages", Fix::Section("pages")),
     );
 
-    // The mails have languages of their own (the Mail page): a shopper who
-    // reads one the shop does not mail in gets the default language's.
+    // The mails follow the storefront's languages until the shop picks
+    // their own (the Mail page): from then on a shopper who reads one the
+    // shop does not mail in gets the default language's.
     let mails_missing = match &language {
         None => Some(not_yet()),
-        Some(language) if !tenant.mails_in(language) => Some(format!(
-            "The shop does not mail in {in_language}: a shopper of {name} gets their sign-in code, their order's confirmation and their parcels' news in {}. Tick {in_language} among the mails' languages.",
-            named(tenant.mail_default_language())
-        )),
+        Some(language) if tenant.mail_languages.is_some() && !tenant.mails_in(language) => {
+            Some(format!(
+                "The shop does not mail in {in_language}: a shopper of {name} gets their sign-in code, their order's confirmation and their parcels' news in {}. Tick {in_language} among the mails' languages.",
+                named(tenant.mail_default_language())
+            ))
+        }
         Some(_) => None,
     };
     steps.push(

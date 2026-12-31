@@ -740,8 +740,14 @@ pub async fn send_rendered_via(
 /// The languages the storefront is read in (`storefront`: its main one
 /// and the others, a country's wording counted as its language) that the
 /// shop does not mail in, in the storefront's order: a shopper who reads
-/// one of them is mailed in the shop's default language.
+/// one of them is mailed in the shop's default language. None for a shop
+/// that picked no languages for its mails: they follow the storefront's
+/// ([`crate::mail_languages`]), a moment after each change, and that moment
+/// is not worth a warning.
 pub fn not_mailed_in(shop: &TenantState, storefront: &timada_pages::ShopLanguages) -> Vec<String> {
+    if shop.mail_languages.is_none() {
+        return Vec::new();
+    }
     std::iter::once(storefront.main.clone())
         .chain(storefront.spoken())
         .filter(|language| !language.is_empty() && !shop.mails_in(language))
@@ -1557,13 +1563,11 @@ mod tests {
             others: others.iter().map(|code| (*code).to_owned()).collect(),
             countries: countries.iter().map(|code| (*code).to_owned()).collect(),
         };
-        // A shop that never picked the languages of its mails mails in
-        // English: not even its main language is one of them.
+        // The mails of a shop that never picked their languages follow the
+        // storefront's: none is left out.
         let mut shop = acme();
-        assert_eq!(
-            not_mailed_in(&shop, &storefront(&["de"], &[])),
-            ["fr", "de"]
-        );
+        assert!(not_mailed_in(&shop, &storefront(&["de"], &[])).is_empty());
+        assert_eq!(not_mailed_notice(&shop, &storefront(&["de"], &[])), None);
         shop.mail_languages = Some(timada_tenancy::MailLanguages {
             default: "fr".to_owned(),
             others: vec!["nl".to_owned()],
@@ -2013,7 +2017,7 @@ mod tests {
         let mut shop = acme();
         shop.mail_languages = Some(timada_tenancy::MailLanguages {
             default: "en".into(),
-            others: vec!["de".into(), "nl".into()],
+            others: vec!["de".into(), "nl".into(), "pt".into()],
             ..Default::default()
         });
         let in_language = |language: Option<&str>| {
@@ -2030,16 +2034,20 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // The merchant worded the default language only: that wording goes
-        // to a German reader too, its amounts written as it is.
+        // The merchant worded the default language only: a German reader
+        // still gets the built-in German, and a Portuguese one, whose
+        // language the build has no wording for, the merchant's English,
+        // its amounts written as it is.
         let total = "Total {{ order.total }}";
         shop.mail_templates.insert(
             (kind.key().into(), "en".into()),
             worded(total, "<p>Thanks</p>"),
         );
-        send_order_confirmation(&cx, &shop, &in_language(Some("de")), None)
-            .await
-            .unwrap();
+        for language in ["de", "pt"] {
+            send_order_confirmation(&cx, &shop, &in_language(Some(language)), None)
+                .await
+                .unwrap();
+        }
         // Worded in Dutch as well.
         shop.mail_templates.insert(
             (kind.key().into(), "nl".into()),
@@ -2055,9 +2063,11 @@ mod tests {
         assert!(text(0).contains("22,50 €"), "{}", text(0));
         assert!(text(1).contains("€22.50"), "{}", text(1));
         assert!(text(2).contains("€22.50"), "{}", text(2));
-        assert_eq!(sent[3].subject(), "Total €22.50");
+        assert_eq!(sent[3].subject(), "Ihre Bestellung K7Q4-MZP2 bei Acme Tea");
+        assert!(text(3).contains("22,50 €"), "{}", text(3));
+        assert_eq!(sent[4].subject(), "Total €22.50");
         // A subject keeps no non-breaking space.
-        assert_eq!(sent[4].subject(), "Total € 22,50");
+        assert_eq!(sent[5].subject(), "Total € 22,50");
     }
 
     #[tokio::test]
