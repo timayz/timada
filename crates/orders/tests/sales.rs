@@ -4,9 +4,10 @@ use common::*;
 use timada_catalog::CreateCategory;
 use timada_core::db::Db;
 use timada_orders::{
-    BEST_SELLERS, Command, OrderCosts, OrderLine, Period, SALES_BY_CATEGORY, SALES_BY_LANDING,
-    SALES_BY_PRODUCT_SOURCE, SALES_BY_SOURCE, SALES_TOTALS, best_sellers, read_model_subscription,
-    sales_by_category, sales_by_product_source, sales_by_source, sales_totals,
+    BEST_SELLERS, Command, OrderCosts, OrderLine, Period, SALES_BY_CATEGORY, SALES_BY_CATEGORY_IN,
+    SALES_BY_LANDING, SALES_BY_PRODUCT_IN, SALES_BY_PRODUCT_SOURCE, SALES_BY_SOURCE, SALES_TOTALS,
+    best_sellers, read_model_subscription, sales_by_category, sales_by_category_in,
+    sales_by_product_in, sales_by_product_source, sales_by_source, sales_totals,
 };
 
 const EVER: Period = Period {
@@ -211,6 +212,66 @@ async fn a_period_s_sales_are_summed_by_currency_product_category_and_source() {
         assert!(
             plan.iter()
                 .any(|line| line.contains("SEARCH") && line.contains(index)),
+            "{plan:?}"
+        );
+        assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
+    }
+
+    // The same sales as the country they were delivered in sold them
+    // (#1101): all of them where they went, none anywhere else.
+    let there = sales_by_product_in(&pool, TENANT, EVER, "FR")
+        .await
+        .unwrap();
+    assert_eq!(there.len(), 2);
+    let mugs = there.iter().find(|row| row.product_id == mug).unwrap();
+    assert_eq!(
+        (
+            mugs.quantity,
+            mugs.costed_quantity,
+            mugs.costed_sales_cents,
+            mugs.profit_cents
+        ),
+        (3, 2, 2500, 1700)
+    );
+    let filed = sales_by_category_in(&pool, TENANT, EVER, "FR")
+        .await
+        .unwrap();
+    let kitchens = filed
+        .iter()
+        .find(|row| row.category_id.as_deref() == Some(kitchen.id.as_str()))
+        .unwrap();
+    assert_eq!(
+        (
+            kitchens.costed_quantity,
+            kitchens.costed_sales_cents,
+            kitchens.profit_cents
+        ),
+        (2, 2500, 1700)
+    );
+    assert!(
+        sales_by_product_in(&pool, TENANT, EVER, "DE")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sales_by_category_in(&pool, TENANT, EVER, "DE")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for statement in [SALES_BY_PRODUCT_IN, SALES_BY_CATEGORY_IN] {
+        let plan: Vec<(i64, i64, i64, String)> = pool
+            .fetch_all(
+                &format!("EXPLAIN QUERY PLAN {statement}"),
+                (TENANT, 0i64, i64::MAX, "FR"),
+            )
+            .await
+            .unwrap();
+        let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH") && line.contains("orders_sale_lines_placed")),
             "{plan:?}"
         );
         assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");

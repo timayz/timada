@@ -813,6 +813,23 @@ async fn a_countrys_campaign_is_tuned_alone() {
         .await
         .unwrap();
     rig.catch_up().await;
+    // Germany sold three of the category's trees: 90.00 that left 30.00.
+    rig.db
+        .execute(
+            "INSERT INTO catalog_product_categories (tenant_id, product_id, category_id)
+             VALUES (?1, 'kratzbaum', '01CAT')",
+            (rig.shop.as_str(),),
+        )
+        .await
+        .unwrap();
+    delivered(
+        &rig,
+        "de-1",
+        ("DE", "EUR"),
+        "kratzbaum",
+        (3, 9_000, Some(3_000)),
+    )
+    .await;
 
     let germany = timada_google::country_tuning_id(&rig.shop, "DE");
     connections
@@ -852,12 +869,13 @@ async fn a_countrys_campaign_is_tuned_alone() {
     let round = connections.load_tuning(&germany).await.unwrap().unwrap();
     let last = round.last_round.unwrap();
     assert_eq!(last.error, None);
-    // The shop sells in two countries: the round says what it could not
-    // read country by country.
+    // The round says whose break-evens it was held to (#1101): Germany's
+    // own, from what was delivered there.
     assert!(
         last.notes
             .iter()
-            .any(|note| note.contains("not a country's alone")),
+            .any(|note| note.starts_with("Every break-even is Germany's own")
+                && note.contains("counted over every country")),
         "{:?}",
         last.notes
     );
@@ -912,6 +930,106 @@ async fn a_countrys_campaign_is_tuned_alone() {
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+/// A line of `units` of `product` sold for `sales` and leaving `profit`
+/// (`None` when its cost is not known), in an order delivered in
+/// `country` the day before `now`.
+async fn delivered(
+    rig: &Rig,
+    order: &str,
+    (country, currency): (&str, &str),
+    product: &str,
+    (units, sales, profit): (i64, i64, Option<i64>),
+) {
+    let placed = (rig.now - DAY) as i64;
+    rig.db
+        .execute(
+            "INSERT INTO orders_sales (tenant_id, order_id, placed_at, currency, counted,
+                total_cents, refunded_cents, item_count, profit_cents, source, country)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, 0, ?6, ?7, NULL, ?8)",
+            (
+                rig.shop.as_str(),
+                order,
+                placed,
+                currency,
+                sales,
+                units,
+                profit,
+                country,
+            ),
+        )
+        .await
+        .unwrap();
+    rig.db
+        .execute(
+            "INSERT INTO orders_sale_lines (tenant_id, order_id, line, placed_at, currency,
+                counted, product_id, name, quantity, amount_cents, profit_cents)
+             VALUES (?1, ?2, 0, ?3, ?4, 1, ?5, 'Kratzbaum', ?6, ?7, ?8)",
+            (
+                rig.shop.as_str(),
+                order,
+                placed,
+                currency,
+                product,
+                units,
+                sales,
+                profit,
+            ),
+        )
+        .await
+        .unwrap();
+}
+
+/// A country's break-evens are told by what was delivered there alone
+/// (#1101): a product from its first sale that knows what it left, a
+/// category from three, and nothing from what another country bought.
+#[tokio::test]
+async fn a_countrys_break_evens_are_read_from_what_it_was_delivered() {
+    let rig = Rig::new().await;
+    let period = timada_orders::Period {
+        from: 0,
+        to: i64::MAX,
+    };
+    rig.db
+        .execute(
+            "INSERT INTO catalog_product_categories (tenant_id, product_id, category_id)
+             VALUES (?1, 'tree', '01CAT'), (?1, 'bed', '02CAT')",
+            (rig.shop.as_str(),),
+        )
+        .await
+        .unwrap();
+    // Germany: three trees sold 90.00 that left 30.00, one more whose
+    // cost nobody said, and a bed that left nothing.
+    delivered(&rig, "de-1", ("DE", "EUR"), "tree", (3, 9_000, Some(3_000))).await;
+    delivered(&rig, "de-2", ("DE", "EUR"), "tree", (1, 3_000, None)).await;
+    delivered(&rig, "de-3", ("DE", "EUR"), "bed", (1, 2_000, Some(0))).await;
+    // France: the same tree leaves twice as much there.
+    delivered(&rig, "fr-1", ("FR", "EUR"), "tree", (2, 6_000, Some(4_000))).await;
+
+    let germany = CountryEvens::read(&rig.db, &rig.shop, period, "DE")
+        .await
+        .unwrap();
+    // 90.00 sold for 30.00 left: 3.00 for 1.
+    assert_eq!(germany.products.get("tree"), Some(&300));
+    assert_eq!(germany.categories.get("01CAT"), Some(&300));
+    // Sold at no margin: no return pays for it, and none is told.
+    assert_eq!(germany.products.get("bed"), None);
+    assert_eq!(germany.categories.get("02CAT"), None);
+
+    let france = CountryEvens::read(&rig.db, &rig.shop, period, "FR")
+        .await
+        .unwrap();
+    assert_eq!(france.products.get("tree"), Some(&150));
+    // Two units are one product's price, not a category's.
+    assert_eq!(france.categories.get("01CAT"), None);
+
+    assert_eq!(
+        CountryEvens::read(&rig.db, &rig.shop, period, "IT")
+            .await
+            .unwrap(),
+        CountryEvens::default()
     );
 }
 

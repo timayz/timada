@@ -501,6 +501,102 @@ pub const SALES_BY_PRODUCT_SOURCE: &str = "SELECT l.currency AS currency,
      GROUP BY l.currency, l.product_id, s.source
      ORDER BY sales_cents DESC, l.product_id, s.source";
 
+/// What one product sold over a period in the orders delivered in one
+/// country, by the channel that brought the shopper, in one currency.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct ProductCountrySales {
+    pub currency: String,
+    pub product_id: String,
+    /// `source / medium`; `None` gathers the orders whose storefront did
+    /// not say.
+    pub source: Option<String>,
+    pub quantity: i64,
+    /// How many of them know what they left, what those were sold for and
+    /// what they left.
+    pub costed_quantity: i64,
+    pub costed_sales_cents: i64,
+    pub profit_cents: i64,
+}
+
+/// What each product of a tenant sold over `period` in the orders
+/// delivered in `country` (two letters, upper case), a row a channel: what
+/// a country's own campaign is tuned on, where the shop's sales whole
+/// would let one country's prices and costs speak for another's.
+pub async fn sales_by_product_in(
+    db: &Db,
+    tenant_id: &str,
+    period: Period,
+    country: &str,
+) -> anyhow::Result<Vec<ProductCountrySales>> {
+    db.fetch_all(
+        SALES_BY_PRODUCT_IN,
+        (tenant_id, period.from, period.to, country),
+    )
+    .await
+}
+
+/// See [`sales_by_product_in`]. The period's lines, each finding its order
+/// by the order's whole key, as [`SALES_BY_PRODUCT_SOURCE`] does.
+pub const SALES_BY_PRODUCT_IN: &str = "SELECT l.currency AS currency,
+        l.product_id AS product_id, s.source AS source,
+        sum(l.quantity) AS quantity,
+        sum(CASE WHEN l.profit_cents IS NOT NULL THEN l.quantity ELSE 0 END) AS costed_quantity,
+        sum(CASE WHEN l.profit_cents IS NOT NULL THEN l.amount_cents ELSE 0 END)
+            AS costed_sales_cents,
+        sum(coalesce(l.profit_cents, 0)) AS profit_cents
+     FROM orders_sale_lines l INDEXED BY orders_sale_lines_placed
+     JOIN orders_sales s INDEXED BY sqlite_autoindex_orders_sales_1
+        ON s.tenant_id = l.tenant_id AND s.order_id = l.order_id
+     WHERE l.tenant_id = ?1 AND l.placed_at >= ?2 AND l.placed_at < ?3 AND l.counted = 1
+        AND s.country = ?4
+     GROUP BY l.currency, l.product_id, s.source
+     ORDER BY l.product_id, l.currency, s.source";
+
+/// What the products of one category sold over a period in the orders
+/// delivered in one country, in one currency.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct CategoryCountrySales {
+    pub currency: String,
+    /// `None` gathers what was sold of products in no category.
+    pub category_id: Option<String>,
+    pub costed_quantity: i64,
+    pub costed_sales_cents: i64,
+    pub profit_cents: i64,
+}
+
+/// [`sales_by_category`] for the orders delivered in `country` alone, with
+/// what the lines that know what they left were sold for: a category's
+/// break-even there.
+pub async fn sales_by_category_in(
+    db: &Db,
+    tenant_id: &str,
+    period: Period,
+    country: &str,
+) -> anyhow::Result<Vec<CategoryCountrySales>> {
+    db.fetch_all(
+        SALES_BY_CATEGORY_IN,
+        (tenant_id, period.from, period.to, country),
+    )
+    .await
+}
+
+/// See [`sales_by_category_in`].
+pub const SALES_BY_CATEGORY_IN: &str =
+    "SELECT l.currency AS currency, pc.category_id AS category_id,
+        sum(CASE WHEN l.profit_cents IS NOT NULL THEN l.quantity ELSE 0 END) AS costed_quantity,
+        sum(CASE WHEN l.profit_cents IS NOT NULL THEN l.amount_cents ELSE 0 END)
+            AS costed_sales_cents,
+        sum(coalesce(l.profit_cents, 0)) AS profit_cents
+     FROM orders_sale_lines l INDEXED BY orders_sale_lines_placed
+     JOIN orders_sales s INDEXED BY sqlite_autoindex_orders_sales_1
+        ON s.tenant_id = l.tenant_id AND s.order_id = l.order_id
+     LEFT JOIN catalog_product_categories pc
+        ON pc.tenant_id = l.tenant_id AND pc.product_id = l.product_id
+     WHERE l.tenant_id = ?1 AND l.placed_at >= ?2 AND l.placed_at < ?3 AND l.counted = 1
+        AND s.country = ?4
+     GROUP BY l.currency, pc.category_id
+     ORDER BY pc.category_id, l.currency";
+
 /// The next shop, after `after` in the order of their ids, that ever sold
 /// something (`""` starts from the first): one step of a walk over the
 /// shops with sales, a seek each, however many lines each one has.
