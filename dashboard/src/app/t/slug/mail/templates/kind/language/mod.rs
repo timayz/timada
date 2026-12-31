@@ -340,6 +340,22 @@ async fn editor(
     let name = language_name(language).unwrap_or(language);
     let title = format!("{} · {} · Mail · {}", kind.label(), name, tenant.name);
     let edited = tenant.mail_template_in(kind, language).is_some();
+    // Whose wording its readers get, said above the editor.
+    let goes_out = match tenant.mail_wording_for(kind, language) {
+        timada_tenancy::MailWording::Own => format!("In {name} it goes out in your wording."),
+        timada_tenancy::MailWording::DefaultLanguage(default) => {
+            let default = language_name(default).unwrap_or(default);
+            format!(
+                "In {name} it goes out in the wording you wrote in {default}, your default language, not in the built-in one below. Save a wording here, the built-in one as it is or your own, for its readers to get it in {name}."
+            )
+        }
+        timada_tenancy::MailWording::BuiltIn => {
+            format!("In {name} it goes out in the built-in wording.")
+        }
+        timada_tenancy::MailWording::BuiltInEnglish => format!(
+            "In {name} it goes out in the built-in wording, which is English: none is written in {name} yet."
+        ),
+    };
     let is_default = tenant.mail_default_language() == language;
     // The same mail in the shop's other languages.
     let siblings: Vec<(String, &str, bool)> = tenant
@@ -368,7 +384,7 @@ async fn editor(
             notice(error: error, message: message)
 
             <p class="mb-4 text-sm text-muted-foreground">
-                if edited { "In " (name) " it goes out in your wording." } else { "In " (name) " it goes out in the built-in wording." }
+                <span data-mail-goes-out="">(&goes_out)</span>
                 if is_default { " Shoppers whose language the shop does not mail in get this one." }
             </p>
             if siblings.len() > 1 {

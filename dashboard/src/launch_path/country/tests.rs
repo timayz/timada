@@ -93,6 +93,7 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
             "products_translated",
             "categories_translated",
             "pages_translated",
+            "mails_language",
             "shipping",
             "currency",
             "country_payments",
@@ -212,6 +213,32 @@ async fn a_country_reads_its_own_path_and_keeps_its_own_words() {
     assert_eq!(
         state(&germany, "shipping").detail,
         "« Paket »: 6.90 €, free from 50.00 €."
+    );
+    // The mails have languages of their own: German is not one of them
+    // until the shop picks it, and its shoppers are mailed in the default.
+    assert_eq!(state(&germany, "mails_language").state, State::ToDo);
+    assert_eq!(
+        state(&germany, "mails_language").detail,
+        "The shop does not mail in German: a shopper of Germany gets their sign-in code, their order's confirmation and their parcels' news in English. Tick German among the mails' languages."
+    );
+    let tenancy = timada_tenancy::Command(store.clone());
+    tenancy
+        .set_mail_languages(
+            ALICE,
+            &tenant.id,
+            timada_tenancy::SetMailLanguages {
+                default: "fr".to_owned(),
+                others: vec!["de".to_owned()],
+            },
+        )
+        .await
+        .unwrap();
+    let tenant = tenancy.load_tenant(&tenant.id).await.unwrap().unwrap();
+    let germany = country_path(&store, &db, &tenant, "DE").await.unwrap();
+    assert_eq!(state(&germany, "mails_language").state, State::Done);
+    assert_eq!(
+        state(&germany, "mails_language").detail,
+        "The shop's mails go out in German."
     );
     // A word on what timada can tell is missing changes nothing; one it
     // cannot check is kept, for Germany alone.

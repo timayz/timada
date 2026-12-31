@@ -2,8 +2,8 @@ mod common;
 
 use common::*;
 use timada_tenancy::{
-    DefineRole, MAX_MAIL_SERVERS, MailLogo, PickMailServers, SaveMailServer, SaveMailTemplate,
-    SetMailBranding, SetMailLanguages, ShopMailKind, TenancyError,
+    DefineRole, MAX_MAIL_SERVERS, MailLogo, MailWording, PickMailServers, SaveMailServer,
+    SaveMailTemplate, SetMailBranding, SetMailLanguages, ShopMailKind, TenancyError,
 };
 
 fn role(name: &str, permission: &str) -> DefineRole {
@@ -743,6 +743,16 @@ async fn a_mail_is_worded_per_language() {
     assert_eq!(subject(Some("fr")), Some("Code pour {{ shop.name }}"));
     assert_eq!(subject(Some("de")), Some("Code for {{ shop.name }}"));
     assert_eq!(subject(None), Some("Code for {{ shop.name }}"));
+    // The same, named for the page that tells the merchant.
+    assert_eq!(state.mail_wording_for(kind, "fr"), MailWording::Own);
+    assert_eq!(
+        state.mail_wording_for(ShopMailKind::OrderPaid, "fr"),
+        MailWording::BuiltIn
+    );
+    assert_eq!(
+        state.mail_wording_for(ShopMailKind::OrderPaid, "pt"),
+        MailWording::BuiltInEnglish
+    );
     // Another mail, worded in French only: an English speaker gets the
     // built-in wording, not the French one.
     cmd.save_mail_template(
@@ -778,6 +788,13 @@ async fn a_mail_is_worded_per_language() {
     let state = cmd.load_tenant(&tenant.id).await.unwrap().unwrap();
     assert!(state.mail_template_in(kind, "fr").is_none());
     assert!(state.mail_template_in(kind, "en").is_some());
+    // French readers now get the English wording the merchant wrote,
+    // before the built-in French one.
+    assert_eq!(
+        state.mail_wording_for(kind, "fr"),
+        MailWording::DefaultLanguage("en")
+    );
+    assert_eq!(state.mail_language_for(kind, Some("fr")), "en");
     let changes = |language: &str| -> Vec<bool> {
         state
             .mail_template_changes(kind, language)

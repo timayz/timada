@@ -31,12 +31,16 @@ use super::announcements::pages;
 use super::pages::page_id::{page_id, translations};
 use super::{TenantAccess, TenantNav, require_tenant, slug};
 use crate::app::auth::Flash;
+use crate::components::alert::{AlertVariant, alert, alert_description};
 use crate::components::button::button;
 use crate::components::checkbox::checkbox;
 use crate::components::field::{field, field_description, field_label};
 use crate::components::select::select;
 use crate::language_pages::{self, ToWrite};
-use crate::ui::{LINK, Shell, Tone, document, notice, page_header, section_card, status_badge};
+use crate::ui::{
+    LINK, Shell, Tone, document, icons, notice, page_header, section_card, status_badge,
+};
+use topcoat::icon::icon;
 
 #[topcoat::router::query_params(error = bad_request)]
 struct LanguagesQuery {
@@ -82,6 +86,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let TenantAccess { tenant, .. } = access;
     let slug = tenant.slug.clone();
     let title = format!("Languages · {}", tenant.name);
+    // The mails have languages of their own: said here, where a language
+    // is opened, while they do not follow.
+    let not_mailed = (state == "set")
+        .then(|| crate::mail::not_mailed_notice(&tenant, &languages))
+        .flatten();
+    let mail_url = super::mail::mail_tab_url(cx, &slug, super::mail::Tab::Mails, None, None);
     let for_countries = languages.countries;
     let country_limit = format!(
         "Up to {MAX_LANGUAGE_COUNTRIES}. Each has its own addresses, which search engines are told are that country's, and shows the country's prices where you price it apart. It says only what the country says differently: the rest is read from its language, whether your storefront is read in that one alone or not. Taken off, its addresses lead to the same pages in its language, still at the country's prices."
@@ -182,6 +192,15 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     </fieldset>
                 </form>
             )
+
+            if let Some(not_mailed) = &not_mailed {
+                alert(
+                    variant: AlertVariant::Warning,
+                    attrs: attributes! { role="note" class="mb-6" data-languages-not-mailed="" },
+                    icon(data: icons::WARNING)
+                    alert_description((not_mailed) " " <a class=(LINK) href=(&mail_url)>"Choose the mails' languages"</a>)
+                )
+            }
 
             if !pages_left.is_empty() {
                 section_card(

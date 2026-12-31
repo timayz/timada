@@ -256,6 +256,21 @@ pub struct MailLanguages {
     pub set_at: u64,
 }
 
+/// Whose wording a mail goes out in to the readers of one language
+/// ([`TenantState::mail_wording_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailWording<'a> {
+    /// The merchant's, written in that language.
+    Own,
+    /// The merchant's wording of the shop's default language, named here:
+    /// it goes before the built-in one of the reader's language.
+    DefaultLanguage(&'a str),
+    /// The built-in one, in that language.
+    BuiltIn,
+    /// The built-in one, in English: this build has none in that language.
+    BuiltInEnglish,
+}
+
 /// The merchant's wording of one mail.
 #[derive(Debug, Clone, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub struct MailTemplate {
@@ -1011,6 +1026,22 @@ impl TenantState {
             _ if self.mail_template_in(kind, default).is_some() => default,
             Some(theirs) => theirs,
             None => default,
+        }
+    }
+
+    /// Whose wording `kind` goes out in to a shopper who reads `language`,
+    /// one the shop mails in: what [`mail_template_for`](Self::mail_template_for)
+    /// picks, named for a page that tells the merchant.
+    pub fn mail_wording_for(&self, kind: crate::ShopMailKind, language: &str) -> MailWording<'_> {
+        let default = self.mail_default_language();
+        if self.mail_template_in(kind, language).is_some() {
+            MailWording::Own
+        } else if language != default && self.mail_template_in(kind, default).is_some() {
+            MailWording::DefaultLanguage(default)
+        } else if crate::ShopMailKind::WORDED_IN.contains(&language) {
+            MailWording::BuiltIn
+        } else {
+            MailWording::BuiltInEnglish
         }
     }
 

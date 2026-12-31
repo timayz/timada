@@ -737,6 +737,44 @@ pub async fn send_rendered_via(
     Ok(())
 }
 
+/// The languages the storefront is read in (`storefront`: its main one
+/// and the others, a country's wording counted as its language) that the
+/// shop does not mail in, in the storefront's order: a shopper who reads
+/// one of them is mailed in the shop's default language.
+pub fn not_mailed_in(shop: &TenantState, storefront: &timada_pages::ShopLanguages) -> Vec<String> {
+    std::iter::once(storefront.main.clone())
+        .chain(storefront.spoken())
+        .filter(|language| !language.is_empty() && !shop.mails_in(language))
+        .collect()
+}
+
+/// What a page says of the languages of [`not_mailed_in`], when there are
+/// any: « Shoppers who read German or Dutch are mailed in French: … ».
+pub fn not_mailed_notice(
+    shop: &TenantState,
+    storefront: &timada_pages::ShopLanguages,
+) -> Option<String> {
+    let name = |code: &str| {
+        timada_core::languages::language_name(code)
+            .unwrap_or(code)
+            .to_owned()
+    };
+    let missing: Vec<String> = not_mailed_in(shop, storefront)
+        .iter()
+        .map(|code| name(code))
+        .collect();
+    let (last, first) = missing.split_last()?;
+    let listed = if first.is_empty() {
+        last.clone()
+    } else {
+        format!("{} or {last}", first.join(", "))
+    };
+    Some(format!(
+        "Shoppers who read {listed} are mailed in {}: their sign-in code, their order's confirmation and their parcels' news. The mails have languages of their own, on the Mail page.",
+        name(shop.mail_default_language())
+    ))
+}
+
 /// The shop as its mails' templates see it: its name and branding, the
 /// logo as an address a mail client can load.
 pub fn shop_vars(cx: &Cx, shop: &TenantState) -> ShopVars {
@@ -1496,6 +1534,38 @@ mod tests {
         }
     }
     use crate::shop_mail::ShopMail;
+
+    #[test]
+    fn a_storefront_language_the_mails_do_not_follow_is_said() {
+        let storefront = |others: &[&str], countries: &[&str]| timada_pages::ShopLanguages {
+            main: "fr".to_owned(),
+            others: others.iter().map(|code| (*code).to_owned()).collect(),
+            countries: countries.iter().map(|code| (*code).to_owned()).collect(),
+        };
+        // A shop that never picked the languages of its mails mails in
+        // English: not even its main language is one of them.
+        let mut shop = acme();
+        assert_eq!(
+            not_mailed_in(&shop, &storefront(&["de"], &[])),
+            ["fr", "de"]
+        );
+        shop.mail_languages = Some(timada_tenancy::MailLanguages {
+            default: "fr".to_owned(),
+            others: vec!["nl".to_owned()],
+            ..Default::default()
+        });
+        // A country's wording counts as its language.
+        let read_in = storefront(&["de", "nl"], &["en-gb", "fr-be"]);
+        assert_eq!(not_mailed_in(&shop, &read_in), ["en", "de"]);
+        assert_eq!(
+            not_mailed_notice(&shop, &read_in).unwrap(),
+            "Shoppers who read English or German are mailed in French: their sign-in code, their order's confirmation and their parcels' news. The mails have languages of their own, on the Mail page."
+        );
+        assert_eq!(
+            not_mailed_notice(&shop, &storefront(&["nl"], &["fr-be"])),
+            None
+        );
+    }
 
     fn acme() -> TenantState {
         TenantState {
