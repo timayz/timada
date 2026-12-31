@@ -466,6 +466,12 @@ pub fn describe_error(code: &str) -> &'static str {
         "launch_unknown_step" => "No such step to confirm.",
         "launch_invalid_country" => "A country is its two letters, like DE.",
         "launch_market_check_running" => "The market is being checked already.",
+        "launch_market_check_home" => {
+            "The country the shop started in has no market check: its path is the shop's own."
+        }
+        "launch_no_failed_market_check" => {
+            "Only a market check that failed is passed over: check the market first."
+        }
         "launch_invalid_path_target" => "A number of products is between 1 and 100,000.",
         "launch_invalid_target" => {
             "A target is an amount above zero, in a currency of three letters."

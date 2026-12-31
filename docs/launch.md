@@ -100,7 +100,7 @@ where to start.
 | VAT | The VAT of a sale there is settled | the company is registered with the One-Stop Shop (the step says what an Import One-Stop Shop number covers beside it), or, for the United Kingdom, for its VAT; a member's word otherwise | yes |
 | Legal | The legal pages and the return terms read in the language | a page is published, the return terms are set, no page is left to write, and a member's word | yes |
 | Feed | Merchant Center holds the country's feed and accepts it | the last read of Merchant Center, in that country: every product the country's feed lists is accepted for Shopping ads there (#1017); one with no price there is left out of that feed and is not waited for | yes |
-| Market | The market answers as a shopper there finds it | the last [market check](#the-market-check-966) passed | yes |
+| Market | The market answers as a shopper there finds it | the last [market check](#the-market-check-966) passed, or a member passed over what it found | yes |
 | Ads | The country's campaign is prepared | a proposal waits, or the country's own campaign exists (#964) | |
 | | The country's campaign runs | its live date | |
 
@@ -186,7 +186,9 @@ Why some steps are a member's word:
   not that it says what is true of a sale there.
 
 The currency step does not hold a campaign back: a shop that sells in
-euros to the United Kingdom is told, and decides.
+euros to the United Kingdom is told, and decides. Neither does the market
+check for that reason (#1098): it holds a feed in two currencies back, not
+one in another currency than the country pays in.
 
 ## The target
 
@@ -261,11 +263,11 @@ an agent has `check_market`. The code is `dashboard/src/market_check.rs`.
 | Looked at | Holds when |
 |---|---|
 | `feed` | the country's feed, in the language the country is shown in, lists a product |
-| `currency` | every price and every delivery price of that feed is in one currency, the country's |
+| `currency` | every price and every delivery price of that feed is in one currency. Another than the one the country pays in is told (with whether the shop can price the country in it on the Markets page, or timada cannot price in it: CZK, HUF, RON, NZD, JPY) and holds (#1098) |
 | `delivery` | the feed gives a delivery price for the country (without one, nothing reads as delivered there) |
 | `payments` | the shop takes payments |
 | `addresses` | every product and every category the feed names answers 200 at its address in the country's language |
-| `prices` | no product page says its price in another currency (read from what the page tells search engines, `priceCurrency`; a storefront that says none passes) |
+| `prices` | no product page says its price in another currency than the feed's (read from what the page tells search engines, `priceCurrency`; a storefront that says none passes) |
 
 Asking is an event on the country's stream (`Launch::MarketCheckRequested`);
 a saga (`timada-dashboard/market-checks`) reads, and records what it found
@@ -280,13 +282,29 @@ lapses after the same ten minutes with nothing recorded (a node that died
 while it read): the next node that looks takes the check over.
 
 The addresses are fetched from the merchant's storefront, eight at a time,
-each waited on fifteen seconds, five thousand at most. Each is asked for
+each waited on fifteen seconds, five thousand at most, for one minute in
+all (#1098): past it the check says how many it did not read, and judges
+the ones it read. A storefront that hangs does not hold the checks of the
+other shops longer than that, nor a node that stops. When none answered in
+that minute the line does not hold. Each is asked for
 as a browser going to the page asks (`Sec-Fetch-Mode: navigate`, an
 `Accept` that names a page), since a storefront only sends a visitor
 elsewhere, not a script. A redirect is not followed: an address that moved
 does not answer 200, which is what the feed promises. The storefront has to be on the internet
 (`mail.allow_private_hosts` lifts that for development and tests, as for
 the other hosts a merchant names).
+
+A member with `tenant:manage` may pass over a check that failed (« Go on
+as it is », on the country's path): a host that answers timada's requests
+with 403 or 429 where it answers a shopper, which the line says, or a page
+left out on purpose. The step then holds, says what was found and who
+passed over it, and the campaign is no longer held back. Their word is on
+that check: it is taken only of a check that failed, and the next check
+drops it (`timada_launch::STEP_COUNTRY_MARKET`).
+
+The country the shop started in has no market check: its path is the
+shop's own, which has no such step. Asked for it, the page and
+`check_market` refuse.
 
 What it does not do: place an order, or read which payment methods Stripe
 offers a shopper of the country (the path's payments step asks a member).

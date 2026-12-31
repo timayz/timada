@@ -40,7 +40,7 @@ use crate::sales_report::countries::country_name;
 
 /// The step of a country's path that reads its last market check
 /// (`crate::market_check`): the page offers to run it there.
-pub const STEP_MARKET_CHECK: &str = "market_check";
+pub const STEP_MARKET_CHECK: &str = timada_launch::STEP_COUNTRY_MARKET;
 
 /// The methods the checkout offers that hold a payment, each once it is
 /// turned on in the shop's Stripe account: the money is taken once the order
@@ -757,48 +757,63 @@ pub async fn country_path(
         .before_ads(),
     );
 
-    // Market: what the check found, the last time it was asked for.
+    // Market: what the check found, the last time it was asked for. A
+    // member may pass over a check that failed: their word stands until
+    // the market is checked again (the launch's own state drops it then).
     let market = launch.and_then(|launch| launch.market.as_ref());
     let asked = launch.is_some_and(|launch| launch.market_asked.is_some());
-    steps.push(
-        checked(
-            STEP_MARKET_CHECK,
-            "Market",
-            "The market answers as a shopper there finds it",
-            match market {
-                _ if asked => Some("Being checked: the page says what was found in a moment.".to_owned()),
-                None => Some(
-                    "Not checked yet. The check reads the country's feed, its currency, its delivery and its payments, and asks the storefront for every product and category at its address there."
-                        .to_owned(),
-                ),
-                Some(market) if !market.passed() => Some(format!(
-                    "Checked on {}. {}",
-                    timada_core::civil::format_date(market.checked_at),
-                    market
-                        .lines
-                        .iter()
-                        .filter(|(_, holds, _)| !holds)
-                        .map(|(_, _, found)| found.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                )),
-                Some(_) => None,
-            },
-            &market.map_or_else(String::new, |market| {
-                format!(
-                    "Checked on {}. {}",
-                    timada_core::civil::format_date(market.checked_at),
-                    market
-                        .lines
-                        .iter()
-                        .map(|(_, _, found)| found.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                )
-            }),
-        )
-        .before_ads(),
-    );
+    let failed = !asked && market.is_some_and(|market| !market.passed());
+    let passed_over = launch
+        .and_then(|launch| launch.confirmed(STEP_MARKET_CHECK))
+        .map(|(by, at)| (by.to_owned(), at))
+        .filter(|_| failed);
+    let found = |all: bool| {
+        market.map_or_else(String::new, |market| {
+            format!(
+                "Checked on {}. {}",
+                timada_core::civil::format_date(market.checked_at),
+                market
+                    .lines
+                    .iter()
+                    .filter(|(_, holds, _)| all || !holds)
+                    .map(|(_, _, found)| found.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+        })
+    };
+    let mut step = checked(
+        STEP_MARKET_CHECK,
+        "Market",
+        "The market answers as a shopper there finds it",
+        match market {
+            _ if asked => {
+                Some("Being checked: the page says what was found in a moment.".to_owned())
+            }
+            None => Some(
+                "Not checked yet. The check reads the country's feed, its currency, its delivery and its payments, and asks the storefront for every product and category at its address there."
+                    .to_owned(),
+            ),
+            Some(_) if passed_over.is_some() => None,
+            Some(_) if failed => Some(format!(
+                "{} Put it right and check again, or say the campaign goes on as it is.",
+                found(false)
+            )),
+            Some(_) => None,
+        },
+        &if passed_over.is_some() {
+            format!(
+                "{} A member said the campaign goes on as it is, until the market is checked again.",
+                found(false)
+            )
+        } else {
+            found(true)
+        },
+    )
+    .before_ads();
+    step.confirms = failed;
+    step.confirmed = passed_over;
+    steps.push(step);
 
     // Ads.
     let campaign = held(store, tenant_id, CAMPAIGN_SHOPPING, country).await?;

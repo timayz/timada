@@ -29,9 +29,14 @@ pub async fn check(cx: &Cx, Form(form): Form<CheckForm>) -> Result<SeeOther> {
         .require_permission(cx, PERMISSION_TENANT_MANAGE)
         .await?;
     let slug = access.tenant.slug.as_str();
-    let asked = timada_launch::Command::new(access.executor()?.clone(), access.tenant_id())
-        .request_market_check(&access.user_id, &form.country, crate::auth::now())
-        .await;
+    let asked = crate::market_check::ask(
+        access.executor()?,
+        access.tenant_id(),
+        &access.user_id,
+        &form.country,
+        crate::auth::now(),
+    )
+    .await;
     // A country that is none leads back to the shop's own path.
     let country = timada_launch::normalize_country(&form.country).unwrap_or_default();
     match asked {

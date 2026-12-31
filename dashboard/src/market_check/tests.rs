@@ -292,14 +292,239 @@ async fn a_check_asked_for_is_answered_once_and_shows_on_the_countrys_path() {
     assert_eq!(said.state, crate::launch_path::State::ToDo);
     assert!(said.before_ads);
     assert!(
-        said.detail
-            .ends_with("The shop takes no payments: a shopper cannot pay."),
+        said.detail.ends_with(
+            "The shop takes no payments: a shopper cannot pay. Put it right and check again, or say the campaign goes on as it is."
+        ),
         "{}",
         said.detail
     );
     // Read again from the start, the asking is answered already.
     run().await;
     assert_eq!(storefront.lines().len(), fetched);
+
+    // A member passes over what the check found: the step holds, and says
+    // who said so (#1098).
+    assert!(said.confirms);
+    launches
+        .confirm_country_step(ALICE, "DE", timada_launch::STEP_COUNTRY_MARKET, true)
+        .await
+        .unwrap();
+    let passed_over = step().await;
+    assert_eq!(passed_over.state, crate::launch_path::State::Done);
+    assert_eq!(
+        passed_over.confirmed.as_ref().map(|(by, _)| by.as_str()),
+        Some(ALICE)
+    );
+    assert!(
+        passed_over.detail.contains("The shop takes no payments")
+            && passed_over.detail.ends_with(
+                "A member said the campaign goes on as it is, until the market is checked again."
+            ),
+        "{}",
+        passed_over.detail
+    );
+    // Their word was on that check: the next one that fails is theirs to
+    // read again.
+    launches
+        .request_market_check(ALICE, "DE", crate::auth::now())
+        .await
+        .unwrap();
+    assert!(step().await.detail.starts_with("Being checked"));
+    run().await;
+    let again = step().await;
+    assert_eq!(again.state, crate::launch_path::State::ToDo);
+    assert_eq!(again.confirmed, None);
+    assert!(again.confirms);
+}
+
+/// Only a check that failed is passed over, and the country the shop
+/// started in has none: its path is the shop's own.
+#[tokio::test]
+async fn nothing_is_passed_over_before_a_check_failed_and_home_has_no_check() {
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let store = Evento::new(turso.clone());
+    let storefront = StandIn::start(|_| (200, "<h1>Da</h1>".to_owned())).await;
+    let tenant = shop(&turso, &storefront.url).await;
+    let launches = timada_launch::Command::new(store.clone(), &tenant.id);
+    assert!(matches!(
+        launches
+            .confirm_country_step(ALICE, "DE", timada_launch::STEP_COUNTRY_MARKET, true)
+            .await,
+        Err(timada_launch::LaunchError::NoFailedMarketCheck)
+    ));
+    ask(&store, &tenant.id, ALICE, "DE", crate::auth::now())
+        .await
+        .unwrap();
+    // Asked for and not answered yet: nothing to pass over.
+    assert!(matches!(
+        launches
+            .confirm_country_step(ALICE, "DE", timada_launch::STEP_COUNTRY_MARKET, true)
+            .await,
+        Err(timada_launch::LaunchError::NoFailedMarketCheck)
+    ));
+    let home = crate::campaigns::home_country(&store, &tenant.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        ask(
+            &store,
+            &tenant.id,
+            ALICE,
+            &home.to_lowercase(),
+            crate::auth::now()
+        )
+        .await,
+        Err(timada_launch::LaunchError::MarketCheckAtHome)
+    ));
+    assert!(launches.load_country_launch(&home).await.unwrap().is_none());
+}
+
+/// A shop that sells in euros where another currency is paid: told, and
+/// the check holds. Czechia pays in a currency timada cannot price in,
+/// Switzerland in one the shop could price it in (#1098).
+#[tokio::test]
+async fn a_currency_other_than_the_countrys_is_told_and_holds() {
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso.clone());
+    let euros = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let storefront = StandIn::start({
+        let euros = euros.clone();
+        move |_| {
+            let currency = if euros.load(std::sync::atomic::Ordering::SeqCst) {
+                "EUR"
+            } else {
+                "CHF"
+            };
+            (
+                200,
+                format!(r#"{{"offers":{{"priceCurrency":"{currency}"}}}}"#),
+            )
+        }
+    })
+    .await;
+    let tenant = shop(&turso, &storefront.url).await;
+    timada_orders::Command::new(store.clone(), &tenant.id)
+        .add_shipping_method(
+            ALICE,
+            NewShippingMethod {
+                name: "Abroad".to_owned(),
+                price_cents: 990,
+                currency: "EUR".to_owned(),
+                countries: vec!["CZ".to_owned(), "CH".to_owned()],
+                free_above_cents: None,
+            },
+        )
+        .await
+        .unwrap();
+    let checker = Checker::new(true).unwrap();
+
+    let lines = check(&store, &db, &checker, &tenant, "CZ").await.unwrap();
+    assert_eq!(
+        found(&lines, MARKET_CURRENCY),
+        (
+            true,
+            "Every price and delivery is in EUR; Czechia pays in CZK, which timada does not price in."
+        )
+    );
+    assert_eq!(
+        found(&lines, MARKET_PRICES),
+        (true, "The product pages say their prices in EUR.")
+    );
+    // Nothing but the payments the shop does not take yet.
+    let failed: Vec<&str> = lines
+        .iter()
+        .filter(|(_, holds, _)| !holds)
+        .map(|(key, ..)| key.as_str())
+        .collect();
+    assert_eq!(failed, vec![MARKET_PAYMENTS]);
+
+    let lines = check(&store, &db, &checker, &tenant, "CH").await.unwrap();
+    assert_eq!(
+        found(&lines, MARKET_CURRENCY),
+        (
+            true,
+            "Every price and delivery is in EUR; Switzerland pays in CHF, which the shop can price it in on the Markets page."
+        )
+    );
+    assert!(found(&lines, MARKET_PRICES).0);
+
+    // A page that says another currency than the feed is still held
+    // against it: the feed says euros.
+    euros.store(false, std::sync::atomic::Ordering::SeqCst);
+    let lines = check(&store, &db, &checker, &tenant, "CH").await.unwrap();
+    let (holds, said) = found(&lines, MARKET_PRICES);
+    assert!(!holds);
+    assert!(
+        said.starts_with("1 product pages do not say their price in EUR, as the feed does:"),
+        "{said}"
+    );
+}
+
+/// A storefront that hangs: the check reads for the time it has, and says
+/// what it did not read (#1098).
+#[tokio::test]
+async fn a_check_stops_reading_when_its_time_is_over() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso.clone());
+    // Answers the category, and never the product.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let answers = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    tokio::spawn({
+        let answers = answers.clone();
+        async move {
+            let mut held = Vec::new();
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = vec![0u8; 4096];
+                let n = socket.read(&mut request).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..n]).into_owned();
+                if answers.load(std::sync::atomic::Ordering::SeqCst)
+                    && request.starts_with("GET /de/katzen HTTP/1.1")
+                {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                        )
+                        .await;
+                } else {
+                    held.push(socket);
+                }
+            }
+        }
+    });
+    let tenant = shop(&turso, &url).await;
+    let checker = Checker::new(true)
+        .unwrap()
+        .reading_for(Duration::from_millis(1_500));
+
+    let started = std::time::Instant::now();
+    let lines = check(&store, &db, &checker, &tenant, "DE").await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        found(&lines, MARKET_ADDRESSES),
+        (
+            true,
+            "All 1 addresses answer (1 products, 1 categories); 1 more were not read, 1 of them for lack of time (a check reads for 1 seconds)."
+        )
+    );
+
+    // Nothing answers at all: that is said, and the line does not hold.
+    answers.store(false, std::sync::atomic::Ordering::SeqCst);
+    let lines = check(&store, &db, &checker, &tenant, "DE").await.unwrap();
+    assert_eq!(
+        found(&lines, MARKET_ADDRESSES),
+        (
+            false,
+            "None of the 2 addresses answered in the 1 seconds a check reads for."
+        )
+    );
 }
 
 /// A country the shop prices apart is checked at its own prices: the feed

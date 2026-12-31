@@ -78,11 +78,18 @@ pub const STEP_COUNTRY_FEED: &str = "country_feed";
 /// member's word is that they stay as they are.
 pub const STEP_COUNTRY_NAME: &str = "country_name";
 
+/// The market answers as a shopper there finds it (#966). timada checks
+/// it; a member's word passes over a check that failed (a host that turns
+/// timada's requests away, a page left out on purpose), and stands until
+/// the market is checked again (#1098).
+pub const STEP_COUNTRY_MARKET: &str = "market_check";
+
 /// The steps of a country's path a member's word is kept for: what timada
-/// cannot know, and the name, which a member may keep whatever timada
-/// found.
-pub const CONFIRMED_COUNTRY_STEPS: [&str; 4] = [
+/// cannot know, and the name and the market check, which a member may
+/// pass over whatever timada found.
+pub const CONFIRMED_COUNTRY_STEPS: [&str; 5] = [
     STEP_COUNTRY_NAME,
+    STEP_COUNTRY_MARKET,
     STEP_COUNTRY_PAYMENTS,
     STEP_COUNTRY_VAT,
     STEP_COUNTRY_LEGAL,
@@ -90,7 +97,8 @@ pub const CONFIRMED_COUNTRY_STEPS: [&str; 4] = [
 
 /// A market check: the country's feed lists products.
 pub const MARKET_FEED: &str = "feed";
-/// Every line of the feed is in one currency, the country's.
+/// Every line of the feed is in one currency. Another than the country's
+/// is told and holds.
 pub const MARKET_CURRENCY: &str = "currency";
 /// A delivery price is given for the country.
 pub const MARKET_DELIVERY: &str = "delivery";
@@ -98,7 +106,7 @@ pub const MARKET_DELIVERY: &str = "delivery";
 pub const MARKET_PAYMENTS: &str = "payments";
 /// Every product and category of the feed answers at its address there.
 pub const MARKET_ADDRESSES: &str = "addresses";
-/// The pages say their prices in the country's currency.
+/// The pages say their prices in the feed's currency.
 pub const MARKET_PRICES: &str = "prices";
 
 /// What a market check looks at, in its order.

@@ -30,8 +30,9 @@ use crate::error::LaunchError;
 use crate::value_object::{
     ADVICES, CHECKPOINTS, CONFIRMED_COUNTRY_STEPS, CONFIRMED_STEPS, COUNTRY_CHECKPOINTS,
     DEFAULT_PRODUCTS, DEFAULT_PRODUCTS_PER_CATEGORY, MARKET_CHECK_PATIENCE_SECS, MARKET_CHECKS,
-    MAX_MARKET_FOUND_LEN, MAX_NOTE_LEN, Reading, THRESHOLDS, Thresholds, checkpoint_at,
-    country_launch_id, judge, launch_id, normalize_country, normalize_threshold, thresholds_of,
+    MAX_MARKET_FOUND_LEN, MAX_NOTE_LEN, Reading, STEP_COUNTRY_MARKET, THRESHOLDS, Thresholds,
+    checkpoint_at, country_launch_id, judge, launch_id, normalize_country, normalize_threshold,
+    thresholds_of,
 };
 
 /// The command gateway. Cheap to clone when `E` is.
@@ -504,6 +505,10 @@ async fn on_market_checked(
 ) -> anyhow::Result<()> {
     launch.id = event.aggregate_id.to_owned();
     launch.market_asked = None;
+    // A member's word passed over the check before, not over this one.
+    launch
+        .confirmed
+        .retain(|(step, ..)| step != STEP_COUNTRY_MARKET);
     launch.market = Some(MarketCheck {
         checked_at: event.timestamp,
         lines: event
@@ -976,7 +981,9 @@ impl<E: Executor> Command<E> {
     /// holds (`holds`), or takes that word back. One of
     /// [`CONFIRMED_COUNTRY_STEPS`]; the same again is a no-op. The word is
     /// kept on the country's own stream: what holds in one country says
-    /// nothing of the next.
+    /// nothing of the next. The word on [`STEP_COUNTRY_MARKET`] passes
+    /// over the last check of the market: it is taken only of one that
+    /// failed and is not being made again, and the next check drops it.
     pub async fn confirm_country_step(
         &self,
         actor_user_id: &str,
@@ -996,6 +1003,18 @@ impl<E: Executor> Command<E> {
                 let held = launch.is_some_and(|launch| launch.confirmed(step).is_some());
                 if held == holds {
                     return Ok(false);
+                }
+                if holds && step == STEP_COUNTRY_MARKET {
+                    let failed = launch.is_some_and(|launch| {
+                        launch.market_asked.is_none()
+                            && launch
+                                .market
+                                .as_ref()
+                                .is_some_and(|market| !market.passed())
+                    });
+                    if !failed {
+                        return Err(LaunchError::NoFailedMarketCheck);
+                    }
                 }
                 if holds {
                     write.event(&StepConfirmed {

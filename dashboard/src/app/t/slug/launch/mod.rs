@@ -333,14 +333,14 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                             button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, (if line.state == State::Done { "Check the market again" } else { "Check the market" }))
                                         </form>
                                     }
-                                    if line.confirms && can_manage && (line.state != State::ToDo || line.key == STEP_COUNTRY_NAME) {
+                                    if line.confirms && can_manage && (line.state != State::ToDo || line.key == STEP_COUNTRY_NAME || line.key == STEP_MARKET_CHECK) {
                                         <form method="post" action=(&confirm_url)>
                                             <input type="hidden" name="step" value=(line.key) />
                                             <input type="hidden" name="country" value=(&country) />
                                             if line.word.is_some() {
                                                 button(variant: ButtonVariant::Ghost, size: ButtonSize::Sm, attrs: attributes! { type="submit" name="holds" value="no" }, "Take it back")
                                             } else {
-                                                button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" name="holds" value="yes" }, (if line.key == STEP_COUNTRY_NAME { "They stay as they are" } else { "I checked: it holds" }))
+                                                button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" name="holds" value="yes" }, (if line.key == STEP_COUNTRY_NAME { "They stay as they are" } else if line.key == STEP_MARKET_CHECK { "Go on as it is" } else { "I checked: it holds" }))
                                             }
                                         </form>
                                     }

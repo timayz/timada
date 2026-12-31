@@ -512,7 +512,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "check_market",
-        description: "Asks for the market of a country the shop opens to be checked as a shopper there finds it: the country's feed lists products, every price and delivery is in one currency (the country's), a delivery price is given for the country, a shopper can pay, every product and category the feed names answers at its address in the country's language, and the product pages say their prices in that currency. To run before ads start there, and again after a release of the storefront. The check fetches the storefront's pages and takes a moment: what it found is read with launch_path (the step market_check of that country), which also holds the country's campaign back until it passed. Refused while a check asked for is still running.",
+        description: "Asks for the market of a country the shop opens to be checked as a shopper there finds it: the country's feed lists products, every price and delivery is in one currency (another than the one the country pays in is told, and holds nothing back), a delivery price is given for the country, a shopper can pay, every product and category the feed names answers at its address in the country's language, and the product pages say their prices in the feed's currency. To run before ads start there, and again after a release of the storefront. The check fetches the storefront's pages for a minute at most and says how many it did not read: what it found is read with launch_path (the step market_check of that country), which also holds the country's campaign back until it passed, or until a member passed over what it found on the country's page. Refused while a check asked for is still running, and for the country the shop started in, whose path has no such step.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
@@ -2376,8 +2376,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 .ok_or_else(|| {
                     Refused::Arguments("« country » is two letters, as DE.".to_owned())
                 })?;
-            match timada_launch::Command::new(store.clone(), tenant_id)
-                .request_market_check(caller.user_id, &country, caller.now)
+            match crate::market_check::ask(store, tenant_id, caller.user_id, &country, caller.now)
                 .await
             {
                 Ok(()) => json!({
@@ -2390,6 +2389,11 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                         "The market is being checked already: read launch_path with this country in a moment."
                             .to_owned(),
                     ));
+                }
+                Err(timada_launch::LaunchError::MarketCheckAtHome) => {
+                    return Err(Refused::Tool(format!(
+                        "{country} is the country the shop started in: its path is the shop's own (launch_path without a country), which has no market check."
+                    )));
                 }
                 Err(err) => return Err(anyhow::Error::from(err).into()),
             }
