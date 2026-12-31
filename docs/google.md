@@ -366,7 +366,20 @@ nor hidden behind them.
 - The ad of a campaign on the shop's name is written in the country's
   language, among the ones the shop's pages are read in
   (`campaigns::language_for`, `brand_texts`: English, French, German,
-  Dutch, Italian, Spanish), and leads to the shop's pages in that language.
+  Dutch, Italian, Spanish), and leads to the shop's pages in that language
+  (`brand_address`, the ad of a Demand Gen campaign too): the country's own
+  address when the shop has one (`/en-gb`), else the language's, naming the
+  country (`/en?country=GB`) as the links of the country's feed do, so a
+  country priced apart is shown its prices from the first page. The country
+  the shop started in is not named. The address is the one the shop has when
+  the campaign is created: an address a country gets later is not taken over
+  by an ad that exists, whose final URL is changed in Google Ads.
+- Google Ads knows a campaign by its name, and creating one adopts the
+  campaign of that name it finds in the account (an attempt that did not get
+  to record it). So each of the shop's campaigns has a name of its own: a name
+  another campaign of the shop holds is refused when a campaign is prepared
+  (`campaign_name_taken`), and a campaign found under the name that is
+  already another country's is never adopted (`create`).
 - No language is told to Google Ads. A Shopping campaign has the language
   of its feed, and Google Ads refuses a language on a Search campaign from
   January 2027 (`OPERATION_NOT_PERMITTED_FOR_CONTEXT`, read on its targeting
@@ -657,7 +670,10 @@ Each country's Shopping campaign is tuned alone: its own thresholds, its
 own schedule and its own rounds, on a stream of its own
 (`tuning_id_of`: the country's, or the shop's for the campaign made before
 each country had its own). The page shows a country at a time
-(`?country=DE`), and a round reads that country's campaign only.
+(`?country=DE`), and a round reads that country's campaign only. A shop
+that saved its thresholds under v0.3.2 before it had any campaign saved
+them on the shop's stream, which no campaign made since reads: they are
+set again on the page (the README's *Upgrading* says so).
 
 What a proposal is about says the country when it has to. An ad group
 belongs to one campaign, so its number is enough (`group:{ad group}`). A

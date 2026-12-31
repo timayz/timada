@@ -130,6 +130,10 @@ the others serving meanwhile). The same rebuild gives the sales from before the
 upgrade their landing page: until it, the sales report's *By kind of channel* lists
 them under no page.
 
+The thresholds of the tuning rounds are kept a country at a time. A shop that saved
+them under v0.3.2 before it had a campaign finds the defaults on its *Tuning* page:
+set them again there, for each country that has a campaign or is about to.
+
 A shop goes by the study linked last for a country and a language, read from a time
 the release starts to keep, written at a study's next event. Where a shop was linked
 two studies for the same country and language under an earlier release, the one that

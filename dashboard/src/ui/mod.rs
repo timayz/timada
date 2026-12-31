@@ -414,6 +414,9 @@ pub fn describe_error(code: &str) -> &'static str {
             "A feed's label is one to 20 letters, digits, hyphens or underscores, as Merchant Center has it."
         }
         "google_invalid_language" => "A language is its two letters.",
+        "campaign_name_taken" => {
+            "Another campaign of the shop already has this name. Google Ads knows a campaign by its name: give each country's its own."
+        }
         "campaign_language" => {
             "The shop's pages are not read in that language: the ad would lead to a page that is not there."
         }

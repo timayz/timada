@@ -175,7 +175,7 @@ fn hint_of(kind: &str, field: &str, currency: &str) -> String {
                 .to_owned()
         }
         CAMPAIGN_LANGUAGE if kind == CAMPAIGN_DEMAND => {
-            "The two letters of the language the ad is written in: it shows to the people of the country who read it, and leads to the shop's pages in that language."
+            "The two letters of the language the ad is written in: it shows to the people of the country who read it, and leads to the shop's pages in that language, at the address the shop has for the country the day the campaign is created. An address the country gets later is not taken over: change the ad's final URL in Google Ads."
                 .to_owned()
         }
         CAMPAIGN_HEADLINE => {
@@ -199,7 +199,7 @@ fn hint_of(kind: &str, field: &str, currency: &str) -> String {
                 .to_owned()
         }
         CAMPAIGN_LANGUAGE => {
-            "The two letters of the language the ad is written in. It leads to the shop's pages in that language, so it is one the shop is read in."
+            "The two letters of the language the ad is written in. It leads to the shop's pages in that language, so it is one the shop is read in, at the address the shop has for the country the day the campaign is created. An address the country gets later is not taken over: change the ad's final URL in Google Ads."
                 .to_owned()
         }
         CAMPAIGN_PHONE | CAMPAIGN_TABLET => {

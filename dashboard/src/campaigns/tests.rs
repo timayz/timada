@@ -1404,18 +1404,32 @@ fn a_brand_ad_leads_to_the_countrys_own_pages_when_the_shop_has_them() {
         others: vec!["en".to_owned(), "de".to_owned()],
         countries: vec!["en-gb".to_owned(), "fr-be".to_owned()],
     };
+    // The shop started in France.
     let leads = |language: &str, country: &str| {
-        brand_address("https://shop.example/", Some(&shop), language, country)
+        brand_address(
+            "https://shop.example/",
+            Some(&shop),
+            language,
+            (country, "FR"),
+        )
     };
     assert_eq!(leads("en", "GB"), "https://shop.example/en-gb");
-    assert_eq!(leads("en", "IE"), "https://shop.example/en");
-    assert_eq!(leads("de", "DE"), "https://shop.example/de");
-    // The main language's pages carry no prefix, but a country's own do.
+    // No address of its own: the country is named, as in its feed's
+    // links, so it is shown its own prices (#1118).
+    assert_eq!(leads("en", "IE"), "https://shop.example/en?country=IE");
+    assert_eq!(leads("de", "DE"), "https://shop.example/de?country=DE");
+    // The main language's pages carry no prefix, but a country's own do;
+    // the country the shop started in is not named.
     assert_eq!(leads("fr", "FR"), "https://shop.example/");
+    assert_eq!(leads("fr", "CH"), "https://shop.example/?country=CH");
     assert_eq!(leads("fr", "BE"), "https://shop.example/fr-be");
     // A shop that never chose its languages is read at its address.
     assert_eq!(
-        brand_address("https://shop.example", None, "en", "GB"),
+        brand_address("https://shop.example", None, "en", ("GB", "FR")),
+        "https://shop.example?country=GB"
+    );
+    assert_eq!(
+        brand_address("https://shop.example", None, "fr", ("FR", "FR")),
         "https://shop.example"
     );
     // English for the United Kingdom alone: there is no `/en` for an ad
@@ -1426,12 +1440,12 @@ fn a_brand_ad_leads_to_the_countrys_own_pages_when_the_shop_has_them() {
         countries: vec!["en-gb".to_owned()],
     };
     assert_eq!(
-        brand_address("https://shop.example/", Some(&british), "en", "GB"),
+        brand_address("https://shop.example/", Some(&british), "en", ("GB", "FR")),
         "https://shop.example/en-gb"
     );
     assert_eq!(
-        brand_address("https://shop.example/", Some(&british), "en", "IE"),
-        "https://shop.example/"
+        brand_address("https://shop.example/", Some(&british), "en", ("IE", "FR")),
+        "https://shop.example/?country=IE"
     );
 }
 
@@ -1522,6 +1536,55 @@ async fn a_campaign_refused_for_its_name_is_found_and_recorded() {
     let recorded = rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.unwrap();
     assert_eq!(recorded.campaign_id, "501");
     assert_eq!(recorded.ad_groups.len(), 2);
+}
+
+/// Two countries' campaigns under one name are two campaigns (#1118): the
+/// one found at Google Ads under the name is another country's, which is
+/// not taken for this one. Before, Germany's was recorded with France's
+/// number, and pausing or bidding in Germany acted on France.
+#[tokio::test]
+async fn a_campaign_named_as_another_countrys_is_not_taken_for_it() {
+    let rig = Rig::new().await;
+    let france = rig.approved(Rig::shopping_in("FR", START_LIVE), &[]).await;
+    rig.settle(&france).await;
+    let held = rig.campaign_in(CAMPAIGN_SHOPPING, "FR").await.unwrap();
+    assert_eq!(held.name, "Shopping · Acme");
+
+    // The name is said taken when a campaign is prepared, whatever its
+    // case; France's own name is France's.
+    let taken = async |country: &str, name: &str| {
+        name_taken_by(&rig.store, &rig.shop, (CAMPAIGN_SHOPPING, country), name)
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        taken("DE", " shopping · acme ").await.as_deref(),
+        Some("FR")
+    );
+    assert_eq!(taken("DE", "Shopping · Acme · DE").await, None);
+    assert_eq!(taken("FR", "Shopping · Acme").await, None);
+
+    // Germany's, approved under France's name all the same (prepared
+    // before the name was checked, say).
+    let mut germany = Rig::shopping_in("DE", START_LIVE);
+    for (field, value) in &mut germany.values {
+        if field == CAMPAIGN_NAME {
+            *value = "Shopping · Acme".to_owned();
+        }
+    }
+    let germany = rig.approved(germany, &[]).await;
+    rig.settle(&germany).await;
+    let proposal = rig.proposal(&germany).await;
+    assert_eq!(proposal.status, ProposalStatus::Failed);
+    assert_eq!(
+        proposal.note,
+        "« Shopping · Acme » is the name of the shop's campaign for FR: prepare this one again under a name of its own."
+    );
+    assert!(rig.campaign_in(CAMPAIGN_SHOPPING, "DE").await.is_none());
+    // France's is untouched, and Google Ads holds one campaign.
+    let still = rig.campaign_in(CAMPAIGN_SHOPPING, "FR").await.unwrap();
+    assert_eq!(still.campaign_id, held.campaign_id);
+    assert_eq!(rig.at_google().len(), 1);
 }
 
 /// A name taken by a campaign that is not this one (other ad groups) is
