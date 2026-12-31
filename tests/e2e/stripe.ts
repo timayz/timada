@@ -41,6 +41,9 @@ export class FakeStripe {
   readonly intents = new Map<string, Intent>();
   private readonly byKey = new Map<string, string>();
   readonly refunds: { payment_intent: string; amount: number }[] = [];
+  /// The answer to each refund asked under a key, kept from the moment it
+  /// is asked: every node of a work group asks under the order's key.
+  private readonly refundByKey = new Map<string, ReturnType<FakeStripe["forward"]>>();
   /// The endpoints the merchant added in Stripe's dashboard: where its
   /// webhooks go, and the events each is sent.
   endpoints: { url: string; enabled_events: string[]; status?: string }[] = [];
@@ -108,6 +111,22 @@ export class FakeStripe {
       }));
       return { status: 200, json: { object: "list", url: path, has_more: false, data } };
     }
+    // A refund asked again under a key already seen is the same refund, as
+    // at Stripe: it has the first answer, and counts once.
+    if (req.method === "POST" && path === "/v1/refunds") {
+      const key = String(req.headers["idempotency-key"] ?? "");
+      const asked = key ? this.refundByKey.get(key) : undefined;
+      if (asked) return asked;
+      const form = new URLSearchParams(body);
+      this.refunds.push({ payment_intent: String(form.get("payment_intent")), amount: Number(form.get("amount")) });
+      const made = this.forward(req, body);
+      if (key) {
+        this.refundByKey.set(key, made);
+        // No answer at all is no refund: the key is free to be asked again.
+        made.catch(() => this.refundByKey.delete(key));
+      }
+      return made;
+    }
     const answer = await this.forward(req, body);
     if (req.method === "POST" && path === "/v1/payment_intents") {
       const form = new URLSearchParams(body);
@@ -169,10 +188,6 @@ export class FakeStripe {
         acted.cancelled = true;
       }
       return { status: 200, json: this.patch(answer.json, acted.id) };
-    }
-    if (req.method === "POST" && path === "/v1/refunds") {
-      const form = new URLSearchParams(body);
-      this.refunds.push({ payment_intent: String(form.get("payment_intent")), amount: Number(form.get("amount")) });
     }
     return answer;
   }
