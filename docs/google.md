@@ -750,7 +750,8 @@ What to keep in mind when reading it:
   another currency is counted at the euro reference rate of the UTC day it was
   placed, its refunds at the same (`sales_report/convert.rs`). The page names the
   currencies counted that way; one the Bank publishes no rate for is left out, and
-  named. *Totals* sets the ad spend against the same sales: its « Profit after
+  named, and so are the days of a currency whose rates could not be read, when
+  its other days were counted (« EUR of 2026-12-08 to 2026-12-17 », #1128). *Totals* sets the ad spend against the same sales: its « Profit after
   ads » counts every currency, and is not told when one was left out. A tuning
   round, a checkpoint and the last thirty days held against the target count
   the same way: a country paid in its own currency (pounds beside a euro

@@ -3,10 +3,23 @@
 //! EU distance-sales threshold and the VAT in euros its invoice states (see
 //! `timada_invoicing::rates`). The Bank publishes one file with the day's
 //! rates and one with the last ninety days; this client reads the history
-//! once, then the day's file when a day it has not seen is asked for, at most
-//! once an hour, and answers from what it has. A day older than the ninety
-//! (a sales report that goes back a year) has it read the Bank's whole
-//! history, once.
+//! once, then the day's file when a day later than the ones it holds is
+//! asked for, at most once an hour, and answers from what it has. A day
+//! older than the ninety (a sales report that goes back a year) has it read
+//! the Bank's whole history, once.
+//!
+//! The day's file says one day. A process that asked on 1 December and
+//! next on 20 December would hold 18 December alone of the days in
+//! between, and a report over the month would count a week of sales at
+//! the rate of 30 November and leave the rest out (#1128). So the client
+//! keeps which days it holds without a gap ([`Cache::held`]): a day's file
+//! that does not follow them has the ninety days read again, and what
+//! those do not reach back to is the whole history's, when a day of it is
+//! asked for.
+//!
+//! While nothing is held, a read that failed is tried again after a
+//! minute, not an hour: the sagas that price in another currency wait on
+//! it for every shop.
 
 use std::time::{Duration, Instant};
 
@@ -26,6 +39,9 @@ const WHOLE_HISTORY_FILE: &str = "eurofxref-hist.xml";
 /// How long a reading that lacks the day asked for stands before the file
 /// is read again (the Bank publishes once a day, around 16:00 CET).
 const REREAD_AFTER: Duration = Duration::from_secs(3600);
+/// How long a read that failed stands while no rate is held at all: every
+/// answer is "unavailable" until one succeeds.
+const RETRY_EMPTY_AFTER: Duration = Duration::from_secs(60);
 
 /// What the rates say of a currency on a day.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,11 +161,90 @@ pub async fn cross(
 
 struct Cache {
     table: RateTable,
+    /// The days held without a gap, the first and the last: every day the
+    /// Bank published between them is in the table. A history file read
+    /// gives its own span; a day's file adds its day when it follows.
+    /// Days of the table outside it (an earlier span a long silence cut
+    /// off, a day's file whose history could not be read) are answered
+    /// from, and what lies between is read when asked for.
+    held: Option<(String, String)>,
     /// When the Bank's files were last read, whatever came of it.
     read_at: Option<Instant>,
-    /// Whether the whole history was read, and when it was last tried.
+    /// Whether the whole history was read since the days held were last
+    /// cut off from the older ones, and when it was last tried.
     whole: bool,
     whole_tried_at: Option<Instant>,
+}
+
+/// The day after `day` (`YYYY-MM-DD`); `None` for what is no day.
+fn day_after(day: &str) -> Option<String> {
+    let at = timada_core::civil::parse_date(day)?;
+    Some(timada_core::civil::format_date(at + 86_400))
+}
+
+impl Cache {
+    /// Whether `day` is later than every day held without a gap: only a
+    /// read can say what it was worth.
+    fn is_ahead(&self, day: &str) -> bool {
+        self.held
+            .as_ref()
+            .is_none_or(|(_, last)| day > last.as_str())
+    }
+
+    /// Whether `day` is before the days held without a gap.
+    fn is_behind(&self, day: &str) -> bool {
+        self.held
+            .as_ref()
+            .is_some_and(|(first, _)| day < first.as_str())
+    }
+
+    /// Takes a history file in: its days are held without a gap, with the
+    /// ones held before when they reach it.
+    fn take_history(&mut self, history: RateTable) {
+        let span = history
+            .earliest_day()
+            .zip(history.latest_day())
+            .map(|(first, last)| (first.to_owned(), last.to_owned()));
+        self.table.merge(history);
+        let Some((first, last)) = span else {
+            return;
+        };
+        self.held = Some(match self.held.take() {
+            // They touch: one span.
+            Some((before, until)) if first <= until && last >= before => {
+                (first.min(before), last.max(until))
+            }
+            // Cut off from the ones held before: what lies between is
+            // the whole history's to say, when a day of it is asked for.
+            Some((_, until)) if first > until => {
+                self.whole = false;
+                (first, last)
+            }
+            Some(held) => held,
+            None => (first, last),
+        });
+    }
+
+    /// Takes a day's file in. Whether its day follows the days held: the
+    /// same one again, or the one after the last. The Bank publishes
+    /// nothing on a day its markets are closed, so a Monday's does not
+    /// follow a Friday's here, and the ninety days are read to be sure:
+    /// one read more a week.
+    fn take_day(&mut self, day: RateTable) -> bool {
+        let latest = day.latest_day().map(str::to_owned);
+        self.table.merge(day);
+        let (Some(latest), Some((_, last))) = (latest, self.held.as_mut()) else {
+            return false;
+        };
+        if latest <= *last {
+            return true;
+        }
+        if day_after(last).as_deref() == Some(latest.as_str()) {
+            *last = latest;
+            return true;
+        }
+        false
+    }
 }
 
 pub struct EcbClient {
@@ -173,6 +268,7 @@ impl EcbClient {
                 .unwrap_or_default(),
             cache: Mutex::new(Cache {
                 table: RateTable::default(),
+                held: None,
                 read_at: None,
                 whole: false,
                 whole_tried_at: None,
@@ -208,36 +304,59 @@ impl EcbClient {
 impl EuroRates for EcbClient {
     async fn rate_on(&self, currency: &str, day: &str) -> RateAnswer {
         let mut cache = self.cache.lock().await;
+        // With nothing held every answer waits on a read: one that failed
+        // is tried again soon.
+        let patience = if cache.table.is_empty() {
+            RETRY_EMPTY_AFTER
+        } else {
+            REREAD_AFTER
+        };
         let stale = cache
             .read_at
-            .is_none_or(|read_at| read_at.elapsed() >= REREAD_AFTER);
-        if !cache.table.has_day(day) && stale {
-            // The history the first time, then the day's file.
-            let file = if cache.table.is_empty() {
-                HISTORY_FILE
-            } else {
-                DAILY_FILE
-            };
+            .is_none_or(|read_at| read_at.elapsed() >= patience);
+        if cache.is_ahead(day) && stale {
             cache.read_at = Some(Instant::now());
-            match self.read(file).await {
-                Ok(table) => {
-                    tracing::debug!(file, latest = table.latest_day(), "euro rates read");
-                    cache.table.merge(table);
+            // The history the first time, then the day's file; and the
+            // history again when that day does not follow the ones held.
+            let mut history = cache.held.is_none();
+            if !history {
+                match self.read(DAILY_FILE).await {
+                    Ok(table) => {
+                        tracing::debug!(
+                            file = DAILY_FILE,
+                            latest = table.latest_day(),
+                            "euro rates read"
+                        );
+                        history = !cache.take_day(table);
+                    }
+                    Err(err) => {
+                        tracing::warn!(file = DAILY_FILE, %err, "the euro reference rates could not be read");
+                    }
                 }
-                Err(err) => {
-                    tracing::warn!(file, %err, "the euro reference rates could not be read");
-                    if cache.table.is_empty() {
-                        return RateAnswer::Unavailable(err.to_string());
+            }
+            if history {
+                match self.read(HISTORY_FILE).await {
+                    Ok(table) => {
+                        tracing::debug!(
+                            file = HISTORY_FILE,
+                            latest = table.latest_day(),
+                            "euro rates read"
+                        );
+                        cache.take_history(table);
+                    }
+                    Err(err) => {
+                        tracing::warn!(file = HISTORY_FILE, %err, "the euro reference rates could not be read");
+                        if cache.table.is_empty() {
+                            return RateAnswer::Unavailable(err.to_string());
+                        }
                     }
                 }
             }
         }
-        // A day before the ninety held: the whole history, once. Read
-        // without holding the rates: the others answer meanwhile.
-        let older = cache
-            .table
-            .earliest_day()
-            .is_some_and(|earliest| day < earliest);
+        // A day before the ones held without a gap: the whole history,
+        // once. Read without holding the rates: the others answer
+        // meanwhile.
+        let older = cache.is_behind(day);
         let tried = cache
             .whole_tried_at
             .is_some_and(|tried_at| tried_at.elapsed() < REREAD_AFTER);
@@ -247,14 +366,15 @@ impl EuroRates for EcbClient {
             let read = self.read_slowly(WHOLE_HISTORY_FILE).await;
             cache = self.cache.lock().await;
             match read {
-                Ok(mut table) => {
+                Ok(table) => {
                     tracing::debug!(
                         earliest = table.earliest_day(),
                         "euro rates: whole history read"
                     );
                     // What was read since is the newer reading.
-                    table.merge(std::mem::take(&mut cache.table));
-                    cache.table = table;
+                    let read = std::mem::take(&mut cache.table);
+                    cache.take_history(table);
+                    cache.table.merge(read);
                     cache.whole = true;
                 }
                 Err(err) => {
@@ -377,6 +497,177 @@ mod tests {
             .filter(|file| *file == WHOLE_HISTORY_FILE)
             .count();
         assert_eq!(whole, 1);
+    }
+
+    /// The Bank as a process that stays up for weeks finds it: `days` is
+    /// what each file holds now, the day's file its first alone. Then the
+    /// files asked for, and whether the Bank answers at all.
+    struct Bank {
+        url: String,
+        days: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+        asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        up: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Bank {
+        async fn start(days: Vec<&'static str>) -> Self {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let bank = Self {
+                url: format!("http://{}/rates", listener.local_addr().unwrap()),
+                days: std::sync::Arc::new(std::sync::Mutex::new(days)),
+                asked: Default::default(),
+                up: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            };
+            let (days, asked, up) = (bank.days.clone(), bank.asked.clone(), bank.up.clone());
+            tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let mut request = vec![0u8; 2048];
+                    let n = socket.read(&mut request).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..n]).into_owned();
+                    let file = request
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|path| path.rsplit('/').next())
+                        .unwrap_or("")
+                        .to_owned();
+                    let held = days.lock().unwrap().clone();
+                    // The day's file: the last day. The ninety days': all
+                    // but the oldest, which only the whole history has.
+                    let said: Vec<&str> = match file.as_str() {
+                        DAILY_FILE => held.iter().take(1).copied().collect(),
+                        HISTORY_FILE => held[..held.len() - 1].to_vec(),
+                        _ => held,
+                    };
+                    asked.lock().unwrap().push(file);
+                    let body = format!(
+                        "<Envelope><Cube>{}</Cube></Envelope>",
+                        said.iter()
+                            .map(|day| format!(
+                                "<Cube time='{day}'><Cube currency='USD' rate='1.1'/></Cube>"
+                            ))
+                            .collect::<String>()
+                    );
+                    let answer = if up.load(std::sync::atomic::Ordering::SeqCst) {
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/xml\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        "HTTP/1.1 503 Down\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            .to_owned()
+                    };
+                    let _ = socket.write_all(answer.as_bytes()).await;
+                }
+            });
+            bank
+        }
+
+        /// The files asked for since the last look.
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut *self.asked.lock().unwrap())
+        }
+    }
+
+    /// As if the last read were `ago` old.
+    async fn later(client: &EcbClient, ago: Duration) {
+        client.cache.lock().await.read_at = Instant::now().checked_sub(ago);
+    }
+
+    fn usd(day: &str) -> RateAnswer {
+        RateAnswer::Rate(ExchangeRate::ecb("USD", "1.1", day))
+    }
+
+    /// A process that asked on 1 December, then on 20 December: the days
+    /// in between are in the Bank's ninety days' file, which the day's
+    /// file that does not follow the days held has read again (#1128).
+    #[tokio::test]
+    async fn a_day_nobody_asked_for_at_the_time_has_its_rate() {
+        let bank = Bank::start(vec!["2026-11-30", "2026-11-27", "2026-10-01"]).await;
+        let client = EcbClient::new(Some(bank.url.clone()));
+        assert_eq!(client.rate_on("USD", "2026-12-01").await, usd("2026-11-30"));
+        assert_eq!(bank.asked(), vec![HISTORY_FILE]);
+
+        // Nineteen days later, in the same process.
+        *bank.days.lock().unwrap() = vec![
+            "2026-12-18",
+            "2026-12-17",
+            "2026-12-11",
+            "2026-12-10",
+            "2026-11-30",
+            "2026-10-01",
+        ];
+        later(&client, REREAD_AFTER).await;
+        assert_eq!(client.rate_on("USD", "2026-12-20").await, usd("2026-12-18"));
+        assert_eq!(bank.asked(), vec![DAILY_FILE, HISTORY_FILE]);
+        // The days in between, without another read: 12 December at the
+        // rate of the 11th, not left out for a rate of 30 November too old.
+        later(&client, REREAD_AFTER).await;
+        assert_eq!(client.rate_on("USD", "2026-12-12").await, usd("2026-12-11"));
+        assert_eq!(client.rate_on("USD", "2026-12-10").await, usd("2026-12-10"));
+        assert!(bank.asked().is_empty());
+
+        // The next day's file follows the days held: read alone.
+        bank.days.lock().unwrap().insert(0, "2026-12-19");
+        assert_eq!(client.rate_on("USD", "2026-12-19").await, usd("2026-12-19"));
+        assert_eq!(bank.asked(), vec![DAILY_FILE]);
+        // And a day the Bank's markets were closed asks for nothing more
+        // within the hour, nor the history when it does.
+        assert_eq!(client.rate_on("USD", "2026-12-20").await, usd("2026-12-19"));
+        assert!(bank.asked().is_empty());
+        later(&client, REREAD_AFTER).await;
+        assert_eq!(client.rate_on("USD", "2026-12-20").await, usd("2026-12-19"));
+        assert_eq!(bank.asked(), vec![DAILY_FILE]);
+    }
+
+    /// A process silent for longer than the ninety days: what they do not
+    /// reach back to is read from the whole history when a day of it is
+    /// asked for, though that history was read once before.
+    #[tokio::test]
+    async fn days_the_ninety_do_not_reach_back_to_are_the_whole_historys() {
+        let bank = Bank::start(vec!["2026-03-02", "2026-02-27", "2025-03-03"]).await;
+        let client = EcbClient::new(Some(bank.url.clone()));
+        assert_eq!(client.rate_on("USD", "2026-03-02").await, usd("2026-03-02"));
+        assert_eq!(client.rate_on("USD", "2025-03-04").await, usd("2025-03-03"));
+        assert_eq!(bank.asked(), vec![HISTORY_FILE, WHOLE_HISTORY_FILE]);
+
+        *bank.days.lock().unwrap() = vec!["2026-12-18", "2026-12-17", "2026-05-04"];
+        later(&client, REREAD_AFTER).await;
+        assert_eq!(client.rate_on("USD", "2026-12-18").await, usd("2026-12-18"));
+        assert_eq!(bank.asked(), vec![DAILY_FILE, HISTORY_FILE]);
+        // 5 May is between the days held in March and the ninety read
+        // now, which only the whole history holds.
+        client.cache.lock().await.whole_tried_at = None;
+        assert_eq!(client.rate_on("USD", "2026-05-05").await, usd("2026-05-04"));
+        assert_eq!(bank.asked(), vec![WHOLE_HISTORY_FILE]);
+        assert_eq!(client.rate_on("USD", "2026-05-06").await, usd("2026-05-04"));
+        assert!(bank.asked().is_empty());
+    }
+
+    /// A first read that fails leaves nothing to answer from: it is tried
+    /// again after a minute, not an hour.
+    #[tokio::test]
+    async fn a_first_read_that_failed_is_tried_again_after_a_minute() {
+        let bank = Bank::start(vec!["2026-12-18", "2026-12-17", "2026-10-01"]).await;
+        bank.up.store(false, std::sync::atomic::Ordering::SeqCst);
+        let client = EcbClient::new(Some(bank.url.clone()));
+        assert!(matches!(
+            client.rate_on("USD", "2026-12-18").await,
+            RateAnswer::Unavailable(_)
+        ));
+        assert_eq!(bank.asked(), vec![HISTORY_FILE]);
+        bank.up.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Not hammered meanwhile.
+        later(&client, Duration::from_secs(30)).await;
+        assert!(matches!(
+            client.rate_on("USD", "2026-12-18").await,
+            RateAnswer::Unavailable(_)
+        ));
+        assert!(bank.asked().is_empty());
+        later(&client, RETRY_EMPTY_AFTER).await;
+        assert_eq!(client.rate_on("USD", "2026-12-18").await, usd("2026-12-18"));
+        assert_eq!(bank.asked(), vec![HISTORY_FILE]);
     }
 
     /// Nothing listens there: the client says so and never panics.

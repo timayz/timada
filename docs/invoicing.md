@@ -181,7 +181,15 @@ invoice decides it when it is issued, seconds after the money is taken.
     rate exists.
   - The `[invoicing] euro_rates_url` setting points elsewhere (tests use a
     fixture). The dashboard reads the Bank's ninety-day file once, then the
-    day's file when a day it has not seen is asked for, at most once an hour.
+    day's file when a day later than the ones it holds is asked for, at most
+    once an hour. The day's file says one day: when it does not follow the
+    days held (the process asked for nothing over a weekend, or for weeks),
+    the ninety-day file is read again, so no day in between is missing
+    (#1128); what a silence longer than ninety days leaves out is read from
+    the Bank's whole history when a day of it is asked for, as a day older
+    than the ninety is. While no rate is held at all (the first read
+    failed), the read is tried again after a minute. Each node holds its
+    own table.
 - **VAT in euros.** A document in another currency than the euro also states its
   VAT in euros (CGI art. 289; directive 2006/112/CE art. 230), converted at the
   rate recorded on it: *TVA en euros : 4,00 € (1 € = 1,25 USD, taux de référence

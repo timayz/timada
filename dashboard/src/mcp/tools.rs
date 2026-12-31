@@ -2083,12 +2083,14 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     "visits": Value::Null,
                     "currencies_counted_in_it": report.converted,
                     "currencies_left_out": report.left_out,
+                    "sales_left_out": report.left_out_said,
                 },
                 "since_opened": {
                     "currency": opened.currency,
                     "countries": since_opened,
                     "currencies_counted_in_it": opened.converted,
                     "currencies_left_out": opened.left_out,
+                    "sales_left_out": opened.left_out_said,
                 },
                 "by_country": {
                     "currency": countries.currency,
@@ -2099,6 +2101,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     "currencies_counted_in_it": countries.converted,
                     // No rate says what they are worth: not counted.
                     "currencies_left_out": countries.left_out,
+                    "sales_left_out": countries.left_out_said,
                 },
             })
         }
