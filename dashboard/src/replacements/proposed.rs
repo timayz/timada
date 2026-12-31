@@ -13,12 +13,12 @@
 
 use std::collections::BTreeMap;
 
-use timada_catalog::{Sellable, format_money};
+use timada_catalog::format_money;
 use timada_orders::{OrderError, OrderState, ReplacementChoice};
 use timada_proposals::aggregator::Change;
 use timada_proposals::{KIND_ORDER_REPLACEMENT, ProposalState};
 
-use super::{Missing, Pick, Refused, offer};
+use super::{Missing, Pick, Refused, offer, sold_there};
 use crate::aliexpress::Aliexpress;
 use crate::campaigns::{Made, refused};
 use crate::cluster::Executor;
@@ -209,11 +209,11 @@ pub async fn check(
                 "the {place} choice is the goods themselves, or is picked twice"
             )));
         }
-        let sold = catalog
-            .load_product(&pick.product_id)
+        // At the price the shopper is offered it: the order's country's,
+        // where the shop prices that country apart.
+        let sold = sold_there(&catalog, &pick.product_id, &order)
             .await?
-            .as_ref()
-            .map(Sellable::of)
+            .map(|(sellable, _)| sellable)
             .filter(|sellable| sellable.currency() == Some(order.currency.as_str()))
             .and_then(|sellable| {
                 ReplacementChoice::of(&sellable, pick.variant_id.as_deref(), None, None)

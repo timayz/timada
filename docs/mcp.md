@@ -95,7 +95,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `get_product` | One product whole: texts, categories, facts (attributes), options and each variant's values, code, cost and stock, pictures, the supplier's item, kept out of ads, margin and break-even | `products:read` |
 | `list_untranslated` | What a shop does not say whole yet in one of its other languages: products, categories, pages or articles, each with the fields its translation leaves empty; the shared words and the shipping methods it does not word yet | `products:read`; `pages:read` too for pages and articles, `shipping:manage` for shipping methods |
 | `supplier_settings` | The market the shop buys for on AliExpress and the rule that prices what it imports | `aliexpress:manage` |
-| `sales_report` | Orders, revenue, refunds, profit and Google Ads cost over the last days, a row a currency; then by the country delivered in, each beside what its own campaigns cost (`by_country`, in the Google Ads account's currency, a sale in another counted at its day's rate); each country since the day it was opened (`since_opened`, with `paid_back_on`); and by the kind of channel that brought the shopper (`by_channel_kind`, with the products bought and the pages landed on), the AI assistants one by one (`ai_assistants`) | `orders:read` |
+| `sales_report` | Orders, revenue, refunds, profit and Google Ads cost over the last days, a row a currency, with the goods a supplier could not fill in the orders placed over those days and the replacements offered, taken and refunded; then by the country delivered in, each beside what its own campaigns cost (`by_country`, in the Google Ads account's currency, a sale in another counted at its day's rate); each country since the day it was opened (`since_opened`, with `paid_back_on`); and by the kind of channel that brought the shopper (`by_channel_kind`, with the products bought and the pages landed on, the ten that brought the most of each: `products_not_listed` and `landing_pages_not_listed` say how many more), the AI assistants one by one (`ai_assistants`) | `orders:read` |
 | `ads_report` | Google Ads: totals, campaigns, ad groups, products, searches (with `country`, the ones of that country's Shopping campaign alone); the campaigns timada holds, each with its country; then that country's Shopping campaign: ad groups (ids, what a click is paid), devices and excluded searches | `orders:read` |
 | `search_console` | Clicks, impressions, position, top queries and pages | `pages:read` |
 | `merchant_center` | How many products Google accepts, looks at, refuses; with `country`, in that country alone | `pages:read` |
@@ -104,7 +104,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `check_shop_name` | What ties a shop's name and its storefront's domain to another country or language, a country at a time: the shop's own, or a `name` and a `domain` to try before proposing one ([the name abroad](launch.md#the-name-and-the-address-abroad-1062)) | `orders:read` |
 | `checkpoints` | The target, the checkpoints read, the next one; with `country`, [that country's](launch.md#the-checkpoints-of-a-country-966) | `orders:read` |
 | `list_offers` | A shop's checkout offers, active or not, and how many orders took each | `discounts:read` |
-| `list_discounts` | A shop's discount codes, active or not, and how many orders used each | `discounts:read` |
+| `list_discounts` | A shop's discount codes, active or not, what a fixed amount is worth in each other currency the shop sells in (`other_currencies`), and how many orders used each | `discounts:read` |
 | `list_pages` | A shop's pages, with whether each is published | `pages:read` |
 | `get_page` | One page whole: title, text (Markdown), what search engines show | `pages:read` |
 | `list_shipping` | A shop's shipping methods and its return terms | `shipping:manage` |
@@ -511,17 +511,24 @@ told.
   missing, nothing offered for them yet, while goods may still be
   replaced. The oldest placed come first, 25 at most. Each says its id,
   its reference, the country it ships to, its currency and the time an
-  offer must be made before (`offer_before`). Each of the goods missing
-  says what it is, how many, what one was sold for, why the supplier
-  cannot fill it, and its `candidates`: the shop's products nearest in
-  price that could go in its place, with what is on hand (`null` for a
-  product the shop does not count). It asks `orders:read` and says
-  nothing of the shopper;
+  offer must be made before (`offer_before`; none for a `paid` order,
+  whose shopper is refunded what a replacement leaves them owed). Each of
+  the goods missing says what it is, how many, what one was sold for, why
+  the supplier cannot fill it, and its `candidates`: the shop's products
+  nearest in price that could go in its place, with what is on hand
+  (`null` for a product the shop does not count). Where the shop prices
+  the order's country apart in the currency the order was paid in, a
+  candidate is priced as that country buys it, and what has no price
+  there is not one. It asks `orders:read` and says nothing of the
+  shopper;
 - `propose_order_replacement` takes the order, the goods (`product_id`,
   and `variant_id` for one combination) and one to three `choices`, the
   first the shopper reads first. A choice that is not a published product
   priced in the order's currency, the goods themselves, or goods the
-  order does not hold are refused, and nothing is prepared;
+  order does not hold are refused, and nothing is prepared. A choice is
+  read at the price the order's country pays, as the candidates are and
+  as the offer is made (`replacements::sold_there`): the proposal says
+  that price to the person who approves;
 - the proposal names every place of the offer, so a second call about the
   same goods stands in place of the first, which is withdrawn;
 - approving asks `orders:manage` of a person. Once approved, each choice
