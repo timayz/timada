@@ -201,7 +201,13 @@ invoice decides it when it is issued, seconds after the money is taken.
   apply destination VAT from the first euro.
   - The company's page shows the year's total.
   - `/companies/<id>/oss?quarter=2026-Q4` sums each country's VAT and rate across
-    every tenant of the company, for the quarterly OSS return. A country whose
+    every tenant of the company, for the quarterly OSS return, in euros: what
+    was invoiced in another currency counts at the Bank's rate of the last day
+    of the quarter (or of the next day one was published), the page says which
+    rate and which day, and a quarter that is not over is told at the last rate
+    known, as an estimate (the same rule as the import scheme's return, below).
+    A credit note counts in the period it is issued in, at that period's rate.
+    A country whose
     credit notes of the quarter come to more than its sales is written negative,
     and the page says what it is: a correction of an earlier period.
 - **VIES.** A business buyer types its VAT number at checkout. The dashboard
@@ -372,10 +378,16 @@ sale to the shopper, which is what is invoiced here.
   EU are kept by rate in `invoicing_import_lines`, with what they are in
   euros. `/companies/<id>/ioss-return?month=2026-12` sums a month of them
   across every tenant of the company, credit notes deducted, by country and
-  rate: the scheme's return is monthly. A document in another currency
-  counts at its own euro rate (the day it was issued); the scheme asks for
-  the rate of the last day of the month, and the page says to check those
-  lines against it. Parcels taxed at import are not on it. A refund in a later
+  rate: the scheme's return is monthly. What was invoiced in another
+  currency is summed in that currency and turned at one rate, the European
+  Central Bank's of the last day of the month, or of the next day one was
+  published when that day had none, as the scheme asks; not at the rate
+  each invoice states its own VAT in euros at, which is the one of the day
+  it was issued. The page names each such currency, what was sold in it, the
+  rate and its day. A month that is not over, or whose last day's rate is
+  not published yet, is told at the last rate known, and the page says the
+  figure is an estimate. A currency no rate could be read for is left out of
+  the euros and listed apart. Parcels taxed at import are not on it. A refund in a later
   month than its sale leaves that month's figure for the country negative: it
   is written as one, in the row and in the totals, and the page says what it
   is, a correction of an earlier period, which the scheme asks for by country
