@@ -216,7 +216,8 @@ the catalogue, the support page, the categories, its own pages once published, t
 blog and its articles once it has one) and
 `/sitemap-products.xml?part=N`. It keeps crawlers out of what a shopper does rather than
 reads (`PRIVATE_PATHS` in `storefront/src/app/sitemap.rs`: the cart, the checkout, the
-account, orders, the search…) and out of filtered listings, and marks those same pages
+account, orders, the search…), at the address of each language the shop is read in
+(`Languages::in_every_language`: `/cart` and `/en/cart`), and out of filtered listings, and marks those same pages
 `<meta name="robots" content="noindex">`, as it does a listing sorted another way. A
 page further down a listing (`page=`) stays open: it has products of its own.
 
@@ -362,7 +363,10 @@ nothing counts apart.
 
 The storefront keeps the source ninety days in a private cookie (`timada_storefront::browser`), reads
 arrivals in a layer over every page but the checkout's (a bank's page sending the
-shopper back is not what brought them), and has the banner's form carry the address it
+shopper back is not what brought them; the page of the order they are sent on to
+keeps no referrer either, `remember_arrival` dropping it on the page of an order the
+browser placed: a browser keeps the bank's address across that redirect, and a
+campaign on the address still counts), and has the banner's form carry the address it
 sat on and the site the visitor came from: a visitor who lands from an ad and only then
 accepts is still counted.
 

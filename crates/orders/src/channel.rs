@@ -106,10 +106,17 @@ pub fn known_assistants() -> impl Iterator<Item = &'static str> {
     ASSISTANTS.iter().map(|assistant| assistant.name)
 }
 
+/// The sources a campaign of Google Ads names itself by: what a report
+/// that sets sales against Google Ads' spend counts as its clicks, and
+/// search engines' names like the others, so that one click reads the same
+/// in every table (`google_ads / cpc` is a paid search, not another paid
+/// click).
+pub const GOOGLE_ADS_SOURCES: [&str; 4] = ["google", "adwords", "googleads", "google_ads"];
+
 /// The search engines, each by the name its hosts carry whatever the
 /// country (`google.fr`, `uk.search.yahoo.com`), which a campaign also
 /// gives as its source.
-const SEARCH_ENGINES: [&str; 13] = [
+const SEARCH_ENGINES: [&str; 14] = [
     "google",
     "bing",
     "duckduckgo",
@@ -123,6 +130,7 @@ const SEARCH_ENGINES: [&str; 13] = [
     "brave",
     "adwords",
     "googleads",
+    "google_ads",
 ];
 
 /// The social networks by the name their hosts carry.
@@ -358,6 +366,7 @@ mod tests {
     fn every_other_channel_has_its_kind() {
         for (channel, expected) in [
             ("google / cpc", ChannelKind::PaidSearch),
+            ("google_ads / cpc", ChannelKind::PaidSearch),
             ("bing / ppc", ChannelKind::PaidSearch),
             ("facebook / paid_social", ChannelKind::OtherPaid),
             // An ad bought on an assistant is a paid click.
@@ -408,6 +417,15 @@ mod tests {
                 last: click,
             };
             assert_eq!(channel_kind(Some(&source.channel())).assistant, Some(name));
+        }
+    }
+
+    /// What a report counts as a click of Google Ads is a paid search by
+    /// its kind too (#1116).
+    #[test]
+    fn a_source_of_google_ads_is_a_search_engine() {
+        for source in GOOGLE_ADS_SOURCES {
+            assert_eq!(kind(&format!("{source} / cpc")), ChannelKind::PaidSearch);
         }
     }
 

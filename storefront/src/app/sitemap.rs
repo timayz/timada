@@ -160,10 +160,15 @@ pub async fn robots(cx: &Cx) -> Result<impl IntoResponse> {
         .iter()
         .map(|filter| format!("/*?*{}=", filter.key))
         .collect();
-    let disallow: Vec<&str> = PRIVATE_PATHS
+    // The private pages at the address of each language the shop is read
+    // in: `/cart`, and `/en/cart` too.
+    let private = timada_storefront::languages(cx)
+        .await
+        .in_every_language(PRIVATE_PATHS);
+    let disallow: Vec<&str> = private
         .iter()
-        .chain(FILTERED)
-        .copied()
+        .map(String::as_str)
+        .chain(FILTERED.iter().copied())
         .chain(options.iter().map(String::as_str))
         .collect();
     let sitemap = absolute_url(cx, &href!(index).resolve(cx));

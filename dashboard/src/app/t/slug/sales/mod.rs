@@ -68,7 +68,7 @@ use crate::ui::{
     page_header, section_card, signed_money, status_badge,
 };
 
-/// How many products the best sellers list.
+/// How many products the best sellers list, in each currency.
 const BEST_SELLERS: i64 = 20;
 /// How many products are listed against what their ads cost.
 const AD_PRODUCTS: usize = 50;
@@ -345,9 +345,15 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let sources = sales_by_source(db, &tenant.id, period)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
-    let sellers = best_sellers(db, &tenant.id, period, BEST_SELLERS)
-        .await
-        .map_err(topcoat::Error::from_anyhow)?;
+    // A currency at a time, the one most orders were paid in first.
+    let mut sellers = Vec::new();
+    for total in &totals {
+        sellers.extend(
+            best_sellers(db, &tenant.id, period, &total.currency, BEST_SELLERS)
+                .await
+                .map_err(topcoat::Error::from_anyhow)?,
+        );
+    }
     let categories = sales_by_category(db, &tenant.id, period)
         .await
         .map_err(topcoat::Error::from_anyhow)?;
@@ -1025,7 +1031,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
             section_card(
                 title: Some("Best sellers"),
-                description: Some("The products that sold for the most, by what their lines were sold for (VAT included, before any discount on the order, without shipping). A refund is an order's and is not taken off here."),
+                description: Some("The products that sold for the most, by what their lines were sold for (VAT included, before any discount on the order, without shipping), twenty at most in each currency paid in. A refund is an order's and is not taken off here."),
                 table(
                     attrs: attributes! { data-sales-products="" },
                     table_header(

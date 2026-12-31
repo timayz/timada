@@ -233,6 +233,24 @@ impl Languages {
         let path = if path == "/" { String::new() } else { path };
         format!("/{language}{path}{rest}")
     }
+
+    /// The addresses every language of the shop reads the French paths
+    /// `internal` at, each once, the main language's first: what a
+    /// `robots.txt` keeps crawlers out of. Written for the main language
+    /// alone, the cart and the accounts of every other language stay open
+    /// to them (#1116).
+    pub fn in_every_language(&self, internal: &[&str]) -> Vec<String> {
+        let mut addresses = Vec::new();
+        for language in self.all() {
+            for path in internal {
+                let there = self.write(language, path);
+                if !addresses.contains(&there) {
+                    addresses.push(there);
+                }
+            }
+        }
+        addresses
+    }
 }
 
 /// An address under a language, or a language worded for a country, the
@@ -832,6 +850,26 @@ mod tests {
         assert_eq!(read("/de/p/x"), ("fr", "/de/p/x".to_owned()));
         // Only the first part of a path is a page's name.
         assert_eq!(read("/en/p/shop"), ("en", "/p/shop".to_owned()));
+    }
+
+    #[test]
+    fn what_crawlers_stay_out_of_is_said_in_every_language() {
+        let shop = french_and_english();
+        assert_eq!(
+            shop.in_every_language(&["/cart", "/support-client", "/store"]),
+            [
+                "/cart",
+                "/support-client",
+                "/store",
+                "/en/cart",
+                "/en/support"
+            ]
+        );
+        // A shop read in one language says each once.
+        assert_eq!(
+            Languages::base_only(SPOKEN).in_every_language(&["/cart"]),
+            ["/cart"]
+        );
     }
 
     #[test]

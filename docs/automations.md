@@ -255,6 +255,11 @@ and the HTML (and, if they like, the plain text) as templates over the shop's
 variables, plus the order's for a scenario about orders or reviews
 (`ShopMailKind::AutomationOrder`, else `AutomationCustomer`); each mail must link
 to `{{ unsubscribe_url }}`. The editor checks and previews it as it is written.
+When it goes out, each of its links to the storefront says where it comes from
+(`utm_source=automation&utm_medium=email&utm_campaign={scenario id}`, see
+`dashboard/src/mail_links.rs`): an order it brings counts under *Mail* in the sales
+report. A link that already names a campaign keeps its own words, and the link that
+stops the mails says nothing.
 
 These mails are marketing, so:
 

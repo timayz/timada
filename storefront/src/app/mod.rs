@@ -123,7 +123,9 @@ fn pass<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
 /// Keeps what brought the visitor (a click id, a campaign, another site),
 /// when the address of a page says so and they allowed it. The checkout's
 /// pages are left out: a bank's or Stripe's page sending the shopper back is
-/// not what brought them.
+/// not what brought them. The page of the order they are then sent on to is
+/// the library's to tell: it keeps no referrer for an order of the browser's
+/// own.
 fn remember_source<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
     Box::pin(async move {
         let path = timada_storefront::speaking(cx).await.internal;

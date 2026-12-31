@@ -1335,6 +1335,21 @@ pub struct CampaignCopy<'a> {
     pub subject: &'a str,
     pub html: &'a str,
     pub text: Option<&'a str>,
+    /// What its links to the storefront say of where they come from, so
+    /// the orders it brings count as a mail's.
+    pub links: Option<crate::mail_links::LinkTag<'a>>,
+}
+
+impl CampaignCopy<'_> {
+    /// `rendered` with its links to the storefront saying they come from
+    /// this mail.
+    fn tagged(&self, mut rendered: RenderedMail) -> RenderedMail {
+        if let Some(links) = &self.links {
+            rendered.html = links.html(&rendered.html);
+            rendered.text = rendered.text.map(|text| links.text(&text));
+        }
+        rendered
+    }
 }
 
 /// Renders a campaign for one subscriber, whose unsubscribe page is
@@ -1357,7 +1372,7 @@ pub fn render_campaign(
         rendered.text =
             Some(render_text(text, &vars).map_err(|err| anyhow::anyhow!("campaign text: {err}"))?);
     }
-    Ok(rendered)
+    Ok(copy.tagged(rendered))
 }
 
 /// The shop's sender for its marketing: the server it picked for it, never
@@ -1482,7 +1497,7 @@ pub fn render_automated(copy: &CampaignCopy<'_>, vars: &MailVars) -> anyhow::Res
             render_text(text, vars).map_err(|err| anyhow::anyhow!("automated mail text: {err}"))?,
         );
     }
-    Ok(rendered)
+    Ok(copy.tagged(rendered))
 }
 
 /// Mails an automated mail through `sender` (the server the shop picked for

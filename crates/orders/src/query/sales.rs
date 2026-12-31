@@ -183,7 +183,7 @@ impl SalesTotals {
 }
 
 /// The sales of a tenant over `period`, a row a currency it sold in, the
-/// one that brought the most first.
+/// one most orders were paid in first.
 pub async fn sales_totals(
     db: &Db,
     tenant_id: &str,
@@ -193,7 +193,8 @@ pub async fn sales_totals(
         .await
 }
 
-/// See [`sales_totals`].
+/// See [`sales_totals`]. The rows come the currency most orders were paid
+/// in first: orders count the same in every currency, amounts do not.
 pub const SALES_TOTALS: &str = "SELECT currency,
         coalesce(sum(counted), 0) AS orders,
         coalesce(sum(total_cents * counted), 0) AS revenue_cents,
@@ -210,7 +211,7 @@ pub const SALES_TOTALS: &str = "SELECT currency,
         coalesce(sum(replacements_refunded), 0) AS replacements_refunded
      FROM orders_sales INDEXED BY orders_sales_placed
      WHERE tenant_id = ?1 AND placed_at >= ?2 AND placed_at < ?3
-     GROUP BY currency ORDER BY revenue_cents DESC, currency";
+     GROUP BY currency ORDER BY orders DESC, revenue_cents DESC, currency";
 
 /// What one channel brought over a period, in one currency.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
@@ -418,16 +419,23 @@ pub struct ProductSales {
     pub profit_cents: i64,
 }
 
-/// The products a tenant sold the most of over `period`, by what they were
-/// sold for, `limit` at most.
+/// The products a tenant sold the most of over `period` to the shoppers
+/// who paid in `currency`, by what they were sold for, `limit` at most. A
+/// currency at a time: amounts of two currencies do not rank against each
+/// other, and one list cut at `limit` would hold the kronor and drop the
+/// euros.
 pub async fn best_sellers(
     db: &Db,
     tenant_id: &str,
     period: Period,
+    currency: &str,
     limit: i64,
 ) -> anyhow::Result<Vec<ProductSales>> {
-    db.fetch_all(BEST_SELLERS, (tenant_id, period.from, period.to, limit))
-        .await
+    db.fetch_all(
+        BEST_SELLERS,
+        (tenant_id, period.from, period.to, limit, currency),
+    )
+    .await
 }
 
 /// See [`best_sellers`].
@@ -438,6 +446,7 @@ pub const BEST_SELLERS: &str = "SELECT currency, product_id, max(name) AS name,
         sum(coalesce(profit_cents, 0)) AS profit_cents
      FROM orders_sale_lines INDEXED BY orders_sale_lines_placed
      WHERE tenant_id = ?1 AND placed_at >= ?2 AND placed_at < ?3 AND counted = 1
+        AND currency = ?5
      GROUP BY currency, product_id
      ORDER BY sales_cents DESC, product_id LIMIT ?4";
 

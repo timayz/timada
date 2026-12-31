@@ -63,10 +63,29 @@ pub fn paid_of(source: Option<&str>) -> Paid {
     if !PAID_MEDIUMS.contains(&medium) {
         return Paid::Free;
     }
-    match source {
-        "google" | "adwords" | "googleads" | "google_ads" => Paid::GoogleAds,
-        _ => Paid::Other,
+    if timada_orders::GOOGLE_ADS_SOURCES.contains(&source) {
+        Paid::GoogleAds
+    } else {
+        Paid::Other
     }
+}
+
+/// The currency a report is told in when no Google Ads account says one:
+/// the one most orders were paid in, among `sold` (a currency and its
+/// orders, a row at a time), the first by its letters when two are level.
+/// Orders count the same in every currency, where the amounts do not:
+/// 45,000 kronor are fewer than 9,000 euros (#1116). Empty with nothing
+/// sold.
+fn most_ordered_in<'a>(sold: impl Iterator<Item = (&'a str, i64)>) -> String {
+    let mut orders_in: BTreeMap<&str, i64> = BTreeMap::new();
+    for (currency, orders) in sold {
+        *orders_in.entry(currency).or_default() += orders;
+    }
+    orders_in
+        .into_iter()
+        .max_by_key(|(currency, orders)| (*orders, std::cmp::Reverse(*currency)))
+        .map(|(currency, _)| currency.to_owned())
+        .unwrap_or_default()
 }
 
 /// `value` for 1 of `over`, in hundredths; `None` when `over` is nothing.
@@ -426,11 +445,11 @@ pub async fn ad_report(
         .await?;
     }
     if report.currency.is_empty() {
-        // The sources come the one that brought the most first.
-        report.currency = sources
-            .first()
-            .map(|row| row.currency.clone())
-            .unwrap_or_default();
+        report.currency = most_ordered_in(
+            sources
+                .iter()
+                .map(|row| (row.currency.as_str(), row.orders)),
+        );
     }
     // The sales in other currencies, each day at its rate.
     let mut sold = sales_by_product_source(db, tenant_id, period).await?;
@@ -936,6 +955,18 @@ pub async fn sales_lines(
                 row.paid_back_on.clone().unwrap_or_default(),
             ],
         );
+        // The profit above is of the orders that kept their costs: how
+        // many did not is said, as the page and the tool say it.
+        let without = row.orders - row.costed_orders;
+        if without > 0 {
+            let mut cells = sums_cells(
+                "since_opened_without_costs",
+                &row.country,
+                "Orders of the country since it was opened that did not keep their costs: the profit of its line counts none of them",
+            );
+            cells.extend([opened.currency.clone(), without.to_string()]);
+            line(&mut out, &cells);
+        }
     }
     for state in sales_by_us_state(db, tenant_id, period).await? {
         let code = state.state.as_deref().unwrap_or("");

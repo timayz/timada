@@ -15,8 +15,8 @@ use topcoat_core_macro::memoize;
 use crate::{
     Added, CONSENT_COOKIE, CONSENT_MAX_AGE_DAYS, Click, Consent, OrderSource, SOURCE_MAX_AGE_DAYS,
     SavedAddress, ShippingAddress, Shopper, arriving_click, click_within, compose_phone,
-    dial_code_of, is_store_unavailable, order, remember_click, shopper, source_within, split_phone,
-    store,
+    dial_code_of, is_store_unavailable, order, own_order_page, remember_click, shopper,
+    source_within, split_phone, store, without_referrer,
 };
 
 /// How long a browser keeps its cart, its orders and its address.
@@ -247,8 +247,18 @@ pub fn source(cx: &Cx) -> Option<OrderSource> {
 
 /// Keeps `click` as this browser's last arrival (and its first, when it
 /// holds none), as far as `consent` covers it.
+///
+/// An arrival on the page of an order this browser placed is kept without
+/// the site it was reached from: that is the bank's or the payment
+/// provider's page sending the shopper back ([`without_referrer`]).
 pub fn remember_arrival(cx: &Cx, click: Click, consent: Consent) -> Result<()> {
-    let Some(click) = click_within(click, consent) else {
+    let landed = click.landing.as_deref().unwrap_or_default();
+    let click = if own_order_page(landed, &recent_orders(cx)) {
+        without_referrer(click)
+    } else {
+        Some(click)
+    };
+    let Some(click) = click.and_then(|click| click_within(click, consent)) else {
         return Ok(());
     };
     let mut source = remember_click(kept_source(cx), click);

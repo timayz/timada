@@ -126,7 +126,9 @@ order's next event: one already waiting when the node is upgraded is not marked 
 list of orders, its merchants are not mailed, and it is not refunded when the shop's
 days are over. So on a store that holds paid orders, after `migrate`, run
 `timada-dashboard rebuild orders` on each node (server stopped, one node at a time,
-the others serving meanwhile).
+the others serving meanwhile). The same rebuild gives the sales from before the
+upgrade their landing page: until it, the sales report's *By kind of channel* lists
+them under no page.
 
 A shop goes by the study linked last for a country and a language, read from a time
 the release starts to keep, written at a study's next event. Where a shop was linked

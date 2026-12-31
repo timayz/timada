@@ -781,7 +781,8 @@ the products each kind's orders bought and the pages they landed on
 (`channel_product`, `channel_landing`), each kind of click (`channel`), each product,
 each category, each country something was delivered or advertised in (`country`),
 each country since it was opened (`since_opened`, with `opened_on` and
-`paid_back_on`) and each state of the United States something was delivered in
+`paid_back_on`; its profit is of the orders that kept their costs, and a line
+`since_opened_without_costs` says how many did not, where any) and each state of the United States something was delivered in
 (`us_state`). The `total` and `source` lines are as sold, a row a currency; the
 kinds of click, the products, the categories and the countries are in the account's
 currency, as on the page. The last two columns say which kind of channel, and which
