@@ -340,6 +340,19 @@ goes out:
    when the shop mails in it, else the default), which is English for a language the
    build has no wording for.
 
+The languages of the mails are a list of their own: opening a language on the
+storefront (`/t/{slug}/languages`) does not add it here. While a language the storefront
+is read in is not one of the mails', the Languages page, the Mail page and the
+country's path (step « The shop mails its shoppers in the language ») say so, and say
+which language its shoppers are mailed in (`crate::mail::not_mailed_in`).
+
+Rule 2 goes before rule 3: a mail the merchant worded in the default language alone
+goes out in that wording to the readers of every language, before the built-in wording
+of theirs. The list of mails and each language's editor say whose wording goes out
+(`TenantState::mail_wording_for`): « Your French wording goes out: none is written in
+this language ». Saving the built-in wording of a language as it is makes it that
+language's own.
+
 A shopper whose language is unknown, or not one the shop mails in, gets the default
 language's wording. A mail worded only in a language that is not the default goes out
 built-in to everyone else: no other language stands in for the default.

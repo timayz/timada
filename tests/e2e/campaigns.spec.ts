@@ -248,7 +248,7 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     await expect(page.getByRole("heading", { name: "Opening Germany" })).toBeVisible();
     const step = (key: string) => page.locator(`[data-launch-step=${key}]`);
     const found = (key: string) => step(key).locator("[data-launch-detail]");
-    await expect(page.locator("[data-launch-step]")).toHaveCount(15);
+    await expect(page.locator("[data-launch-step]")).toHaveCount(16);
     await expect(found("study")).toContainText("No study of Germany is linked to the shop");
     await expect(found("language")).toHaveText("The shop has not said which languages its storefront is read in.");
     await expect(step("shipping")).toHaveAttribute("data-launch-state", "done");
@@ -277,6 +277,25 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     );
     await expect(found("pages_translated")).toHaveText("Still to write in German: Mentions légales.");
     await expect(found("country_legal")).toHaveText("Still to write in German: Mentions légales.");
+    // The mails have languages of their own: until German is one of them,
+    // Germany's path says which language its shoppers are mailed in.
+    await expect(found("mails_language")).toContainText("The shop does not mail in German");
+    await page.goto(`/t/${shop.slug}/languages`);
+    await expect(page.locator("[data-languages-not-mailed]")).toContainText(
+      "Shoppers who read French or German are mailed in English",
+    );
+    await page.goto(`/t/${shop.slug}/mail?tab=mails`);
+    const mails = page.locator("[data-mail-languages]");
+    await expect(page.locator("[data-mail-not-mailed]")).toContainText(
+      "Shoppers who read French or German are mailed in English",
+    );
+    await mails.getByLabel("Default language").selectOption("fr");
+    await mails.getByRole("checkbox", { name: "German" }).check();
+    await mails.getByRole("button", { name: "Save languages" }).click();
+    await expect(page.getByRole("status")).toContainText("your mails go out in these languages");
+    await expect(page.locator("[data-mail-not-mailed]")).toHaveCount(0);
+    await page.goto(`/t/${shop.slug}/launch?country=DE`);
+    await expect(found("mails_language")).toHaveText("The shop's mails go out in German.");
     const inGerman = page.locator("[data-translation=de]");
     await page.goto(`${productUrl}?tab=translations`);
     await inGerman.getByLabel("Translated name").fill("Kratzbaum");

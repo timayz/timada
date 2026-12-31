@@ -17,7 +17,7 @@ use timada_core::Rendition;
 use timada_identity::UserState;
 use timada_tenancy::{
     LANGUAGES, MAIL_SECURITY_STARTTLS, MAX_MAIL_FOOTER_LEN, MAX_MAIL_SERVERS, MailServerSettings,
-    PERMISSION_MAIL_MANAGE, ShopMailKind, language_name,
+    MailWording, PERMISSION_MAIL_MANAGE, ShopMailKind, language_name,
 };
 use topcoat::{
     Result,
@@ -137,6 +137,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let nav = TenantNav::of(cx, &access).await?;
     let user = require_user(cx).await?;
     let test_to = own_address(user);
+    let storefront_languages = super::announcements::pages(&access)?
+        .languages()
+        .await
+        .map_err(topcoat::Error::from_anyhow)?;
     let TenantAccess { tenant, .. } = access;
     let enabled = context::<ShopMail>(cx).enabled();
     let slug = tenant.slug.clone();
@@ -176,6 +180,18 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map(str::to_owned)
         .collect();
     let default_language = tenant.mail_default_language().to_owned();
+    let worded_in: Vec<&str> = ShopMailKind::WORDED_IN
+        .iter()
+        .map(|code| language_name(code).unwrap_or(code))
+        .collect();
+    let languages_hint = format!(
+        "Your shop mails each shopper in the language they browse in when it is one of these, and in the default language otherwise. Every mail has a built-in wording in {}: ticking one of them is enough. In another language the built-in wording is English until you word the mail. A mail you worded in the default language alone goes out in that wording to every reader.",
+        worded_in.join(", ")
+    );
+    // The storefront's languages the mails do not follow.
+    let not_mailed = storefront_languages
+        .as_ref()
+        .and_then(|languages| crate::mail::not_mailed_notice(&tenant, languages));
     let parcel_mails: Vec<(ShopMailKind, bool)> = ShopMailKind::PARCEL_MAILS
         .into_iter()
         .map(|kind| (kind, tenant.sends_parcel_mail(kind)))
@@ -197,7 +213,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map(|logo| context::<Arc<Media>>(cx).url(&tenant.id, &logo.id, Rendition::Listing));
     let max_footer = MAX_MAIL_FOOTER_LEN.to_string();
     // Each mail, and for each language the shop mails in, who worded it.
-    type Wording = (String, &'static str, Option<(String, u64)>);
+    // Whose wording goes out when the merchant wrote none in the language.
+    type Wording = (String, &'static str, Option<(String, u64)>, String);
     let mails: Vec<(ShopMailKind, Vec<Wording>)> = ShopMailKind::ALL
         .into_iter()
         .map(|kind| {
@@ -211,10 +228,19 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             .unwrap_or_else(|| template.saved_by.clone());
                         (by, template.saved_at)
                     });
+                    let out = match tenant.mail_wording_for(kind, language) {
+                        MailWording::DefaultLanguage(default) => format!(
+                            "Your {} wording goes out: none is written in this language",
+                            language_name(default).unwrap_or(default)
+                        ),
+                        MailWording::BuiltInEnglish => "Built-in wording, in English".to_owned(),
+                        MailWording::Own | MailWording::BuiltIn => "Built-in wording".to_owned(),
+                    };
                     (
                         language.clone(),
                         language_name(language).unwrap_or("Unknown"),
                         edited,
+                        out,
                     )
                 })
                 .collect();
@@ -378,8 +404,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             if tab == Tab::Mails {
                 section_card(
                     title: Some("Languages"),
-                    description: Some("Your shop mails each shopper in the language they browse in, when you have worded the mail in it; otherwise in the default language. The built-in wording is English."),
+                    description: Some(languages_hint.as_str()),
                     attrs: attributes! { data-mail-languages="" },
+                    if let Some(not_mailed) = &not_mailed {
+                        alert(
+                            variant: AlertVariant::Warning,
+                            attrs: attributes! { role="note" class="mb-4" data-mail-not-mailed="" },
+                            icon(data: icons::WARNING)
+                            alert_description((not_mailed) " Tick them below for their shoppers to be mailed in their language.")
+                        )
+                    }
                     <form method="post" action=(href!(languages::save, slug: slug.clone())) class="flex flex-col gap-4">
                         field(
                             attrs: attributes! { class="max-w-xs" },
@@ -413,7 +447,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
                 section_card(
                     title: Some("Parcel news"),
-                    description: Some("Mail your shoppers when a parcel followed for them gets this far, once per parcel, and its news while it is on its way, at most once a day. All go out unless you untick them, in the built-in wording (French or English) until you word them your way below."),
+                    description: Some("Mail your shoppers when a parcel followed for them gets this far, once per parcel, and its news while it is on its way, at most once a day. All go out unless you untick them, in the built-in wording of the shopper's language until you word them your way below."),
                     attrs: attributes! { data-parcel-mails="" },
                     <form method="post" action=(href!(parcel_mails::save, slug: slug.clone())) class="flex flex-col gap-4">
                         <div class="flex flex-col gap-1">
@@ -447,7 +481,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 </a>
                                 <p class="text-sm text-muted-foreground">(kind.description())</p>
                                 <ul class="mt-2 space-y-1">
-                                    for (code, name, edited) in wordings {
+                                    for (code, name, edited, out) in wordings {
                                         <li class="flex items-center justify-between gap-4 text-sm" data-language=(code)>
                                             <a class=(LINK)
                                                 href=(href!(templates::kind::language::index, slug: slug.clone(), templates::kind::kind: kind.key().to_owned(), templates::kind::language::language: code.clone()))>
@@ -457,7 +491,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                                 if let Some((by, at)) = edited {
                                                     "Edited by " (by) " on " <time datetime=(at)>(format_time(*at))</time>
                                                 } else {
-                                                    "Built-in wording"
+                                                    <span data-mail-wording-out="">(out)</span>
                                                 }
                                             </span>
                                         </li>
