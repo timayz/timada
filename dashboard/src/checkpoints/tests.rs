@@ -902,3 +902,192 @@ async fn a_shop_that_does_not_deliver_at_home_has_a_first_campaign() {
         None
     );
 }
+
+/// A French shop with two categories, each named in English, whose site
+/// was searched over two periods of four weeks. The last one, at each
+/// set of addresses: French (`/chats`, far down), the United Kingdom's
+/// own (`/en-gb/…`, two categories well placed) and English for every
+/// other country (`/en/cats`). The shop's id.
+async fn searched_shop(turso: &Turso) -> String {
+    use timada_catalog::{CreateCategory, TranslationKind, TranslationText};
+    use timada_google::SearchNumbers;
+    use timada_google::aggregator::SearchRow;
+
+    let store = Evento::new(turso.clone());
+    let shop = timada_tenancy::Command(store.clone())
+        .create_tenant(CreateTenant {
+            name: "Acme Tea".to_owned(),
+            owner_user_id: ALICE.to_owned(),
+        })
+        .await
+        .unwrap()
+        .id;
+    let catalog = timada_catalog::Command::new(store.clone(), &shop);
+    for (name, english) in [("Chats", "Cats"), ("Chiens", "Dogs")] {
+        let category = catalog
+            .create_category(
+                ALICE,
+                CreateCategory {
+                    name: name.to_owned(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        catalog
+            .translate(
+                ALICE,
+                TranslationKind::Category,
+                &category.id,
+                "en",
+                TranslationText {
+                    name: english.to_owned(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    timada_catalog::read_model_subscription::<Turso>(Db::from(turso.clone()))
+        .run_once(turso)
+        .await
+        .unwrap();
+    let row = |path: &str, impressions: u64, position_milli: u32| SearchRow {
+        key: format!("https://shop.example{path}"),
+        clicks: 1,
+        impressions,
+        position_milli,
+    };
+    let google = timada_google::Command(store.clone());
+    for (day, impressions, pages) in [
+        (
+            "2026-11-28",
+            640,
+            vec![
+                row("/en-gb/cats", 300, 5_000),
+                row("/en-gb/dogs", 200, 8_000),
+                row("/chats", 100, 30_000),
+                row("/en/cats", 40, 3_000),
+            ],
+        ),
+        ("2026-10-25", 50, vec![row("/en-gb/cats", 50, 40_000)]),
+    ] {
+        google
+            .record_search_day(
+                timada_google::GOOGLE_ACTOR,
+                &shop,
+                SITE,
+                timada_google::DayReport {
+                    day: day.to_owned(),
+                    numbers: SearchNumbers {
+                        clicks: 4,
+                        impressions,
+                        position_milli: 9_000,
+                    },
+                    queries: Vec::new(),
+                    pages,
+                    page_queries: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    timada_google::read_model_subscription::<Evento>(Db::from(turso.clone()))
+        .run_once(&store)
+        .await
+        .unwrap();
+    shop
+}
+
+const SITE: &str = "sc-domain:shop.example";
+
+/// Day 90 as it is read on 28 November for `country`, or for the shop:
+/// the categories placed, the impressions of the four weeks and of the
+/// four before.
+async fn day_90_of(turso: &Turso, shop: &str, country: Option<&str>) -> (u64, u64, u64) {
+    let reading = day_90(
+        &Evento::new(turso.clone()),
+        &Db::from(turso.clone()),
+        (shop, country),
+        (SITE, "2026-11-28"),
+        &Thresholds::default(),
+    )
+    .await
+    .unwrap();
+    match reading {
+        Reading::Day90 {
+            read: true,
+            placed,
+            impressions,
+            impressions_before,
+        } => (placed, impressions, impressions_before),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The addresses of a country are the ones its feed and its ads lead to.
+#[test]
+fn a_countrys_pages_are_at_its_own_wording_then_at_its_language() {
+    let shop = |others: &[&str], countries: &[&str]| timada_pages::ShopLanguages {
+        main: "fr".to_owned(),
+        others: others.iter().map(|code| (*code).to_owned()).collect(),
+        countries: countries.iter().map(|code| (*code).to_owned()).collect(),
+    };
+    // Worded apart: its own addresses, with or without the language alone.
+    assert_eq!(pages_of("GB", &shop(&[], &["en-gb"])), "en-gb");
+    assert_eq!(pages_of("GB", &shop(&["en"], &["en-gb"])), "en-gb");
+    // Another country of that language: the language's, when it has them.
+    assert_eq!(pages_of("US", &shop(&["en"], &["en-gb"])), "en");
+    assert_eq!(pages_of("US", &shop(&[], &["en-gb"])), "");
+    // The main language's pages have no prefix, unless the country is
+    // worded apart in it.
+    assert_eq!(pages_of("BE", &shop(&[], &[])), "");
+    assert_eq!(pages_of("BE", &shop(&[], &["fr-be"])), "fr-be");
+    assert_eq!(pages_of("DE", &shop(&["de"], &["de-at"])), "de");
+    assert_eq!(pages_of("AT", &shop(&["de"], &["de-at"])), "de-at");
+}
+
+/// A country worded apart (#1042) has its day 90 read over its own
+/// addresses, as the Search Console page tells them: a French shop with
+/// `en-gb` alone read 0 categories and 0 impressions for the United
+/// Kingdom, and was advised to stop (#1099).
+#[tokio::test]
+async fn day_90_of_a_country_worded_apart_reads_its_own_addresses() {
+    let turso = store().await;
+    let store = Evento::new(turso.clone());
+    let shop = searched_shop(&turso).await;
+    let pages = timada_pages::Command::new(store.clone(), &shop);
+    pages
+        .set_languages(ALICE, "fr", &["en-gb".to_owned()])
+        .await
+        .unwrap();
+
+    // Two categories placed at the United Kingdom's addresses, and what
+    // those addresses were shown, before and after.
+    assert_eq!(day_90_of(&turso, &shop, Some("GB")).await, (2, 500, 50));
+    // The shop's own day counts the categories placed under `/en-gb`,
+    // and every page's impressions.
+    assert_eq!(day_90_of(&turso, &shop, None).await, (2, 640, 50));
+    let thresholds = Thresholds::default();
+    let (advice, _) = timada_launch::judge(
+        &thresholds,
+        &Reading::Day90 {
+            read: true,
+            placed: 2,
+            impressions: 500,
+            impressions_before: 50,
+        },
+    );
+    assert_eq!(advice, GO_ON);
+
+    // With English for the other countries as well: the United Kingdom is
+    // still read at its own addresses, the United States at `/en`.
+    pages
+        .set_languages(ALICE, "fr", &["en".to_owned(), "en-gb".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(day_90_of(&turso, &shop, Some("GB")).await, (2, 500, 50));
+    assert_eq!(day_90_of(&turso, &shop, Some("US")).await, (1, 40, 0));
+    // France reads the pages with no prefix: one category, far down.
+    assert_eq!(day_90_of(&turso, &shop, Some("FR")).await, (0, 100, 0));
+}
