@@ -32,7 +32,8 @@ use timada_orders::aggregator::{
 };
 use timada_orders::{CaptureClaim, OrderError};
 
-use super::{DASHBOARD_ACTOR, Payments, settle};
+use super::{DASHBOARD_ACTOR, Payments, costs, settle};
+use crate::ecb::EuroRates;
 use crate::saga_fault::{event_fault, fault, recorded};
 
 /// The cursor identity of the subscription, in the store.
@@ -42,13 +43,19 @@ pub const ORDER_PAYMENTS_SUBSCRIPTION: &str = "timada-dashboard/order-payments";
 #[derive(Clone)]
 struct Store(Evento);
 
+/// The euro reference rates, which an order's costs are said again at.
+#[derive(Clone)]
+struct Rates(Arc<dyn EuroRates>);
+
 pub fn order_payments_subscription<E: Executor>(
     payments: Arc<Payments>,
     store: Evento,
+    rates: Arc<dyn EuroRates>,
 ) -> SubscriptionBuilder<E> {
     SubscriptionBuilder::new(ORDER_PAYMENTS_SUBSCRIPTION)
         .data(payments)
         .data(Store(store))
+        .data(Rates(rates))
         .handler(on_placed())
         .handler(on_placed_on_aliexpress())
         .handler(on_cancellation_requested())
@@ -206,11 +213,42 @@ async fn take_if_own_goods(
     take_payment(payments, store, tenant_id, order_id, DASHBOARD_ACTOR).await
 }
 
+/// Says again what an order costs once the answer of `event` made it
+/// worth less while its money was held ([`costs::say_again`]). The
+/// store's fault fails the pass; any other is logged and the order keeps
+/// the costs it had: its money is settled all the same.
+async fn costs_follow<E: Executor>(
+    context: &Context<'_, E>,
+    event: &evento::Event,
+) -> anyhow::Result<()> {
+    let store: Store = context.extract();
+    let rates: Rates = context.extract();
+    let said = costs::say_again(
+        &store.0,
+        rates.0.as_ref(),
+        &event.tenant,
+        &event.aggregate_id,
+        (event.version, event.timestamp),
+    )
+    .await;
+    match said {
+        Ok(_) => Ok(()),
+        Err(err) => match event_fault(&err) {
+            Some(reason) => {
+                tracing::warn!(tenant = %event.tenant, order = %event.aggregate_id, %reason, "an order's costs were not said again after goods left it");
+                Ok(())
+            }
+            None => Err(err),
+        },
+    }
+}
+
 #[evento::subscription]
 async fn on_replacement_accepted<E: Executor>(
     context: &Context<'_, E>,
     event: Event<ReplacementAccepted>,
 ) -> anyhow::Result<()> {
+    costs_follow(context, &event).await?;
     let payments: Arc<Payments> = context.extract();
     let store: Store = context.extract();
     let taken = take_if_own_goods(&payments, &store.0, &event.tenant, &event.aggregate_id).await;
@@ -222,6 +260,7 @@ async fn on_replacement_declined<E: Executor>(
     context: &Context<'_, E>,
     event: Event<ReplacementDeclined>,
 ) -> anyhow::Result<()> {
+    costs_follow(context, &event).await?;
     let payments: Arc<Payments> = context.extract();
     let store: Store = context.extract();
     let taken = take_if_own_goods(&payments, &store.0, &event.tenant, &event.aggregate_id).await;

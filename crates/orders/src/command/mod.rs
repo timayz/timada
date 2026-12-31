@@ -1315,6 +1315,11 @@ pub struct OrderState {
     /// goods cost it. The shop's business, told to no storefront.
     #[serde(skip)]
     pub costs: Option<OrderCosts>,
+    /// The version of the order those costs were last kept at: an answer
+    /// about goods the supplier no longer had that came after it has not
+    /// had the costs said again yet. Written by no event of its own.
+    #[serde(skip)]
+    pub costs_version: Option<u16>,
     /// The checkout offer each of `lines` was priced by, in their order;
     /// empty when none was. The shop's business, told to no storefront.
     #[serde(skip)]
@@ -1646,6 +1651,38 @@ impl OrderState {
         self.costs
             .as_ref()?
             .profit_cents(&self.lines, self.total_cents)
+    }
+
+    /// What the goods that left the order once its money was taken were
+    /// charged, in minor units, their share of the discount taken off:
+    /// what the total still holds of them. The total of a paid order stays
+    /// what was charged, as its invoice says, and what the shopper took
+    /// back for goods that left is a refund; the lines that left are no
+    /// longer among its lines.
+    pub fn charged_for_goods_gone(&self) -> u64 {
+        self.replacements
+            .iter()
+            .filter(|answer| answer.paid && answer.accepted.is_none())
+            .map(|answer| {
+                let gross: u64 = answer.replaced.iter().map(OrderLine::amount_cents).sum();
+                gross.saturating_sub(answer.replaced_discount_cents)
+            })
+            .sum()
+    }
+
+    /// What each line the order holds left, in their order
+    /// ([`OrderCosts::line_profits`]): its share of what the lines it
+    /// holds were charged, less what the sale cost. What was charged for
+    /// goods that left since ([`charged_for_goods_gone`](Self::charged_for_goods_gone))
+    /// is shared between none of them: a line that stays did not earn the
+    /// money that went back for another (#1082). `None` when the cost of
+    /// one of the lines is not known.
+    pub fn line_profits(&self) -> Option<Vec<i64>> {
+        self.costs.as_ref()?.line_profits(
+            &self.lines,
+            self.total_cents
+                .saturating_sub(self.charged_for_goods_gone()),
+        )
     }
 
     /// What the sale is worth to an ad platform, in minor units: its
@@ -2497,6 +2534,7 @@ async fn on_browser_set(event: Event<BrowserSet>, order: &mut OrderState) -> any
 #[evento::handler]
 async fn on_costs_kept(event: Event<CostsKept>, order: &mut OrderState) -> anyhow::Result<()> {
     order.costs = Some(event.data.costs.to_owned());
+    order.costs_version = Some(event.version);
     Ok(())
 }
 

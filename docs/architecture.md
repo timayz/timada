@@ -985,6 +985,16 @@ them reckoned at the day's euro reference rate and told in the currency it was p
 in (`PendingPayment::costs_currency`, `Command::costs_at_rate`,
 `OrderCosts::reckon_at`). Nothing is kept for a sale none of whose goods has a cost,
 nor when no rate is published between the two currencies.
+An order made worth less while its money was only held (goods its supplier no
+longer had left it, or cheaper ones are sent in their place) has its costs said
+again for what it is now worth (#1082): the payment's fee, the border's share and
+the VAT of the old total would otherwise stay with it until its invoice. The saga
+that hears the answer does it (`payments::costs::say_again`, in the order-payments
+subscription): the order is reckoned as it stands (`Command::costs_as_it_stands`),
+the VAT worked out as at checkout (`payments::costs::expected_vat`), and
+`Order::CostsKept` written again (`Command::say_costs_again`), the goods' own costs
+staying what the order kept. An answer given once the money was taken changes
+nothing there: the order stays worth what was charged.
 `OrderState::profit_cents` is the total
 less all of it, known only when every line had a cost; the order's page shows it.
 Both fields are `#[serde(skip)]` on what the store API answers a storefront.
@@ -1015,7 +1025,13 @@ orders that kept what each of their goods cost, their refunds taken off, and the
 says how many of the period's orders that is. A line's profit is its share of what the
 order was paid once everything the sale cost beyond the goods came off (by what the
 line sold for), less its own goods (`OrderCosts::line_profits`), so the lines add up
-to the order. The report by category joins the catalog's memberships as they stand
+to the order. Goods that left a paid order took what they were charged with them:
+its total stays what was charged and their money goes back as a refund, so what the
+lines left share is the total less what those goods were charged
+(`OrderState::line_profits`, `charged_for_goods_gone`, #1082). A line that stays
+does not earn the money that went back for another, and its break-even stays what
+it was. Rebuilding the orders' read model puts right the lines of orders recorded
+before. The report by category joins the catalog's memberships as they stand
 today (`catalog_product_categories`, in the same database), so a product in two
 categories counts in both.
 

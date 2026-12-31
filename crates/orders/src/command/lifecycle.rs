@@ -1,7 +1,7 @@
 use evento::{Executor, ProjectionAggregate, WriteError};
 
 use crate::aggregator::{
-    CancellationRequested, Cancelled, CaptureFailed, CaptureRequested, Fulfilled,
+    CancellationRequested, Cancelled, CaptureFailed, CaptureRequested, CostsKept, Fulfilled,
     HoldLapseReminded, InvoicingFailed, InvoicingRequested, Paid, PaymentReleased, RefundAwaited,
     RefundConfirmed, RefundFailed, RefundFailureTold, RefundRequested, Refunded, SettledOutside,
     SupplierOrderRefused, SupplierOrderRuledOut, SupplierOrderStarted, SupplierOrderUncertain,
@@ -9,8 +9,8 @@ use crate::aggregator::{
 };
 use crate::error::OrderError;
 use crate::value_object::{
-    MAX_REASON_LEN, SHOPPER_CANCEL_REASON, STOREFRONT_ACTOR, normalize_note, normalize_reason,
-    normalize_tracking, normalize_tracking_url,
+    MAX_REASON_LEN, OrderCosts, SHOPPER_CANCEL_REASON, STOREFRONT_ACTOR, normalize_note,
+    normalize_reason, normalize_tracking, normalize_tracking_url,
 };
 
 use super::{
@@ -701,6 +701,54 @@ impl<E: Executor> super::Command<E> {
                 .await;
             match written {
                 Ok(_) => return Ok(unsent),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// Says again what the order `order_id` costs beyond its goods, once
+    /// an answer about goods its supplier no longer had made it worth
+    /// less while its money was only held: the payment's fee, the
+    /// border's share and the VAT it is expected to carry are then those
+    /// of what it is worth now, not of what it was placed for (#1082).
+    /// `beyond` is the order reckoned as it stands
+    /// ([`costs_as_it_stands`](Self::costs_as_it_stands)) with the VAT the
+    /// caller knows; what the goods cost stays what the order kept, line
+    /// for line. Whether it was written: an order that kept no costs, or
+    /// keeps these already, is left as it is.
+    pub async fn say_costs_again(
+        &self,
+        actor: &str,
+        order_id: &str,
+        beyond: &OrderCosts,
+        routing_key: Option<String>,
+    ) -> Result<bool, OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            let Some(kept) = order.costs.as_ref() else {
+                return Ok(false);
+            };
+            let costs = OrderCosts {
+                unit_costs: kept.unit_costs.clone(),
+                ..beyond.clone()
+            };
+            if *kept == costs {
+                return Ok(false);
+            }
+            let written = order
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&CostsKept {
+                    costs,
+                    kept_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(true),
                 Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
                 Err(err) => return Err(err.into()),
             }

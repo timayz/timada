@@ -453,3 +453,106 @@ fn a_sale_is_worth_its_profit_to_a_shop_that_bids_on_it_and_its_total_otherwise(
     assert!(json.get("conversion_profit_cents").is_none());
     assert!(json.get("costs").is_none());
 }
+
+/// A held order of 60.00 + 40.00, 16.67 of VAT kept with it. The shopper
+/// takes their money back for the 40.00 lamp: the order is worth 60.00,
+/// and its costs are said again for what it is worth now, the payment's
+/// fee by the orders and the VAT by whoever knows the tax (#1082).
+#[tokio::test]
+async fn a_held_order_made_cheaper_has_its_costs_said_again() {
+    let (orders, catalog) = store().await;
+    let mug = product(&catalog, "Mug", 6_000, "EUR").await;
+    let lamp = product(&catalog, "Lamp", 4_000, "EUR").await;
+    catalog.set_cost(ALICE, &mug, Some(400)).await.unwrap();
+    catalog.set_cost(ALICE, &lamp, Some(300)).await.unwrap();
+    catalog.set_sale_costs(ALICE, shop_costs()).await.unwrap();
+    let cart_id = cart_with(&orders, &mug, 1).await;
+    orders
+        .add_to_cart(SHOPPER, &cart_id, item(&lamp, None, 1))
+        .await
+        .unwrap();
+    let payment = open_with_vat(&orders, &cart_id, 1_667).await;
+    let order_id = orders
+        .place_order(DASHBOARD, &cart_id, payment, None)
+        .await
+        .unwrap()
+        .order_id;
+    let before = orders.load_order(&order_id).await.unwrap().unwrap();
+    let kept = before.costs.clone().unwrap();
+    // 1.5 % of 100.00 and 0.25; the border once a product.
+    assert_eq!(kept.payment_fee_cents, 150 + 25);
+    assert_eq!(kept.import_cents, 2 * 500);
+    assert_eq!(kept.vat_cents, 1_667);
+
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &lamp, None, "aliexpress", "Gone.")
+        .await
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    orders
+        .offer_replacement(
+            ALICE,
+            &order_id,
+            &lamp,
+            None,
+            vec![timada_orders::ReplacementChoice {
+                product_id: "cup".into(),
+                name: "Cup".into(),
+                unit_amount_cents: 1_000,
+                ..Default::default()
+            }],
+            now,
+            86_400,
+        )
+        .await
+        .unwrap();
+    orders
+        .decline_replacement(SHOPPER, &order_id, &lamp, None, now)
+        .await
+        .unwrap();
+    let after = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(after.total_cents, 6_000);
+    // The answer alone leaves what was kept, the lamp's cost aside.
+    assert_eq!(after.costs.as_ref().unwrap().vat_cents, 1_667);
+    assert!(after.costs_version < Some(after.replacements[0].version));
+
+    // As it stands: the fee of 60.00, the border for one product.
+    let timada_orders::Reckoned::Costs(Some(mut again)) =
+        orders.costs_as_it_stands(&after, None).await.unwrap()
+    else {
+        panic!("the order is reckoned in its own currency");
+    };
+    assert_eq!(again.payment_fee_cents, 90 + 25);
+    assert_eq!(again.import_cents, 500);
+    assert_eq!(again.vat_cents, 0, "the orders know no tax");
+    again.vat_cents = 1_000;
+    // What the mug cost stays what the order kept, whatever it costs now.
+    catalog.set_cost(ALICE, &mug, Some(900)).await.unwrap();
+    again.unit_costs = vec![Some(900)];
+    assert!(
+        orders
+            .say_costs_again(DASHBOARD, &order_id, &again)
+            .await
+            .unwrap()
+    );
+    let said = orders.load_order(&order_id).await.unwrap().unwrap();
+    let costs = said.costs.clone().unwrap();
+    assert_eq!(costs.unit_costs, vec![Some(400)]);
+    assert_eq!(costs.vat_cents, 1_000);
+    assert_eq!(costs.payment_fee_cents, 115);
+    assert!(said.costs_version > Some(said.replacements[0].version));
+    assert_eq!(
+        said.profit_cents(),
+        Some(6_000 - 400 - 400 - 500 - 100 - 115 - 1_000)
+    );
+    // The same again is nothing to write.
+    assert!(
+        !orders
+            .say_costs_again(DASHBOARD, &order_id, &again)
+            .await
+            .unwrap()
+    );
+}

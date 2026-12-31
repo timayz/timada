@@ -727,7 +727,8 @@ pub struct OpenedPayment {
 }
 
 /// What reckoning a sale's costs came to.
-enum Reckoned {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reckoned {
     /// What the sale costs, in the payment's currency; `None` when the
     /// shop said the cost of none of the goods.
     Costs(Option<OrderCosts>),
@@ -899,6 +900,29 @@ impl<E: Executor> super::Command<E> {
             Reckoned::Costs(costs) => Ok(costs),
             Reckoned::In(_) => Ok(None),
         }
+    }
+
+    /// What `order` as it now stands costs the shop beyond its goods, as
+    /// the catalog has it now: what a held order made cheaper since it was
+    /// placed (goods left it, or cheaper ones are sent in their place) is
+    /// said to cost again ([`say_costs_again`](Self::say_costs_again)).
+    /// The payment's fee and the border's share are those of what it is
+    /// worth now. `micros` as [`costs_at_rate`](Self::costs_at_rate) takes
+    /// it, for an order paid in another currency than the shop's costs:
+    /// without one, that currency is answered.
+    pub async fn costs_as_it_stands(
+        &self,
+        order: &OrderState,
+        micros: Option<u64>,
+    ) -> Result<Reckoned, OrderError> {
+        self.reckon_costs(
+            &order.lines,
+            &order.shipping.country,
+            &order.currency,
+            order.total_cents,
+            micros,
+        )
+        .await
     }
 
     /// What a sale of `lines` delivered to `country` for `total_cents`

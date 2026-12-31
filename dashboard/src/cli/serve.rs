@@ -1098,7 +1098,11 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
         crate::payments::subscription(d.checkouts.clone())
     }),
     ("order payments", Kind::Sharded, |d| {
-        crate::payments::order_payments_subscription(d.payments.clone(), d.store.clone())
+        crate::payments::order_payments_subscription(
+            d.payments.clone(),
+            d.store.clone(),
+            d.euro_rates.clone(),
+        )
     }),
     ("discount usage", Kind::Sharded, |d| {
         timada_orders::discount_usage_subscription(d.store.clone())

@@ -35,7 +35,6 @@ use timada_catalog::{CatalogError, TranslationKind};
 use timada_discounts::{
     DISCOUNT_ALREADY_USED, DISCOUNT_EXHAUSTED, DISCOUNT_UNKNOWN, DiscountError, RESERVATION_SECS,
 };
-use timada_invoicing::rates::{EURO, POUND};
 use timada_invoicing::tax::{self, Destination, TaxRefusal};
 use timada_orders::aggregator::CheckoutRequested;
 use timada_orders::{
@@ -520,67 +519,14 @@ impl Checkouts {
         // What the sale leaves is told from the order on, so the VAT it is
         // expected to carry is kept with its costs: the orders know no tax.
         if let Some(costs) = &mut pending.costs {
-            let lines: Vec<(&str, u64)> = pending
-                .lines
-                .iter()
-                .map(|line| (line.tax_category(), line.amount_cents()))
-                .collect();
-            // Which goods leave from outside the EU, as the invoice will
-            // ask: a company with the Import One-Stop Shop has them taxed
-            // apart, and no other sale is asked.
-            let mut outside = Vec::new();
-            if tax::takes_imports(profile, &destination) {
-                let mut known: std::collections::BTreeMap<&str, bool> =
-                    std::collections::BTreeMap::new();
-                for line in &pending.lines {
-                    let product_id = line.product_id.as_str();
-                    let sent = match known.get(product_id) {
-                        Some(sent) => *sent,
-                        None => {
-                            let sent = crate::invoicing::sent_from_outside(
-                                &self.store,
-                                tenant_id,
-                                product_id,
-                                &destination.country,
-                            )
-                            .await?;
-                            known.insert(product_id, sent);
-                            sent
-                        }
-                    };
-                    outside.push(sent);
-                }
-            }
-            // The day's rates, as the invoice will have them: what a
-            // parcel priced in another currency than its limit's is
-            // measured at (135 £ to Great Britain, 150 € of goods from
-            // outside the EU). One that cannot be read leaves the parcel
-            // taken to be under its limit; the invoice says what it
-            // carried.
-            let day = timada_core::civil::format_date(now);
-            let rate_of = async |currency: &str| match self.euro_rates.rate_on(currency, &day).await
-            {
-                RateAnswer::Rate(rate) => Some(rate),
-                RateAnswer::NoSuchCurrency | RateAnswer::Unavailable(_) => None,
-            };
-            let euro_rate = if pending.currency.eq_ignore_ascii_case(EURO) {
-                None
-            } else {
-                rate_of(&pending.currency).await
-            };
-            let pound_rate = if tax::needs_pound_rate(profile, &destination, &pending.currency) {
-                rate_of(POUND).await
-            } else {
-                None
-            };
-            // Taxed as the invoice will be: the discount off the lines and
-            // shipping on them before a parcel is held against its limit.
-            costs.vat_cents = tax::expected_vat_cents(
+            costs.vat_cents = super::costs::expected_vat(
+                &self.store,
+                self.euro_rates.as_ref(),
+                tenant_id,
                 profile,
                 &destination,
-                &tax::Charged {
-                    lines: &lines,
-                    outside: &outside,
+                super::costs::Sold {
+                    lines: &pending.lines,
                     currency: &pending.currency,
                     discount_cents: pending
                         .discount
@@ -590,10 +536,10 @@ impl Checkouts {
                         .shipping
                         .as_ref()
                         .map_or(0, |shipping| shipping.amount_cents),
-                    euro_rate: euro_rate.as_ref(),
-                    pound_rate: pound_rate.as_ref(),
                 },
-            );
+                now,
+            )
+            .await?;
         }
         if tax::needs_euro_rate(profile, &destination, &pending.currency) {
             let day = timada_core::civil::format_date(now);
