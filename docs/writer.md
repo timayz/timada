@@ -138,7 +138,8 @@ a category, a page or an article says in one of the shop's **other**
 languages, as a [translation's proposal](proposals.md#translations).
 
 It is asked from a thing's translations page (« Draft a translation »: a
-language, and a search when the member wants one), from the writer's page
+language, and a search when the member wants one; a country's own wording,
+`en-gb`, is not offered there, the writer words languages), from the writer's page
 for the products of a category, fifty a click, or by an agent
 (`draft_translation`). The request is a `Draft` like any other: its kind
 is the proposal's (`product_translation`, …) and its subject the thing and

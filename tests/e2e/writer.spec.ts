@@ -216,6 +216,18 @@ test("a product's translation is drafted, waits as a proposal and is said once a
       "lederhandschuhe-de",
     );
     await page.getByLabel("Name", { exact: true }).fill("Lederhandschuhe");
+    // An address the shop would not take leaves the proposal waiting: the
+    // page says the shop's own reason and keeps everything typed.
+    const address = page.getByLabel("Address in this language (empty: from the name)");
+    await address.fill("Lederhandschühe");
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(page.locator("[data-proposal-refused]")).toContainText(
+      "Not approved, the shop would not take it: a slug is 2 to 64 lowercase letters, digits and dashes.",
+    );
+    await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "waiting");
+    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Lederhandschuhe");
+    await expect(address).toHaveValue("Lederhandschühe");
+    await address.fill("lederhandschuhe-de");
     await page.getByRole("button", { name: "Approve" }).click();
     await expect(page.getByRole("status")).toContainText("Approved: the change is being made.");
     await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {

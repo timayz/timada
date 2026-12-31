@@ -93,7 +93,7 @@ pub async fn answer(cx: &Cx, Form(form): Form<AnswerForm>) -> Result<SeeOther> {
         match answered {
             Answered::Done => done += 1,
             Answered::OutOfDate => out_of_date += 1,
-            Answered::Left(_) => left += 1,
+            Answered::Left(_) | Answered::Refused(_) => left += 1,
         }
     }
     let message = tally_message(approve, done, out_of_date, left, marked);

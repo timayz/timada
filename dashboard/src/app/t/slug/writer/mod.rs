@@ -457,9 +457,11 @@ pub async fn may_draft_translation(cx: &Cx, access: &TenantAccess) -> Result<boo
 }
 
 /// The card that asks the writer for what a thing says in one of
-/// `languages`, the shop's other ones: what a translations page shows
-/// above its cards to members who may prepare proposals, while a writer is
-/// set. `kind` is the kind of the translation's proposal.
+/// `languages`, everything the thing may be worded in: what a translations
+/// page shows above its cards to members who may prepare proposals, while
+/// a writer is set. `kind` is the kind of the translation's proposal. The
+/// writer words languages: a country's own wording (`en-gb`) is not
+/// offered, and a shop with nothing but those is shown no card.
 #[topcoat::view::component]
 pub async fn draft_translation_form(
     cx: &Cx,
@@ -468,31 +470,44 @@ pub async fn draft_translation_form(
     thing_id: &str,
     languages: &[String],
 ) -> Result<impl View> {
+    let drafted = drafted_languages(languages);
     Ok(view! {
-        section_card(
-            title: Some("Draft a translation"),
-            description: Some("The writer words what is still empty in a language, with the words people there search: those of the niche study linked to the shop for that language, when there is one. What it writes waits under Proposals: nothing is published until someone approves it."),
-            attrs: attributes! { data-draft-translation="" },
-            <form method="post" action=(href!(draft::draft, slug: slug.to_owned())) class="flex flex-wrap items-end gap-3">
-                <input type="hidden" name="kind" value=(kind)>
-                <input type="hidden" name="subject" value=(thing_id)>
-                <label class="flex flex-col gap-1 text-sm">
-                    <span class="text-muted-foreground">"Language"</span>
-                    select(
-                        attrs: attributes! { name="language" required="" },
-                        for language in languages {
-                            <option value=(language)>(timada_core::languages::language_name(language).unwrap_or(language))</option>
-                        }
-                    )
-                </label>
-                <label class="flex flex-col gap-1 text-sm">
-                    <span class="text-muted-foreground">"Search to write for (optional)"</span>
-                    <input class="h-9 w-64 rounded-lg border border-border bg-transparent px-3 text-sm" type="text" name="keyword" maxlength=(MAX_KEYWORD_LEN)>
-                </label>
-                button(variant: crate::components::button::ButtonVariant::Outline, size: crate::components::button::ButtonSize::Sm, attrs: attributes! { type="submit" }, "Draft the translation")
-            </form>
-        )
+        if !drafted.is_empty() {
+            section_card(
+                title: Some("Draft a translation"),
+                description: Some("The writer words what is still empty in a language, with the words people there search: those of the niche study linked to the shop for that language, when there is one. What it writes waits under Proposals: nothing is published until someone approves it. A country's own wording is written by hand."),
+                attrs: attributes! { data-draft-translation="" },
+                <form method="post" action=(href!(draft::draft, slug: slug.to_owned())) class="flex flex-wrap items-end gap-3">
+                    <input type="hidden" name="kind" value=(kind)>
+                    <input type="hidden" name="subject" value=(thing_id)>
+                    <label class="flex flex-col gap-1 text-sm">
+                        <span class="text-muted-foreground">"Language"</span>
+                        select(
+                            attrs: attributes! { name="language" required="" },
+                            for language in &drafted {
+                                <option value=(language)>(timada_core::languages::language_name(language).unwrap_or(language))</option>
+                            }
+                        )
+                    </label>
+                    <label class="flex flex-col gap-1 text-sm">
+                        <span class="text-muted-foreground">"Search to write for (optional)"</span>
+                        <input class="h-9 w-64 rounded-lg border border-border bg-transparent px-3 text-sm" type="text" name="keyword" maxlength=(MAX_KEYWORD_LEN)>
+                    </label>
+                    button(variant: crate::components::button::ButtonVariant::Outline, size: crate::components::button::ButtonSize::Sm, attrs: attributes! { type="submit" }, "Draft the translation")
+                </form>
+            )
+        }
     })
+}
+
+/// Those of `worded`, everything a thing may be worded in, that the writer
+/// drafts: the languages, without the countries' own wordings.
+fn drafted_languages(worded: &[String]) -> Vec<String> {
+    worded
+        .iter()
+        .filter(|code| timada_core::languages::country_of(code).is_none())
+        .cloned()
+        .collect()
 }
 
 /// A field for the search a draft is written for, and the button that asks
@@ -511,4 +526,17 @@ pub async fn draft_form(cx: &Cx, slug: &str, kind: &str, subject_id: &str) -> Re
             button(variant: crate::components::button::ButtonVariant::Outline, size: crate::components::button::ButtonSize::Sm, attrs: attributes! { type="submit" }, "Draft the texts")
         </form>
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drafted_languages;
+
+    #[test]
+    fn the_draft_card_offers_languages_and_no_country_wording() {
+        let worded = ["de", "en", "en-gb", "fr-be"].map(str::to_owned);
+        assert_eq!(drafted_languages(&worded), ["de", "en"]);
+        // A shop in French and Belgium's French has nothing to draft.
+        assert!(drafted_languages(&["fr-be".to_owned()]).is_empty());
+    }
 }

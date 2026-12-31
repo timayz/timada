@@ -287,6 +287,9 @@ pub enum Answered {
     OutOfDate,
     /// Left as it was, with the code of why.
     Left(&'static str),
+    /// Left as it was: the shop would not take a value, and says why in
+    /// a sentence of its own.
+    Refused(String),
 }
 
 /// Approves `proposal` for the member, with the values they changed. A
@@ -315,6 +318,7 @@ pub async fn approve_one(
     match approved {
         Ok(()) => Ok(Answered::Done),
         Err(Refusal::OutOfDate) => Ok(Answered::OutOfDate),
+        Err(Refusal::Setup(why)) => Ok(Answered::Refused(why)),
         Err(refusal) => match refusal.code() {
             Some(code) => Ok(Answered::Left(code)),
             None => Err(topcoat::Error::from_anyhow(refusal.into())),

@@ -498,7 +498,7 @@ pub fn describe_error(code: &str) -> &'static str {
         "proposal_invalid_subject" => "A proposal names the product or the category it is about.",
         "proposal_invalid_source" => "A proposal says what prepared it.",
         "proposal_invalid_changes" => {
-            "A proposal changes one to eight fields of what it is about, each once."
+            "A proposal changes 1 to 104 fields of what it is about, each once, and only fields of its kind."
         }
         "proposal_value_too_long" => "A value is at most 20,000 characters.",
         "proposal_nothing_to_change" => {
