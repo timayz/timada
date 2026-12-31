@@ -78,6 +78,7 @@ checkout_billing_postal_code = CAP di fatturazione
 checkout_billing_country = Paese di fatturazione
 checkout_billing_save = Salva questo indirizzo di fatturazione nel mio account
 checkout_import_notice = Consegna fuori dall'UE? Alla ricezione possono essere dovuti dazi doganali e imposte.
+checkout_tax_at_delivery = Questo totale non comprende tutte le imposte: l'IVA e i dazi doganali di questo ordine vengono richiesti alla consegna del pacco, insieme alle spese di gestione del corriere.
 checkout_address_save = Salva questo indirizzo nel mio account
 checkout_note = Nota per il negozio (facoltativo)
 checkout_newsletter = Desidero ricevere via e-mail le novità e le offerte del negozio (ti viene inviato un link di conferma)

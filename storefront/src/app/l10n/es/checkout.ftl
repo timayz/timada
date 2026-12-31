@@ -78,6 +78,7 @@ checkout_billing_postal_code = Código postal de facturación
 checkout_billing_country = País de facturación
 checkout_billing_save = Guardar esta dirección de facturación en mi cuenta
 checkout_import_notice = ¿Entrega fuera de la UE? Puede que haya que pagar aranceles e impuestos a la recepción.
+checkout_tax_at_delivery = Este total no incluye todos los impuestos: el IVA y los aranceles de este pedido se piden a la entrega del paquete, junto con los gastos de gestión del transportista.
 checkout_address_save = Guardar esta dirección en mi cuenta
 checkout_note = Nota para la tienda (opcional)
 checkout_newsletter = Quiero recibir las novedades y ofertas de la tienda por correo electrónico (te enviamos un enlace de confirmación)

@@ -890,14 +890,31 @@ fn order_vars(order: &OrderState, language: &str) -> OrderVars {
     }
 }
 
-/// Mails a shop's confirmation of an order just placed to its shopper,
-/// saying when the money only waits on their card. `link` is the order's
-/// page on the shop's storefront, when the merchant said where it lives.
+/// The confirmation of an order whose total holds all its taxes: what the
+/// tests of the mail itself send. `link` is the order's page on the
+/// shop's storefront, when the merchant said where it lives.
+#[cfg(test)]
 pub async fn send_order_confirmation(
     cx: &Cx,
     shop: &TenantState,
     order: &OrderState,
     link: Option<&str>,
+) -> Result<()> {
+    send_order_confirmation_saying(cx, shop, order, link, false).await
+}
+
+/// Mails a shop's confirmation of an order just placed to its shopper,
+/// saying when the money only waits on their card, and, when
+/// `taxes_at_delivery`, that VAT and customs duty are asked for when the
+/// parcel arrives: the total holds none for goods taxed when they are
+/// imported (#1094). `link` is the order's page on the shop's storefront,
+/// when the merchant said where it lives.
+pub async fn send_order_confirmation_saying(
+    cx: &Cx,
+    shop: &TenantState,
+    order: &OrderState,
+    link: Option<&str>,
+    taxes_at_delivery: bool,
 ) -> Result<()> {
     let vars = MailVars::OrderConfirmation(Box::new(OrderConfirmationVars {
         shop: shop_vars(cx, shop),
@@ -907,6 +924,7 @@ pub async fn send_order_confirmation(
         ),
         link: link.map(str::to_owned),
         payment_held: order.supplier.is_some() && !order.is_paid(),
+        taxes_at_delivery,
     }));
     send_order_mail(cx, shop, order, &vars).await
 }
@@ -1904,6 +1922,49 @@ mod tests {
                 .text()
                 .is_some_and(|text| !text.contains("Plain order"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_confirmation_says_when_taxes_are_asked_for_at_delivery() {
+        let transport = MemoryTransport::new();
+        let cx = Cx::new()
+            .with(Mailer::new(transport.clone()))
+            .with(MailSender("Timada <no-reply@example.com>".parse().unwrap()))
+            .with(ShopMail::new(None, false));
+        let mut shop = acme();
+        shop.mail_languages = Some(timada_tenancy::MailLanguages {
+            default: "en".into(),
+            others: vec!["de".into()],
+            ..Default::default()
+        });
+        let mut german = paid_order();
+        german.language = Some("de".into());
+        send_order_confirmation(&cx, &shop, &paid_order(), None)
+            .await
+            .unwrap();
+        send_order_confirmation_saying(&cx, &shop, &paid_order(), None, true)
+            .await
+            .unwrap();
+        send_order_confirmation_saying(&cx, &shop, &german, None, true)
+            .await
+            .unwrap();
+
+        let sent = transport.sent();
+        let html = |mail: usize| {
+            sent[mail]
+                .text()
+                .map(|text| text.to_string())
+                .unwrap_or_default()
+        };
+        assert!(!html(0).contains("customs duty"), "{}", html(0));
+        assert!(
+            html(1).contains(
+                "VAT and customs duty on this order are asked for when the parcel is delivered"
+            ),
+            "{}",
+            html(1)
+        );
+        assert!(html(2).contains("Mehrwertsteuer und Zoll"), "{}", html(2));
     }
 
     #[tokio::test]

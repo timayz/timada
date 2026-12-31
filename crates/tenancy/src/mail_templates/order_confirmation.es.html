@@ -34,6 +34,9 @@
     <td style="text-align: right;"><strong>{{ order.total }}</strong></td>
   </tr>
 </table>
+{% if taxes_at_delivery %}
+<p>El total no incluye todos los impuestos: el IVA y los aranceles de este pedido se piden a la entrega del paquete, junto con los gastos de gestión del transportista.</p>
+{% endif %}
 {% if order.delivery %}
 <p>Entrega prevista: {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} a {{ order.delivery.max_days }}{% endif %} {% if order.delivery.max_days == 1 %}día{% else %}días{% endif %} después del pedido.</p>
 {% endif %}

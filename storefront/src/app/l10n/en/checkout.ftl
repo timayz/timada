@@ -78,6 +78,7 @@ checkout_billing_postal_code = Billing postal code
 checkout_billing_country = Billing country
 checkout_billing_save = Save this billing address to my account
 checkout_import_notice = Delivery outside the EU? Customs duties and taxes may be due on receipt.
+checkout_tax_at_delivery = This total does not hold every tax: VAT and customs duty on this order are asked for when the parcel is delivered, with the carrier's handling fee.
 checkout_address_save = Save this address to my account
 checkout_note = Note for the shop (optional)
 checkout_newsletter = I would like to receive the shop's news and offers by e-mail (a confirmation link is sent to you)

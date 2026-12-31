@@ -34,6 +34,9 @@
     <td style="text-align: right;"><strong>{{ order.total }}</strong></td>
   </tr>
 </table>
+{% if taxes_at_delivery %}
+<p>Le total ne comprend pas toutes les taxes : la TVA et les droits de douane de cette commande vous sont demandés à la livraison du colis, avec les frais de dossier du transporteur.</p>
+{% endif %}
 {% if order.delivery %}
 <p>Livraison prévue : {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} à {{ order.delivery.max_days }}{% endif %} {% if order.delivery.max_days == 1 %}jour{% else %}jours{% endif %} après votre commande.</p>
 {% endif %}

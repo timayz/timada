@@ -1091,6 +1091,14 @@ into the tenant's store whenever the merchant changes the Stripe settings.
   sale under the EU distance-sales threshold whatever its currency: the invoice
   decides, from the year's sales abroad (one in another currency counted at the
   day's euro rate), the postal code and a buyer's VAT number too.
+  `CartView::taxed_at_delivery(country, shipping)` says whether the shopper is asked
+  for VAT and customs duty when the parcel arrives, on goods the total holds none
+  for (#1094): goods sent from outside the EU worth more than 150 € from a company
+  with the Import One-Stop Shop, or a parcel to Great Britain worth more than 135 £
+  from a company registered there. The template's checkout says so under the total
+  (`checkout_tax_at_delivery`, `[data-checkout-at-delivery]`), for the country and
+  the shipping method picked, without a word of where the goods leave from; the
+  order's confirmation says it again (`taxes_at_delivery`).
 - The order (`order_of_cart`, `order`) arrives once the provider told the dashboard the
   shopper confirmed the payment, usually a second after the browser comes back; for
   goods the shop holds, its money is taken a moment later (`status` `Paid`). Its

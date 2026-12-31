@@ -34,6 +34,9 @@
     <td style="text-align: right;"><strong>{{ order.total }}</strong></td>
   </tr>
 </table>
+{% if taxes_at_delivery %}
+<p>Die Summe enthält nicht alle Abgaben: Mehrwertsteuer und Zoll für diese Bestellung werden bei der Zustellung des Pakets erhoben, zuzüglich der Bearbeitungsgebühr des Zustellers.</p>
+{% endif %}
 {% if order.delivery %}
 <p>Voraussichtliche Lieferung: {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} bis {{ order.delivery.max_days }}{% endif %} {% if order.delivery.max_days == 1 %}Tag{% else %}Tage{% endif %} nach Ihrer Bestellung.</p>
 {% endif %}

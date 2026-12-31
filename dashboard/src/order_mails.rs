@@ -53,8 +53,9 @@ use topcoat::context::{Cx, context};
 
 use crate::code_mails::claimant;
 use crate::mail::{
-    send_order_cancelled, send_order_confirmation, send_order_documents, send_order_goods_removed,
-    send_order_paid, send_order_replacement, send_order_shipped, send_parcel_news,
+    send_order_cancelled, send_order_confirmation_saying, send_order_documents,
+    send_order_goods_removed, send_order_paid, send_order_replacement, send_order_shipped,
+    send_parcel_news,
 };
 use crate::mail_fault::{Attempt, attempt};
 use crate::mailroom::{Change, Kind, Mailroom, Outcome, OwedMail};
@@ -604,6 +605,10 @@ pub(crate) async fn send(
             format!("{address}/orders/{}", order.id)
         }
     });
+    // What the checkout said of taxes asked for at the door, said again
+    // by the confirmation.
+    let taxes_at_delivery = kind == ShopMailKind::OrderConfirmation
+        && crate::payments::costs::taxed_at_delivery(&room.store, tenant_id, &order).await?;
     if !orders
         .claim_order_mail(
             &order.id,
@@ -648,7 +653,7 @@ pub(crate) async fn send(
                 // gets here.
                 None => Ok(()),
             },
-            _ => send_order_confirmation(&cx, &shop, &order, link).await,
+            _ => send_order_confirmation_saying(&cx, &shop, &order, link, taxes_at_delivery).await,
         }
     })
     .await;

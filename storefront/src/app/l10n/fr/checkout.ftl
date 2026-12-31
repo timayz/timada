@@ -78,6 +78,7 @@ checkout_billing_postal_code = Code postal de facturation
 checkout_billing_country = Pays de facturation
 checkout_billing_save = Enregistrer cette adresse de facturation dans mon compte
 checkout_import_notice = Livraison hors UE ? Des droits de douane et taxes peuvent être dus à la réception.
+checkout_tax_at_delivery = Ce total ne comprend pas toutes les taxes : la TVA et les droits de douane de cette commande vous sont demandés à la livraison du colis, avec les frais de dossier du transporteur.
 checkout_address_save = Enregistrer cette adresse dans mon compte
 checkout_note = Remarque pour la boutique (facultatif)
 checkout_newsletter = Je souhaite recevoir les nouveautés et offres de la boutique par e-mail (un lien de confirmation vous est envoyé)

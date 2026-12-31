@@ -34,6 +34,9 @@
     <td style="text-align: right;"><strong>{{ order.total }}</strong></td>
   </tr>
 </table>
+{% if taxes_at_delivery %}
+<p>The total does not hold every tax: VAT and customs duty on this order are asked for when the parcel is delivered, with the carrier's handling fee.</p>
+{% endif %}
 {% if order.delivery %}
 <p>Expected delivery: {% if order.delivery.min_days == order.delivery.max_days %}{{ order.delivery.max_days }}{% else %}{{ order.delivery.min_days }} to {{ order.delivery.max_days }}{% endif %} {% if order.delivery.max_days == 1 %}day{% else %}days{% endif %} after your order.</p>
 {% endif %}

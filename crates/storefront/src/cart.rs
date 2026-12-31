@@ -448,13 +448,14 @@ impl CartView {
         self.vat_estimate_with(country, None)
     }
 
-    /// [`CartView::vat_estimate`] with `shipping` on top: shipping is taxed
-    /// at the rates of the goods it carries, in proportion.
-    pub fn vat_estimate_with(
+    /// What the cart's total is expected to carry in VAT for `country`
+    /// with `shipping` on top, taxed as its invoice will be. `None` for a
+    /// cart with no currency yet.
+    fn expected_vat(
         &self,
         country: &str,
         shipping: Option<&ShippingOption>,
-    ) -> Option<VatEstimate> {
+    ) -> Option<(tax::ExpectedVat, &str)> {
         let currency = self.currency.as_deref()?;
         let country = country.to_ascii_uppercase();
         let lines: Vec<(&str, u64)> = self
@@ -515,6 +516,28 @@ impl CartView {
                 pound_rate: None,
             },
         );
+        Some((expected, currency))
+    }
+
+    /// Whether a shopper in `country` is asked for VAT and customs duty
+    /// when the parcel arrives, on goods this total holds none for: a
+    /// parcel taxed when it is imported, from a seller who charges the VAT
+    /// of the cheaper ones at the sale (#1094). `shipping` as in
+    /// [`CartView::vat_estimate_with`]. A storefront says so before the
+    /// shopper pays, and nothing of where the goods leave from.
+    pub fn taxed_at_delivery(&self, country: &str, shipping: Option<&ShippingOption>) -> bool {
+        self.expected_vat(country, shipping)
+            .is_some_and(|(expected, _)| expected.at_delivery)
+    }
+
+    /// [`CartView::vat_estimate`] with `shipping` on top: shipping is taxed
+    /// at the rates of the goods it carries, in proportion.
+    pub fn vat_estimate_with(
+        &self,
+        country: &str,
+        shipping: Option<&ShippingOption>,
+    ) -> Option<VatEstimate> {
+        let (expected, currency) = self.expected_vat(country, shipping)?;
         if expected.vat.is_empty() {
             return None;
         }

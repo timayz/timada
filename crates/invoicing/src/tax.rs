@@ -1093,6 +1093,15 @@ pub struct ExpectedVat {
     /// Whose VAT it is: one country's, or two for goods of both kinds
     /// taxed in two places. Empty when the sale carries none.
     pub countries: Vec<String>,
+    /// Some of the goods carry no VAT at the sale because their parcel is
+    /// taxed when it is imported: goods sent from outside the EU worth
+    /// more than [`IOSS_CONSIGNMENT_LIMIT_EUR_CENTS`] from a seller with
+    /// the Import One-Stop Shop, or a parcel to Great Britain worth more
+    /// than [`UK_CONSIGNMENT_LIMIT_PENCE`] from a seller registered there.
+    /// Whoever receives it is asked for that VAT and the duty, which the
+    /// total paid does not hold (#1094). A seller in neither scheme
+    /// charges the VAT of the sale, or exports: nothing here.
+    pub at_delivery: bool,
 }
 
 impl ExpectedVat {
@@ -1124,7 +1133,17 @@ pub fn expected_vat(
         true,
     );
     let rates = parcels.rates(&decision);
-    let mut expected = ExpectedVat::default();
+    let mut expected = ExpectedVat {
+        at_delivery: parcels
+            .imported
+            .as_ref()
+            .is_some_and(|imported| imported.regime == TaxRegime::Import)
+            || (decision.regime == TaxRegime::Export
+                && decision
+                    .uk_consignment_pence
+                    .is_some_and(|worth| worth > UK_CONSIGNMENT_LIMIT_PENCE)),
+        ..ExpectedVat::default()
+    };
     let beside = parcels.vat_of(&rates, &parcels.beside);
     if !beside.is_empty() {
         expected.countries.push(decision.tax_country.clone());
@@ -1212,6 +1231,110 @@ mod tests {
         );
         assert_eq!(home_rate_bps(REGISTERED, "standard"), 2_000);
         assert_eq!(home_rate_bps(TaxProfile::default(), "standard"), 0);
+    }
+
+    #[test]
+    fn a_parcel_taxed_at_import_is_told_as_asked_for_at_delivery() {
+        let schemes = TaxProfile {
+            vat_registered: true,
+            oss_registered: true,
+            uk_vat_registered: true,
+            ioss_registered: true,
+        };
+        let asked = |profile,
+                     destination: &Destination,
+                     lines: &[(&str, u64)],
+                     outside: &[bool],
+                     currency| {
+            expected_vat(
+                profile,
+                destination,
+                &Charged {
+                    lines,
+                    outside,
+                    currency,
+                    discount_cents: 0,
+                    shipping_cents: 0,
+                    euro_rate: None,
+                    pound_rate: None,
+                },
+            )
+            .at_delivery
+        };
+        let germany = to("DE", "10115");
+        // Goods from outside the EU: the buyer's VAT up to 150 €, the
+        // border's above.
+        assert!(!asked(
+            schemes,
+            &germany,
+            &[("standard", 11_900)],
+            &[true],
+            "EUR"
+        ));
+        assert!(asked(
+            schemes,
+            &germany,
+            &[("standard", 30_000)],
+            &[true],
+            "EUR"
+        ));
+        // Beside goods taxed at the sale, the dear parcel is still asked for.
+        assert!(asked(
+            schemes,
+            &germany,
+            &[("standard", 30_000), ("standard", 2_000)],
+            &[true, false],
+            "EUR"
+        ));
+        // Goods already in the EU are taxed at the sale, whatever they cost.
+        assert!(!asked(
+            schemes,
+            &germany,
+            &[("standard", 30_000)],
+            &[false],
+            "EUR"
+        ));
+        // A seller outside the scheme taxes the sale as any other.
+        assert!(!asked(
+            REGISTERED,
+            &germany,
+            &[("standard", 30_000)],
+            &[true],
+            "EUR"
+        ));
+        // Great Britain: 135 £ of goods without their VAT.
+        let britain = to("GB", "SW1A 1AA");
+        assert!(!asked(
+            schemes,
+            &britain,
+            &[("standard", 12_000)],
+            &[false],
+            "GBP"
+        ));
+        assert!(asked(
+            schemes,
+            &britain,
+            &[("standard", 30_000)],
+            &[false],
+            "GBP"
+        ));
+        // A seller not registered there exports: the storefront's general
+        // word on deliveries outside the EU covers it.
+        assert!(!asked(
+            REGISTERED,
+            &britain,
+            &[("standard", 30_000)],
+            &[false],
+            "GBP"
+        ));
+        // A parcel that cannot be measured is taken to be under its limit.
+        assert!(!asked(
+            schemes,
+            &germany,
+            &[("standard", 300_000)],
+            &[true],
+            "SEK"
+        ));
     }
 
     /// The rate levels the `world-tax` table has.

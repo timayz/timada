@@ -199,6 +199,13 @@ const PAYMENT_HELD: MailVariable = MailVariable {
                   that cannot hold money). Check it with {% if payment_held %}.",
 };
 
+const TAXES_AT_DELIVERY: MailVariable = MailVariable {
+    name: "taxes_at_delivery",
+    description: "Whether VAT and customs duty are asked of the shopper when the parcel is \
+                  delivered, on goods the total paid holds no VAT for: a parcel taxed when it \
+                  is imported. Check it with {% if taxes_at_delivery %}.",
+};
+
 const REFUNDED: MailVariable = MailVariable {
     name: "refunded",
     description: "Whether money goes back to the shopper (it was taken); otherwise nothing was \
@@ -509,7 +516,7 @@ impl ShopMailKind {
         };
         let own: &[MailVariable] = match self {
             Self::ShopperCode => &SHOPPER_CODE_VARIABLES,
-            Self::OrderConfirmation => return order_and(&[PAYMENT_HELD]),
+            Self::OrderConfirmation => return order_and(&[PAYMENT_HELD, TAXES_AT_DELIVERY]),
             Self::OrderPaid => return order_and(&[]),
             Self::OrderCancelled => return order_and(&[REFUNDED]),
             Self::OrderReplacement => return order_and(&REPLACEMENT_VARIABLES),
@@ -1170,6 +1177,7 @@ impl ShopMailKind {
                     order: sample_order(full, language),
                     link: full.then(|| "https://shop.example.com/orders/A1B2C3".to_owned()),
                     payment_held: full,
+                    taxes_at_delivery: full,
                 }))
             }
             Self::OrderPaid => MailVars::OrderPaid(Box::new(OrderPaidVars {
@@ -1483,6 +1491,10 @@ pub struct OrderConfirmationVars {
     pub link: Option<String>,
     /// The shopper's card only holds the money for now.
     pub payment_held: bool,
+    /// VAT and customs duty are asked for when the parcel is delivered:
+    /// the total holds none for goods taxed when they are imported
+    /// (#1094).
+    pub taxes_at_delivery: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
