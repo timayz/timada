@@ -736,8 +736,8 @@ pub struct FeedAds {
     /// The categories campaigns leave out, by id.
     pub categories: BTreeSet<String>,
     /// The products the campaigns of the feed's own country leave out, by
-    /// id, whatever the other countries do (#1218); empty in a feed that
-    /// is for no country.
+    /// id, whatever the other countries do (#1218). The shop's own feed,
+    /// which is for no country, has the ones its home country leaves out.
     pub products: BTreeSet<String>,
 }
 

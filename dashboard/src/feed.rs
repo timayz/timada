@@ -15,7 +15,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use http_body::Frame;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use timada_catalog::{
     FeedLinks, FeedReader, FeedShipping, FeedShop, GOOGLE_FEED_TAIL, default_delivery_days,
@@ -76,8 +76,7 @@ pub async fn shop_of(
         Some(label) => Some(timada_catalog::FeedAds {
             label: usize::from(label),
             categories: timada_catalog::categories_out_of_ads(db, &tenant.id).await?,
-            // The shop's own feed is for no country.
-            products: Default::default(),
+            products: out_of_ads_at_home(store, db, tenant).await?,
         }),
         None => None,
     };
@@ -105,6 +104,31 @@ pub async fn shop_of(
         links,
         country: None,
     }))
+}
+
+/// The products the shop's own feed marks beside the ones kept out of
+/// every country's ads: the ones its home country's campaigns leave out.
+/// That feed is for no country, but it is the first a merchant gives
+/// Merchant Center, and nothing tells whether the campaign at home shows
+/// it or the home country's (#1218).
+///
+/// None while the home country has no feed of its own: the shop's one
+/// feed is then every country's, and a product marked there would leave
+/// the ads of all of them.
+async fn out_of_ads_at_home(
+    store: &Executor,
+    db: &Db,
+    tenant: &TenantState,
+) -> anyhow::Result<BTreeSet<String>> {
+    let home = crate::campaigns::home_country(store, &tenant.id).await?;
+    let has_its_own = markets_of(store, tenant)
+        .await?
+        .iter()
+        .any(|market| market.country == home);
+    if !has_its_own {
+        return Ok(BTreeSet::new());
+    }
+    timada_catalog::products_out_of_ads_in(db, &tenant.id, &home).await
 }
 
 /// A country and a language the shop sells in: what one feed is for. The
@@ -218,8 +242,9 @@ pub async fn in_market(
     {
         shop.delivery_days = Some(days);
     }
-    // The products this country's campaigns leave out, whatever the
-    // others do: marked on this feed's label alone (#1218).
+    // The products this country's campaigns leave out, in place of the
+    // home country's: marked on its own feeds, whatever the others do
+    // (#1218).
     if let Some(ads) = &mut shop.ads {
         ads.products =
             timada_catalog::products_out_of_ads_in(db, &tenant.id, &market.country).await?;
@@ -1159,6 +1184,128 @@ mod tests {
             .collect();
         feeds.sort();
         assert_eq!(feeds, ["gb-en", "gb-fr", "gb-nl", "ie-fr", "ie-nl"]);
+    }
+
+    /// A product kept out of one country's ads is marked in that country's
+    /// feed and in no other country's (#1218). What the home country keeps
+    /// out is marked in the shop's own feed too, which the campaign at
+    /// home may show, but not while that feed is every country's.
+    #[tokio::test]
+    async fn a_product_kept_out_of_one_countrys_ads_is_marked_in_its_feeds() {
+        let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+        crate::db::migrate_store_read_models(&turso).await.unwrap();
+        let db = Db::from(turso.clone());
+        let store = evento::Evento::new(turso);
+        let tenant = timada_tenancy::Command(store.clone())
+            .create_tenant(timada_tenancy::CreateTenant {
+                name: "Acme".to_owned(),
+                owner_user_id: "user-alice".to_owned(),
+            })
+            .await
+            .unwrap();
+        let orders = timada_orders::Command::new(store.clone(), &tenant.id);
+        orders
+            .set_storefront_address("user-alice", Some("https://shop.example"))
+            .await
+            .unwrap();
+        orders
+            .add_shipping_method(
+                "user-alice",
+                timada_orders::NewShippingMethod {
+                    name: "Colis".to_owned(),
+                    price_cents: 490,
+                    currency: "EUR".to_owned(),
+                    countries: vec!["FR".to_owned(), "DE".to_owned()],
+                    free_above_cents: None,
+                },
+            )
+            .await
+            .unwrap();
+        // Germany keeps the bowl out, and France, the shop's home, the tree.
+        let catalog = Command::new(store.clone(), &tenant.id);
+        catalog
+            .set_feed_ads_label("user-alice", Some(0))
+            .await
+            .unwrap();
+        for (name, country) in [("Bowl", "DE"), ("Tree", "FR")] {
+            let product = catalog
+                .create_product(
+                    "user-alice",
+                    CreateProduct {
+                        name: name.to_owned(),
+                        slug: None,
+                    },
+                )
+                .await
+                .unwrap();
+            catalog
+                .price_product("user-alice", &product.id, 1250, "EUR")
+                .await
+                .unwrap();
+            catalog
+                .publish_product("user-alice", &product.id)
+                .await
+                .unwrap();
+            catalog
+                .set_product_in_ads_in("user-alice", &product.id, country, false)
+                .await
+                .unwrap();
+        }
+        timada_catalog::read_model_subscription::<evento::Evento>(db.clone())
+            .run_once(&store)
+            .await
+            .unwrap();
+
+        // What a feed marks, by name: a market's, or the shop's own.
+        let marked = async |market: Option<&str>| -> Vec<&str> {
+            let own = shop_of(&store, &db, &tenant).await.unwrap().unwrap();
+            let (shop, wording) = match market {
+                Some(code) => in_market(
+                    &store,
+                    &db,
+                    &tenant,
+                    own,
+                    &Market::parse(code).unwrap(),
+                    &timada_invoicing::rates::RateTable::default(),
+                )
+                .await
+                .unwrap()
+                .unwrap(),
+                None => (own, None),
+            };
+            let (xml, whole) = read(pages_of(
+                FeedReader::Google,
+                db.clone(),
+                media(),
+                tenant.id.clone(),
+                shop,
+                wording,
+                10,
+            ))
+            .await;
+            assert!(whole);
+            assert_eq!(xml.matches("<item>").count(), 2, "{xml}");
+            ["Bowl", "Tree"]
+                .into_iter()
+                .filter(|name| {
+                    xml.split("<item>").any(|item| {
+                        item.contains(&format!("<g:title>{name}</g:title>"))
+                            && item.contains("<g:custom_label_0>no_ads</g:custom_label_0>")
+                    })
+                })
+                .collect()
+        };
+        // One feed for both countries: marked there, either product would
+        // leave the other country's ads as well.
+        assert!(marked(None).await.is_empty());
+
+        timada_pages::Command::new(store.clone(), &tenant.id)
+            .set_languages("user-alice", "fr", &[])
+            .await
+            .unwrap();
+        assert_eq!(marked(Some("de-fr")).await, ["Bowl"]);
+        assert_eq!(marked(Some("fr-fr")).await, ["Tree"]);
+        assert_eq!(marked(None).await, ["Tree"]);
     }
 
     #[test]

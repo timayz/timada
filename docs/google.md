@@ -709,9 +709,14 @@ the product's own mark), or in one country at a time
 `AllowedIn`; the read model's `catalog_country_ads`). The feeds of that
 country, in each of its languages, say `no_ads` on the label for campaigns
 (`FeedAds::products`, filled by `feed::in_market`); the other countries'
-feeds, and the shop's own, say the product's category as before. The
-product's Shopping feed tab has a tick box a country, and
-`propose_ads_exclusion` takes `country`.
+feeds say the product's category as before. The product's Shopping feed tab
+has a tick box a country, and `propose_ads_exclusion` takes `country`.
+
+The shop's own feed (`/feeds/{token}/google`) is for no country, but it is
+the first a merchant gives Merchant Center, and nothing tells whether the
+campaign at home shows it or the home country's. So it marks what the home
+country keeps out as well (`feed::out_of_ads_at_home`), once that country
+has a feed of its own.
 
 A round of a country whose feeds are its own then judges a product on what
 the ads sold there (`CountryEvens::sold`: the units of the orders delivered

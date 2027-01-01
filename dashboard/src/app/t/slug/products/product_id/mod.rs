@@ -1877,7 +1877,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                             (crate::sales_report::countries::country_name(country))
                                         )
                                     }
-                                    <p class="text-sm text-muted-foreground">"The country's own feeds mark it, the other countries' go on showing it. A shop with one feed for every country has no feed to mark: keep the product out of every country's there."</p>
+                                    <p class="text-sm text-muted-foreground">"The country's own feeds mark it, the other countries' go on showing it. The shop's own feed marks what its home country keeps out. A shop with one feed for every country has no feed to mark: keep the product out of every country's there."</p>
                                 </fieldset>
                             }
                             if editable {
