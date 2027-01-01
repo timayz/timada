@@ -16,14 +16,17 @@
 //! - a shopper can pay;
 //! - every product and category the feed names answers 200 at its address
 //!   in the country's language;
-//! - the product pages say their prices in the feed's currency.
+//! - the product pages say their prices in the feed's currency;
+//! - they offer what the feed says is in stock, and no more;
+//! - they are worded in the language the feed is.
 //!
 //! The reading of the addresses has one minute ([`TOTAL`]): past it, the
 //! check says how many it did not read.
 //!
 //! A member, or an agent's key, asks for it (`Launch::MarketCheckRequested`
-//! on the country's stream); a saga does the reading, which fetches the
-//! merchant's storefront, and records what it found
+//! on the country's stream), and so does a new storefront being deployed
+//! ([`crate::storefront_build`], [`notices`]); a saga does the reading,
+//! which fetches the merchant's storefront, and records what it found
 //! (`Launch::MarketChecked`). The asking is heard by every node of the
 //! work group: the one that claims the check first makes it
 //! (`MarketChecking::CheckClaimed`), so the storefront is read once, and
@@ -41,9 +44,10 @@ use evento::{
 };
 use futures_util::StreamExt;
 use timada_core::{CURRENCIES, currency_of_country, format_money};
-use timada_launch::aggregator::MarketCheckRequested;
+use timada_launch::aggregator::{BuildStated, MarketCheckRequested};
 use timada_launch::{
-    MARKET_ADDRESSES, MARKET_CURRENCY, MARKET_DELIVERY, MARKET_FEED, MARKET_PAYMENTS, MARKET_PRICES,
+    MARKET_ADDRESSES, MARKET_CURRENCY, MARKET_DELIVERY, MARKET_FEED, MARKET_LANGUAGE,
+    MARKET_PAYMENTS, MARKET_PRICES, MARKET_STOCK,
 };
 use timada_tenancy::TenantState;
 
@@ -102,9 +106,21 @@ const AS_A_BROWSER: &[(&str, &str)] = &[
     ("upgrade-insecure-requests", "1"),
 ];
 
-/// What an address answered: its status, and the currency the page says
-/// its price in when that was read; or why it did not answer.
-type Answer = Result<(u16, Option<String>), String>;
+/// What a product's page says of itself, in what it tells search engines
+/// and browsers: each `None` where the page says nothing of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    /// The currency of its price.
+    pub currency: Option<String>,
+    /// Whether it offers the product.
+    pub in_stock: Option<bool>,
+    /// The language it is worded in, as written (`de`, `en-GB`).
+    pub language: Option<String>,
+}
+
+/// What an address answered: its status, and what the page says of itself
+/// when that was read; or why it did not answer.
+type Answer = Result<(u16, Option<Said>), String>;
 
 /// What fetches a storefront's pages: public hosts only, unless
 /// `allow_private_hosts` (development and tests).
@@ -134,8 +150,8 @@ impl Checker {
     }
 
     /// What the page at `url` answers a browser that goes to it: its
-    /// status, and the currency it says its price in when it is a
-    /// product's (`read`); or why it did not answer. Asked for as a
+    /// status, and what it says of itself when it is a product's
+    /// (`read`); or why it did not answer. Asked for as a
     /// navigation ([`AS_A_BROWSER`]), so a storefront that sends a visitor
     /// elsewhere sends the check too, and the address reads as moved.
     async fn fetch(&self, url: &str, read: bool) -> Answer {
@@ -156,7 +172,7 @@ impl Checker {
                 Err(err) => return Err(reason(&err)),
             }
         }
-        Ok((status, price_currency(&String::from_utf8_lossy(&body))))
+        Ok((status, Some(said(&String::from_utf8_lossy(&body)))))
     }
 }
 
@@ -183,6 +199,84 @@ pub fn price_currency(page: &str) -> Option<String> {
         .then(|| code.to_owned())
 }
 
+/// What a product's page says of itself.
+pub fn said(page: &str) -> Said {
+    Said {
+        currency: price_currency(page),
+        in_stock: in_stock(page),
+        language: page_language(page),
+    }
+}
+
+/// What a page says of an offer that a shopper can buy: the ends of the
+/// words schema.org has for it.
+const OFFERED: [&str; 5] = [
+    "InStock",
+    "LimitedAvailability",
+    "OnlineOnly",
+    "PreOrder",
+    "BackOrder",
+];
+
+/// Whether a product's page offers it, in what it tells search engines
+/// (`"availability": "https://schema.org/InStock"`): offered when one of
+/// its offers is (a combination left of several), not when each says it
+/// is sold out; `None` for a page that says nothing of it.
+pub fn in_stock(page: &str) -> Option<bool> {
+    const KEY: &str = "\"availability\"";
+    let mut said = None;
+    let mut rest = page;
+    while let Some(at) = rest.find(KEY) {
+        rest = &rest[at + KEY.len()..];
+        let Some(value) = rest
+            .trim_start()
+            .strip_prefix(':')
+            .and_then(|after| after.trim_start().strip_prefix('"'))
+            .and_then(|after| after.split('"').next())
+        else {
+            continue;
+        };
+        let offered = OFFERED.iter().any(|word| value.ends_with(word));
+        said = Some(said.unwrap_or(false) || offered);
+    }
+    said
+}
+
+/// The language a page says it is worded in (`<html lang="de">`), as
+/// written; `None` for a page that says none.
+pub fn page_language(page: &str) -> Option<String> {
+    // The tag opens the page: nothing past its first lines is read for it.
+    let head: String = page.chars().take(4_096).collect();
+    let lower = head.to_ascii_lowercase();
+    let from = lower.find("<html")? + "<html".len();
+    let tag = &head[from..from + lower[from..].find('>')?];
+    let lower = &lower[from..from + tag.len()];
+    // ` lang=`, not `xml:lang=`.
+    let at = lower
+        .match_indices("lang=")
+        .find(|(at, _)| lower[..*at].ends_with(|c: char| c.is_ascii_whitespace()))?
+        .0;
+    let value = tag[at + "lang=".len()..].trim_start();
+    let value = match value.chars().next()? {
+        quote @ ('"' | '\'') => value[1..].split(quote).next()?,
+        _ => value.split(|c: char| c.is_ascii_whitespace()).next()?,
+    };
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// A language as a page writes it: `de`, `en-GB`.
+fn language_tag(language: &str) -> String {
+    match language.split_once('-') {
+        Some((language, region)) => format!(
+            "{}-{}",
+            language.to_ascii_lowercase(),
+            region.to_ascii_uppercase()
+        ),
+        None => language.to_ascii_lowercase(),
+    }
+}
+
 /// `names`, the first few of them, then how many more.
 fn listed(names: &[String]) -> String {
     let shown = names
@@ -203,6 +297,20 @@ fn path_of<'a>(url: &'a str, base: &str) -> &'a str {
         Some("") => "/",
         Some(path) => path,
         None => url,
+    }
+}
+
+/// Whether the feed says `product` is in stock: sold as is and not
+/// counted out, or with a combination left. What the shop does not count
+/// is in stock.
+fn listed_in_stock(product: &timada_catalog::FeedProduct) -> bool {
+    if product.variants.is_empty() {
+        !product.sold_out.contains("")
+    } else {
+        product
+            .variants
+            .iter()
+            .any(|variant| !product.sold_out.contains(&variant.id))
     }
 }
 
@@ -279,8 +387,13 @@ pub async fn check(
             payments,
             line(MARKET_ADDRESSES, false, nothing),
             line(MARKET_PRICES, false, nothing),
+            line(MARKET_STOCK, false, nothing),
+            line(MARKET_LANGUAGE, false, nothing),
         ]);
     };
+    // The language the feed is worded in: its product pages are to say
+    // the same.
+    let worded_in = language.as_deref().map(language_tag).unwrap_or_default();
 
     // Every product the feed lists: what it is priced in, and its address,
     // which names the country as the feed's own links do: the page then
@@ -293,10 +406,12 @@ pub async fn check(
         .unwrap_or_default();
     let mut currencies: BTreeSet<String> = BTreeSet::new();
     let mut products = 0usize;
-    let mut addresses: Vec<(String, bool)> = shop
+    // Each address, and for a product's whether the feed says it is in
+    // stock.
+    let mut addresses: Vec<(String, Option<bool>)> = shop
         .paths
         .paths()
-        .map(|(_, path)| (format!("{base}{path}"), false))
+        .map(|(_, path)| (format!("{base}{path}"), None))
         .collect();
     addresses.sort();
     let categories = addresses.len();
@@ -323,7 +438,7 @@ pub async fn check(
                     "{base}{}{named}",
                     shop.paths.product(&product.categories, &product.slug)
                 ),
-                true,
+                Some(listed_in_stock(product)),
             ));
         }
         match last {
@@ -419,25 +534,27 @@ pub async fn check(
             .await
             .err()
     };
-    let (reached, prices) = match refused {
+    let (reached, prices, stock, wording) = match refused {
         Some(err) => {
             tracing::debug!(tenant = %tenant_id, %err, "a storefront's address is not read");
             let why = "The storefront's address is not one timada may read: it has to be on the internet.";
             (
                 line(MARKET_ADDRESSES, false, why),
                 line(MARKET_PRICES, false, why),
+                line(MARKET_STOCK, false, why),
+                line(MARKET_LANGUAGE, false, why),
             )
         }
         None => {
             let asked = addresses.len();
             let mut reading = futures_util::stream::iter(addresses)
                 .map(|(url, product)| async move {
-                    let answer = checker.fetch(&url, product).await;
+                    let answer = checker.fetch(&url, product.is_some()).await;
                     (url, product, answer)
                 })
                 .buffer_unordered(AT_ONCE);
             let until = tokio::time::Instant::now() + checker.total;
-            let mut answers: Vec<(String, bool, Answer)> = Vec::with_capacity(asked);
+            let mut answers: Vec<(String, Option<bool>, Answer)> = Vec::with_capacity(asked);
             while let Ok(Some(answer)) = tokio::time::timeout_at(until, reading.next()).await {
                 answers.push(answer);
             }
@@ -509,7 +626,14 @@ pub async fn check(
             let mut shown: BTreeSet<String> = BTreeSet::new();
             let mut wrong: Vec<String> = Vec::new();
             for (url, _, answer) in &answers {
-                if let Ok((200, Some(currency))) = answer {
+                if let Ok((
+                    200,
+                    Some(Said {
+                        currency: Some(currency),
+                        ..
+                    }),
+                )) = answer
+                {
                     if feed_in.is_some_and(|feed_in| feed_in != currency) {
                         wrong.push(path_of(url, &shop.storefront_url).to_owned());
                     }
@@ -547,10 +671,95 @@ pub async fn check(
                     ),
                 ),
             };
-            (reached, prices)
+            // What the product pages that answered offer, against what
+            // the feed says is in stock.
+            let mut told = 0usize;
+            let mut apart: Vec<String> = Vec::new();
+            // The language they say they are worded in, against the feed's.
+            let mut languages: BTreeSet<String> = BTreeSet::new();
+            let mut elsewhere: Vec<String> = Vec::new();
+            for (url, listed, answer) in &answers {
+                let (Some(listed), Ok((200, Some(said)))) = (listed, answer) else {
+                    continue;
+                };
+                let path = path_of(url, &shop.storefront_url);
+                if let Some(offered) = said.in_stock {
+                    told += 1;
+                    match (listed, offered) {
+                        (true, false) => {
+                            apart.push(format!(
+                                "{path} (in stock in the feed, sold out on the page)"
+                            ));
+                        }
+                        (false, true) => {
+                            apart.push(format!(
+                                "{path} (sold out in the feed, offered on the page)"
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(language) = &said.language {
+                    if !language.eq_ignore_ascii_case(&worded_in) {
+                        elsewhere.push(format!("{path} ({language})"));
+                    }
+                    languages.insert(language_tag(language));
+                }
+            }
+            apart.sort();
+            elsewhere.sort();
+            let stock = if told == 0 {
+                line(
+                    MARKET_STOCK,
+                    true,
+                    "No product page says whether it is in stock: nothing to hold against the feed's.",
+                )
+            } else if apart.is_empty() {
+                line(
+                    MARKET_STOCK,
+                    true,
+                    "The product pages offer what the feed says is in stock, and nothing it says is sold out.",
+                )
+            } else {
+                line(
+                    MARKET_STOCK,
+                    false,
+                    format!(
+                        "{} of {told} product pages do not say what the feed says of their stock: {}.",
+                        apart.len(),
+                        listed(&apart)
+                    ),
+                )
+            };
+            let wording = if languages.is_empty() {
+                line(
+                    MARKET_LANGUAGE,
+                    true,
+                    "No product page says which language it is worded in: nothing to hold against the feed's.",
+                )
+            } else if elsewhere.is_empty() {
+                line(
+                    MARKET_LANGUAGE,
+                    true,
+                    format!("The product pages are worded in {worded_in}, as the feed is."),
+                )
+            } else {
+                line(
+                    MARKET_LANGUAGE,
+                    false,
+                    format!(
+                        "{} product pages are not worded in {worded_in}, as the feed is: {}.",
+                        elsewhere.len(),
+                        listed(&elsewhere)
+                    ),
+                )
+            };
+            (reached, prices, stock, wording)
         }
     };
-    Ok(vec![feed, currency, delivery, payments, reached, prices])
+    Ok(vec![
+        feed, currency, delivery, payments, reached, prices, stock, wording,
+    ])
 }
 
 /// The store, the read models, what fetches the storefronts and the
@@ -601,7 +810,57 @@ pub fn subscription<E: evento::Executor>(
             node,
         })
         .handler(on_market_check_requested())
+        .handler(on_build_stated())
         .retry(5)
+}
+
+/// A shop's storefront stated a new build: one was deployed, and a shop
+/// rebuilt from a later template may answer other addresses, other
+/// currencies, other texts. The check of each country it was made for
+/// before is asked for again (#1222). Every node hears it; a check asked
+/// for since the statement is not asked again
+/// (`timada_launch`'s `request_release_check`).
+#[evento::subscription]
+async fn on_build_stated<E: evento::Executor>(
+    context: &Context<'_, E>,
+    event: Event<BuildStated>,
+) -> anyhow::Result<()> {
+    // The first build a shop states is no deployment: the dashboard only
+    // learns which one runs.
+    if event.data.previous.is_empty() {
+        return Ok(());
+    }
+    let parts: Parts = context.extract();
+    let stated_ms = event.timestamp * 1000 + u64::from(event.timestamp_subsec);
+    check_again(&parts.store, &parts.db, &event.tenant, stated_ms).await
+}
+
+/// Asks for the check of each country of the shop `tenant_id` whose
+/// market was checked before, for the storefront stated at `since_ms`
+/// (unix milliseconds).
+pub(crate) async fn check_again(
+    store: &Executor,
+    db: &Db,
+    tenant_id: &str,
+    since_ms: u64,
+) -> anyhow::Result<()> {
+    let launches = timada_launch::Command::new(store.clone(), tenant_id);
+    for country in crate::launch_path::country::countries(store, db, tenant_id).await? {
+        match launches
+            .request_release_check(&country, since_ms, crate::auth::now())
+            .await
+        {
+            Ok(true) => {
+                tracing::info!(tenant = %tenant_id, %country, "a market is checked again: a new storefront was deployed");
+            }
+            Ok(false) => {}
+            Err(err) if err.is_store_fault() => return Err(err.into()),
+            Err(err) => {
+                tracing::warn!(tenant = %tenant_id, %country, %err, "a market check was not asked for again");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[evento::subscription]
@@ -677,6 +936,8 @@ pub(crate) async fn run(
         }
     }
 }
+
+pub mod notices;
 
 #[cfg(test)]
 mod tests;

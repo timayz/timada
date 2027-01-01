@@ -267,9 +267,10 @@ A shop can read as ready on every page of the back office and still be
 broken where it is sold: a feed that answers and lists nothing, a feed in
 two currencies, twenty-eight pages of twenty-nine that answer 404 once the
 storefront speaks Italian. The market check looks at a country as a
-shopper there finds it. It is run before ads start there, and again after
-each release of the storefront: the button is on the country's path, and
-an agent has `check_market`. The code is `dashboard/src/market_check.rs`.
+shopper there finds it. It is run before ads start there, and again each
+time a new storefront is deployed ([below](#when-a-new-storefront-is-deployed-1222)):
+the button is on the country's path, and an agent has `check_market`. The
+code is `dashboard/src/market_check.rs`.
 
 | Looked at | Holds when |
 |---|---|
@@ -279,6 +280,20 @@ an agent has `check_market`. The code is `dashboard/src/market_check.rs`.
 | `payments` | the shop takes payments |
 | `addresses` | every product and every category the feed names answers 200 at its address in the country's language |
 | `prices` | no product page says its price in another currency than the feed's (read from what the page tells search engines, `priceCurrency`; a storefront that says none passes) |
+| `stock` | every product page offers what the feed says is in stock, and none offers what it says is sold out (#1222). Read from the page's `availability` (`https://schema.org/InStock`, `OutOfStock`): a product is offered when one of its offers is, as the feed lists it in stock when one of its combinations is left. A storefront that says none passes |
+| `language` | every product page is worded in the language the feed is (#1222): its `<html lang>` against the feed's (`de`, `en-GB`, whatever the case). A storefront that says none passes |
+
+The last three read the first megabyte of each product page that answered.
+The stock is read twice, a moment apart: the feed's from the shop's rows,
+the page's from the storefront's copy, which trails them by a second or
+so. A product sold out between the two reads as a difference; the next
+check puts it right. The language is what the page declares: a page that
+says `de` and shows a French text where nothing was translated is not
+caught here: the path's steps on the catalog's texts count what says
+nothing in the language.
+
+A check recorded before a line existed does not have it: the page shows
+the lines it was made with.
 
 Asking is an event on the country's stream (`Launch::MarketCheckRequested`);
 a saga (`timada-dashboard/market-checks`) reads, and records what it found
@@ -316,6 +331,66 @@ drops it (`timada_launch::STEP_COUNTRY_MARKET`).
 The country the shop started in has no market check: its path is the
 shop's own, which has no such step. Asked for it, the page and
 `check_market` refuse.
+
+### When a new storefront is deployed (#1222)
+
+A shop rebuilt from a later release, or with other pages of its own, may
+answer other addresses, other currencies, other texts. timada does not
+deploy a merchant's storefront and is told nothing when one is, so the
+storefront says which build it is: in a header of every call it makes to
+the dashboard (`x-storefront-build`), and once when it starts
+(`POST /store/build`), for a shop nobody visits yet. The build is the
+library's version and the first bytes of the SHA-256 of the program that
+runs (`0.3.2+3fa9c1d2e07b`), unless the shop names its builds itself
+(`docs/storefront.md`, *Which build a shop runs*).
+
+The dashboard keeps the build that stands on a stream of the shop's own
+(`timada-launch/Storefront`, event `BuildStated`, with the build it took
+the place of). A node remembers what it heard last from each shop, so a
+call that states the same again reads nothing (`dashboard/src/storefront_build.rs`).
+When the build changes, the saga of the market checks asks for the check
+of each country again, under the name `storefront-release`
+(`request_release_check`), and the country's path says « Checked on …,
+after a new storefront was deployed ».
+
+- **Which countries.** The ones whose market was checked at least once.
+  A country the path has not brought to its check yet has nothing to
+  check again.
+- **The first build a shop states** is no deployment: the dashboard only
+  learns which one runs. Nothing is checked.
+- **While a deployment rolls**, the instances of the old build call beside
+  the new ones. The build before the one that stands is not taken as a new
+  one for ten minutes (`BUILD_RETURN_SECS`); past that, it is a deployment
+  back, and checked. The check itself is asked for as soon as the first
+  instance of the new build calls: on a slow roll, some of its addresses
+  are still answered by the old one.
+- **Twelve builds a day at most** are kept (`MAX_BUILDS_A_DAY`), each
+  with its checks and its mails; one more waits for the day to pass, and
+  the node that heard it logs a warning. Two replicas that each state a
+  build of their own, for good, are a mistake in the shop's setting: the
+  bound keeps it from filling the shop's streams and its members'
+  mailboxes.
+- **Once a node, once a deployment.** Every node hears the statement; a
+  check asked for since it was made (by another node, or by a member) is
+  not asked for again. A check being made when the statement comes is left
+  to finish, and none is added.
+- **A storefront that states no build** (built on a library up to v0.3.2,
+  or a shop of one's own that calls with another client) is left as it
+  was: nothing is run, nothing fails. Its check is a member's click.
+
+A check made this way is read by nobody, so when it fails the members who
+may answer it are mailed (`tenant:manage`, the ones who can pass over a
+check or ask for another): what does not hold, and a link to the country's
+path. One mail a country and a check, from the platform's own sender
+(`dashboard/src/market_check/notices.rs`, saga
+`timada-dashboard/market-check-notices`): the node that writes
+`Launch::MarketFailureTold` on the country's stream first is the one that
+mails. A check that passes is told to nobody, and so is one a member asked
+for. Nothing is paused or switched off by a check that fails.
+
+As any other check, this one drops the word of a member who passed over
+the check before it: a host that turns timada's requests away (403, 429)
+is passed over again after each deployment.
 
 What it does not do: place an order, or read which payment methods Stripe
 offers a shopper of the country (the path's payments step asks a member).

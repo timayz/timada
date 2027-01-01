@@ -6,6 +6,7 @@
 //! at a time by their id ([`carts`], [`orders`]).
 
 pub mod automations;
+pub mod build;
 pub mod carts;
 pub mod contact;
 pub mod live;
@@ -30,6 +31,10 @@ use crate::cluster::{Executor, LocalReads};
 /// not sell, 503 for a suspended tenant. Every call asks, so the key is read
 /// from this node's file and asked of the cluster only before it is refused
 /// ([`crate::store_api::authenticate`]).
+///
+/// A storefront that states its build with the call is heard
+/// ([`crate::storefront_build`]): a new one asks for the shop's markets
+/// to be checked again.
 pub async fn storefront(cx: &Cx) -> Result<std::result::Result<ApiKeyAccess, StatusCode>> {
     let token = headers(cx)
         .get(AUTHORIZATION)
@@ -55,6 +60,12 @@ pub async fn storefront(cx: &Cx) -> Result<std::result::Result<ApiKeyAccess, Sta
     };
     if !access.key.allows(SCOPE_STORE_CHECKOUT) {
         return Ok(Err(StatusCode::FORBIDDEN));
+    }
+    if let Some(build) = headers(cx)
+        .get(crate::storefront_build::HEADER)
+        .and_then(|value| value.to_str().ok())
+    {
+        crate::storefront_build::heard(context::<Executor>(cx), &access.tenant.id, build).await;
     }
     Ok(Ok(access))
 }

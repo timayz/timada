@@ -700,3 +700,220 @@ async fn a_country_says_its_own_thresholds_and_the_shops_stand_for_the_rest() {
         GO_ON
     );
 }
+
+/// A storefront states its build with its calls: the first is kept, the
+/// same again is nothing, another is a deployment, and the one before
+/// still calling while the deployment rolls is not one back (#1222).
+#[tokio::test]
+async fn a_storefronts_build_is_kept_when_it_changes() {
+    use timada_launch::{BUILD_RETURN_SECS, BuildHeard, MAX_BUILDS_A_DAY};
+    let launches = command().await;
+    assert!(launches.load_storefront().await.unwrap().is_none());
+    // No build at all: nothing kept.
+    for word in ["", "two words", &"x".repeat(81)] {
+        assert_eq!(
+            launches.state_storefront_build(word, NOW).await.unwrap(),
+            BuildHeard::Known
+        );
+    }
+    assert_eq!(
+        launches
+            .state_storefront_build(" 0.4.0+aaaa ", NOW)
+            .await
+            .unwrap(),
+        BuildHeard::Kept
+    );
+    let first = launches.load_storefront().await.unwrap().unwrap();
+    assert_eq!(first.build, "0.4.0+aaaa");
+    assert_eq!(first.previous, "");
+    // The statement is dated by its event.
+    let at = first.stated_at;
+    assert_eq!(
+        launches
+            .state_storefront_build("0.4.0+aaaa", at + 1)
+            .await
+            .unwrap(),
+        BuildHeard::Known
+    );
+
+    assert_eq!(
+        launches
+            .state_storefront_build("0.4.0+bbbb", at + 60)
+            .await
+            .unwrap(),
+        BuildHeard::Kept
+    );
+    let second = launches.load_storefront().await.unwrap().unwrap();
+    assert_eq!(second.build, "0.4.0+bbbb");
+    assert_eq!(second.previous, "0.4.0+aaaa");
+    let at = second.stated_at;
+    // The old instances still answer beside the new ones.
+    assert_eq!(
+        launches
+            .state_storefront_build("0.4.0+aaaa", at + BUILD_RETURN_SECS - 1)
+            .await
+            .unwrap(),
+        BuildHeard::Known
+    );
+    // Past that, the build before coming back was deployed again.
+    assert_eq!(
+        launches
+            .state_storefront_build("0.4.0+aaaa", at + BUILD_RETURN_SECS)
+            .await
+            .unwrap(),
+        BuildHeard::Kept
+    );
+    let back = launches.load_storefront().await.unwrap().unwrap();
+    assert_eq!(back.build, "0.4.0+aaaa");
+    assert_eq!(back.previous, "0.4.0+bbbb");
+
+    // Two replicas that state a build each, for good: the day keeps
+    // twelve statements, and the next waits for it to pass.
+    let mut at = back.stated_at;
+    for n in 4..=MAX_BUILDS_A_DAY {
+        assert_eq!(
+            launches
+                .state_storefront_build(&format!("build-{n}"), at)
+                .await
+                .unwrap(),
+            BuildHeard::Kept,
+            "{n}"
+        );
+        at = launches.load_storefront().await.unwrap().unwrap().stated_at;
+    }
+    assert_eq!(
+        launches
+            .state_storefront_build("one-more", at + 3_600)
+            .await
+            .unwrap(),
+        BuildHeard::TooMany
+    );
+    assert_eq!(
+        launches.load_storefront().await.unwrap().unwrap().build,
+        format!("build-{MAX_BUILDS_A_DAY}")
+    );
+    assert_eq!(
+        launches
+            .state_storefront_build("one-more", at + 86_400)
+            .await
+            .unwrap(),
+        BuildHeard::Kept
+    );
+}
+
+/// A new storefront asks for the check of a market that was checked
+/// before, once however many nodes hear of it; the check that fails is
+/// claimed for telling once, and only that one (#1222).
+#[tokio::test]
+async fn a_release_asks_for_a_checked_market_again_and_its_failure_is_told_once() {
+    use timada_launch::{MARKET_ADDRESSES, MARKET_FEED, RELEASE_ACTOR};
+    let launches = command().await;
+    let lines = |addresses: bool| {
+        vec![
+            (MARKET_FEED.to_owned(), true, "29 products.".to_owned()),
+            (
+                MARKET_ADDRESSES.to_owned(),
+                addresses,
+                "28 of 29 do not answer.".to_owned(),
+            ),
+        ]
+    };
+    // Never checked: its path has not come to it, nothing to check again.
+    assert!(
+        !launches
+            .request_release_check("DE", NOW * 1000, NOW)
+            .await
+            .unwrap()
+    );
+    assert!(launches.load_country_launch("DE").await.unwrap().is_none());
+
+    // A member's check that fails is theirs to read: nothing to tell.
+    launches
+        .request_market_check(ALICE, "DE", NOW)
+        .await
+        .unwrap();
+    launches
+        .record_market_check("DE", lines(false))
+        .await
+        .unwrap();
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    let market = germany.market.clone().unwrap();
+    assert_eq!(market.asked_by, ALICE);
+    assert!(!market.after_release());
+    assert!(
+        !launches
+            .claim_market_failure_notice(LAUNCH_ACTOR, "DE")
+            .await
+            .unwrap()
+    );
+
+    // A storefront stated after that check was asked for: checked again.
+    let since = germany.market_last_asked_ms.unwrap() + 1;
+    assert!(
+        launches
+            .request_release_check("de", since, since / 1000)
+            .await
+            .unwrap()
+    );
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert_eq!(
+        germany.market_asked.as_ref().map(|(by, _)| by.as_str()),
+        Some(RELEASE_ACTOR)
+    );
+    // Being made: nothing to tell yet.
+    assert!(
+        !launches
+            .claim_market_failure_notice(LAUNCH_ACTOR, "DE")
+            .await
+            .unwrap()
+    );
+    launches
+        .record_market_check("DE", lines(false))
+        .await
+        .unwrap();
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert!(germany.market.as_ref().unwrap().after_release());
+    // Another node hears of the same storefront after the answer came: a
+    // check was asked for since, none is asked again.
+    assert!(
+        !launches
+            .request_release_check("DE", since, since / 1000 + 5)
+            .await
+            .unwrap()
+    );
+
+    // Told once.
+    assert!(
+        launches
+            .claim_market_failure_notice(LAUNCH_ACTOR, "DE")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !launches
+            .claim_market_failure_notice(LAUNCH_ACTOR, "DE")
+            .await
+            .unwrap()
+    );
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert!(germany.market.unwrap().failure_told_at.is_some());
+
+    // The next storefront's check passes: nothing to tell.
+    let since = germany.market_last_asked_ms.unwrap() + 1;
+    assert!(
+        launches
+            .request_release_check("DE", since, since / 1000)
+            .await
+            .unwrap()
+    );
+    launches
+        .record_market_check("DE", lines(true))
+        .await
+        .unwrap();
+    assert!(
+        !launches
+            .claim_market_failure_notice(LAUNCH_ACTOR, "DE")
+            .await
+            .unwrap()
+    );
+}

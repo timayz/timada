@@ -1376,6 +1376,36 @@ the notes of what was passed over): the shops before it passed over those they m
 the last release tag's and fails on an event more on an aggregate of `catalog_reads()`
 that the release already had. An aggregate born since the release may still grow.
 
+## Which build a shop runs
+
+The dashboard deploys no storefront, so the storefront says which build it is: the
+library adds the header `x-storefront-build` to every call it makes to the dashboard
+(`BUILD_HEADER`), and makes one when it starts, `POST /store/build`, which carries
+nothing else. A shop that sets no dashboard address (`api_url`) calls nothing and
+states nothing.
+
+When the build changes, the dashboard reads each country's market again as a shopper
+there finds it, and mails the shop's managers what no longer holds
+(`docs/launch.md`, *When a new storefront is deployed*).
+
+The build is read from the program that runs (`build_of_this_program()`): the
+library's version, then the first twelve hexadecimal digits of the SHA-256 of the
+program's file, `0.3.2+3fa9c1d2e07b`. Nothing is to be set; every replica of one image
+states the same, and any rebuild states another. The file is read once, when the shop
+starts.
+
+A host that names its builds itself says so:
+
+```rust
+let config = StoreConfig::new(addr, token)
+    .api_url(dashboard)
+    .build(env!("GIT_COMMIT")); // or a tag, a CI run: printable, no space, 80 at most
+```
+
+Every replica of one deployment has to state the same build, and a new deployment
+another: two replicas that differ read as a deployment each time one of them calls,
+until the dashboard stops keeping them for the day (twelve builds a day).
+
 ## `GET /store/status`
 
 ```json

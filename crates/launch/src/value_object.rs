@@ -109,15 +109,55 @@ pub const MARKET_ADDRESSES: &str = "addresses";
 /// The pages say their prices in the feed's currency.
 pub const MARKET_PRICES: &str = "prices";
 
-/// What a market check looks at, in its order.
-pub const MARKET_CHECKS: [&str; 6] = [
+/// The pages offer what the feed says is in stock, and no more (#1222).
+pub const MARKET_STOCK: &str = "stock";
+/// The product pages are worded in the language the feed is (#1222).
+pub const MARKET_LANGUAGE: &str = "language";
+
+/// What a market check looks at, in its order. A check recorded before a
+/// line existed does not have it.
+pub const MARKET_CHECKS: [&str; 8] = [
     MARKET_FEED,
     MARKET_CURRENCY,
     MARKET_DELIVERY,
     MARKET_PAYMENTS,
     MARKET_ADDRESSES,
     MARKET_PRICES,
+    MARKET_STOCK,
+    MARKET_LANGUAGE,
 ];
+
+/// Who asks for a market check when a new storefront was deployed: no
+/// member, so nobody is looking at the answer, and the members who may
+/// answer are told when it fails (#1222).
+pub const RELEASE_ACTOR: &str = "storefront-release";
+
+/// How long the build a storefront stated before stays expected after a
+/// new one was stated: ten minutes. While a deployment rolls, the
+/// instances of the old build still call beside the new ones; their word
+/// is no deployment back.
+pub const BUILD_RETURN_SECS: u64 = 600;
+
+/// How many builds of a shop's storefront are kept in a day, each with
+/// its checks and its mails: past it a statement waits for the day to
+/// pass. Twelve deployments a day is a busy shop; two replicas that state
+/// a build each, for good, is a mistake in its setting, which would
+/// otherwise fill the shop's streams and its members' mailboxes.
+pub const MAX_BUILDS_A_DAY: usize = 12;
+
+/// The longest build a storefront states.
+pub const MAX_BUILD_LEN: usize = 80;
+
+/// A build as it is kept: trimmed, printable ASCII without spaces, at
+/// most [`MAX_BUILD_LEN`] long; `None` for anything else, which is not
+/// kept.
+pub fn normalize_build(build: &str) -> Option<String> {
+    let build = build.trim();
+    (!build.is_empty()
+        && build.len() <= MAX_BUILD_LEN
+        && build.bytes().all(|b| b.is_ascii_graphic()))
+    .then(|| build.to_owned())
+}
 
 /// How long a check asked for is waited on before it may be asked for
 /// again: ten minutes.
@@ -142,6 +182,12 @@ pub fn launch_id() -> String {
 /// path. The shop's own launch stands for the country it started in.
 pub fn country_launch_id(country: &str) -> String {
     evento::hash_ids(vec!["launch", country])
+}
+
+/// The stream of the storefront a shop runs
+/// ([`Storefront`](crate::aggregator::Storefront)).
+pub fn storefront_id() -> String {
+    evento::hash_ids(vec!["storefront"])
 }
 
 /// The id of the claim on the check of the market of `country`

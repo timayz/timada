@@ -12,8 +12,10 @@
 
 mod checking;
 mod notice;
+mod release;
 
 pub use checking::*;
+pub use release::*;
 
 use std::ops::Deref;
 
@@ -23,8 +25,8 @@ use timada_core::Sending;
 use crate::aggregator::{
     CheckpointReached, CountryCheckpointReached, DecisionRecorded, Figure, Launch, MailClaimed,
     MailDeferred, MailFailed, MailSent, MailUndeliverable, MarketCheckRequested, MarketChecked,
-    MarketLine, Notice, Owed, OwedIn, PathTargetsSet, StepConfirmed, StepUnconfirmed, TargetSet,
-    ThresholdsSet,
+    MarketFailureTold, MarketLine, Notice, Owed, OwedIn, PathTargetsSet, StepConfirmed,
+    StepUnconfirmed, TargetSet, ThresholdsSet,
 };
 use crate::error::LaunchError;
 use crate::value_object::{
@@ -116,12 +118,24 @@ pub struct MarketCheck {
     pub checked_at: u64,
     /// Each thing looked at: its name, whether it holds, what was found.
     pub lines: Vec<(String, bool, String)>,
+    /// Who asked for it: a member, an agent's key, or
+    /// [`RELEASE_ACTOR`](crate::RELEASE_ACTOR) for the one made because a
+    /// new storefront was deployed.
+    pub asked_by: String,
+    /// Unix seconds the members who may answer were told it failed, when
+    /// they were.
+    pub failure_told_at: Option<u64>,
 }
 
 impl MarketCheck {
     /// Whether everything looked at holds.
     pub fn passed(&self) -> bool {
         !self.lines.is_empty() && self.lines.iter().all(|(_, holds, _)| *holds)
+    }
+
+    /// Whether it was made because a new storefront was deployed.
+    pub fn after_release(&self) -> bool {
+        self.asked_by == crate::RELEASE_ACTOR
     }
 }
 
@@ -148,6 +162,9 @@ pub struct LaunchState {
     /// On a country's stream: who asked for its market to be checked and
     /// when (unix seconds), while the answer has not come.
     pub market_asked: Option<(String, u64)>,
+    /// On a country's stream: when its market was last asked to be
+    /// checked (unix milliseconds), answered or not.
+    pub market_last_asked_ms: Option<u64>,
     /// On a country's stream: its market as it was last checked.
     pub market: Option<MarketCheck>,
 }
@@ -273,6 +290,7 @@ pub fn launch_projection<E: Executor>() -> Projection<E, LaunchState> {
         .handler(on_path_targets_set())
         .handler(on_market_check_requested())
         .handler(on_market_checked())
+        .handler(on_market_failure_told())
         .strict()
 }
 
@@ -506,6 +524,19 @@ async fn on_market_check_requested(
 ) -> anyhow::Result<()> {
     launch.id = event.aggregate_id.to_owned();
     launch.market_asked = Some((event.data.requested_by.to_owned(), event.timestamp));
+    launch.market_last_asked_ms = Some(event.timestamp * 1000 + u64::from(event.timestamp_subsec));
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_market_failure_told(
+    event: Event<MarketFailureTold>,
+    launch: &mut LaunchState,
+) -> anyhow::Result<()> {
+    launch.id = event.aggregate_id.to_owned();
+    if let Some(market) = &mut launch.market {
+        market.failure_told_at = Some(event.timestamp);
+    }
     Ok(())
 }
 
@@ -515,7 +546,11 @@ async fn on_market_checked(
     launch: &mut LaunchState,
 ) -> anyhow::Result<()> {
     launch.id = event.aggregate_id.to_owned();
-    launch.market_asked = None;
+    let asked_by = launch
+        .market_asked
+        .take()
+        .map(|(by, _)| by)
+        .unwrap_or_default();
     // A member's word passed over the check before, not over this one.
     launch
         .confirmed
@@ -528,6 +563,8 @@ async fn on_market_checked(
             .iter()
             .map(|line| (line.key.clone(), line.holds, line.found.clone()))
             .collect(),
+        asked_by,
+        failure_told_at: None,
     });
     Ok(())
 }

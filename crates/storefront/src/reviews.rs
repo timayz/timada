@@ -233,12 +233,24 @@ pub(crate) struct Api {
 }
 
 impl Api {
-    pub(crate) fn new(url: &str, token: &str, timeout: Duration) -> anyhow::Result<Self> {
+    /// `build` is stated with every call
+    /// ([`BUILD_HEADER`](crate::BUILD_HEADER)), when there is one.
+    pub(crate) fn new(
+        url: &str,
+        token: &str,
+        timeout: Duration,
+        build: Option<&str>,
+    ) -> anyhow::Result<Self> {
         // rustls needs a process-wide crypto provider; installing twice is fine.
         let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(build) = build.and_then(|build| build.parse().ok()) {
+            headers.insert(crate::BUILD_HEADER, build);
+        }
         let client = reqwest::Client::builder()
             // Photos take longer to send than a question to the store.
             .timeout(timeout.max(Duration::from_secs(30)))
+            .default_headers(headers)
             .build()
             .context("cannot prepare the HTTP client")?;
         Ok(Self {

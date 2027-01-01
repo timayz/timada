@@ -30,6 +30,7 @@ mod automations;
 /// What a browser holds for its shopper, in cookies: the cart, the orders
 /// placed, the checkout form as last filled, who is signed in.
 pub mod browser;
+mod build;
 mod cart;
 mod cart_forms;
 mod checkout;
@@ -85,6 +86,7 @@ pub use addresses::*;
 pub use announcements::*;
 pub use articles::*;
 pub use automations::*;
+pub use build::{BUILD_HEADER, of_this_program as build_of_this_program};
 pub use cart::*;
 pub use cart_forms::*;
 pub use checkout::*;

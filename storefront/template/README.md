@@ -221,6 +221,16 @@ scripts in your pages, so those are listed here, and in the release's notes unde
   nothing is charged and no order is made. Do it in the same deployment as the
   dashboard's upgrade, or with payments off meanwhile.
 
+- **Each deployment is checked.** From the release after v0.3.2 the shop tells the
+  dashboard which build it runs, and the dashboard reads each country you opened again
+  when it changes, as a shopper there finds it: every address of the country's feed,
+  the currency of the prices, and, on each product page, whether it offers what the
+  feed says is in stock and is worded in the feed's language. It reads what the
+  base's pages already say: `<html lang>` (`src/app/mod.rs`) and the product's
+  structured data (`timada_storefront::product_ld`). Keep both if you rewrite those
+  pages; a page that says neither is passed, not failed. What no longer holds is
+  mailed to the shop's managers.
+
 What changed in the base's own files is yours to take or leave. Each release is one
 commit and one tag in the template repository, so the difference between two of them is
 what to look at:

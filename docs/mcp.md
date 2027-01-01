@@ -100,7 +100,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `search_console` | Clicks, impressions, position, top queries and pages | `pages:read` |
 | `merchant_center` | How many products Google accepts, looks at, refuses; with `country`, in that country alone | `pages:read` |
 | `launch_path` | Every step of [the launch path](launch.md), with what was found; with `country`, [the path for opening that country](launch.md#the-path-for-opening-a-country-966) | `orders:read` |
-| `check_market` | Asks for [the market check](launch.md#the-market-check-966) of a country; what it found is the step `market_check` of `launch_path` for that country | `orders:read` |
+| `check_market` | Asks for [the market check](launch.md#the-market-check-966) of a country; what it found is the step `market_check` of `launch_path` for that country. timada asks for it by itself when a new storefront is deployed (#1222) | `orders:read` |
 | `check_shop_name` | What ties a shop's name and its storefront's domain to another country or language, a country at a time: the shop's own, or a `name` and a `domain` to try before proposing one ([the name abroad](launch.md#the-name-and-the-address-abroad-1062)) | `orders:read` |
 | `checkpoints` | The target, the checkpoints read, the next one and the thresholds they are judged on; with `country`, [that country's](launch.md#the-checkpoints-of-a-country-966), with the thresholds it said for itself (`own`) | `orders:read` |
 | `list_offers` | A shop's checkout offers, active or not, and how many orders took each | `discounts:read` |

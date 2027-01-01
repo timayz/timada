@@ -350,6 +350,8 @@ impl Store {
             config.api_url.as_deref().unwrap_or_default(),
             &config.token,
             Duration::from_secs(10),
+            // A sample shop is nobody's: it states no build.
+            None,
         )?;
         tracing::info!(
             products = shop.published,

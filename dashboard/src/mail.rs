@@ -437,6 +437,46 @@ pub async fn send_refund_failed_notice(
     Ok(())
 }
 
+/// Tells a member of `tenant_name` that the market of `country` (its name)
+/// no longer answers as it should since a new storefront was deployed:
+/// `found` is what the check found wrong, a sentence a line, and `link`
+/// leads to the country's path.
+pub async fn send_market_check_failed_notice(
+    cx: &Cx,
+    to: &str,
+    tenant_name: &str,
+    country: &str,
+    found: &[String],
+    link: &str,
+) -> Result<()> {
+    let from = context::<MailSender>(cx).0.clone();
+    let subject = format!(
+        "{tenant_name}: the shop in {country} has to be looked at since the storefront was deployed"
+    );
+    let mail = Mail::builder()
+        .from(from)
+        .to([Mailbox::new(to)?])
+        .subject(&subject)
+        .html(
+            cx,
+            view! {
+                <p>"A new storefront was deployed for " <strong>(tenant_name)</strong> ". timada read the shop again as a shopper in " <strong>(country)</strong> " finds it, and this does not hold:"</p>
+                <ul>
+                    for line in found {
+                        <li>(line)</li>
+                    }
+                </ul>
+                <p>"Nothing was paused or switched off. Put it right and check the market again, or say on the country's path that the campaign goes on as it is."</p>
+                <p><a href=(link)>"Open the country's path"</a></p>
+                <p>"Or open this address: " (link)</p>
+            },
+        )
+        .await?
+        .build()?;
+    send(cx, mail).await?;
+    Ok(())
+}
+
 /// Tells a member of `tenant_name` that a payment given back to a shopper
 /// with no order placed for it never arrived: the refund of `amount`
 /// (written out, with its currency) of the payment `payment_id` failed at

@@ -124,6 +124,24 @@ pub enum Launch {
         products: u32,
         set_by: String,
     },
+    /// The members who may answer were told that the last check of the
+    /// market of `country` failed: the one made because a new storefront
+    /// was deployed, which nobody was looking at (#1222). Written before
+    /// the mail goes, by the node that mails: each such check is told
+    /// once.
+    MarketFailureTold { country: String, told_by: String },
+}
+
+/// The storefront a shop runs, as it states itself on its calls to the
+/// dashboard (#1222). One a shop ([`storefront_id`](crate::storefront_id)),
+/// on a stream of its own: it is written by the shop's storefront being
+/// deployed, not by a member, and read by the saga that checks the shop's
+/// markets again.
+#[evento::aggregate(name = "timada-launch/Storefront")]
+pub enum Storefront {
+    /// The storefront stated `build`, another than `previous` (empty the
+    /// first time one is stated): a new one was deployed.
+    BuildStated { build: String, previous: String },
 }
 
 /// The notice, to a shop's owners, that a checkpoint's day came. Its id is

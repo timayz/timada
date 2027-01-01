@@ -131,11 +131,26 @@ impl Store {
         crate::migrate(db.db()).await?;
         crate::markets::list_where_never_listed(db.db()).await?;
         let api = match &config.api_url {
-            Some(url) => Some(crate::reviews::Api::new(
-                url,
-                &config.token,
-                config.request_timeout,
-            )?),
+            Some(url) => {
+                // Which build this is, stated with every call to the
+                // dashboard and once now: the program's file is read for
+                // it, off the runtime's threads.
+                let build = match &config.build {
+                    Some(build) => build.clone(),
+                    None => tokio::task::spawn_blocking(crate::build::of_this_program)
+                        .await
+                        .context("cannot read which build this is")?
+                        .to_owned(),
+                };
+                let api = crate::reviews::Api::new(
+                    url,
+                    &config.token,
+                    config.request_timeout,
+                    Some(&build),
+                )?;
+                crate::build::announce(api.client.clone(), api.url.clone(), api.token.clone());
+                Some(api)
+            }
             None => None,
         };
         let client = client_of(&config);
