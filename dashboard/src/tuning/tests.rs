@@ -336,19 +336,23 @@ impl Rig {
         now: u64,
         rates: &timada_invoicing::rates::RateTable,
     ) -> Vec<ProposalState> {
+        self.round_on(&self.tuning(), now, rates).await
+    }
+
+    /// The same, for the campaign the stream `id` tunes.
+    async fn round_on(
+        &self,
+        id: &str,
+        now: u64,
+        rates: &timada_invoicing::rates::RateTable,
+    ) -> Vec<ProposalState> {
         self.connections()
-            .request_round(ALICE, &self.tuning(), &self.shop)
+            .request_round(ALICE, id, &self.shop)
             .await
             .unwrap();
-        prepare_round(
-            &self.store,
-            (&self.db, rates),
-            &self.shop,
-            &self.tuning(),
-            now,
-        )
-        .await
-        .unwrap();
+        prepare_round(&self.store, (&self.db, rates), &self.shop, id, now)
+            .await
+            .unwrap();
         self.catch_up().await;
         let waiting = waiting_proposals(
             &self.db,
@@ -1028,6 +1032,82 @@ async fn feeds_for(rig: &Rig, countries: &[&str]) {
         .unwrap();
 }
 
+/// The campaign the shop was given before each country had its own, number
+/// 500 at Google Ads: it shows in `countries` (`BE, DE`), and the tree got
+/// 160 clicks there as well. The stream that tunes it.
+async fn first_campaign(rig: &Rig, countries: &str) -> String {
+    use timada_google::aggregator::{CampaignCreated, CampaignSetting};
+    let settings = [
+        (timada_google::CAMPAIGN_NAME, "Shopping"),
+        (CAMPAIGN_DAILY_BUDGET, "10"),
+        (CAMPAIGN_BID, "0.30"),
+        (timada_google::CAMPAIGN_COUNTRIES, countries),
+        (CAMPAIGN_START, START_LIVE),
+        (CAMPAIGN_AD_GROUPS, "01CAT Arbres"),
+    ];
+    let mut write = evento::append(timada_google::campaign_stream_id(
+        &rig.shop,
+        CAMPAIGN_SHOPPING,
+    ));
+    write.original_version(0);
+    write.event(&CampaignCreated {
+        tenant_id: rig.shop.clone(),
+        customer_id: ACCOUNT.to_owned(),
+        kind: CAMPAIGN_SHOPPING.to_owned(),
+        campaign_id: "500".to_owned(),
+        name: "Shopping".to_owned(),
+        settings: settings
+            .into_iter()
+            .map(|(field, value)| CampaignSetting {
+                field: field.to_owned(),
+                value: value.to_owned(),
+            })
+            .collect(),
+        ad_groups: vec![CampaignAdGroup {
+            ad_group_id: "801".into(),
+            category_id: "01CAT".into(),
+            name: "Arbres".into(),
+        }],
+        live: true,
+        proposal_id: "proposal-first".to_owned(),
+        created_by: ALICE.to_owned(),
+    });
+    write.commit(&rig.store).await.unwrap();
+    rig.connections()
+        .record_ads_day(
+            "reader",
+            &rig.shop,
+            ACCOUNT,
+            AdsDayReport {
+                day: timada_core::civil::format_date(rig.now - 2 * DAY),
+                currency: "EUR".into(),
+                campaigns: vec![AdsCampaignRow {
+                    campaign_id: "500".into(),
+                    name: "Shopping".into(),
+                    device: "desktop".into(),
+                    numbers: numbers(160, 8, 0),
+                }],
+                ad_groups: vec![AdsAdGroupRow {
+                    campaign_id: "500".into(),
+                    ad_group_id: "801".into(),
+                    name: "Arbres".into(),
+                    numbers: numbers(160, 8, 0),
+                }],
+                products: vec![AdsProductRow {
+                    item_id: rig.tree.to_lowercase(),
+                    campaign_id: "500".into(),
+                    ad_group_id: "801".into(),
+                    numbers: numbers(160, 8, 0),
+                }],
+                terms: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    rig.catch_up().await;
+    timada_google::tuning_id(&rig.shop)
+}
+
 /// A country whose feeds are its own is judged on what the ads sold there,
 /// and keeps a product out of its own ads alone (#1218): the tree that
 /// cost France 160 clicks and that no ad sold there is one they sell in
@@ -1108,6 +1188,49 @@ async fn a_sale_no_ad_brought_does_not_keep_a_product_in_a_countrys_ads() {
                 .any(|proposal| proposal.subject_id == subject),
             !brought,
             "brought by an ad: {brought}, {proposals:#?}"
+        );
+    }
+}
+
+/// The campaign made before each country had its own names none, whichever
+/// it stands for, and shows every feed: a product is judged on what the
+/// ads sold in every country, and is kept out of all of them at once.
+#[tokio::test]
+async fn the_campaign_that_names_no_country_keeps_one_mark_for_all() {
+    for sold in [false, true] {
+        let rig = Rig::new().await;
+        feeds_for(&rig, &["FR", "BE", "DE"]).await;
+        // France has a campaign of its own: this one stands for Belgium,
+        // the first country it shows in.
+        let first = first_campaign(&rig, "BE, DE").await;
+        if sold {
+            delivered(&rig, "de-1", ("DE", "EUR"), &rig.tree, (2, 6_000, None)).await;
+            from_an_ad(&rig, "de-1").await;
+        }
+        let proposals = rig
+            .round_on(
+                &first,
+                rig.now,
+                &timada_invoicing::rates::RateTable::default(),
+            )
+            .await;
+        let kept_out: Vec<&str> = proposals
+            .iter()
+            .filter(|proposal| proposal.kind == KIND_ADS_EXCLUSION)
+            .map(|proposal| proposal.subject_id.as_str())
+            .collect();
+        // Not `{tree}@BE`, and nothing for one an ad sold in Germany.
+        if sold {
+            assert!(kept_out.is_empty(), "{kept_out:?}");
+        } else {
+            assert_eq!(kept_out, [rig.tree.as_str()]);
+        }
+        let notes = rig.notes(&first).await;
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.starts_with("This campaign names no country")),
+            "{notes:?}"
         );
     }
 }

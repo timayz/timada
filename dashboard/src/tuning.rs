@@ -773,11 +773,14 @@ pub(crate) async fn prepare_round(
     let report =
         crate::sales_report::ad_report(db, Some(rates), tenant_id, period, &first, &last).await?;
     let items = timada_catalog::feed_items(db, tenant_id).await?;
+    // The country the campaign was made for, which is not always the one
+    // it stands for (`country`, never empty): the first campaign, made
+    // before each country had its own, names none wherever it shows.
+    let named = campaign.country();
     // What the campaign's own country says of its break-evens: a category
     // that loses money there is not bid up on what it earns in another
-    // (#1101). The first campaign, made before each country had its own,
-    // names none and is held to the shop's.
-    let there = match country.as_str() {
+    // (#1101). The first campaign names none and is held to the shop's.
+    let there = match named {
         "" => CountryEvens::default(),
         country => CountryEvens::read(db, tenant_id, period, country).await?,
     };
@@ -786,7 +789,7 @@ pub(crate) async fn prepare_round(
     // made before each country had its own shows every feed, and a shop
     // that never chose its languages has one feed for every country:
     // there the mark is the product's, for all of them (#1218).
-    let apart = match country.as_str() {
+    let apart = match named {
         "" => false,
         country => match timada_tenancy::Command(store.clone())
             .load_tenant_any(tenant_id)
@@ -1093,7 +1096,7 @@ pub(crate) async fn prepare_round(
         }
     }
     // Which sales the round was held to (#1101).
-    if country.is_empty() {
+    if named.is_empty() {
         if countries > 1 {
             round.notes.push(
                 "This campaign names no country: the break-even of a category or a product is the shop's, over every country it sells in. A product kept out of ads is kept out in every country."
