@@ -714,11 +714,13 @@ product's Shopping feed tab has a tick box a country, and
 `propose_ads_exclusion` takes `country`.
 
 A round of a country whose feeds are its own then judges a product on what
-that country was delivered (`CountryEvens::sold`, units whatever they were
-paid in): one that cost clicks there and never sold there is proposed to be
-kept out of that country's ads alone (`{product}@DE`), and stays in the
-others'. Two cases still have one mark for every country, and count what a
-product sold everywhere:
+the ads sold there (`CountryEvens::sold`: the units of the orders delivered
+there that came from an ad of Google Ads, whatever they were paid in; the
+other orders say nothing of what the clicks are worth): one that cost
+clicks there and that no ad sold there is proposed to be kept out of that
+country's ads alone (`{product}@DE`), and stays in the others'. Two cases
+still have one mark for every country, and count what a product sold
+everywhere:
 
 - the campaign made before each country had its own, which shows every
   feed;

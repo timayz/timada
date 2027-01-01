@@ -24,9 +24,9 @@
 //! to keep out of ads is marked in the catalog, and the feed says so: it
 //! is never removed from the shop.
 //!
-//! A country whose campaign shows a feed of its own is judged on what that
-//! country was delivered, and a product that cost clicks there and never
-//! sold there is proposed to be kept out of that country's ads alone
+//! A country whose campaign shows a feed of its own is judged on what the
+//! ads sold in that country, and a product that cost clicks there and that
+//! no ad sold there is proposed to be kept out of that country's ads alone
 //! (`{product}@DE`, #1218): its feed marks it, the other countries' do
 //! not, so a product that sells in France stays in France's ads. The
 //! campaign made before each country had its own, and a shop with one
@@ -63,6 +63,7 @@ use crate::cluster::Executor;
 use crate::db::Db;
 use crate::google::Google;
 use crate::proposals::{Catalog, Draft, Refusal, Subject, prepare};
+use crate::sales_report::{Paid, paid_of};
 use timada_google::tuning_id_of;
 
 /// The cursor identity of the subscription, in the store.
@@ -612,9 +613,12 @@ const CATEGORY_SALES_TO_TELL: i64 = 3;
 pub(crate) struct CountryEvens {
     products: BTreeMap<String, i64>,
     categories: BTreeMap<String, i64>,
-    /// How many of each product were delivered there, whatever they were
-    /// paid in and whether or not they know what they left: what tells a
-    /// product that never sold there from one that did (#1218).
+    /// How many of each product the orders that came from an ad of Google
+    /// Ads bought there, whatever they were paid in and whether or not
+    /// they know what they left: what tells a product no ad sold there
+    /// from one that did (#1218). Unlike the break-evens, the orders no ad
+    /// brought are not counted, as they are not in the shop's own count:
+    /// they say nothing of what the clicks are worth.
     sold: BTreeMap<String, i64>,
 }
 
@@ -641,7 +645,9 @@ impl CountryEvens {
         let mut by_currency: BTreeMap<(String, String), (i64, i64, i64)> = BTreeMap::new();
         let mut sold: BTreeMap<String, i64> = BTreeMap::new();
         for row in timada_orders::sales_by_product_in(db, tenant_id, period, country).await? {
-            *sold.entry(row.product_id.clone()).or_default() += row.quantity;
+            if paid_of(row.source.as_deref()) == Paid::GoogleAds {
+                *sold.entry(row.product_id.clone()).or_default() += row.quantity;
+            }
             let sum = by_currency
                 .entry((row.product_id, row.currency))
                 .or_default();
@@ -859,7 +865,7 @@ pub(crate) async fn prepare_round(
                 ProductFigures {
                     product_id: product_id.to_owned(),
                     name: name.to_owned(),
-                    // What this country was delivered, when the product
+                    // What the ads sold in this country, when the product
                     // may be kept out of its ads alone. Otherwise over
                     // every country: kept out, it is kept out of every
                     // country's, so one that sells anywhere is not one
@@ -1111,7 +1117,7 @@ pub(crate) async fn prepare_round(
         };
         let sold = if apart {
             format!(
-                "What a product sold is what {name} was delivered: one that cost clicks there and never sold there is proposed to be kept out of {name}'s ads alone, and stays in the other countries'."
+                "What a product sold is counted in {name} alone: one that cost clicks there and that no ad sold there is proposed to be kept out of {name}'s ads alone, and stays in the other countries'."
             )
         } else {
             "What a product sold is counted over every country: the shop has one feed for all of them, so one kept out of ads is kept out of every country's."

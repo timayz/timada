@@ -365,6 +365,18 @@ impl Rig {
         proposals
     }
 
+    /// What the last round of the stream `id` left alone, and why.
+    async fn notes(&self, id: &str) -> Vec<String> {
+        self.connections()
+            .load_tuning(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_round
+            .unwrap()
+            .notes
+    }
+
     async fn proposal(&self, id: &str) -> ProposalState {
         Proposals::new(self.store.clone(), &self.shop)
             .load_proposal(id)
@@ -982,13 +994,21 @@ async fn delivered(
         .unwrap();
 }
 
-/// A country whose feeds are its own is judged on what it was delivered,
-/// and keeps a product out of its own ads alone (#1218): the tree that
-/// cost France 160 clicks and sold nothing there sells in Germany, so it
-/// leaves France's ads and stays in Germany's.
-#[tokio::test]
-async fn a_product_that_sells_elsewhere_is_kept_out_of_one_countrys_ads() {
-    let rig = Rig::new().await;
+/// Says that an ad of Google Ads brought the order `order`.
+async fn from_an_ad(rig: &Rig, order: &str) {
+    rig.db
+        .execute(
+            "UPDATE orders_sales SET source = 'google / cpc'
+             WHERE tenant_id = ?1 AND order_id = ?2",
+            (rig.shop.as_str(), order),
+        )
+        .await
+        .unwrap();
+}
+
+/// The shop chooses its language and delivers to `countries`: it has a
+/// feed for each.
+async fn feeds_for(rig: &Rig, countries: &[&str]) {
     timada_pages::Command::new(rig.store.clone(), &rig.shop)
         .set_languages(ALICE, "fr", &[])
         .await
@@ -1000,14 +1020,25 @@ async fn a_product_that_sells_elsewhere_is_kept_out_of_one_countrys_ads() {
                 name: "Colis".to_owned(),
                 price_cents: 490,
                 currency: "EUR".to_owned(),
-                countries: vec!["FR".to_owned(), "DE".to_owned()],
+                countries: countries.iter().map(|code| (*code).to_owned()).collect(),
                 free_above_cents: None,
             },
         )
         .await
         .unwrap();
-    // Germany bought two of them; France none.
+}
+
+/// A country whose feeds are its own is judged on what the ads sold there,
+/// and keeps a product out of its own ads alone (#1218): the tree that
+/// cost France 160 clicks and that no ad sold there is one they sell in
+/// Germany, so it leaves France's ads and stays in Germany's.
+#[tokio::test]
+async fn a_product_that_sells_elsewhere_is_kept_out_of_one_countrys_ads() {
+    let rig = Rig::new().await;
+    feeds_for(&rig, &["FR", "DE"]).await;
+    // An ad sold two of them in Germany; none in France.
     delivered(&rig, "de-1", ("DE", "EUR"), &rig.tree, (2, 6_000, None)).await;
+    from_an_ad(&rig, "de-1").await;
 
     let proposals = rig.round(rig.now).await;
     let subject = format!("{}@FR", rig.tree);
@@ -1028,21 +1059,12 @@ async fn a_product_that_sells_elsewhere_is_kept_out_of_one_countrys_ads() {
             .all(|proposal| proposal.subject_id != rig.tree),
         "{proposals:#?}"
     );
-    let round = rig
-        .connections()
-        .load_tuning(&rig.tuning())
-        .await
-        .unwrap()
-        .unwrap()
-        .last_round
-        .unwrap();
+    let notes = rig.notes(&rig.tuning()).await;
     assert!(
-        round
-            .notes
+        notes
             .iter()
             .any(|note| note.contains("kept out of France's ads alone")),
-        "{:?}",
-        round.notes
+        "{notes:?}"
     );
 
     let applied = rig.approved(drained).await;
@@ -1064,6 +1086,30 @@ async fn a_product_that_sells_elsewhere_is_kept_out_of_one_countrys_ads() {
         next.iter().all(|proposal| proposal.subject_id != subject),
         "{next:#?}"
     );
+}
+
+/// What keeps a product in a country's ads is what they sold there. Two
+/// trees France bought without an ad say nothing of what its 160 clicks
+/// are worth; two that came from one do.
+#[tokio::test]
+async fn a_sale_no_ad_brought_does_not_keep_a_product_in_a_countrys_ads() {
+    for brought in [false, true] {
+        let rig = Rig::new().await;
+        feeds_for(&rig, &["FR", "DE"]).await;
+        delivered(&rig, "fr-1", ("FR", "EUR"), &rig.tree, (2, 6_000, None)).await;
+        if brought {
+            from_an_ad(&rig, "fr-1").await;
+        }
+        let proposals = rig.round(rig.now).await;
+        let subject = format!("{}@FR", rig.tree);
+        assert_eq!(
+            proposals
+                .iter()
+                .any(|proposal| proposal.subject_id == subject),
+            !brought,
+            "brought by an ad: {brought}, {proposals:#?}"
+        );
+    }
 }
 
 /// A country's break-evens are told by what was delivered there alone
