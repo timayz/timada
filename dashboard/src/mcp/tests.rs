@@ -4389,14 +4389,97 @@ struct Unfilled {
     token: String,
 }
 
-/// An order of two mugs at 12.50, its money held, whose supplier cannot
-/// fill them; a bowl at 14.00 and a cup at 10.00 sit in the same category.
-async fn unfilled_order(rig: &Rig) -> Unfilled {
+/// An order of `quantity` of `product_id` shipped to France, its money
+/// held; `supplier` is who buys its goods for the shop, if anyone.
+async fn placed_order(
+    rig: &Rig,
+    product_id: &str,
+    quantity: u32,
+    supplier: Option<&str>,
+) -> String {
     use timada_orders::{
         CartItem, Checkout, OpenedPayment, PROVIDER_STRIPE, Payment, STOREFRONT_ACTOR,
         ShippingAddress,
     };
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    let cart_id = orders
+        .start_cart(
+            STOREFRONT_ACTOR,
+            CartItem {
+                product_id: product_id.to_owned(),
+                variant_id: None,
+                quantity,
+            },
+        )
+        .await
+        .unwrap();
+    let request_id = orders
+        .request_checkout(
+            STOREFRONT_ACTOR,
+            &cart_id,
+            Checkout {
+                email: "ada@example.org".to_owned(),
+                shipping: ShippingAddress {
+                    name: "Ada Lovelace".to_owned(),
+                    line1: "1 rue de la Paix".to_owned(),
+                    line2: None,
+                    postal_code: "75002".to_owned(),
+                    city: "Paris".to_owned(),
+                    region: None,
+                    country: "FR".to_owned(),
+                    phone: Some("06 12 34 56 78".to_owned()),
+                },
+                note: None,
+                expected_total_cents: None,
+                vat_number: None,
+                billing: None,
+                shipping_method: None,
+                language: None,
+                newsletter: false,
+                time_zone: None,
+                source: None,
+                browser: None,
+            },
+        )
+        .await
+        .unwrap();
+    let mut pending = orders
+        .pending_payment(&cart_id, &request_id)
+        .await
+        .unwrap()
+        .expect("a request waiting for its answer");
+    pending.supplier = supplier.map(str::to_owned);
+    let payment = Payment {
+        provider: PROVIDER_STRIPE.to_owned(),
+        payment_id: format!("pi_{request_id}"),
+        amount_cents: pending.total_cents,
+        currency: pending.currency.clone(),
+        capture_before: None,
+    };
+    orders
+        .record_payment_request(
+            "timada-dashboard",
+            &cart_id,
+            pending,
+            OpenedPayment {
+                provider: PROVIDER_STRIPE.to_owned(),
+                payment_id: payment.payment_id.clone(),
+                client_secret: format!("{}_secret", payment.payment_id),
+                publishable_key: "pk_test".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    orders
+        .place_order("timada-dashboard", &cart_id, payment, None)
+        .await
+        .unwrap()
+        .order_id
+}
 
+/// An order of two mugs at 12.50, its money held, whose supplier cannot
+/// fill them; a bowl at 14.00 and a cup at 10.00 sit in the same category.
+async fn unfilled_order(rig: &Rig) -> Unfilled {
     let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
     let category = catalog
         .create_category(
@@ -4441,78 +4524,7 @@ async fn unfilled_order(rig: &Rig) -> Unfilled {
     );
 
     let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
-    let cart_id = orders
-        .start_cart(
-            STOREFRONT_ACTOR,
-            CartItem {
-                product_id: mug.clone(),
-                variant_id: None,
-                quantity: 2,
-            },
-        )
-        .await
-        .unwrap();
-    let request_id = orders
-        .request_checkout(
-            STOREFRONT_ACTOR,
-            &cart_id,
-            Checkout {
-                email: "ada@example.org".to_owned(),
-                shipping: ShippingAddress {
-                    name: "Ada Lovelace".to_owned(),
-                    line1: "1 rue de la Paix".to_owned(),
-                    line2: None,
-                    postal_code: "75002".to_owned(),
-                    city: "Paris".to_owned(),
-                    region: None,
-                    country: "FR".to_owned(),
-                    phone: Some("06 12 34 56 78".to_owned()),
-                },
-                note: None,
-                expected_total_cents: None,
-                vat_number: None,
-                billing: None,
-                shipping_method: None,
-                language: None,
-                newsletter: false,
-                time_zone: None,
-                source: None,
-                browser: None,
-            },
-        )
-        .await
-        .unwrap();
-    let pending = orders
-        .pending_payment(&cart_id, &request_id)
-        .await
-        .unwrap()
-        .expect("a request waiting for its answer");
-    let payment = Payment {
-        provider: PROVIDER_STRIPE.to_owned(),
-        payment_id: format!("pi_{request_id}"),
-        amount_cents: pending.total_cents,
-        currency: pending.currency.clone(),
-        capture_before: None,
-    };
-    orders
-        .record_payment_request(
-            "timada-dashboard",
-            &cart_id,
-            pending,
-            OpenedPayment {
-                provider: PROVIDER_STRIPE.to_owned(),
-                payment_id: payment.payment_id.clone(),
-                client_secret: format!("{}_secret", payment.payment_id),
-                publishable_key: "pk_test".to_owned(),
-            },
-        )
-        .await
-        .unwrap();
-    let order_id = orders
-        .place_order("timada-dashboard", &cart_id, payment, None)
-        .await
-        .unwrap()
-        .order_id;
+    let order_id = placed_order(rig, &mug, 2, None).await;
     orders
         .record_unfilled_line(
             "timada-dashboard",
@@ -6468,5 +6480,164 @@ async fn an_agent_proposes_a_language_and_what_crawlers_are_told() {
         waiting.subject_name.contains("English (United Kingdom)"),
         "{}",
         waiting.subject_name
+    );
+}
+
+/// #1157: a paid order does not wait for ever. The list says the time its
+/// missing goods are refunded on their own, and names the paid orders
+/// nobody placed with their supplier, each with the time it is cancelled.
+#[tokio::test]
+async fn an_agent_reads_when_a_paid_order_nobody_sends_is_refunded() {
+    let rig = Rig::new().await;
+    let unfilled = unfilled_order(&rig).await;
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    let list = async || {
+        read_models(&rig).await;
+        let (refused, listed) = rig
+            .call_with(
+                &unfilled.token,
+                "list_unfilled_orders",
+                json!({ "shop": "acme-moto" }),
+            )
+            .await;
+        assert!(!refused, "{listed}");
+        listed
+    };
+    // The shop's days, which a shopper has to answer an offer too.
+    let shop = timada_tenancy::Command(rig.store.clone())
+        .load_tenant(&rig.shop)
+        .await
+        .unwrap()
+        .unwrap();
+    let days = shop.replacement_answer_days();
+    let wait_secs = u64::from(days) * 86_400;
+    let paid = async |order_id: &str| {
+        orders
+            .request_capture("timada-dashboard", order_id)
+            .await
+            .unwrap();
+        let order = orders.load_order(order_id).await.unwrap().unwrap();
+        orders
+            .record_payment(
+                "timada-dashboard",
+                order_id,
+                &order.payment.payment_id,
+                order.payment.amount_cents,
+            )
+            .await
+            .unwrap();
+    };
+
+    // An order whose money is only held ends with its hold: no such day.
+    let listed = list().await;
+    assert_eq!(listed["days_before_a_refund"], json!(days));
+    assert_eq!(listed["orders"][0]["order_id"], json!(unfilled.order_id));
+    assert_eq!(listed["orders"][0]["refund_after"], Value::Null);
+    assert_eq!(listed["not_placed"], json!([]));
+
+    // A paid order AliExpress buys the goods of, which it can no longer
+    // fill: refunded on their own once the shop's days are over.
+    let missing_id = placed_order(&rig, &unfilled.cup, 1, Some("aliexpress")).await;
+    paid(&missing_id).await;
+    orders
+        .record_unfilled_line(
+            "timada-dashboard",
+            &missing_id,
+            &unfilled.cup,
+            None,
+            "aliexpress",
+            "Closed.",
+        )
+        .await
+        .unwrap();
+    let order = orders.load_order(&missing_id).await.unwrap().unwrap();
+    let Some((timada_orders::Unsent::Goods, since)) = order.unsent() else {
+        panic!("{:?}", order.unsent());
+    };
+    let listed = list().await;
+    let row = listed["orders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["order_id"] == json!(missing_id))
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(row["paid"], true);
+    assert_eq!(row["offer_before"], Value::Null);
+    assert_eq!(
+        row["refund_after"],
+        json!(timada_core::civil::format_time(since + wait_secs))
+    );
+    assert_eq!(listed["not_placed"], json!([]));
+
+    // A paid order nobody placed: no supplier buys anything of it while
+    // its product is not linked to one, so nothing ends it.
+    let waiting_id = placed_order(&rig, &unfilled.bowl, 1, Some("aliexpress")).await;
+    paid(&waiting_id).await;
+    let order = orders.load_order(&waiting_id).await.unwrap().unwrap();
+    let Some((timada_orders::Unsent::Order, since)) = order.unsent() else {
+        panic!("{:?}", order.unsent());
+    };
+    let listed = list().await;
+    let [row] = listed["not_placed"].as_array().unwrap().as_slice() else {
+        panic!("{listed}");
+    };
+    assert_eq!(row["order_id"], json!(waiting_id));
+    assert_eq!(row["ships_to"], "FR");
+    assert_eq!(row["total"], "14.00");
+    assert_eq!(row["supplier"], "not asked");
+    assert_eq!(
+        row["waiting_since"],
+        json!(timada_core::civil::format_time(since))
+    );
+    assert_eq!(row["cancelled_after"], Value::Null);
+
+    // Its product linked to an AliExpress item, the order is one
+    // AliExpress buys: cancelled and refunded once the days are over.
+    let links = timada_aliexpress::Command::new(rig.store.clone(), &rig.shop);
+    let link_id = links.request_import(ALICE, "1005001").await.unwrap();
+    links
+        .record_import(
+            ALICE,
+            &link_id,
+            &unfilled.bowl,
+            vec![timada_aliexpress::aggregator::SkuLink {
+                sku_id: "12000037001".to_owned(),
+                variant_id: None,
+                cost_cents: 600,
+            }],
+        )
+        .await
+        .unwrap();
+    let listed = list().await;
+    assert_eq!(
+        listed["not_placed"][0]["cancelled_after"],
+        json!(timada_core::civil::format_time(since + wait_secs)),
+        "{listed}"
+    );
+
+    // Given to the supplier, it is the supplier's to send: no longer named.
+    orders
+        .begin_supplier_order("timada-dashboard", &waiting_id, "aliexpress", 0)
+        .await
+        .unwrap();
+    let listed = list().await;
+    assert_eq!(listed["not_placed"], json!([]));
+
+    // Refused by the supplier: named again, and counted from the refusal.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    orders
+        .record_supplier_refusal("timada-dashboard", &waiting_id, "aliexpress", "No.")
+        .await
+        .unwrap();
+    let order = orders.load_order(&waiting_id).await.unwrap().unwrap();
+    let Some((timada_orders::Unsent::Order, refused_at)) = order.unsent() else {
+        panic!("{:?}", order.unsent());
+    };
+    assert!(refused_at > since);
+    let listed = list().await;
+    assert_eq!(listed["not_placed"][0]["supplier"], "refused");
+    assert_eq!(
+        listed["not_placed"][0]["cancelled_after"],
+        json!(timada_core::civil::format_time(refused_at + wait_secs))
     );
 }

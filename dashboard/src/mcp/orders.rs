@@ -3,11 +3,20 @@
 //! an agent prepares is offered, once a person approved, through the offer
 //! the order's page makes ([`crate::replacements`]): the shopper is told
 //! nothing before.
+//!
+//! A paid order does not wait for ever (#1096): goods told missing with
+//! nothing offered for them are refunded on their own once the shop's days
+//! are over, and a paid order its supplier holds no order for is cancelled
+//! and refunded. The list says each of those days, and names the paid
+//! orders nobody placed, which no offer is made for.
 
 use serde_json::{Value, json};
 use timada_core::civil::format_time;
 use timada_core::format_amount;
-use timada_orders::{MAX_REPLACEMENT_CHOICES, OrderState, orders_wanting_replacements};
+use timada_orders::{
+    MAX_REPLACEMENT_CHOICES, OrderState, SupplierOrder, Unsent, orders_not_placed,
+    orders_wanting_replacements,
+};
 use timada_proposals::KIND_ORDER_REPLACEMENT;
 
 use super::tools::{needed, text};
@@ -34,8 +43,19 @@ fn wanting(order: &OrderState) -> Vec<Missing> {
 
 /// The shop's orders that hold goods their supplier cannot fill, nothing
 /// offered for them yet, while goods may still be replaced: each with the
-/// goods missing and what the shop could send in their place.
-pub async fn unfilled(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refused> {
+/// goods missing, what the shop could send in their place, and for a paid
+/// one the time its goods are refunded on their own if nothing is offered.
+/// Beside them, the paid orders nobody placed with their supplier, or that
+/// it refused, each with the time it is cancelled and refunded on its own.
+pub async fn unfilled(
+    caller: &Caller<'_>,
+    shop: &timada_tenancy::TenantState,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.id.as_str();
+    // What the shop gives before a paid order nobody sends is settled on
+    // its own: the days its shoppers have to answer an offer.
+    let days = shop.replacement_answer_days();
+    let wait_secs = u64::from(days) * 86_400;
     // Goods found missing a moment ago are among what the read model lists.
     caller.read_models_shown().await;
     let ids = orders_wanting_replacements(caller.db, tenant_id, LISTED).await?;
@@ -94,12 +114,55 @@ pub async fn unfilled(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Ref
                 json!(format_time(order.replacement_answer_before(0, 0)))
             },
             "paid": order.is_paid(),
+            // A paid order's goods nobody offers anything for are
+            // refunded on their own, the shop's days over.
+            "refund_after": match order.unsent() {
+                Some((Unsent::Goods, since)) => {
+                    json!(format_time(since.saturating_add(wait_secs)))
+                }
+                _ => serde_json::Value::Null,
+            },
             "missing": goods,
+        }));
+    }
+    let mut not_placed = Vec::new();
+    for id in &orders_not_placed(caller.db, tenant_id, LISTED).await? {
+        let Some(order) = orders.load_order(id).await? else {
+            continue;
+        };
+        let Some((Unsent::Order, since)) = order.unsent() else {
+            continue;
+        };
+        // An order no supplier buys anything of is the shop's own to send:
+        // nothing ends it.
+        let links = timada_aliexpress::order_links(caller.store, tenant_id, &order.lines).await?;
+        let supplied = !timada_aliexpress::forward_items(&order.lines, &links)
+            .items
+            .is_empty();
+        not_placed.push(json!({
+            "order_id": order.id,
+            "reference": order.reference,
+            "ships_to": order.shipping.country,
+            "currency": order.currency,
+            "total": format_amount(order.total_cents),
+            "supplier": if order.supplier_order == SupplierOrder::Refused {
+                "refused"
+            } else {
+                "not asked"
+            },
+            "waiting_since": format_time(since),
+            "cancelled_after": if supplied {
+                json!(format_time(since.saturating_add(wait_secs)))
+            } else {
+                serde_json::Value::Null
+            },
         }));
     }
     Ok(json!({
         "orders": listed,
-        "note": "The oldest placed first, 25 at most. « candidates » are the shop's products nearest in price that could go in place of the goods, as last counted, at what the order's country pays for them: propose_order_replacement takes one to three of them. An offer is made and the shopper told only once a person approved, and no later than « offer_before »: past it the hold on the shopper's payment ends too soon. A « paid » order has no such limit (its money is taken): the shopper answers within the days the shop gives, and what they are owed back is refunded.",
+        "not_placed": not_placed,
+        "days_before_a_refund": days,
+        "note": "The oldest placed first, 25 at most in each list. « candidates » are the shop's products nearest in price that could go in place of the goods, as last counted, at what the order's country pays for them: propose_order_replacement takes one to three of them. An offer is made and the shopper told only once a person approved, and no later than « offer_before »: past it the hold on the shopper's payment ends too soon. A « paid » order has no hold to outlast (its money is taken), but it does not wait for ever: past « refund_after », goods nothing was offered for are refunded on their own, and the shopper told; an offer a person approved in time gives the shopper the shop's days to answer instead. « not_placed » are the paid orders their supplier holds no order for, never asked or « refused »: no offer is made for them, a member places them again on the order's page; past « cancelled_after » each is cancelled and refunded whole on its own (null for an order no supplier buys anything of: the shop sends it itself).",
     }))
 }
 

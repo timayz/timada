@@ -657,7 +657,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_unfilled_orders",
-        description: "The orders of a shop that hold goods their supplier can no longer fill, nothing offered to the shopper for them yet, while goods may still be replaced: an order whose payment is only held, until its supplier has an order for it, and a paid one (« paid »), whose shopper is refunded what a replacement leaves them owed. The oldest placed first, 25 at most. Each with its id and reference, the country it ships to, its currency, the time an offer must be made before (none for a paid order), and for each of the goods missing what it is, how many, what one was sold for, why the supplier cannot fill it, and the candidates: the shop's products that could go in its place (another combination of the same product, then what its categories hold), the nearest in price first, with what is on hand, each at what the order's country pays for it in the order's currency where the shop prices that country apart. propose_order_replacement takes one to three of them.",
+        description: "The orders of a shop that hold goods their supplier can no longer fill, nothing offered to the shopper for them yet, while goods may still be replaced: an order whose payment is only held, until its supplier has an order for it, and a paid one (« paid »), whose shopper is refunded what a replacement leaves them owed. The oldest placed first, 25 at most. Each with its id and reference, the country it ships to, its currency, the time an offer must be made before (none for a paid order), the time a paid order's goods are refunded on their own when nothing is offered for them (« refund_after »: the shop's days, counted from when they were found missing), and for each of the goods missing what it is, how many, what one was sold for, why the supplier cannot fill it, and the candidates: the shop's products that could go in its place (another combination of the same product, then what its categories hold), the nearest in price first, with what is on hand, each at what the order's country pays for it in the order's currency where the shop prices that country apart. propose_order_replacement takes one to three of them. Beside them, under « not_placed », the paid orders their supplier holds no order for (never asked, or it refused), each with the time it is cancelled and refunded whole on its own: no offer is made for those, a member places them again on the order's page.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
         arguments: &[SHOP],
@@ -1847,7 +1847,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_order_replacement",
-        description: "Prepares what the shopper of an order is offered in place of goods its supplier can no longer fill, for a person who may manage the orders to approve: one to three other products of the shop, in the order the shopper reads them, as list_unfilled_orders gives the goods and their candidates. The shopper is told nothing while it waits. Once approved, each choice is checked where it is sold and where it is bought, the offer is made and the shopper is mailed it; they take one of the choices or their money back for the goods. A cheaper choice costs them less, a dearer one is sent at the price they paid. An offer that cannot be made any more (a choice no longer on sale or out of stock, the hold on the payment about to end) fails the proposal, with why. A second call about the same goods stands in place of the first.",
+        description: "Prepares what the shopper of an order is offered in place of goods its supplier can no longer fill, for a person who may manage the orders to approve: one to three other products of the shop, in the order the shopper reads them, as list_unfilled_orders gives the goods and their candidates. The shopper is told nothing while it waits. For a paid order the offer has a deadline all the same: goods nothing was offered for within the shop's days are refunded on their own (« refund_after » in list_unfilled_orders), so a proposal nobody approved by then ends in a refund. Once approved, each choice is checked where it is sold and where it is bought, the offer is made and the shopper is mailed it; they take one of the choices or their money back for the goods. A cheaper choice costs them less, a dearer one is sent at the price they paid. An offer that cannot be made any more (a choice no longer on sale or out of stock, the hold on the payment about to end) fails the proposal, with why. A second call about the same goods stands in place of the first.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
@@ -2895,7 +2895,10 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             super::drafts::translation(caller, shop, arguments).await?
         }
         "list_imports" => super::imports::listed(caller, tenant_id, arguments).await?,
-        "list_unfilled_orders" => super::orders::unfilled(caller, tenant_id).await?,
+        "list_unfilled_orders" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            Box::pin(super::orders::unfilled(caller, shop)).await?
+        }
         "propose_order_replacement" => {
             let draft = super::orders::replacement_draft(arguments)?;
             proposed(caller, tenant_id, draft).await?

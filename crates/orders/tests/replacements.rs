@@ -5,11 +5,12 @@ use timada_core::db::Db;
 use timada_core::page::PageFrom;
 use timada_discounts::{CreateDiscount, DiscountValue};
 use timada_orders::{
-    CancelPath, Checkout, Declined, HOLD_USUAL_SECS, ORDERS_WANTING_REPLACEMENTS, OrderError,
-    OrderFilter, OrderStatus, REPLACEMENT_ANSWER_MARGIN_SECS, REPLACEMENT_REFUND_REASON,
-    ReplacementChoice, UNSENT_COUNT, UNSENT_NOTICES_DUE, UNSENT_SINCE, Unsent, count_orders,
-    order_by_id, orders_of_tenant, orders_wanting_replacements, read_model_subscription,
-    replacements_due, unsent_count, unsent_notices_due, unsent_since,
+    CancelPath, Checkout, Declined, HOLD_USUAL_SECS, ORDERS_NOT_PLACED,
+    ORDERS_WANTING_REPLACEMENTS, OrderError, OrderFilter, OrderStatus,
+    REPLACEMENT_ANSWER_MARGIN_SECS, REPLACEMENT_REFUND_REASON, ReplacementChoice, UNSENT_COUNT,
+    UNSENT_NOTICES_DUE, UNSENT_SINCE, Unsent, count_orders, order_by_id, orders_of_tenant,
+    orders_wanting_replacements, read_model_subscription, replacements_due, unsent_count,
+    unsent_notices_due, unsent_since,
 };
 
 /// The time a shop gives to answer once the money is taken.
@@ -2012,6 +2013,21 @@ async fn the_read_model_names_the_orders_nobody_sends() {
     }
     let plan: Vec<(i64, i64, i64, String)> = pool
         .fetch_all(&format!("EXPLAIN QUERY PLAN {UNSENT_COUNT}"), (TENANT,))
+        .await
+        .unwrap();
+    let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("SEARCH") && line.contains("orders_orders_unsent")),
+        "{plan:?}"
+    );
+    assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
+    // The paid orders nobody placed, which an agent is told (#1157).
+    let plan: Vec<(i64, i64, i64, String)> = pool
+        .fetch_all(
+            &format!("EXPLAIN QUERY PLAN {ORDERS_NOT_PLACED}"),
+            (TENANT, 25),
+        )
         .await
         .unwrap();
     let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
