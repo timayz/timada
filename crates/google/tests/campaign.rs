@@ -52,6 +52,7 @@ fn created(campaign_id: &str, start: &str) -> CreatedCampaign {
             },
         ],
         proposal_id: "proposal-1".to_owned(),
+        final_url: String::new(),
     }
 }
 

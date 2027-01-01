@@ -50,6 +50,7 @@ async fn campaign(google: &Google) {
                     name: "Arbres".into(),
                 }],
                 proposal_id: "proposal-1".to_owned(),
+                final_url: String::new(),
             },
         )
         .await

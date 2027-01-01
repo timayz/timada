@@ -51,21 +51,34 @@ async fn tuned(
 /// for: what `ads_report` lists, for the rows of the account's report to
 /// be told apart by country.
 pub async fn campaigns_held(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refused> {
-    let campaigns: Vec<Value> = held_all(caller.store, tenant_id)
-        .await?
-        .into_iter()
-        .map(|(country, campaign)| {
-            json!({
-                "country": country,
-                "kind": campaign.kind,
-                "campaign_id": campaign.campaign_id,
-                "name": campaign.name,
-                "shows_in": campaign.countries(),
-                "running_since": campaign.live_at,
-                "paused": campaign.is_held_paused(),
-            })
-        })
-        .collect();
+    let mut campaigns: Vec<Value> = Vec::new();
+    for (country, campaign) in held_all(caller.store, tenant_id).await? {
+        let mut held = json!({
+            "country": country,
+            "kind": campaign.kind,
+            "campaign_id": campaign.campaign_id,
+            "name": campaign.name,
+            "shows_in": campaign.countries(),
+            "running_since": campaign.live_at,
+            "paused": campaign.is_held_paused(),
+        });
+        // Where its ad leads, for the two kinds that have one of their
+        // own, and where the shop would send it today when that differs:
+        // what propose_ad_address prepares the change of.
+        if crate::campaigns::address::has_address(&campaign.kind) {
+            held["ad_leads_to"] = match campaign.ad_address.as_str() {
+                "" => Value::Null,
+                address => json!(address),
+            };
+            if let Some(drift) =
+                crate::campaigns::address::drift(caller.store, tenant_id, &campaign, &country)
+                    .await?
+            {
+                held["ad_would_lead_to"] = json!(drift.today);
+            }
+        }
+        campaigns.push(held);
+    }
     Ok(json!(campaigns))
 }
 
@@ -288,4 +301,39 @@ pub fn about(draft: &Draft) -> Option<&'static str> {
         .0
         .strip_prefix(DEVICE_PREFIX)
         .map(device_label)
+}
+
+/// The proposal that leads the ad of a country's campaign on the shop's
+/// name, or of its Demand Gen campaign, where the shop would send it
+/// today.
+pub async fn ad_address(
+    caller: &Caller<'_>,
+    shop: &TenantState,
+    arguments: &Value,
+) -> Result<Draft, Refused> {
+    let reason = needed(arguments, "reason")?.to_owned();
+    let kind = needed(arguments, "kind")?;
+    let Some(kind) = [CAMPAIGN_BRAND, CAMPAIGN_DEMAND]
+        .into_iter()
+        .find(|known| *known == kind)
+    else {
+        return Err(Refused::Arguments(
+            "« kind » is brand or demand: the campaigns whose ad leads to the shop.".to_owned(),
+        ));
+    };
+    let country = match text(arguments, "country").map(str::trim) {
+        None | Some("") => home_country(caller.store, &shop.id).await?,
+        Some(country) => country.to_ascii_uppercase(),
+    };
+    match crate::campaigns::address::draft(caller.store, &shop.id, (kind, &country), Some(reason))
+        .await?
+    {
+        Ok(draft) => Ok(draft),
+        Err(crate::campaigns::address::NotPrepared::Same) => Err(Refused::Tool(format!(
+            "The ad of {country}'s campaign already leads where the shop would send it today."
+        ))),
+        Err(crate::campaigns::address::NotPrepared::NoCampaign) => Err(Refused::Tool(format!(
+            "The shop has no such campaign in {country}."
+        ))),
+    }
 }

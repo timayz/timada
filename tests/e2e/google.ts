@@ -51,6 +51,8 @@ export type AdsCampaignHeld = {
   name: string;
   status: string;
   adGroups: { id: string; name: string }[];
+  /// Its ads that lead somewhere, each with where.
+  ads: { resourceName: string; finalUrl: string }[];
 };
 
 /// A Google Ads account the grant reaches; `manager` is the manager account
@@ -332,6 +334,16 @@ export class FakeGoogle {
         send(200, [{ results }]);
         return;
       }
+      // A campaign's ads, each with where it leads.
+      if (report === "ad_group_ad") {
+        const of = / campaign\.id = (\d+) /.exec(query)?.[1];
+        const results = this.adsCampaigns
+          .filter((campaign) => campaign.customer === ads[1] && campaign.id === of)
+          .flatMap((campaign) => campaign.ads)
+          .map((ad) => ({ adGroupAd: { ad: { resourceName: ad.resourceName, finalUrls: [ad.finalUrl] } } }));
+        send(200, [{ results }]);
+        return;
+      }
       // A campaign looked for by its name, with its ad groups.
       const named = /campaign\.name = '((?:[^'\\]|\\.)*)'/.exec(query);
       if (named) {
@@ -469,6 +481,7 @@ export class FakeGoogle {
             name: campaign.create.name,
             status: campaign.create.status,
             adGroups: [],
+            ads: [],
           };
           return { campaignResult: of("campaigns", created.id) };
         }
@@ -476,6 +489,22 @@ export class FakeGoogle {
           const id = `${created.id}${created.adGroups.length + 1}`;
           created.adGroups.push({ id, name: operation.adGroupOperation.create.name });
           return { adGroupResult: of("adGroups", id) };
+        }
+        // An ad that leads somewhere: kept, so it can be led elsewhere.
+        const ad = operation.adGroupAdOperation?.create?.ad;
+        if (ad?.finalUrls && created) {
+          const held = of("ads", `${created.id}9`);
+          created.ads.push({ resourceName: held.resourceName, finalUrl: ad.finalUrls[0] });
+          return { adGroupAdResult: held };
+        }
+        if (operation.adOperation?.update) {
+          const update = operation.adOperation.update;
+          for (const campaign of this.adsCampaigns) {
+            for (const led of campaign.ads) {
+              if (led.resourceName === update.resourceName) led.finalUrl = update.finalUrls[0];
+            }
+          }
+          return { adResult: { resourceName: update.resourceName } };
         }
         if (operation.campaignBudgetOperation) return { campaignBudgetResult: of("campaignBudgets", "8001") };
         return {};

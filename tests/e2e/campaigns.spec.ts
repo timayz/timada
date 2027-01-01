@@ -571,6 +571,54 @@ test("a shop prepares a campaign a country, approves each and runs or pauses eac
     await expect(demand.locator("[data-campaign-feed]")).toContainText("« FR »");
     await expect(demand.locator("[data-campaign-status]")).toHaveAttribute("data-campaign-status", "paused");
     await expect(countries.locator("[data-campaign-country=FR]")).toContainText("2 campaigns");
+
+    // The campaign keeps where its ad leads: the shop's address, as France
+    // had no address of its own the day it was made.
+    const ledTo = ad.finalUrls[0] as string;
+    await expect(demand.locator("[data-campaign-address]")).toContainText(ledTo);
+    await expect(demand.locator("[data-campaign-address-elsewhere]")).toHaveCount(0);
+    expect(google.adsCampaigns[2].ads).toEqual([{ resourceName: expect.any(String), finalUrl: ledTo }]);
+    // France gets an address of its own (#1209): the page says the ad
+    // leads elsewhere than the shop would send it today.
+    await page.goto(`/t/${shop.slug}/languages`);
+    const languageForm = page.locator("form[data-shop-languages]");
+    await languageForm.getByLabel("Add a language").selectOption("fr");
+    await languageForm.getByLabel("as read in").selectOption("FR");
+    await languageForm.getByRole("button", { name: "Save the languages" }).click();
+    await expect(page.getByRole("status")).toContainText("Languages saved");
+    await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    const elsewhere = demand.locator("[data-campaign-address-elsewhere]");
+    const own = `${ledTo.split("?")[0].replace(/\/$/, "")}/fr-fr`;
+    await expect(elsewhere).toContainText(`Its ad leads to ${ledTo}`);
+    await expect(elsewhere.locator("[data-campaign-address-today]")).toHaveText(own);
+    // The change is a proposal, which says Google looks at the ad again.
+    const beforeChange = google.adsMutations.length;
+    await elsewhere.getByRole("button", { name: "Prepare the change" }).click();
+    await expect(page.getByRole("status")).toContainText("The change is prepared.");
+    const addressProposal = page.url().split("?")[0];
+    await expect(page.locator("[data-proposal-warning]")).toContainText("sends it back to Google's review");
+    expect(google.adsMutations).toHaveLength(beforeChange);
+    // While it waits, the page offers no second one.
+    await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    await expect(elsewhere.locator("[data-campaign-address-waiting]")).toContainText("waits for an answer");
+    await expect(elsewhere.getByRole("button", { name: "Prepare the change" })).toHaveCount(0);
+    await page.goto(addressProposal);
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByRole("status")).toContainText("Approved");
+    await page.goto(addressProposal);
+    await expect(page.locator("[data-proposal-status]")).toHaveAttribute("data-proposal-status", "applied", {
+      timeout: 30_000,
+    });
+    // The ad's final URL is changed at Google Ads, and nothing else.
+    expect(google.adsMutations).toHaveLength(beforeChange + 1);
+    const led = google.adsMutations.at(-1)!;
+    expect(led).toHaveLength(1);
+    expect(led[0].adOperation.updateMask).toBe("final_urls");
+    expect(led[0].adOperation.update.finalUrls).toEqual([own]);
+    expect(google.adsCampaigns[2].ads[0].finalUrl).toBe(own);
+    await page.goto(`/t/${shop.slug}/ads/campaigns`);
+    await expect(demand.locator("[data-campaign-address]")).toContainText(own);
+    await expect(elsewhere).toHaveCount(0);
   } finally {
     await google.stop();
   }

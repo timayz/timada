@@ -26,6 +26,8 @@ pub enum GoogleError {
     InvalidMerchantAccount,
     #[error("no such campaign")]
     InvalidCampaign,
+    #[error("an ad leads to a web address, as https://shop.example/en-gb")]
+    InvalidAdAddress,
     #[error("a campaign's name is one to 200 characters")]
     InvalidCampaignName,
     #[error("an amount reads 0.30, in the account's currency")]
@@ -126,6 +128,7 @@ impl GoogleError {
             Self::NoMerchantCenter => "google_no_merchant_center",
             Self::InvalidMerchantAccount => "google_invalid_merchant_account",
             Self::InvalidCampaign => "google_invalid_campaign",
+            Self::InvalidAdAddress => "google_invalid_ad_address",
             Self::InvalidCampaignName => "google_invalid_campaign_name",
             Self::InvalidCampaignAmount => "google_invalid_campaign_amount",
             Self::BidOverBudget => "google_bid_over_budget",

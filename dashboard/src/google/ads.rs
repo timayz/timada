@@ -928,6 +928,63 @@ impl Google {
         }))
     }
 
+    /// The ads of the campaign `campaign_id` that were not removed: each
+    /// by its resource name, with where it leads. One question.
+    pub async fn ads_campaign_ads(
+        &self,
+        access_token: &str,
+        account: &AdsAccount,
+        campaign_id: &str,
+    ) -> Result<Vec<(String, String)>, GoogleFault> {
+        let rows = self
+            .ads_search(
+                access_token,
+                &account.customer_id,
+                account.login_customer_id.as_deref(),
+                &format!(
+                    "SELECT ad_group_ad.ad.resource_name, ad_group_ad.ad.final_urls \
+                     FROM ad_group_ad WHERE campaign.id = {campaign_id} \
+                     AND ad_group_ad.status != 'REMOVED'"
+                ),
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                (
+                    text(row, &["adGroupAd", "ad", "resourceName"]),
+                    row["adGroupAd"]["ad"]["finalUrls"][0]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
+            .filter(|(name, _)| !name.is_empty())
+            .collect())
+    }
+
+    /// Leads each of `ads`, by resource name, to `final_url`. All or none.
+    /// Google looks at an ad again once where it leads changed.
+    pub async fn ads_set_final_url(
+        &self,
+        access_token: &str,
+        account: &AdsAccount,
+        ads: &[String],
+        final_url: &str,
+    ) -> Result<(), GoogleFault> {
+        let operations = ads
+            .iter()
+            .map(|ad| {
+                json!({ "adOperation": {
+                    "updateMask": "final_urls",
+                    "update": { "resourceName": ad, "finalUrls": [final_url] },
+                } })
+            })
+            .collect();
+        self.ads_mutate(access_token, account, operations).await?;
+        Ok(())
+    }
+
     /// What a click is paid at most in the ad group `ad_group_id`: each of
     /// its product groups that bids, by name, with its bid in millionths.
     /// One question.

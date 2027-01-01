@@ -209,6 +209,7 @@ event timada-discounts/Offers::OfferWorkedOut { offer_id: String, prices: Vec<cr
 event timada-google/AdsDay::AdsDayFetched { tenant_id: String, customer_id: String, day: String, currency: String, campaigns: Vec<AdsCampaignRow>, ad_groups: Vec<AdsAdGroupRow>, products: Vec<AdsProductRow>, terms: Vec<AdsTermRow>, fetched_by: String }
 event timada-google/AdsWatch::AdsCheckFailed { tenant_id: String, customer_id: String, reason: String, attempts: u32, calls: u32, failed_by: String }
 event timada-google/AdsWatch::AdsChecked { tenant_id: String, customer_id: String, first: String, last: String, behind: bool, calls: u32, checked_by: String }
+event timada-google/Campaign::AdAddressSet { final_url: String, proposal_id: String, set_by: String }
 event timada-google/Campaign::AdjustmentSet { device: String, percent: String, proposal_id: String, set_by: String }
 event timada-google/Campaign::BidSet { ad_group_id: String, bid: String, proposal_id: String, set_by: String }
 event timada-google/Campaign::CampaignCreated { tenant_id: String, customer_id: String, kind: String, campaign_id: String, name: String, settings: Vec<CampaignSetting>, ad_groups: Vec<CampaignAdGroup>, live: bool, proposal_id: String, created_by: String }

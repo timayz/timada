@@ -13,10 +13,17 @@
 //! runs and since when, and to leave it alone for its first three weeks;
 //! a member sets it running, or pauses it, from here.
 //!
+//! A campaign on the shop's name and a Demand Gen campaign say where
+//! their ad leads. When the country got an address of its own since
+//! (`/en-gb`), or lost it, the page says the ad leads elsewhere than the
+//! shop would send it today, and a member with `ads:manage` prepares the
+//! change as a proposal (`crate::campaigns::address`).
+//!
 //! The campaign a shop was given before each country had its own stands
 //! as its home country's: the page says where it still shows, and that it
 //! is taken out of a country when that country gets its own.
 
+pub mod address;
 pub mod leave;
 pub mod live;
 pub mod pause;
@@ -30,7 +37,7 @@ use timada_google::{
     CAMPAIGN_TABLET, CAMPAIGN_WINNERS, MAX_CAMPAIGN_AD_GROUPS, SETTLE_DAYS, START_LIVE,
     START_PAUSED, campaign_subject,
 };
-use timada_proposals::{KIND_ADS_CAMPAIGN, waiting_about};
+use timada_proposals::{KIND_ADS_ADDRESS, KIND_ADS_CAMPAIGN, waiting_about};
 use timada_tenancy::{PERMISSION_ADS_MANAGE, PERMISSION_ORDERS_READ};
 use topcoat::{
     Result,
@@ -112,8 +119,22 @@ struct Setting {
     long: bool,
 }
 
+/// Where a campaign's ad leads, when that is not where the shop would
+/// send it today.
+struct Elsewhere {
+    /// Where it leads, as kept; empty for a campaign made before it was.
+    held: String,
+    today: String,
+    /// The proposal that waits to change it, once one was prepared.
+    waiting: Option<String>,
+}
+
 /// A campaign Google Ads holds.
 struct Created {
+    /// Where its ad leads, as kept; empty for a campaign with no ad of its
+    /// own, and for one made before it was kept.
+    ad_address: String,
+    elsewhere: Option<Elsewhere>,
     name: String,
     /// Google Ads' number for it.
     number: String,
@@ -175,7 +196,7 @@ fn hint_of(kind: &str, field: &str, currency: &str) -> String {
                 .to_owned()
         }
         CAMPAIGN_LANGUAGE if kind == CAMPAIGN_DEMAND => {
-            "The two letters of the language the ad is written in: it shows to the people of the country who read it, and leads to the shop's pages in that language, at the address the shop has for the country the day the campaign is created. An address the country gets later is not taken over: change the ad's final URL in Google Ads."
+            "The two letters of the language the ad is written in: it shows to the people of the country who read it, and leads to the shop's pages in that language, at the address the shop has for the country the day the campaign is created. When the country gets an address of its own later, this page says so and prepares the change of the ad's final URL for you to approve."
                 .to_owned()
         }
         CAMPAIGN_HEADLINE => {
@@ -199,7 +220,7 @@ fn hint_of(kind: &str, field: &str, currency: &str) -> String {
                 .to_owned()
         }
         CAMPAIGN_LANGUAGE => {
-            "The two letters of the language the ad is written in. It leads to the shop's pages in that language, so it is one the shop is read in, at the address the shop has for the country the day the campaign is created. An address the country gets later is not taken over: change the ad's final URL in Google Ads."
+            "The two letters of the language the ad is written in. It leads to the shop's pages in that language, so it is one the shop is read in, at the address the shop has for the country the day the campaign is created. When the country gets an address of its own later, this page says so and prepares the change of the ad's final URL for you to approve."
                 .to_owned()
         }
         CAMPAIGN_PHONE | CAMPAIGN_TABLET => {
@@ -297,7 +318,32 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         if proposed && campaign.is_none() && waiting.is_none() {
             continue;
         }
+        let elsewhere = match &campaign {
+            Some(held) => {
+                match crate::campaigns::address::drift(&store, access.tenant_id(), held, &country)
+                    .await
+                    .map_err(failed)?
+                {
+                    Some(drift) => Some(Elsewhere {
+                        waiting: waiting_about(
+                            db,
+                            access.tenant_id(),
+                            KIND_ADS_ADDRESS,
+                            &campaign_subject(kind, &country),
+                        )
+                        .await
+                        .map_err(failed)?,
+                        held: drift.held,
+                        today: drift.today,
+                    }),
+                    None => None,
+                }
+            }
+            None => None,
+        };
         let created = campaign.map(|campaign| Created {
+            ad_address: campaign.ad_address.clone(),
+            elsewhere,
             held_paused: campaign
                 .is_held_paused()
                 .then(|| campaign.paused.as_ref().map(|(_, why)| why.clone()))
@@ -401,6 +447,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     let live_url = href!(live::live, slug: slug.clone()).resolve(cx);
     let pause_url = href!(pause::pause, slug: slug.clone()).resolve(cx);
     let leave_url = href!(leave::leave, slug: slug.clone()).resolve(cx);
+    let address_url = href!(address::address, slug: slug.clone()).resolve(cx);
     let feed_page = href!(super::super::feed::index, slug: slug.clone()).resolve(cx);
     let settle_note = format!(
         "Leave it as it is for its first {SETTLE_DAYS} days: a change made on a few days of numbers is a guess."
@@ -465,6 +512,9 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             } else if !created.language.is_empty() {
                                 fact(term: "Language", attrs: attributes! { data-campaign-language="" }, (&created.language))
                             }
+                            if !created.ad_address.is_empty() {
+                                fact(term: "Ad leads to", attrs: attributes! { data-campaign-address="" }, (&created.ad_address))
+                            }
                             fact(
                                 term: "Status",
                                 if let Some(live_at) = created.live_at {
@@ -506,6 +556,36 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                             <input type="hidden" name="country" value=(&country) />
                                             <input type="hidden" name="left" value=(left) />
                                             button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Ask again")
+                                        </form>
+                                    }
+                                )
+                            )
+                        }
+                        if let Some(elsewhere) = &created.elsewhere {
+                            alert(
+                                attrs: attributes! { class="mt-4" data-campaign-address-elsewhere="" },
+                                icon(data: icons::INFO)
+                                alert_description(
+                                    if elsewhere.held.is_empty() {
+                                        "Where its ad leads was not kept when the campaign was made. The shop would send an ad for " (&country) " to "
+                                        <span class="font-medium" data-campaign-address-today="">(&elsewhere.today)</span>
+                                        " today: the change reads the ad at Google Ads and moves it only if it leads elsewhere."
+                                    } else {
+                                        "Its ad leads to " (&elsewhere.held) ", the address the shop had for " (&country) " when the campaign was made. Today the shop would send it to "
+                                        <span class="font-medium" data-campaign-address-today="">(&elsewhere.today)</span>
+                                        ": the pages worded for the country, and the ones its feed lists."
+                                    }
+                                    " Google looks at an ad again once where it leads changed."
+                                    if let Some(waiting) = &elsewhere.waiting {
+                                        <span class="mt-2 block" data-campaign-address-waiting="">
+                                            "The change is prepared and waits for an answer: "
+                                            <a class=(LINK) href=(href!(proposal_id::index, slug: slug.clone(), proposal_id::proposal_id: waiting.clone()))>"read the proposal"</a> "."
+                                        </span>
+                                    } else if can_manage {
+                                        <form method="post" action=(&address_url) class="mt-2">
+                                            <input type="hidden" name="kind" value=(card.kind) />
+                                            <input type="hidden" name="country" value=(&country) />
+                                            button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Prepare the change")
                                         </form>
                                     }
                                 )

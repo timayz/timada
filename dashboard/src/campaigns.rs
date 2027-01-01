@@ -246,6 +246,38 @@ fn brand_address(
     named(format!("{}/{language}", address.trim_end_matches('/')))
 }
 
+/// Where the shop would send, today, the ad in `language` of a campaign on
+/// its name or of a Demand Gen campaign shown in `country`
+/// ([`brand_address`]); `None` for a shop that has no address. What an ad
+/// is created with, and what one made earlier is compared with since
+/// ([`address`]).
+pub async fn address_today(
+    store: &Executor,
+    tenant_id: &str,
+    language: &str,
+    country: &str,
+) -> anyhow::Result<Option<String>> {
+    let Some(address) = timada_orders::Command::new(store.clone(), tenant_id)
+        .storefront_address()
+        .await?
+    else {
+        return Ok(None);
+    };
+    // The shop's pages in the ad's language: under its two letters, but
+    // for the main one; and the ones worded for the ad's country
+    // (`/en-gb`), when the shop has them.
+    let languages = timada_pages::Command::new(store.clone(), tenant_id)
+        .languages()
+        .await?;
+    let home = home_country(store, tenant_id).await?;
+    Ok(Some(brand_address(
+        &address,
+        languages.as_ref(),
+        language,
+        (country, &home),
+    )))
+}
+
 /// The shop's first campaign of `kind`, in the Google Ads account its
 /// connection names now: the one its own checkpoints count from, and the
 /// last steps of its launch path wait for.
@@ -1323,25 +1355,10 @@ pub async fn create(
         };
     }
     if kind == CAMPAIGN_BRAND || kind == CAMPAIGN_DEMAND {
-        let address = timada_orders::Command::new(store.clone(), tenant_id)
-            .storefront_address()
-            .await?;
-        let Some(address) = address else {
+        let Some(address) = address_today(store, tenant_id, &plan.language, country).await? else {
             return refused("The shop has no address for the ad to lead to.");
         };
-        // The shop's pages in the ad's language: under its two letters,
-        // but for the main one; and the ones worded for the ad's country
-        // (`/en-gb`), when the shop has them.
-        let languages = timada_pages::Command::new(store.clone(), tenant_id)
-            .languages()
-            .await?;
-        let home = home_country(store, tenant_id).await?;
-        context.final_url = brand_address(
-            &address,
-            languages.as_ref(),
-            &plan.language,
-            (country, &home),
-        );
+        context.final_url = address;
     }
     // A campaign of that name already there is this one, created by an
     // attempt that did not get to record it, or it is someone else's.
@@ -1460,6 +1477,7 @@ pub async fn create(
                 settings,
                 ad_groups,
                 proposal_id: proposal.id.clone(),
+                final_url: context.final_url.clone(),
             },
         )
         .await;
@@ -1757,6 +1775,8 @@ pub async fn note_shown(
     }
     Ok(())
 }
+
+pub mod address;
 
 #[cfg(test)]
 mod tests;

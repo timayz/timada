@@ -402,6 +402,13 @@ pub fn describe_error(code: &str) -> &'static str {
             "This campaign is prepared already and waits for an answer, under Proposals."
         }
         "google_invalid_campaign" => "No such campaign.",
+        "google_invalid_ad_address" => {
+            "An ad leads to a web address, as https://shop.example/en-gb."
+        }
+        "ad_address_same" => "The ad already leads where the shop would send it today.",
+        "ad_address_waits" => {
+            "The change is prepared already and waits for an answer, under Proposals."
+        }
         "google_invalid_campaign_name" => "A campaign's name is one to 200 characters.",
         "google_invalid_campaign_amount" => {
             "An amount reads 0.30, in the account's currency, above zero."

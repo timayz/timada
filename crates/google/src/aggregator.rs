@@ -560,6 +560,14 @@ pub enum Campaign {
         reason: String,
         failed_by: String,
     },
+    /// Where the ad of a campaign on the shop's name, or of a Demand Gen
+    /// campaign, leads, as Google Ads was told: when the campaign was
+    /// created, or through a proposal a member approved since.
+    AdAddressSet {
+        final_url: String,
+        proposal_id: String,
+        set_by: String,
+    },
 }
 
 /// The countries a shop has a campaign in, kind by kind: what finds its

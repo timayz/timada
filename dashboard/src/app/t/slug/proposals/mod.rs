@@ -236,7 +236,7 @@ pub fn subject_url(cx: &Cx, slug: &str, kind: &str, subject_id: &str) -> Option<
             Some(href!(super::shipping::index, slug: slug.to_owned()).resolve(cx))
         }
         timada_proposals::KIND_WORDS => None,
-        timada_proposals::KIND_ADS_CAMPAIGN => {
+        timada_proposals::KIND_ADS_CAMPAIGN | timada_proposals::KIND_ADS_ADDRESS => {
             Some(href!(super::ads::campaigns::index, slug: slug.to_owned()).resolve(cx))
         }
         KIND_PRODUCT => Some(
