@@ -563,3 +563,140 @@ async fn the_check_of_a_market_is_one_nodes_until_its_claim_lapses() {
         Err(LaunchError::InvalidCountry)
     ));
 }
+
+#[tokio::test]
+async fn a_country_says_its_own_thresholds_and_the_shops_stand_for_the_rest() {
+    use timada_launch::{D21_STOP, D21_STOP_CLICKS, D45_WITHIN, D120_GO, Thresholds};
+    let launches = command().await;
+    let started = NOW;
+    // A country that said nothing is judged as the shop is.
+    assert_eq!(
+        launches.country_thresholds("DE").await.unwrap(),
+        Thresholds::default()
+    );
+    launches
+        .set_thresholds(ALICE, vec![(D21_GO.to_owned(), "0.90".to_owned())])
+        .await
+        .unwrap();
+    // Germany opened with a smaller budget: fewer clicks make a verdict,
+    // and less is asked of its first three weeks.
+    launches
+        .set_country_thresholds(
+            ALICE,
+            "de",
+            vec![
+                (D21_GO.to_owned(), "0,6".to_owned()),
+                (D21_STOP_CLICKS.to_owned(), "300".to_owned()),
+                // Left empty: the shop's.
+                (D45_WITHIN.to_owned(), " ".to_owned()),
+                // Day 120 is the shop's alone: not a country's to say.
+                (D120_GO.to_owned(), "40".to_owned()),
+            ],
+        )
+        .await
+        .unwrap();
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert_eq!(
+        germany.thresholds,
+        vec![
+            (D21_GO.to_owned(), "0.60".to_owned()),
+            (D21_STOP_CLICKS.to_owned(), "300".to_owned()),
+        ]
+    );
+    assert_eq!(germany.said(D21_GO), Some("0.60"));
+    assert_eq!(germany.said(D45_WITHIN), None);
+    let theirs = launches.country_thresholds("DE").await.unwrap();
+    let shop = launches.load_launch().await.unwrap().unwrap().thresholds();
+    assert_eq!((theirs.d21_go, theirs.d21_stop_clicks), (60, 300));
+    assert_eq!(shop.d21_go, 90);
+    assert_eq!(
+        (theirs.d21_stop, theirs.d45_within, theirs.d120_go_bps),
+        (shop.d21_stop, shop.d45_within, shop.d120_go_bps)
+    );
+    // The same again writes nothing.
+    launches
+        .set_country_thresholds(
+            ALICE,
+            "DE",
+            vec![
+                (D21_GO.to_owned(), "0.60".to_owned()),
+                (D21_STOP_CLICKS.to_owned(), "300".to_owned()),
+            ],
+        )
+        .await
+        .unwrap();
+    let again = launches.load_country_launch("DE").await.unwrap().unwrap();
+    assert_eq!(again.aggregate_version, germany.aggregate_version);
+
+    // The same reading says one thing in Germany and another in the
+    // Netherlands, which said nothing.
+    let reading = Reading::Day21 {
+        return_hundredths: Some(65),
+        clicks: 400,
+    };
+    for country in ["DE", "NL"] {
+        launches
+            .record_country_checkpoint(LAUNCH_ACTOR, country, started, reading)
+            .await
+            .unwrap();
+    }
+    let read = |launch: timada_launch::LaunchState| launch.reached(21).unwrap().advice.clone();
+    assert_eq!(
+        read(launches.load_country_launch("DE").await.unwrap().unwrap()),
+        GO_ON
+    );
+    assert_eq!(
+        read(launches.load_country_launch("NL").await.unwrap().unwrap()),
+        FIX
+    );
+
+    // With the shop's for the rest, the bar to stop is never above the
+    // bar to go on; and a value has to read.
+    for said in [
+        vec![(D21_GO.to_owned(), "0.30".to_owned())],
+        vec![(D21_STOP.to_owned(), "0.95".to_owned())],
+        vec![(D21_STOP_CLICKS.to_owned(), "many".to_owned())],
+    ] {
+        assert!(matches!(
+            launches.set_country_thresholds(ALICE, "DE", said).await,
+            Err(LaunchError::InvalidThreshold)
+        ));
+    }
+    assert!(matches!(
+        launches
+            .set_country_thresholds(ALICE, "Germany", Vec::new())
+            .await,
+        Err(LaunchError::InvalidCountry)
+    ));
+
+    // The shop moves its own bar to stop above what Germany said to go on
+    // at: what the country said stands, and the bar it left to the shop
+    // follows it.
+    launches
+        .set_thresholds(
+            ALICE,
+            vec![
+                (D21_GO.to_owned(), "0.90".to_owned()),
+                (D21_STOP.to_owned(), "0.80".to_owned()),
+            ],
+        )
+        .await
+        .unwrap();
+    let theirs = launches.country_thresholds("DE").await.unwrap();
+    assert_eq!((theirs.d21_go, theirs.d21_stop), (60, 60));
+
+    // Saying none gives the country back to the shop's.
+    launches
+        .set_country_thresholds(ALICE, "DE", Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        launches.country_thresholds("DE").await.unwrap(),
+        launches.load_launch().await.unwrap().unwrap().thresholds()
+    );
+    // What was read stays as it was read.
+    assert_eq!(
+        read(launches.load_country_launch("DE").await.unwrap().unwrap()),
+        GO_ON
+    );
+}

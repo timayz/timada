@@ -527,7 +527,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "checkpoints",
-        description: "A shop's target and its checkpoints (days 21, 45, 90 and 120 of its first campaign): what each read, what its numbers say, what was decided, and which comes next. With country, the checkpoints of a country the shop opened beside the first: days 21, 45 and 90 of that country's own Shopping campaign, judged on the shop's thresholds; the target and the thirty days' profit are the shop's alone.",
+        description: "A shop's target and its checkpoints (days 21, 45, 90 and 120 of its first campaign): what each read, what its numbers say, what was decided, and which comes next. With country, the checkpoints of a country the shop opened beside the first: days 21, 45 and 90 of that country's own Shopping campaign, judged on the country's thresholds; the target and the thirty days' profit are the shop's alone. thresholds says what each checkpoint is judged on: for a country, the ones it said for itself (own true) and the shop's for the others.",
         permissions: &[PERMISSION_ORDERS_READ],
         writes: false,
         arguments: &[SHOP, COUNTRY_OPENED],
@@ -2535,9 +2535,36 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                     .collect(),
                 None => reached,
             };
+            // What the checkpoints are judged on: a country's own where
+            // it said one, the shop's otherwise.
+            let judged_on = match &country {
+                Some(country) => launches.country_thresholds(country).await?,
+                None => launch
+                    .as_ref()
+                    .map(|launch| launch.thresholds())
+                    .unwrap_or_default(),
+            };
+            let thresholds: Vec<Value> = timada_launch::THRESHOLDS
+                .iter()
+                .filter(|(name, _)| {
+                    country.is_none() || timada_launch::COUNTRY_THRESHOLDS.contains(name)
+                })
+                .map(|(name, _)| {
+                    let mut said = json!({ "name": name, "value": judged_on.value(name) });
+                    if country.is_some() {
+                        said["own"] = json!(
+                            launch
+                                .as_ref()
+                                .is_some_and(|launch| launch.said(name).is_some())
+                        );
+                    }
+                    said
+                })
+                .collect();
             if let Some(country) = &country {
                 return Ok(json!({
                     "country": country,
+                    "thresholds": thresholds,
                     "campaign_live_since": standing.started_at,
                     "next": standing.ahead.map(|(day, at)| json!({ "day": day, "at": at })),
                     "read": reached,
@@ -2550,6 +2577,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 "last_thirty_days_profit_after_ads": standing.month_cents.map(amount),
                 "sales_left_out_for_want_of_a_rate": standing.left_out,
                 "currency": standing.currency,
+                "thresholds": thresholds,
                 "read": reached,
             })
         }
