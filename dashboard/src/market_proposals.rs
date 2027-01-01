@@ -7,18 +7,27 @@
 //! Markets page and a product's "Prices by country" tab, under the name of
 //! the member who approved, and asks what those pages ask
 //! (`products:manage`). A rule proposed for a country that is no market
-//! yet opens it; closing one stays a person's.
+//! yet opens it, and one whose three values are empty closes it: the
+//! country pays the shop's own price again. A rule also says what the
+//! country's imported products start from ([`MARKET_BASIS`]), and a price
+//! typed for a product may come with the one a reduction is shown
+//! against.
+//!
+//! What a sale to a country costs the shop where that is not its usual
+//! ([`KIND_COUNTRY_COSTS`]) is one more, read and applied through the
+//! Costs page's command.
 
 use std::collections::BTreeMap;
 
 use timada_catalog::{
-    HandPrice, MAX_MARKET_MULTIPLIER_BPS, MIN_MARKET_MULTIPLIER_BPS, Market, PriceEnding,
-    normalize_country, parse_amount,
+    CountryCosts, HandPrice, MAX_FEE_BPS, MAX_IMPORT_BPS, MAX_MARKET_MULTIPLIER_BPS,
+    MIN_MARKET_MULTIPLIER_BPS, Market, PriceEnding, normalize_country, parse_amount,
 };
 use timada_core::format_amount;
 use timada_proposals::aggregator::Change;
 use timada_proposals::{
-    FIELD_PRICE, KIND_COUNTRY_PRICE, KIND_MARKET, ProposalState, priced_variant,
+    FIELD_COMPARE_AT, FIELD_PRICE, KIND_COUNTRY_COSTS, KIND_COUNTRY_PRICE, KIND_MARKET,
+    ProposalState, compared_variant, is_compare_at, priced_variant, variant_compare_at_field,
     variant_price_field,
 };
 use timada_tenancy::{PERMISSION_PRODUCTS_MANAGE, PERMISSION_PRODUCTS_READ};
@@ -37,9 +46,30 @@ pub const MARKET_MULTIPLIER: &str = "market_multiplier";
 /// What a price worked out is moved up to.
 pub const MARKET_ENDING: &str = "market_ending";
 
+/// What the market's rule starts from for the products linked to an item
+/// of the supplier's: [`BASIS_PRICE`] or [`BASIS_COST`]; empty for a
+/// country that is no market.
+pub const MARKET_BASIS: &str = "market_basis";
+/// The shop's price, like every other product.
+pub const BASIS_PRICE: &str = "price";
+/// What the supplier asks for the item delivered there.
+pub const BASIS_COST: &str = "cost";
+
+/// What sending a parcel to the country costs the shop, as `6.50`.
+pub const COST_SHIPPING: &str = "cost_shipping";
+/// What its border charges for one kind of item in a parcel.
+pub const COST_IMPORT: &str = "cost_import";
+/// And as a percentage of what the goods are worth, as `12.00`.
+pub const COST_IMPORT_SHARE: &str = "cost_import_share";
+/// The percentage the payment provider keeps of an amount paid from there.
+pub const COST_FEE_PERCENT: &str = "cost_fee_percent";
+/// And what it keeps of each payment whatever its amount.
+pub const COST_FEE_FIXED: &str = "cost_fee_fixed";
+/// The percentage turning the amount into the shop's currency costs.
+pub const COST_CONVERSION: &str = "cost_conversion";
 /// Whether `kind` is one this module reads and applies.
 pub fn is_kind(kind: &str) -> bool {
-    matches!(kind, KIND_MARKET | KIND_COUNTRY_PRICE)
+    matches!(kind, KIND_MARKET | KIND_COUNTRY_PRICE | KIND_COUNTRY_COSTS)
 }
 
 /// What a change of `kind` needs: to see its subject, and to make it.
@@ -51,6 +81,7 @@ pub fn kind_label(kind: &str) -> Option<&'static str> {
     Some(match kind {
         KIND_MARKET => "Prices in a country",
         KIND_COUNTRY_PRICE => "Price in a country",
+        KIND_COUNTRY_COSTS => "Costs of a sale to a country",
         _ => return None,
     })
 }
@@ -61,6 +92,15 @@ pub fn field_label(field: &str) -> Option<&'static str> {
         MARKET_CURRENCY => "Currency its shoppers pay in",
         MARKET_MULTIPLIER => "Multiplier of the shop's price (0.50 to 5.00)",
         MARKET_ENDING => "Prices end (cent, 90, 99, whole or 9)",
+        MARKET_BASIS => {
+            "Imported products start from (price: the shop's price; cost: what the supplier asks delivered there)"
+        }
+        COST_SHIPPING => "Sending a parcel there (empty: the shop's usual)",
+        COST_IMPORT => "Its border, for one kind of item in a parcel (empty: the shop's usual)",
+        COST_IMPORT_SHARE => "Its border, as a % of the goods' worth (empty: the shop's usual)",
+        COST_FEE_PERCENT => "Payment fee there, % (empty: the shop's usual)",
+        COST_FEE_FIXED => "Payment fee there, for each payment (empty: the shop's usual)",
+        COST_CONVERSION => "Turning the amount into the shop's currency, % (empty: nothing)",
         _ => return None,
     })
 }
@@ -156,7 +196,45 @@ pub async fn left_there(
 /// that writes it would keep it.
 pub fn normalized(kind: &str, field: &str, value: &str) -> Result<String, NotTaken> {
     let value = value.trim();
+    // A share of an amount, as `2.90`, at most `most` hundredths of a
+    // percent.
+    let percent = |most: u32| {
+        parse_amount(value)
+            .ok()
+            .and_then(|bps| u32::try_from(bps).ok())
+            .filter(|bps| *bps <= most)
+            .map(|bps| format_amount(u64::from(bps)))
+            .ok_or_else(|| {
+                NotTaken(format!(
+                    "« {value} » is no percentage from 0 to {}",
+                    format_amount(u64::from(most))
+                ))
+            })
+    };
     match (kind, field) {
+        // The three empty together close the country: `whole` says so.
+        (KIND_MARKET, MARKET_CURRENCY | MARKET_MULTIPLIER | MARKET_ENDING | MARKET_BASIS)
+            if value.is_empty() =>
+        {
+            Ok(String::new())
+        }
+        (KIND_MARKET, MARKET_BASIS) => [BASIS_PRICE, BASIS_COST]
+            .into_iter()
+            .find(|word| word.eq_ignore_ascii_case(value))
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                NotTaken(
+                    "imported products start from « price » (the shop's) or « cost » (the supplier's there)"
+                        .to_owned(),
+                )
+            }),
+        // Empty is the shop's usual.
+        (KIND_COUNTRY_COSTS, _) if value.is_empty() => Ok(String::new()),
+        (KIND_COUNTRY_COSTS, COST_IMPORT_SHARE) => percent(MAX_IMPORT_BPS),
+        (KIND_COUNTRY_COSTS, COST_FEE_PERCENT | COST_CONVERSION) => percent(MAX_FEE_BPS),
+        (KIND_COUNTRY_COSTS, _) => parse_amount(value)
+            .map(format_amount)
+            .map_err(|_| NotTaken(format!("« {value} » is no amount"))),
         (KIND_MARKET, MARKET_CURRENCY) => timada_catalog::normalize_currency(value)
             .map_err(|_| NotTaken(format!("« {value} » is no currency the shop prices in"))),
         (KIND_MARKET, MARKET_MULTIPLIER) => multiplier_of(value)
@@ -212,6 +290,7 @@ pub async fn subject(
             }
             let markets = catalog.load_markets().await?;
             let held = markets.iter().find(|market| market.country == country);
+            let from_cost = catalog.load_cost_based_markets().await?.contains(&country);
             Ok(Some(Subject {
                 name: format!("Prices in {}", country_name(&country)),
                 values: match held {
@@ -219,11 +298,16 @@ pub async fn subject(
                         (MARKET_CURRENCY, market.currency.clone()),
                         (MARKET_MULTIPLIER, multiplier_label(market.multiplier_bps)),
                         (MARKET_ENDING, market.ending.as_str().to_owned()),
+                        (
+                            MARKET_BASIS,
+                            if from_cost { BASIS_COST } else { BASIS_PRICE }.to_owned(),
+                        ),
                     ]),
                     None => values([
                         (MARKET_CURRENCY, String::new()),
                         (MARKET_MULTIPLIER, String::new()),
                         (MARKET_ENDING, String::new()),
+                        (MARKET_BASIS, String::new()),
                     ]),
                 },
                 currency: held.map(|market| market.currency.clone()),
@@ -252,18 +336,62 @@ pub async fn subject(
                     .map(|amount| format_amount(amount.amount_cents))
                     .unwrap_or_default()
             };
+            let compared = |variant_id: Option<&str>| {
+                held.as_ref()
+                    .filter(|held| held.is_by_hand(variant_id))
+                    .and_then(|held| held.amount_of(variant_id))
+                    .and_then(|amount| amount.compare_at_cents)
+                    .map(format_amount)
+                    .unwrap_or_default()
+            };
             let values = product
                 .shop_amounts()
                 .into_iter()
-                .map(|thing| match thing.variant_id.as_deref() {
-                    Some(variant_id) => (variant_price_field(variant_id), typed(Some(variant_id))),
-                    None => (FIELD_PRICE.to_owned(), typed(None)),
+                .flat_map(|thing| match thing.variant_id.as_deref() {
+                    Some(variant_id) => [
+                        (variant_price_field(variant_id), typed(Some(variant_id))),
+                        (
+                            variant_compare_at_field(variant_id),
+                            compared(Some(variant_id)),
+                        ),
+                    ],
+                    None => [
+                        (FIELD_PRICE.to_owned(), typed(None)),
+                        (FIELD_COMPARE_AT.to_owned(), compared(None)),
+                    ],
                 })
                 .collect();
             Ok(Some(Subject {
                 name: format!("{} in {}", product.name, country_name(country)),
                 values,
                 currency: Some(market.currency.clone()),
+            }))
+        }
+        KIND_COUNTRY_COSTS => {
+            let Ok(country) = normalize_country(subject_id) else {
+                return Ok(None);
+            };
+            if country != subject_id {
+                return Ok(None);
+            }
+            let said = catalog.load_sale_costs().await?;
+            let there = said.countries.get(&country).copied().unwrap_or_default();
+            let amount = |cents: Option<u64>| cents.map(format_amount).unwrap_or_default();
+            let share = |bps: Option<u32>| amount(bps.map(u64::from));
+            Ok(Some(Subject {
+                name: format!("Costs of a sale to {}", country_name(&country)),
+                values: values([
+                    (COST_SHIPPING, amount(there.shipping_cents)),
+                    (COST_IMPORT, amount(there.import_cents)),
+                    (COST_IMPORT_SHARE, share(there.import_bps)),
+                    (COST_FEE_PERCENT, share(there.payment_fee_bps)),
+                    (COST_FEE_FIXED, amount(there.payment_fee_cents)),
+                    (
+                        COST_CONVERSION,
+                        share(Some(there.conversion_bps).filter(|bps| *bps > 0)),
+                    ),
+                ]),
+                currency: said.costs.map(|costs| costs.currency),
             }))
         }
         _ => Ok(None),
@@ -284,17 +412,105 @@ fn ends_at<'a>(held: &'a Subject, changes: &'a [Change], field: &str) -> &'a str
 /// What the values of a proposal must say together: a market has a
 /// currency, a multiplier and an ending.
 pub fn whole(kind: &str, held: &Subject, changes: &[Change]) -> Result<(), NotTaken> {
-    let missing = |field: &str| ends_at(held, changes, field).is_empty();
-    if kind == KIND_MARKET
-        && [MARKET_CURRENCY, MARKET_MULTIPLIER, MARKET_ENDING]
+    let ends = |field: &str| ends_at(held, changes, field);
+    if kind == KIND_MARKET {
+        let missing = [MARKET_CURRENCY, MARKET_MULTIPLIER, MARKET_ENDING]
             .into_iter()
-            .any(missing)
-    {
-        return Err(NotTaken(
-            "a country priced apart has a currency, a multiplier and an ending".to_owned(),
-        ));
+            .filter(|field| ends(field).is_empty())
+            .count();
+        return match missing {
+            0 => Ok(()),
+            // Closed: it starts from nothing of its own any more.
+            3 if ends(MARKET_BASIS).is_empty() => Ok(()),
+            3 => Err(NotTaken(
+                "a country that pays the shop's price again says nothing of what its imports start from"
+                    .to_owned(),
+            )),
+            _ => Err(NotTaken(
+                "a country priced apart has a currency, a multiplier and an ending".to_owned(),
+            )),
+        };
+    }
+    if kind == KIND_COUNTRY_PRICE {
+        // A reduction is shown against a price above the one typed there.
+        // One the proposal leaves as it is goes by the price: it stays
+        // while still above it, as when the price is typed on the page.
+        for change in changes.iter().filter(|c| is_compare_at(&c.field)) {
+            let (field, compare_at) = (change.field.as_str(), change.after.as_str());
+            if compare_at.is_empty() {
+                continue;
+            }
+            let price = ends(&match compared_variant(field) {
+                Some(variant_id) => variant_price_field(variant_id),
+                None => FIELD_PRICE.to_owned(),
+            });
+            if price.is_empty() {
+                return Err(NotTaken(
+                    "a price a reduction is shown against goes with a price typed for the country"
+                        .to_owned(),
+                ));
+            }
+            if parse_amount(compare_at).ok() <= parse_amount(price).ok() {
+                return Err(NotTaken(format!(
+                    "a reduction is shown against a price above the one asked: {compare_at} is not above {price}"
+                )));
+            }
+        }
     }
     Ok(())
+}
+
+/// Whether the shop would show the reductions `changes` announce in a
+/// country: the price one is shown against is at most what the country
+/// was shown for the thing before (the price it saw crossed out while a
+/// reduction was already on, else its price), so a reduction is measured
+/// from a price its shoppers really had. Asked when a proposal is
+/// prepared, and again when it is approved with what the member typed.
+pub async fn check(
+    store: &Executor,
+    tenant_id: &str,
+    kind: &str,
+    subject_id: &str,
+    held: &Subject,
+    changes: &[Change],
+) -> anyhow::Result<Result<(), NotTaken>> {
+    if kind != KIND_COUNTRY_PRICE {
+        return Ok(Ok(()));
+    }
+    let asked: Vec<&Change> = changes
+        .iter()
+        .filter(|change| is_compare_at(&change.field) && !change.after.is_empty())
+        .filter(|change| held.value(&change.field) != Some(change.after.as_str()))
+        .collect();
+    let Some((product_id, country)) = priced_in(subject_id).filter(|_| !asked.is_empty()) else {
+        return Ok(Ok(()));
+    };
+    let catalog = timada_catalog::Command::new(store.clone(), tenant_id);
+    let markets = catalog.load_markets().await?;
+    let shown = match markets.iter().find(|market| market.country == country) {
+        Some(market) => catalog.load_market_price(product_id, market).await?,
+        None => None,
+    };
+    for change in asked {
+        let variant_id = compared_variant(&change.field);
+        let Some(before) = shown
+            .as_ref()
+            .and_then(|shown| shown.shown_before(variant_id))
+        else {
+            return Ok(Err(NotTaken(
+                "the country was shown no price for it yet: a reduction is measured from one its shoppers had"
+                    .to_owned(),
+            )));
+        };
+        if parse_amount(&change.after).is_ok_and(|compare_at| compare_at > before) {
+            return Ok(Err(NotTaken(format!(
+                "a reduction there is shown against at most {}, what the country was shown before: {} is above it",
+                format_amount(before),
+                change.after
+            ))));
+        }
+    }
+    Ok(Ok(()))
 }
 
 /// The market a proposal's values end at, for the country `country`.
@@ -322,10 +538,58 @@ pub async fn apply(
     let said = |err: &dyn std::fmt::Display| refused(format!("The shop refused it: {err}."));
     match proposal.kind.as_str() {
         KIND_MARKET => {
-            let Some(market) = market_of(&proposal.subject_id, held, changes) else {
-                return said(&"a country priced apart has a currency, a multiplier and an ending");
+            let country = proposal.subject_id.as_str();
+            let ends = |field: &str| ends_at(held, changes, field);
+            let made = if [MARKET_CURRENCY, MARKET_MULTIPLIER, MARKET_ENDING]
+                .into_iter()
+                .all(|field| ends(field).is_empty())
+            {
+                catalog.close_market(actor, country).await
+            } else {
+                let Some(market) = market_of(country, held, changes) else {
+                    return said(
+                        &"a country priced apart has a currency, a multiplier and an ending",
+                    );
+                };
+                match catalog.open_market(actor, market).await {
+                    // What its imports start from, once it is a market.
+                    Ok(()) => match ends(MARKET_BASIS) {
+                        "" => Ok(()),
+                        basis => {
+                            catalog
+                                .set_market_cost_basis(actor, country, basis == BASIS_COST)
+                                .await
+                        }
+                    },
+                    Err(err) => Err(err),
+                }
             };
-            match catalog.open_market(actor, market).await {
+            match made {
+                Ok(()) => Ok(Made::Done),
+                Err(err) if err.is_store_fault() => Err(err.into()),
+                Err(err) => said(&err),
+            }
+        }
+        KIND_COUNTRY_COSTS => {
+            let ends = |field: &str| ends_at(held, changes, field);
+            let amount = |field: &str| {
+                parse_amount(ends(field))
+                    .ok()
+                    .filter(|_| !ends(field).is_empty())
+            };
+            let share = |field: &str| amount(field).and_then(|bps| u32::try_from(bps).ok());
+            let costs = CountryCosts {
+                shipping_cents: amount(COST_SHIPPING),
+                import_cents: amount(COST_IMPORT),
+                import_bps: share(COST_IMPORT_SHARE),
+                payment_fee_bps: share(COST_FEE_PERCENT),
+                payment_fee_cents: amount(COST_FEE_FIXED),
+                conversion_bps: share(COST_CONVERSION).unwrap_or(0),
+            };
+            match catalog
+                .set_country_costs(actor, &proposal.subject_id, costs)
+                .await
+            {
                 Ok(()) => Ok(Made::Done),
                 Err(err) if err.is_store_fault() => Err(err.into()),
                 Err(err) => said(&err),
@@ -340,27 +604,45 @@ pub async fn apply(
                 return said(&"the shop no longer prices this country apart");
             };
             let typed = catalog.load_market_price(product_id, market).await?;
-            let prices: Vec<HandPrice> = changes
+            let ends = |field: &str| ends_at(held, changes, field);
+            let sum = |typed: &str| parse_amount(typed).ok().filter(|cents| *cents > 0);
+            // The things the proposal still changes something of: a price,
+            // the price a reduction is shown against, or both.
+            let things: std::collections::BTreeSet<Option<&str>> = changes
                 .iter()
                 .filter(|change| held.value(&change.field) != Some(change.after.as_str()))
                 .map(|change| {
-                    let variant_id = priced_variant(&change.field);
-                    let amount_cents = parse_amount(&change.after).ok().filter(|cents| *cents > 0);
+                    priced_variant(&change.field).or_else(|| compared_variant(&change.field))
+                })
+                .collect();
+            let mut prices: Vec<HandPrice> = Vec::with_capacity(things.len());
+            for variant_id in things {
+                let (price_field, compare_field) = match variant_id {
+                    Some(variant_id) => (
+                        variant_price_field(variant_id),
+                        variant_compare_at_field(variant_id),
+                    ),
+                    None => (FIELD_PRICE.to_owned(), FIELD_COMPARE_AT.to_owned()),
+                };
+                let amount_cents = sum(ends(&price_field));
+                let compare_at_cents = if changes.iter().any(|c| c.field == compare_field) {
+                    sum(ends(&compare_field))
+                } else {
                     // The price a reduction is shown against stays while it
                     // is still above the new price.
-                    let compare_at_cents = typed
+                    typed
                         .as_ref()
                         .filter(|typed| typed.is_by_hand(variant_id))
                         .and_then(|typed| typed.amount_of(variant_id))
                         .and_then(|amount| amount.compare_at_cents)
-                        .filter(|compare_at| amount_cents.is_some_and(|cents| *compare_at > cents));
-                    HandPrice {
-                        variant_id: variant_id.map(str::to_owned),
-                        amount_cents,
-                        compare_at_cents,
-                    }
-                })
-                .collect();
+                        .filter(|compare_at| amount_cents.is_some_and(|cents| *compare_at > cents))
+                };
+                prices.push(HandPrice {
+                    variant_id: variant_id.map(str::to_owned),
+                    amount_cents,
+                    compare_at_cents,
+                });
+            }
             match catalog
                 .set_country_prices(actor, product_id, country, &prices)
                 .await
@@ -389,7 +671,6 @@ mod tests {
         assert_eq!(kept(MARKET_ENDING, "99").unwrap(), "99");
         for (field, value) in [
             (MARKET_CURRENCY, "XXX"),
-            (MARKET_MULTIPLIER, ""),
             (MARKET_MULTIPLIER, "9"),
             (MARKET_MULTIPLIER, "0.2"),
             (MARKET_ENDING, "95"),

@@ -108,6 +108,8 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `list_pages` | A shop's pages, with whether each is published | `pages:read` |
 | `get_page` | One page whole: title, text (Markdown), what search engines show | `pages:read` |
 | `list_shipping` | A shop's shipping methods and its return terms | `shipping:manage` |
+| `country_settings` | The countries a shop prices apart (currency, multiplier, ending, and what its imported products start from), and what a sale costs it, usually and in each country that says otherwise | `products:read` |
+| `storefront_settings` | The languages the storefront is read in (the main one, the others, the ones worded for a country) and what it tells the crawlers of AI companies | `pages:read` |
 | `list_studies` | The niche studies of the key's user | none |
 | `list_keyword_places` | Where a study may be searched: the countries the keyword source has every figure for, with their languages, and the languages any other country may be asked in (search volumes and costs per click alone there) | none |
 | `get_study` | One study whole: its seeds, the kept and the dropped keywords, its verdict, each test and what one not checked waits for (or that the market is too small for it), what the keyword source could not give for its country, the first results site by site and main keyword by main keyword, the main keywords no specialist holds, the study it was narrowed from or made from for another country, and, once its niche is studied in two countries, those countries side by side (`countries`) | none |
@@ -150,8 +152,8 @@ with the right to approve does.
 
 | Tool | Proposes | Needs |
 |---|---|---|
-| `propose_product_change` | A product's name, description, search engines' title and description, price, the category it moves to, the facts of its table and what its pictures show. With `country`: the price typed for a country the shop prices apart | `proposals:prepare`, `products:read` |
-| `propose_product_changes` | The same for many products in one call, a hundred at most: prices (a variant's too), search engines' title and description, the category each moves to, and facts | `proposals:prepare`, `products:read` |
+| `propose_product_change` | A product's name, description, search engines' title and description, price, the price a reduction is shown against (`compare_at`), the category it moves to, the facts of its table and what its pictures show. With `country`: the price typed for a country the shop prices apart, and the one a reduction is shown against there | `proposals:prepare`, `products:read` |
+| `propose_product_changes` | The same for many products in one call, a hundred at most: prices (a variant's too), the price a reduction is shown against, search engines' title and description, the category each moves to, and facts. With `country`: that country's prices for many products at once | `proposals:prepare`, `products:read` |
 | `withdraw_proposal` | Takes back a waiting proposal this key prepared | `proposals:prepare` |
 | `propose_product_removal` | A product archived for good, or only the variants named removed from it | `proposals:prepare`, `products:read` |
 | `propose_category_change` | A category's name, description, text below the products, search engines' title and description, the category above it, the questions its page answers, and whether campaigns show its products | `proposals:prepare`, `products:read` |
@@ -169,7 +171,10 @@ with the right to approve does.
 | `propose_shipping_method` | A way to ship: name, price, countries, the worth from which it is free | `proposals:prepare`, `shipping:manage` |
 | `propose_return_terms` | The shop's return terms: days, and who pays for the way back | `proposals:prepare`, `shipping:manage` |
 | `propose_shop_name` | The shop's name (its address stays) | `proposals:prepare` |
-| `propose_pricing_rule` | The rule that prices what the shop imports, whole: its cost bands and the rule above them. With `country`: how that country is priced apart (currency, multiplier, ending), see [markets](markets.md#proposed) | `proposals:prepare`, and `aliexpress:manage` for the import rule, `products:read` for a country's |
+| `propose_pricing_rule` | The rule that prices what the shop imports, whole: its cost bands and the rule above them. With `country`: how that country is priced apart (currency, multiplier, ending, and with `basis` what its imported products start from), or with `close` that it pays the shop's price again, see [markets](markets.md#proposed) | `proposals:prepare`, and `aliexpress:manage` for the import rule, `products:read` for a country's |
+| `propose_country_costs` | What a sale to one country costs the shop where that is not its usual: sending, the border, the payment fee, the conversion | `proposals:prepare`, `products:read` |
+| `propose_crawlers` | Whether the crawlers that train AI models are welcome or kept out of the shop | `proposals:prepare`, `pages:read` |
+| `propose_language` | One more language the storefront is read in, or one worded for a country (`en-gb`) | `proposals:prepare`, `pages:read` |
 | `propose_translations` | What products, categories, pages or articles say in one of the shop's other languages, a hundred things a call at most | `proposals:prepare`; `products:read` for products and categories, `pages:read` for pages and articles |
 | `propose_words` | What one of the shop's other languages reads for the words its products share (option names and values, facts), a hundred a call | `proposals:prepare`, `products:read` |
 | `propose_shipping_names` | What one of the shop's other languages calls its shipping methods | `proposals:prepare`, `shipping:manage` |
@@ -246,6 +251,50 @@ key prepared it.
 
 A name or a description an agent writes is declared as written by a
 machine once approved: the shopping feed says so, as Merchant Center asks.
+
+### The countries
+
+What a shop holds of its countries is read with `country_settings` and
+`storefront_settings`, and each part of it is proposed as everything else
+is: a person who holds the page's own permission approves (#1207).
+
+- **A market.** `propose_pricing_rule` with `country` opens a country or
+  changes its rule. `basis` says what the products linked to a supplier's
+  item start from there: `price`, the shop's price as every other product,
+  or `cost`, what the supplier asks for the item delivered there
+  ([markets](markets.md#from-the-suppliers-cost)). `close: true`, alone,
+  prepares closing the country: its shoppers pay the shop's own price
+  again. A closing is marked, so a person answers it by itself.
+- **A country's prices.** `propose_product_change` with `country` types
+  one; `propose_product_changes` with `country` types them for a hundred
+  products in one batch, a variant an entry. Each says what the shop
+  charges, what the country's rule gives and what a sale at that price
+  leaves there, and one that would lose money is prepared but marked, as
+  a price of the shop's own is.
+- **The price a reduction is shown against** (`compare_at`, with either
+  tool; empty announces none). For the shop's own price the shop refuses
+  one that is not above the price, or above the lowest the thing was on
+  sale at in the thirty days before its current price, as the product's
+  page does: a reduction is measured from a price shoppers really had.
+  With `country` it is the one shown beside the price typed there: above
+  that price, and at most what the country was shown for the thing before
+  (the price it saw crossed out while a reduction was on, else its
+  price). What the rules on announced reductions ask beyond that is still
+  the merchant's to know: the proposal is theirs to approve.
+- **A country's costs.** `propose_country_costs` says what differs from
+  the shop's usual for one country; what it leaves out stays, and an
+  empty value is the shop's usual again. The shop's usual costs come
+  first, on the Costs page.
+- **AI crawlers.** `propose_crawlers` takes `training`: `welcome` or
+  `kept out`. Search engines and the crawlers an assistant sends to
+  answer its user are not a choice: they are what brings visitors.
+- **A language.** `propose_language` opens one more (`de`), or one worded
+  for a country (`en-gb`). Its texts are then proposed with
+  `propose_translations`, `propose_words` and `propose_shipping_names`,
+  which take a country's wording as their `language`: it says only what
+  the country says differently, so `list_untranslated` and
+  `draft_translation` refuse it and say which language it reads for the
+  rest. Taking a language off stays a person's.
 
 ### Facts and pictures
 
@@ -553,9 +602,11 @@ through the command its page uses, by a member who holds
   cost is known (`leaves`), and prepares none that would sell below cost;
 - an offer always says its last day, which the person reads on the
   proposal;
-- a proposal writes no crossed-out price: what a shop may show as a
-  reduction (the rules on announced price reductions, Merchant Center's on
-  prices that match the page) is the merchant's to decide;
+- an offer's proposal writes no crossed-out price: the price a reduction
+  is shown against is proposed on the product itself
+  (`propose_product_change`, `compare_at`; see [the
+  countries](#the-countries)), where the shop refuses one its shoppers
+  never had;
 - a shop holds twenty offers at most: one more is refused when it is
   prepared, and again when it is approved, since what waits holds no
   place;
@@ -582,6 +633,10 @@ page prepare, of the same kind about the same subject. So:
   and whether it was answered.
 - Changing or removing a shipping method that exists, and publishing a
   page: each stays a person's click.
+- Taking a language off the storefront, and the shop's usual costs (the
+  Costs page's first card) with the shares its margins are graded by: a
+  person's. A country's own costs, a market and a language to open are
+  proposed ([the countries](#the-countries)).
 - Taking an offer of replacements back, and recording the answer a
   shopper gave: each stays a person's click on the order's page.
 - The supplier's own title of a product once it was renamed: it is not

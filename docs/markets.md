@@ -371,13 +371,14 @@ other country gets the offer as the shop made it.
 
 ## Proposed
 
-Two kinds of [proposal](proposals.md) are about markets, read and applied
+Three kinds of [proposal](proposals.md) are about markets, read and applied
 by `dashboard/src/market_proposals.rs`:
 
 | Kind | About | Once approved |
 |---|---|---|
-| `market` | a country, by its two letters | it is priced apart by the rule proposed, or changes how (`open_market`): every price there nobody typed is worked out again |
-| `country_price` | a product in a market | the price is typed for the country (`set_country_prices`), or left to the rule again |
+| `market` | a country, by its two letters | it is priced apart by the rule proposed, or changes how (`open_market`): every price there nobody typed is worked out again. With `market_basis`, what its imported products start from is set too (`set_market_cost_basis`). Its three values empty, the market is closed (`close_market`) |
+| `country_price` | a product in a market | the price is typed for the country (`set_country_prices`), or left to the rule again; with `compare_at`, the price a reduction is shown against there |
+| `country_costs` | a country, by its two letters | what a sale there costs the shop where that is not its usual (`set_country_costs`): what the proposal leaves out stays, an empty value is the shop's usual again |
 
 An agent prepares the first with `propose_pricing_rule` and a `country`
 (what is left out stays as the market has it; a country not priced apart
@@ -392,8 +393,28 @@ answers, as a price proposed for the shop does (#1114). A price proposed for a
 country that is no market is refused: its rule comes first. Typing a price
 keeps the one a reduction is shown against while it is still above the new
 price. Preparing asks `products:read`, approving `products:manage`, as the
-Markets page and the "Prices by country" tab do. Closing a market stays a
-person's.
+Markets page and the "Prices by country" tab do.
+
+The same tool says what the country's imported products start from
+(`basis`: `price` or `cost`, [from the supplier's
+cost](#from-the-suppliers-cost)) and closes a market (`close`): a closing
+empties the market's values, is marked so a person answers it by itself,
+and the country then pays the shop's own price again.
+`propose_product_changes` with a `country` types the prices of many
+products there in one batch, each marked when it would lose money.
+
+A price a reduction is shown against in a country (`compare_at`) goes
+with a price typed there, above it, and a proposal is refused one above
+what the country was shown for the thing before
+(`CountryPriceState::shown_before`: the price it saw crossed out while a
+reduction was on, else its price). The tab lets a member type any price
+above; a proposal may only measure a reduction from a price the
+country's shoppers had.
+
+`propose_country_costs` prepares a country's costs (the Costs page's
+second card, [what a sale costs in a
+country](#what-a-sale-costs-and-leaves-in-a-country-970)); the shop's
+usual costs come first and stay a person's to say.
 
 ## A country's feed
 

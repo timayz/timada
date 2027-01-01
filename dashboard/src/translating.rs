@@ -20,7 +20,6 @@
 use std::collections::BTreeMap;
 
 use timada_catalog::{ImageAlt, MachineWritten, TranslationKind, TranslationText};
-use timada_core::languages::language_name;
 use timada_pages::{TextKind, TextTranslation};
 use timada_proposals::aggregator::Change;
 use timada_proposals::{
@@ -190,7 +189,10 @@ pub fn normalized(kind: &str, field: &str, value: &str) -> Result<String, NotTak
 
 /// What the list calls a thing in a language: « Gants (English) ».
 pub fn named_in(name: &str, language: &str) -> String {
-    format!("{name} ({})", language_name(language).unwrap_or(language))
+    format!(
+        "{name} ({})",
+        timada_core::languages::wording_name(language)
+    )
 }
 
 /// Whether the shop's storefront is read in `language` besides its main
@@ -206,6 +208,20 @@ pub async fn is_other_language(
         .is_some_and(|languages| languages.spoken().iter().any(|other| other == language)))
 }
 
+/// [`is_other_language`], or one of the wordings the shop has for a
+/// country (`en-gb`): what a text may be proposed in. A country's wording
+/// says only what the country says differently.
+pub async fn is_worded_language(
+    store: &Executor,
+    tenant_id: &str,
+    language: &str,
+) -> anyhow::Result<bool> {
+    Ok(timada_pages::Command::new(store.clone(), tenant_id)
+        .languages()
+        .await?
+        .is_some_and(|languages| languages.worded().iter().any(|other| other == language)))
+}
+
 /// What a translation's proposal is about, as the shop holds it now: the
 /// thing's translation in the language, every field empty while it has
 /// none. `None` when the thing is gone or retired, or the shop's
@@ -219,7 +235,7 @@ pub async fn subject(
     let Some((thing_id, language)) = translated(subject_id) else {
         return Ok(None);
     };
-    if !is_other_language(store, tenant_id, language).await? {
+    if !is_worded_language(store, tenant_id, language).await? {
         return Ok(None);
     }
     let catalog = timada_catalog::Command::new(store.clone(), tenant_id);

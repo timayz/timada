@@ -254,6 +254,26 @@ pub async fn apply(
             _ => {}
         }
     }
+    // Once the prices are written: a reduction is shown against a price
+    // above the one the thing ends at.
+    if product {
+        for change in &left {
+            if timada_proposals::is_compare_at(&change.field) {
+                let amount = match change.after.as_str() {
+                    "" => None,
+                    typed => Some(parse_amount(typed)?),
+                };
+                catalog
+                    .set_compare_at(
+                        actor,
+                        id,
+                        timada_proposals::compared_variant(&change.field),
+                        amount,
+                    )
+                    .await?;
+            }
+        }
+    }
     if product {
         for change in &left {
             if let Some(name) = attributed(&change.field)
@@ -484,7 +504,11 @@ pub(crate) async fn settle_as(
     ) {
         // One field a proposal: made, or made already.
         for change in left(&held, &proposal.changes) {
-            match crate::tuning::apply(store, google, tenant_id, &proposal, change).await? {
+            match Box::pin(crate::tuning::apply(
+                store, google, tenant_id, &proposal, change,
+            ))
+            .await?
+            {
                 crate::campaigns::Made::Done => {}
                 crate::campaigns::Made::Refused(reason) => return fail(&reason).await,
             }
@@ -538,7 +562,7 @@ pub(crate) async fn settle_as(
                 .await?;
             return Ok(());
         }
-        return match crate::shop_setup::apply(store, tenant_id, &proposal, &held).await? {
+        return match Box::pin(crate::shop_setup::apply(store, tenant_id, &proposal, &held)).await? {
             crate::campaigns::Made::Done => {
                 proposals
                     .record_applied(PROPOSALS_ACTOR, proposal_id)
@@ -556,7 +580,11 @@ pub(crate) async fn settle_as(
                 .await?;
             return Ok(());
         }
-        return match crate::market_proposals::apply(store, tenant_id, &proposal, &held).await? {
+        return match Box::pin(crate::market_proposals::apply(
+            store, tenant_id, &proposal, &held,
+        ))
+        .await?
+        {
             crate::campaigns::Made::Done => {
                 proposals
                     .record_applied(PROPOSALS_ACTOR, proposal_id)
@@ -567,7 +595,7 @@ pub(crate) async fn settle_as(
         };
     }
     if crate::wording::is_kind(&proposal.kind) {
-        return match crate::wording::apply(store, tenant_id, &proposal, &held).await? {
+        return match Box::pin(crate::wording::apply(store, tenant_id, &proposal, &held)).await? {
             crate::campaigns::Made::Done => {
                 proposals
                     .record_applied(PROPOSALS_ACTOR, proposal_id)
@@ -585,7 +613,11 @@ pub(crate) async fn settle_as(
                 .await?;
             return Ok(());
         }
-        return match crate::translating::apply(store, tenant_id, &proposal, &held).await? {
+        return match Box::pin(crate::translating::apply(
+            store, tenant_id, &proposal, &held,
+        ))
+        .await?
+        {
             crate::campaigns::Made::Done => {
                 proposals
                     .record_applied(PROPOSALS_ACTOR, proposal_id)
@@ -1175,6 +1207,116 @@ mod tests {
         .await;
         // A bid of a campaign the shop does not have.
         assert!(matches!(ads, Err(Refusal::SubjectMissing)));
+    }
+
+    /// #1207: the price a reduction is shown against is proposed as the
+    /// product's page sets it, and refused as it refuses it.
+    #[tokio::test]
+    async fn a_reduction_is_proposed_against_a_price_shoppers_had() {
+        let store = store().await;
+        let shop = shop(&store).await;
+        let product_id = product(&store, &shop).await;
+        let catalog = Catalog::new(store.clone(), &shop);
+        let compare_at = timada_proposals::FIELD_COMPARE_AT;
+        let refused = async |values: &[(&str, &str)]| {
+            prepare(
+                &store,
+                &shop,
+                BOB,
+                draft(KIND_PRODUCT, &product_id, values),
+                now(),
+            )
+            .await
+            .unwrap_err()
+            .code()
+        };
+        // A draft was on sale at nothing: no reduction to announce.
+        assert_eq!(
+            refused(&[(compare_at, "24.90")]).await,
+            Some("no_earlier_price")
+        );
+        catalog.publish_product(ALICE, &product_id).await.unwrap();
+        // On sale at 19.90 alone, then lowered to 14.90.
+        catalog
+            .price_product(ALICE, &product_id, 1490, "EUR")
+            .await
+            .unwrap();
+        // Not above the price, above what it was on sale at, no amount.
+        assert_eq!(
+            refused(&[(compare_at, "14.90")]).await,
+            Some("compare_at_not_above")
+        );
+        assert_eq!(
+            refused(&[(compare_at, "24.90")]).await,
+            Some("compare_at_above_earlier")
+        );
+        assert_eq!(
+            refused(&[(compare_at, "dear")]).await,
+            Some("invalid_amount")
+        );
+        // With a new price, it only has to end above it when prepared.
+        assert_eq!(
+            refused(&[(FIELD_PRICE, "12.90"), (compare_at, "12.00")]).await,
+            Some("compare_at_not_above")
+        );
+
+        let id = approved(
+            &store,
+            &shop,
+            draft(KIND_PRODUCT, &product_id, &[(compare_at, "19,9")]),
+            &[],
+        )
+        .await;
+        let waiting = proposal(&store, &shop, &id).await;
+        let change = waiting.change(compare_at).unwrap();
+        assert_eq!(
+            (change.before.as_str(), change.after.as_str()),
+            ("", "19.90")
+        );
+        pass(&store).await;
+        assert_eq!(
+            proposal(&store, &shop, &id).await.status,
+            ProposalStatus::Applied
+        );
+        let reduced = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert_eq!(reduced.compare_at(None), Some(1990));
+        assert_eq!(reduced.price.unwrap().amount_cents, 1490);
+
+        // A price and the reduction in one proposal: the price is written
+        // first, and the reduction measured from what it was on sale at.
+        let id = approved(
+            &store,
+            &shop,
+            draft(
+                KIND_PRODUCT,
+                &product_id,
+                &[(FIELD_PRICE, "11.90"), (compare_at, "14.90")],
+            ),
+            &[],
+        )
+        .await;
+        pass(&store).await;
+        let settled = proposal(&store, &shop, &id).await;
+        assert_eq!(settled.status, ProposalStatus::Applied, "{}", settled.note);
+        let lower = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert_eq!(lower.price.as_ref().unwrap().amount_cents, 1190);
+        assert_eq!(lower.compare_at(None), Some(1490));
+
+        // Empty announces none.
+        let id = approved(
+            &store,
+            &shop,
+            draft(KIND_PRODUCT, &product_id, &[(compare_at, "")]),
+            &[],
+        )
+        .await;
+        pass(&store).await;
+        assert_eq!(
+            proposal(&store, &shop, &id).await.status,
+            ProposalStatus::Applied
+        );
+        let plain = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert_eq!(plain.compare_at(None), None);
     }
 
     #[tokio::test]

@@ -393,3 +393,103 @@ pub async fn name_abroad(
         },
     }))
 }
+
+/// What the storefront is read in and what it tells the crawlers of AI
+/// companies: the two choices `propose_language` and `propose_crawlers`
+/// prepare a change of.
+pub async fn storefront(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Refused> {
+    let pages = timada_pages::Command::new(caller.store.clone(), tenant_id);
+    let languages = pages.languages().await?;
+    let crawlers = pages.crawlers().await?;
+    Ok(json!({
+        "languages": languages.map(|languages| json!({
+            "main": languages.main,
+            "others": languages.others,
+            "worded_for_a_country": languages.countries,
+        })),
+        "ai_crawlers": {
+            "search_engines": crate::shop_setup::CRAWLERS_WELCOME,
+            "assistants": crate::shop_setup::CRAWLERS_WELCOME,
+            "training": if crawlers.training_refused {
+                crate::shop_setup::CRAWLERS_KEPT_OUT
+            } else {
+                crate::shop_setup::CRAWLERS_WELCOME
+            },
+        },
+        "note": "« languages » is null while the shop has said none: a person picks the main one on the dashboard first. « main » is what its things are written in, « others » what they are translated into, « worded_for_a_country » the wordings one country reads (en-gb): each says only what that country says differently, and reads its language for the rest. Search engines and the crawlers an AI assistant sends to answer its user are always welcome; « training » is the shop's choice for the crawlers that gather pages to train models.",
+    }))
+}
+
+/// The proposal of what the shop tells the crawlers that train AI models.
+pub fn crawlers_draft(arguments: &Value) -> Result<Draft, Refused> {
+    Ok(Draft {
+        kind: timada_proposals::KIND_CRAWLERS.to_owned(),
+        subject_id: SUBJECT_SHOP.to_owned(),
+        values: vec![(
+            crate::shop_setup::CRAWLERS_TRAINING.to_owned(),
+            needed(arguments, "training")?.to_owned(),
+        )],
+        reason: needed(arguments, "reason")?.to_owned(),
+        ..Draft::default()
+    })
+}
+
+/// The proposal that opens one more language on the storefront, or one
+/// worded for a country (`en-gb`).
+pub async fn language_draft(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+) -> Result<Draft, Refused> {
+    let reason = needed(arguments, "reason")?.to_owned();
+    let Ok(code) = timada_pages::normalize_wording(needed(arguments, "language")?) else {
+        return Err(Refused::Arguments(
+            "« language » is a language's two letters, as de, or one worded for a country, as en-gb."
+                .to_owned(),
+        ));
+    };
+    let Some(languages) = timada_pages::Command::new(caller.store.clone(), tenant_id)
+        .languages()
+        .await?
+    else {
+        return Err(Refused::Tool(
+            "The shop has not said its languages yet: a person picks the main one on the dashboard, under Languages, before another is opened."
+                .to_owned(),
+        ));
+    };
+    if languages.main == code {
+        return Err(Refused::Tool(format!(
+            "« {code} » is the shop's main language: its things are written in it already."
+        )));
+    }
+    let mut facts = vec![(
+        "Language".to_owned(),
+        timada_core::languages::wording_name(&code),
+    )];
+    // What a country's wording reads where it says nothing itself.
+    if let Some(language) = timada_core::languages::fallback_of(&code) {
+        facts.push((
+            "Reads, where it says nothing of its own".to_owned(),
+            if languages.main == language || languages.others.iter().any(|other| other == language)
+            {
+                timada_core::languages::wording_name(language)
+            } else {
+                format!(
+                    "{} once it is worded, the main language before",
+                    timada_core::languages::wording_name(language)
+                )
+            },
+        ));
+    }
+    Ok(Draft {
+        kind: timada_proposals::KIND_LANGUAGE.to_owned(),
+        subject_id: code,
+        values: vec![(
+            crate::shop_setup::LANGUAGE_SHOWN.to_owned(),
+            timada_proposals::YES.to_owned(),
+        )],
+        reason,
+        facts,
+        ..Draft::default()
+    })
+}
