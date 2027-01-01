@@ -1126,8 +1126,12 @@ pub(crate) async fn prepare_round(
             "What a product sold is counted over every country: the shop has one feed for all of them, so one kept out of ads is kept out of every country's."
                 .to_owned()
         };
+        // A note each: the two in one pass what a round keeps of a note,
+        // and its end is cut.
         if apart || !said.is_empty() {
-            round.notes.push(format!("{said} {sold}").trim().to_owned());
+            round
+                .notes
+                .extend([said, sold].into_iter().filter(|note| !note.is_empty()));
         }
     }
     let prepared = proposals.len();

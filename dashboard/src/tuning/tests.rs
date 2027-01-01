@@ -886,15 +886,18 @@ async fn a_countrys_campaign_is_tuned_alone() {
     let last = round.last_round.unwrap();
     assert_eq!(last.error, None);
     // The round says whose break-evens it was held to (#1101): Germany's
-    // own, from what was delivered there.
-    assert!(
-        last.notes
-            .iter()
-            .any(|note| note.starts_with("Every break-even is Germany's own")
-                && note.contains("counted over every country")),
-        "{:?}",
-        last.notes
-    );
+    // own, from what was delivered there. Its one feed is every country's:
+    // so is what a product sold.
+    for said in [
+        "Every break-even is Germany's own",
+        "What a product sold is counted over every country",
+    ] {
+        assert!(
+            last.notes.iter().any(|note| note.starts_with(said)),
+            "{said}: {:?}",
+            last.notes
+        );
+    }
     // France's rounds are where they were: none asked for.
     assert!(
         connections
@@ -1231,6 +1234,51 @@ async fn the_campaign_that_names_no_country_keeps_one_mark_for_all() {
                 .iter()
                 .any(|note| note.starts_with("This campaign names no country")),
             "{notes:?}"
+        );
+    }
+}
+
+/// What a round says of its break-evens and of what a product sold are a
+/// note each: in one, they passed what a round keeps of a note, and the
+/// end was cut in the middle of a word.
+#[tokio::test]
+async fn what_a_round_says_of_its_sales_is_kept_whole() {
+    let rig = Rig::new().await;
+    feeds_for(&rig, &["FR", "DE"]).await;
+    // Three of the category's products sold in France: its own break-even.
+    rig.db
+        .execute(
+            "INSERT INTO catalog_product_categories (tenant_id, product_id, category_id)
+             VALUES (?1, 'griffoir', '01CAT')",
+            (rig.shop.as_str(),),
+        )
+        .await
+        .unwrap();
+    delivered(
+        &rig,
+        "fr-1",
+        ("FR", "EUR"),
+        "griffoir",
+        (3, 9_000, Some(3_000)),
+    )
+    .await;
+    rig.round(rig.now).await;
+    let notes = rig.notes(&rig.tuning()).await;
+    for (starts, ends) in [
+        (
+            "Every break-even is France's own",
+            "for 1 they left before ads.",
+        ),
+        (
+            "What a product sold is counted in France alone",
+            "stays in the other countries'.",
+        ),
+    ] {
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.starts_with(starts) && note.ends_with(ends)),
+            "{starts}: {notes:#?}"
         );
     }
 }
