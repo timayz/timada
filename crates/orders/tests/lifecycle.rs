@@ -1551,3 +1551,247 @@ async fn a_refund_that_fails_is_marked_and_told_once() {
         RefundStanding::Failed
     );
 }
+
+/// A refund that failed is marked as paid back another way by a member,
+/// with a word of how: nothing is counted again, and it is said once
+/// (#1162).
+#[tokio::test]
+async fn a_failed_refund_is_marked_paid_back_another_way() {
+    let (orders, catalog) = store().await;
+    let order_id = paid(&orders, &catalog).await;
+    orders.request_refund(ALICE, &order_id, 500).await.unwrap();
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_1", 500)
+        .await
+        .unwrap();
+    // Made: nothing to pay back another way.
+    let made = orders
+        .mark_refund_paid_back(ALICE, &order_id, "re_1", "bank transfer")
+        .await;
+    assert!(matches!(made, Err(OrderError::RefundNotFailed)), "{made:?}");
+    let unknown = orders
+        .mark_refund_paid_back(ALICE, &order_id, "re_none", "bank transfer")
+        .await;
+    assert!(
+        matches!(unknown, Err(OrderError::RefundNotFailed)),
+        "{unknown:?}"
+    );
+
+    let failed = RefundProgress::Failed { reason: None };
+    orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 500, &failed)
+        .await
+        .unwrap();
+    // How is asked for.
+    let silent = orders
+        .mark_refund_paid_back(ALICE, &order_id, "re_1", "   ")
+        .await;
+    assert!(
+        matches!(silent, Err(OrderError::PaidBackNoteMissing)),
+        "{silent:?}"
+    );
+    let long = "x".repeat(timada_orders::MAX_NOTE_LEN + 1);
+    let too_long = orders
+        .mark_refund_paid_back(ALICE, &order_id, "re_1", &long)
+        .await;
+    assert!(
+        matches!(too_long, Err(OrderError::InvalidNote)),
+        "{too_long:?}"
+    );
+
+    orders
+        .mark_refund_paid_back(ALICE, &order_id, "re_1", " bank transfer of 12 March ")
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let refund = order.refund("re_1").unwrap();
+    assert_eq!(refund.standing, RefundStanding::PaidBack);
+    let paid_back = refund.paid_back.as_ref().unwrap();
+    assert_eq!(paid_back.by, ALICE);
+    assert_eq!(paid_back.note.as_deref(), Some("bank transfer of 12 March"));
+    assert_eq!(paid_back.refund_id, None);
+    assert!(paid_back.at > 0);
+    // What the order counts does not move: no money went through the
+    // provider, and the refund is one refund still.
+    assert_eq!(order.refunded_cents, 500);
+    assert_eq!(order.refunds.len(), 1);
+    assert_eq!(order.refund_ids, vec!["re_1".to_owned()]);
+
+    // Said twice: the first word stands.
+    let version = order.aggregate_version().unwrap();
+    orders
+        .mark_refund_paid_back(ALICE, &order_id, "re_1", "cash")
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.aggregate_version().unwrap(), version);
+    // Nobody is told of a failure any more, and the provider's word for
+    // that refund changes nothing.
+    let told = orders
+        .claim_refund_failure_notice(DASHBOARD, &order_id, "re_1")
+        .await
+        .unwrap();
+    assert!(!told);
+    let again = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 500, &failed)
+        .await
+        .unwrap();
+    assert!(!again);
+
+    // A refund of the same amount the provider holds after that is a
+    // refund of its own: the failed one is owed no more.
+    let written = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_2", 500, &RefundProgress::Made)
+        .await
+        .unwrap();
+    assert!(written);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 1000);
+    assert_eq!(order.refunds.len(), 2);
+}
+
+/// A refund the provider holds that the order does not know, of the amount
+/// of a failed refund still owed, is that refund made good: counted once,
+/// one refund for the credit note. Were it to fail in turn, the first is
+/// owed again (#1162).
+#[tokio::test]
+async fn a_second_refund_at_the_provider_makes_a_failed_one_good() {
+    let (orders, catalog) = store().await;
+    let order_id = paid(&orders, &catalog).await;
+    orders.request_refund(ALICE, &order_id, 500).await.unwrap();
+    let failed = RefundProgress::Failed {
+        reason: Some("insufficient_funds".into()),
+    };
+    orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 500, &failed)
+        .await
+        .unwrap();
+    assert!(
+        orders
+            .claim_refund_failure_notice(DASHBOARD, &order_id, "re_1")
+            .await
+            .unwrap()
+    );
+
+    // Another amount is a refund of its own.
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_other", 200)
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 700);
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::Failed
+    );
+
+    // The same amount, made again at the provider, on its way there.
+    let written = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_2", 500, &RefundProgress::Awaited)
+        .await
+        .unwrap();
+    assert!(written);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 700);
+    assert_eq!(order.refunds.len(), 2);
+    assert_eq!(
+        order.refund_ids,
+        vec!["re_1".to_owned(), "re_other".to_owned()]
+    );
+    assert!(order.refund("re_2").is_none());
+    assert!(order.knows_refund("re_2"));
+    assert_eq!(order.refund_awaited_since(), None);
+    let refund = order.refund("re_1").unwrap();
+    assert_eq!(refund.standing, RefundStanding::PaidBack);
+    let paid_back = refund.paid_back.as_ref().unwrap();
+    assert_eq!(paid_back.refund_id.as_deref(), Some("re_2"));
+    assert_eq!(paid_back.note, None);
+    assert_eq!(paid_back.by, DASHBOARD);
+
+    // The provider's next words on it change nothing.
+    for progress in [RefundProgress::Awaited, RefundProgress::Made] {
+        let again = orders
+            .record_refund_as(DASHBOARD, &order_id, "re_2", 500, &progress)
+            .await
+            .unwrap();
+        assert!(!again, "{progress:?}");
+    }
+    // A member has nothing left to say of it.
+    orders
+        .mark_refund_paid_back(ALICE, &order_id, "re_1", "cash")
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let paid_back = order.refund("re_1").unwrap().paid_back.clone().unwrap();
+    assert_eq!(paid_back.refund_id.as_deref(), Some("re_2"));
+
+    // The second refund fails in turn: the first is owed again, and the
+    // merchants are to be told again.
+    let written = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_2", 500, &failed)
+        .await
+        .unwrap();
+    assert!(written);
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let refund = order.refund("re_1").unwrap();
+    assert_eq!(refund.standing, RefundStanding::Failed);
+    assert_eq!(refund.paid_back, None);
+    assert_eq!(refund.failure_told_at, None);
+    assert_eq!(order.refunded_cents, 700);
+    assert_eq!(order.refunds.len(), 2);
+    // Its failure said twice writes nothing, and it is never a refund of
+    // its own.
+    let again = orders
+        .record_refund_as(DASHBOARD, &order_id, "re_2", 500, &failed)
+        .await
+        .unwrap();
+    assert!(!again);
+    assert!(
+        orders
+            .claim_refund_failure_notice(DASHBOARD, &order_id, "re_1")
+            .await
+            .unwrap()
+    );
+
+    // A third try makes it good for good, and a member's word does too.
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_3", 500)
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let refund = order.refund("re_1").unwrap();
+    assert_eq!(refund.standing, RefundStanding::PaidBack);
+    assert_eq!(
+        refund.second_refunds,
+        vec!["re_2".to_owned(), "re_3".to_owned()]
+    );
+    assert_eq!(order.refunded_cents, 700);
+}
+
+/// A refund asked for through timada is never taken for a failed one made
+/// good, were it of the same amount: it is the refund asked for (#1162).
+#[tokio::test]
+async fn a_refund_asked_for_is_not_a_failed_one_made_good() {
+    let (orders, catalog) = store().await;
+    let order_id = paid(&orders, &catalog).await;
+    orders.request_refund(ALICE, &order_id, 500).await.unwrap();
+    let failed = RefundProgress::Failed { reason: None };
+    orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 500, &failed)
+        .await
+        .unwrap();
+    // The member refunds another 500 of what is left, from the order.
+    orders.request_refund(ALICE, &order_id, 500).await.unwrap();
+    orders
+        .record_refund(DASHBOARD, &order_id, "re_2", 500)
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 1000);
+    assert_eq!(order.refunds.len(), 2);
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::Failed
+    );
+    assert!(order.pending_refund.is_none());
+}

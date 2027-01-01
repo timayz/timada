@@ -47,12 +47,12 @@ use crate::aggregator::{
     PaymentCancelled, PaymentRefused, PaymentReleased, PaymentRequested, PaymentReturnAwaited,
     PaymentReturnConfirmed, PaymentReturnFailed, PaymentReturnFailureTold, PaymentReturnRefused,
     PaymentReturnRequested, PaymentReturned, PaymentsDisabled, PaymentsEnabled, Placed,
-    QuantitySet, RefundAwaited, RefundConfirmed, RefundFailed, RefundFailureTold, RefundRequested,
-    Refunded, Released as ReferenceReleased, ReplacementAccepted, ReplacementDeclined,
-    ReplacementOffered, ReplacementWithdrawn, SettledOutside, ShippingCharged, ShippingGranted,
-    ShippingMethodChosen, SourceGiven, SourceSet, StorefrontAddressCleared, StorefrontAddressSet,
-    SupplierOrderRefused, SupplierOrderRuledOut, SupplierOrderStarted, SupplierOrderUncertain,
-    TimeZoneGiven, TimeZoneSet, UnsentGoodsTold,
+    QuantitySet, RefundAwaited, RefundConfirmed, RefundFailed, RefundFailureTold, RefundMadeGood,
+    RefundPaidBack, RefundRequested, Refunded, Released as ReferenceReleased, ReplacementAccepted,
+    ReplacementDeclined, ReplacementOffered, ReplacementWithdrawn, SettledOutside, ShippingCharged,
+    ShippingGranted, ShippingMethodChosen, SourceGiven, SourceSet, StorefrontAddressCleared,
+    StorefrontAddressSet, SupplierOrderRefused, SupplierOrderRuledOut, SupplierOrderStarted,
+    SupplierOrderUncertain, TimeZoneGiven, TimeZoneSet, UnsentGoodsTold,
 };
 use crate::value_object::{
     Browser, OrderCosts, OrderLine, OrderSource, Payment, ReplacementChoice, ShippingAddress,
@@ -1562,6 +1562,33 @@ pub struct OrderRefund {
     /// given as an amount.
     #[serde(default)]
     pub answer: Option<u16>,
+    /// How its money reached the shopper after it failed, once it did
+    /// ([`RefundStanding::PaidBack`]).
+    #[serde(default)]
+    pub paid_back: Option<PaidBack>,
+    /// The provider's ids of every second refund ever taken as this one
+    /// made good, the one that stands (`paid_back`) and any that failed in
+    /// turn: refunds the order knows without counting them.
+    #[serde(default)]
+    pub second_refunds: Vec<String>,
+}
+
+/// How the money of a refund that failed reached the shopper after all.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PaidBack {
+    /// Unix seconds it was recorded.
+    pub at: u64,
+    /// Who recorded it: the member who said so, or the dashboard for a
+    /// second refund found at the provider.
+    pub by: String,
+    /// What the member wrote of how the money was sent, when a member
+    /// said it was sent another way.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// The provider's id of the second refund that made it good, when one
+    /// did.
+    #[serde(default)]
+    pub refund_id: Option<String>,
 }
 
 /// Where a refund the provider took stands.
@@ -1575,6 +1602,10 @@ pub enum RefundStanding {
     Awaited,
     /// The provider could not make it: the shopper has nothing of it.
     Failed,
+    /// The provider could not make it, and the money reached the shopper
+    /// since: sent another way, or by a second refund at the provider
+    /// ([`OrderRefund::paid_back`]).
+    PaidBack,
 }
 
 /// How the provider says a refund stands, as the dashboard reads it there.
@@ -1711,6 +1742,47 @@ impl OrderState {
         self.refunds
             .iter()
             .find(|refund| refund.refund_id == refund_id)
+    }
+
+    /// The refund that failed and is still owed to the shopper which a
+    /// refund of `amount_cents` the order does not know makes good: the
+    /// oldest failed one of that very amount. None while a refund of that
+    /// amount is asked for through timada: the one the provider then holds
+    /// is the one asked for.
+    pub fn failed_refund_of(&self, amount_cents: u64) -> Option<&OrderRefund> {
+        if self
+            .pending_refund
+            .as_ref()
+            .is_some_and(|asked| asked.amount_cents == amount_cents)
+        {
+            return None;
+        }
+        self.refunds.iter().find(|refund| {
+            refund.standing == RefundStanding::Failed && refund.amount_cents == amount_cents
+        })
+    }
+
+    /// Whether the order knows the provider's refund of that id: one it
+    /// recorded, or a second refund taken as a failed one made good.
+    pub fn knows_refund(&self, refund_id: &str) -> bool {
+        self.refund_ids.iter().any(|known| known == refund_id)
+            || self.refunds.iter().any(|refund| {
+                refund
+                    .second_refunds
+                    .iter()
+                    .any(|second| second == refund_id)
+            })
+    }
+
+    /// The failed refund the provider's refund `by_refund_id` made good,
+    /// while it stands so.
+    pub fn refund_made_good_by(&self, by_refund_id: &str) -> Option<&OrderRefund> {
+        self.refunds.iter().find(|refund| {
+            refund
+                .paid_back
+                .as_ref()
+                .is_some_and(|paid| paid.refund_id.as_deref() == Some(by_refund_id))
+        })
     }
 
     /// Unix seconds since when the order waits for the provider to make a
@@ -2261,6 +2333,8 @@ pub fn order_projection<E: Executor>() -> Projection<E, OrderState> {
         .handler(on_refund_confirmed())
         .handler(on_refund_failed())
         .handler(on_refund_failure_told())
+        .handler(on_refund_paid_back())
+        .handler(on_refund_made_good())
         .handler(on_discounted())
         .handler(on_billing_address_set())
         .handler(on_shipping_charged())
@@ -2636,6 +2710,12 @@ async fn on_refund_failed(
     order: &mut OrderState,
 ) -> anyhow::Result<()> {
     if let Some(refund) = refund_mut(order, &event.data.refund_id) {
+        // The second refund that made it good failed in turn: the shopper
+        // is owed it again, and the merchants are told again.
+        if refund.standing == RefundStanding::PaidBack {
+            refund.paid_back = None;
+            refund.failure_told_at = None;
+        }
         refund.standing = RefundStanding::Failed;
         refund.failure = event.data.reason.to_owned();
         refund.failed_at = Some(event.timestamp);
@@ -2652,6 +2732,52 @@ async fn on_refund_failure_told(
     if let Some(refund) = refund_mut(order, &event.data.refund_id) {
         refund.failure_told_at = Some(event.timestamp);
     }
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_refund_paid_back(
+    event: Event<RefundPaidBack>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    if let Some(refund) = refund_mut(order, &event.data.refund_id)
+        && refund.standing == RefundStanding::Failed
+    {
+        refund.standing = RefundStanding::PaidBack;
+        refund.paid_back = Some(PaidBack {
+            at: event.timestamp,
+            by: event.data.paid_back_by.to_owned(),
+            note: Some(event.data.note.to_owned()),
+            refund_id: None,
+        });
+    }
+    order.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_refund_made_good(
+    event: Event<RefundMadeGood>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    if let Some(refund) = refund_mut(order, &event.data.refund_id) {
+        // Known from now on, so it is never taken for a refund of its own;
+        // it adds nothing to what the order counts as given back.
+        refund
+            .second_refunds
+            .push(event.data.by_refund_id.to_owned());
+        if refund.standing != RefundStanding::Failed {
+            return Ok(());
+        }
+        refund.standing = RefundStanding::PaidBack;
+        refund.paid_back = Some(PaidBack {
+            at: event.timestamp,
+            by: event.data.made_good_by.to_owned(),
+            note: None,
+            refund_id: Some(event.data.by_refund_id.to_owned()),
+        });
+    }
+    order.updated_at = event.timestamp;
     Ok(())
 }
 

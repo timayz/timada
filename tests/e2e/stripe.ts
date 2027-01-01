@@ -44,6 +44,8 @@ export class FakeStripe {
   /// The answer to each refund asked under a key, kept from the moment it
   /// is asked: every node of a work group asks under the order's key.
   private readonly refundByKey = new Map<string, ReturnType<FakeStripe["forward"]>>();
+  /// Each refund made, as Stripe answered it, and how it stands since.
+  private readonly kept: Record<string, unknown>[] = [];
   /// The endpoints the merchant added in Stripe's dashboard: where its
   /// webhooks go, and the events each is sent.
   endpoints: { url: string; enabled_events: string[]; status?: string }[] = [];
@@ -82,6 +84,17 @@ export class FakeStripe {
     return [...this.intents.values()].at(-1);
   }
 
+  /// The bank sends back the money of the payment's refunds: each failed,
+  /// for `reason`. Their ids, to tell the shop of (`refund.failed`).
+  failRefunds(paymentIntent: string, reason: string): string[] {
+    const failed = this.kept.filter((refund) => refund.payment_intent === paymentIntent);
+    for (const refund of failed) {
+      refund.status = "failed";
+      refund.failure_reason = reason;
+    }
+    return failed.map((refund) => String(refund.id));
+  }
+
   /// The shopper confirms the payment: its money is held, to be taken.
   pay(id: string) {
     this.intents.get(id)!.authorized = true;
@@ -118,14 +131,28 @@ export class FakeStripe {
       const asked = key ? this.refundByKey.get(key) : undefined;
       if (asked) return asked;
       const form = new URLSearchParams(body);
-      this.refunds.push({ payment_intent: String(form.get("payment_intent")), amount: Number(form.get("amount")) });
-      const made = this.forward(req, body);
+      const paymentIntent = String(form.get("payment_intent"));
+      const amount = Number(form.get("amount"));
+      this.refunds.push({ payment_intent: paymentIntent, amount });
+      const made = this.forward(req, body).then((answer) => {
+        this.kept.push({ ...answer.json, amount, payment_intent: paymentIntent });
+        return answer;
+      });
       if (key) {
         this.refundByKey.set(key, made);
         // No answer at all is no refund: the key is free to be asked again.
         made.catch(() => this.refundByKey.delete(key));
       }
       return made;
+    }
+    // The refunds of a payment one of whose refunds the test said failed:
+    // stripe-mock knows none of that, the list is kept here.
+    if (req.method === "GET" && path === "/v1/refunds") {
+      const query = new URL(req.url ?? "", "http://stripe").searchParams;
+      const data = this.kept.filter((refund) => refund.payment_intent === query.get("payment_intent"));
+      if (data.some((refund) => refund.status === "failed")) {
+        return { status: 200, json: { object: "list", url: path, has_more: false, data } };
+      }
     }
     const answer = await this.forward(req, body);
     if (req.method === "POST" && path === "/v1/payment_intents") {

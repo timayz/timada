@@ -18,6 +18,7 @@ pub mod costs;
 pub mod fulfil;
 pub mod invoice;
 pub mod not_on_aliexpress;
+pub mod paid_back;
 pub mod parcels;
 pub mod replacement;
 pub mod settle_outside;
@@ -499,6 +500,24 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     };
     let awaited_refunds = refunds_of(RefundStanding::Awaited);
     let failed_refunds = refunds_of(RefundStanding::Failed);
+    // The ones that failed and whose money reached the shopper since: sent
+    // another way, as a member said, or by a second refund made in Stripe.
+    let paid_back_refunds: Vec<_> = order
+        .refunds
+        .iter()
+        .filter(|refund| refund.standing == RefundStanding::PaidBack)
+        .filter_map(|refund| {
+            let paid = refund.paid_back.as_ref()?;
+            Some((
+                refund.refund_id.clone(),
+                format_money(refund.amount_cents, &order.currency),
+                paid.at,
+                paid.note.clone(),
+                paid.refund_id.clone(),
+            ))
+        })
+        .collect();
+    let can_mark_paid_back = can_manage && !failed_refunds.is_empty();
     let pending_refund = order
         .pending_refund
         .as_ref()
@@ -617,7 +636,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         fact(term: "Refund on its way", attrs: attributes! { data-order-refund-awaited=(refund_id) }, (amount) " · " (refund_id) " · Stripe has it and has not made it yet: some payment methods take days")
                     }
                     for (refund_id, amount, reason) in &failed_refunds {
-                        fact(term: "Refund failed", attrs: attributes! { data-order-refund-failed=(refund_id) }, (amount) " · " (refund_id) if let Some(reason) = reason { " · Stripe said " (reason) } " · the shopper has not received it and the money is back on the shop's Stripe balance: send it to them another way. The order still counts it and the credit note stands: do not refund it again, here or in Stripe.")
+                        fact(term: "Refund failed", attrs: attributes! { data-order-refund-failed=(refund_id) }, (amount) " · " (refund_id) if let Some(reason) = reason { " · Stripe said " (reason) } " · the shopper has not received it and the money is back on the shop's Stripe balance: send it to them another way, then say so below. The order still counts it and the credit note stands: nothing is refunded again from here.")
+                    }
+                    for (refund_id, amount, at, note, second) in &paid_back_refunds {
+                        fact(term: "Refund failed, paid back", attrs: attributes! { data-order-refund-paid-back=(refund_id) }, (amount) " · " (refund_id) " · Stripe could not make it · "
+                            if let Some(second) = second {
+                                "made good " <time datetime=(at)>(format_time(*at))</time> " by a second refund made in Stripe, " (second) ": counted once, under the same credit note"
+                            } else {
+                                "paid back another way, said " <time datetime=(at)>(format_time(*at))</time> if let Some(note) = note { ": " (note) }
+                            }
+                        )
                     }
                     for (payment_id, reason) in &not_given_back {
                         fact(term: "Not given back", attrs: attributes! { data-order-not-given-back=(payment_id) }, "another payment of this cart, " (payment_id) ": Stripe said " (reason) " · settle it in Stripe")
@@ -929,6 +957,28 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Not on AliExpress")
                         </form>
                     }
+                )
+            }
+
+            if can_mark_paid_back {
+                section_card(
+                    title: Some("Refund that failed"),
+                    description: Some("Stripe could not make the refund and does not send it again: the money is back on the shop's Stripe balance. Once you sent it to the shopper another way, say so here. Nothing moves through Stripe and no document is issued: the credit note of the refund stands. A refund of the same amount made again in Stripe's own dashboard is taken as this one made good, and counted once."),
+                    <div class="grid gap-6 md:grid-cols-2">
+                        for (refund_id, amount, _) in &failed_refunds {
+                            <form method="post" action=(href!(paid_back::paid_back, slug: slug.clone(), order_id: order_id.clone())) class="flex flex-col gap-4" data-order-paid-back=(refund_id)>
+                                <input type="hidden" name="refund_id" value=(refund_id)>
+                                <p class="text-sm text-muted-foreground">(amount) " · " (refund_id)</p>
+                                field(
+                                    field_label(attrs: attributes! { for=(format!("order-paid-back-note-{refund_id}")) }, "How it was paid back")
+                                    input(attrs: attributes! { id=(format!("order-paid-back-note-{refund_id}")) name="note" type="text" required="" maxlength=(MAX_NOTE_LEN) placeholder="Bank transfer of 12 March" })
+                                )
+                                <div>
+                                    button(attrs: attributes! { type="submit" }, "Paid back another way")
+                                </div>
+                            </form>
+                        }
+                    </div>
                 )
             }
 
@@ -1264,6 +1314,14 @@ fn ae_status_label(status: &str) -> &str {
 
 #[derive(serde::Deserialize)]
 pub struct SettleOutsideForm {
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(serde::Deserialize)]
+pub struct PaidBackForm {
+    /// Stripe's id of the refund that failed.
+    pub refund_id: String,
     #[serde(default)]
     pub note: String,
 }

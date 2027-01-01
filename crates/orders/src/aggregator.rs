@@ -497,6 +497,27 @@ pub enum Order {
     /// mail goes out, so the others following the tenant leave it be.
     /// Written by the dashboard, never a shopper.
     RefundFailureTold { refund_id: String, told_by: String },
+    /// A member says the money of a refund that failed (`RefundFailed`) was
+    /// sent to the shopper another way, a bank transfer say, and how
+    /// (`note`). No money moves through the provider and no document is
+    /// issued: what the order recorded stands, the credit note with it.
+    RefundPaidBack {
+        refund_id: String,
+        note: String,
+        paid_back_by: String,
+    },
+    /// The provider holds a refund the order did not know (`by_refund_id`),
+    /// of the amount of one that failed (`refund_id`) and was not paid back
+    /// yet: the merchant refunded the payment again at the provider. It is
+    /// the failed refund made good, not a refund of its own: nothing more
+    /// is counted as given back and no credit note follows. Were it to fail
+    /// in turn, a `RefundFailed` of `refund_id` says so. Written by the
+    /// dashboard, never a shopper.
+    RefundMadeGood {
+        refund_id: String,
+        by_refund_id: String,
+        made_good_by: String,
+    },
     /// The order is billed at another address than its `shipping`, written
     /// with `Placed`; without it, the invoice goes to the shipping address.
     BillingAddressSet {

@@ -162,10 +162,26 @@ bank sends the money back: only Stripe's webhook says so.
 
 A **failed refund** returns to the shop's Stripe balance and Stripe does not send it
 again. The order keeps what it recorded and its credit note stands: the shop owes the
-money to the shopper another way (a bank transfer), and nothing is to be refunded
-again, from the order's page or in Stripe: a second refund would be counted twice. The order's page shows *Refund failed* with Stripe's reason, and the
-members who may manage orders are mailed once per refund. A refund made by hand in
-Stripe that fails before the order ever knew it moved no money and is not recorded.
+money to the shopper another way (a bank transfer). The order's page shows *Refund
+failed* with Stripe's reason, and the members who may manage orders are mailed once
+per refund. A refund made by hand in Stripe that fails before the order ever knew it
+moved no money and is not recorded.
+
+Once the money is sent, a member who may manage orders says so on the order's page
+(*Paid back another way*, with a word of how: `Order::RefundPaidBack`, who and when).
+No money moves through Stripe and no document is issued: the refund and its credit
+note stand, and the page shows *Refund failed, paid back* from then on.
+
+A merchant may instead **refund the payment again in Stripe's own dashboard** (after
+topping up the balance, say). Stripe then holds a refund the order does not know: when
+it is of the amount of a failed refund still owed, it is recorded as that refund made
+good (`Order::RefundMadeGood`), not as a refund of its own. Nothing more is counted as
+given back and no second credit note is issued. Were that second refund to fail in
+turn, the first is failed again (`Order::RefundFailed`) and the members are mailed
+again. A second refund of another amount, or one made after a member said the money
+was paid back another way, is a refund of its own, with its credit note. timada itself
+offers no *Refund again through Stripe*: Stripe's advice for a failed refund is to pay
+another way.
 
 A **payment given back from a cart** (a second payment of a cart, goods gone when it
 came, an amount that does not match) whose money had been taken goes back by a refund

@@ -2271,6 +2271,124 @@ async fn a_refund_made_here_that_fails_at_stripe_is_marked_failed() {
     h.finish().await;
 }
 
+/// A merchant whose refund failed refunds the payment again in Stripe's own
+/// dashboard: the refund Stripe then holds, of the amount of the failed
+/// one, is that one made good. Nothing is counted twice and no second
+/// credit note is issued; a refund of another amount made by hand stays a
+/// refund of its own (#1162).
+#[tokio::test]
+async fn a_second_refund_made_in_stripe_makes_the_failed_one_good() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let order_id = h.buy(&acme, checkout(Some(2500))).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let invoicing = timada_invoicing::Command::new(h.store(&acme), &acme.id);
+    let account = h.account(&acme).await;
+    let pending = orders
+        .request_refund("alice", &order_id, 1000)
+        .await
+        .unwrap();
+    let payment_id = pending.payment_id.clone();
+    payments::settle::refund(&h.payments, &account, &orders, &order_id, &pending)
+        .await
+        .unwrap();
+    eventually(async || invoicing.load_credit_note_of_refund("re_1").await.unwrap()).await;
+
+    // The bank sends the money back.
+    h.stripe
+        .refund_stands("re_1", RefundState::Failed, Some("insufficient_funds"));
+    let failed = format!(
+        r#"{{"id":"evt_20","type":"refund.failed","data":{{"object":{{"id":"re_1","payment_intent":"{payment_id}"}}}}}}"#
+    );
+    assert_eq!(
+        h.webhook(&acme, &failed, signed(&failed)).await,
+        Outcome::Reconciled { recorded: 1 }
+    );
+
+    // The merchant tops the balance up and refunds again in Stripe.
+    h.stripe
+        .refunds
+        .lock()
+        .unwrap()
+        .push((payment_id.clone(), 1000));
+    let refunded = format!(
+        r#"{{"id":"evt_21","type":"charge.refunded","data":{{"object":{{"id":"ch_1","payment_intent":"{payment_id}"}}}}}}"#
+    );
+    assert_eq!(
+        h.webhook(&acme, &refunded, signed(&refunded)).await,
+        Outcome::Reconciled { recorded: 1 }
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 1000, "counted once");
+    assert_eq!(order.refunds.len(), 1);
+    assert_eq!(order.outstanding_cents(), 1500);
+    let refund = order.refund("re_1").unwrap();
+    assert_eq!(refund.standing, RefundStanding::PaidBack);
+    assert_eq!(
+        refund.paid_back.as_ref().unwrap().refund_id.as_deref(),
+        Some("re_2")
+    );
+    // Stripe's word again writes nothing.
+    assert_eq!(
+        h.webhook(&acme, &refunded, signed(&refunded)).await,
+        Outcome::Reconciled { recorded: 0 }
+    );
+
+    // A refund of another amount made by hand is a refund of its own, with
+    // its credit note; the second refund of the failed one never has one.
+    h.stripe
+        .refunds
+        .lock()
+        .unwrap()
+        .push((payment_id.clone(), 300));
+    assert_eq!(
+        h.webhook(&acme, &refunded, signed(&refunded)).await,
+        Outcome::Reconciled { recorded: 1 }
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 1300);
+    eventually(async || invoicing.load_credit_note_of_refund("re_3").await.unwrap()).await;
+    assert!(
+        invoicing
+            .load_credit_note_of_refund("re_2")
+            .await
+            .unwrap()
+            .is_none(),
+        "no second credit note for the failed refund made good"
+    );
+
+    // The second refund fails in turn: the first is owed again.
+    h.stripe
+        .refund_stands("re_2", RefundState::Failed, Some("declined"));
+    assert_eq!(
+        h.webhook(&acme, &failed, signed(&failed)).await,
+        Outcome::Reconciled { recorded: 1 }
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let refund = order.refund("re_1").unwrap();
+    assert_eq!(refund.standing, RefundStanding::Failed);
+    assert_eq!(refund.failure.as_deref(), Some("declined"));
+    assert_eq!(order.refunded_cents, 1300);
+
+    // Sent by bank transfer at last, and said so.
+    orders
+        .mark_refund_paid_back("alice", &order_id, "re_1", "bank transfer")
+        .await
+        .unwrap();
+    assert_eq!(
+        h.webhook(&acme, &refunded, signed(&refunded)).await,
+        Outcome::Reconciled { recorded: 0 }
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::PaidBack
+    );
+    assert_eq!(order.refunded_cents, 1300);
+    h.finish().await;
+}
+
 /// Stripe's word about a refund on its way never comes (the endpoint does
 /// not send `refund.updated`): the sweep reads it at Stripe, and records
 /// that it failed, or was made; then leaves the order alone. A refund that

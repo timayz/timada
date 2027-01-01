@@ -43,6 +43,30 @@ export async function paymentSucceeded(
   });
 }
 
+/// Stripe tells the shop a refund of the payment failed.
+export async function refundFailed(
+  request: APIRequestContext,
+  webhookUrl: string,
+  paymentId: string,
+  refundId: string,
+  secret: string,
+) {
+  const body = JSON.stringify({
+    id: `evt_failed_${refundId}`,
+    type: "refund.failed",
+    data: {
+      object: { id: refundId, object: "refund", payment_intent: paymentId },
+    },
+  });
+  return request.post(webhookUrl, {
+    data: body,
+    headers: {
+      "content-type": "application/json",
+      "stripe-signature": stripeSignature(body, secret),
+    },
+  });
+}
+
 /// Adds the product page's pick to the cart: the cart drawer opens on it,
 /// without leaving the page.
 export async function addToCart(page: Page) {

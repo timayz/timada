@@ -14,6 +14,7 @@ import {
   fillPlace,
   payButton,
   paymentSucceeded,
+  refundFailed,
   placeOrder,
 } from "./shop";
 import { StorefrontApp, PNG, mintKey, publishProduct } from "./storefront";
@@ -690,6 +691,43 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
       (await creditNote.locator("a").getAttribute("href"))!,
     );
     expect(creditPdf.headers()["content-type"]).toBe("application/pdf");
+
+    // The bank sends the refund back: the order says it failed, and the
+    // merchant, having sent the money by bank transfer, says so (#1162).
+    const [failedRefund] = stripe.failRefunds(second.id, "insufficient_funds");
+    expect(
+      (
+        await refundFailed(
+          request,
+          webhookUrl,
+          second.id,
+          failedRefund,
+          "whsec_e2e",
+        )
+      ).status(),
+    ).toBe(204);
+    await page.reload();
+    await expect(page.locator("[data-order-refund-failed]")).toContainText(
+      "insufficient_funds",
+    );
+    const paidBack = page.locator("[data-order-paid-back]");
+    await paidBack.getByRole("button", { name: "Paid back another way" }).click();
+    await expect(page.locator("[data-order-refund-paid-back]")).toHaveCount(0);
+    await paidBack
+      .getByLabel("How it was paid back")
+      .fill("Bank transfer of 12 March");
+    await paidBack.getByRole("button", { name: "Paid back another way" }).click();
+    await expect(page.getByRole("status")).toContainText(
+      "Noted: the refund was paid back another way.",
+    );
+    await expect(page.locator("[data-order-refund-paid-back]")).toContainText(
+      "Bank transfer of 12 March",
+    );
+    await expect(page.locator("[data-order-refund-failed]")).toHaveCount(0);
+    await expect(paidBack).toHaveCount(0);
+    // Nothing moved through Stripe, and what the order counts stands.
+    expect(stripe.refunds).toHaveLength(1);
+    await expect(page.locator("[data-order-refunded]")).toHaveText("8.00 €");
 
     // The accountant's list holds all three.
     await page.goto(`/t/${slug}/invoices`);

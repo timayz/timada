@@ -655,6 +655,11 @@ pub fn describe_error(code: &str) -> &'static str {
         "refund_failed" => {
             "Stripe could not give the money back yet: the order is not cancelled. Try again in a moment."
         }
+        "refund_not_failed" => {
+            "Only a refund that failed at Stripe and is still owed is marked as paid back another way."
+        }
+        "paid_back_note_missing" => "Say how the money was paid back: a bank transfer, its date.",
+        "invalid_note" => "A note is at most 1,000 characters.",
         "not_cancellable" => "A fulfilled order cannot be cancelled.",
         "capture_pending" => "The payment is being taken: try again in a moment.",
         "cancellation_pending" => "The order is being cancelled.",

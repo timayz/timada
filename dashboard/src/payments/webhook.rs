@@ -53,6 +53,9 @@
 //! `refund.failed`, reconciled like `charge.refunded`: the order's refunds
 //! are brought in step with how Stripe says each stands, and a failed one
 //! is told to the merchants ([`refund_failures`](crate::refund_failures)).
+//! A refund made again in Stripe for the amount of one that failed is that
+//! one made good, recorded so (`Order::RefundMadeGood`) rather than as a
+//! second refund (#1162).
 //! The sweep reads the refunds an order still waits for the same way, were
 //! Stripe's word never to come.
 //!
@@ -657,7 +660,11 @@ pub(super) async fn reconcile_return(
 /// Brings the refunds of the order made from `cart_id` in step with the
 /// ones Stripe holds for `payment_id`: one the order does not know yet is
 /// recorded, made or on its way, and one it knows moves to how Stripe says
-/// it stands now (made, or failed). A failed refund the order never knew
+/// it stands now (made, or failed). One it does not know, of the amount of
+/// a refund of its own that failed and is still owed, is that refund made
+/// good (#1162: the merchant refunded the payment again in Stripe), not a
+/// refund of its own: nothing is counted twice and no second credit note
+/// is issued. A failed refund the order never knew
 /// (made by hand in Stripe, where the merchant is told) moved no money and
 /// is left out. A payment that never became the cart's order was given
 /// back from the cart, if at all: the refund it went back by is brought in
@@ -692,7 +699,7 @@ pub(super) async fn reconcile_refunds(
         .refunds_of(&account.secret_key, payment_id)
         .await?
     {
-        let known = order.refund_ids.contains(&refund.refund_id);
+        let known = order.knows_refund(&refund.refund_id);
         if !known && !refund.stands() {
             continue;
         }

@@ -3,9 +3,9 @@ use evento::{Executor, ProjectionAggregate, WriteError};
 use crate::aggregator::{
     CancellationRequested, Cancelled, CaptureFailed, CaptureRequested, CostsKept, Fulfilled,
     HoldLapseReminded, InvoicingFailed, InvoicingRequested, Paid, PaymentReleased, RefundAwaited,
-    RefundConfirmed, RefundFailed, RefundFailureTold, RefundRequested, Refunded, SettledOutside,
-    SupplierOrderRefused, SupplierOrderRuledOut, SupplierOrderStarted, SupplierOrderUncertain,
-    UnsentGoodsTold,
+    RefundConfirmed, RefundFailed, RefundFailureTold, RefundMadeGood, RefundPaidBack,
+    RefundRequested, Refunded, SettledOutside, SupplierOrderRefused, SupplierOrderRuledOut,
+    SupplierOrderStarted, SupplierOrderUncertain, UnsentGoodsTold,
 };
 use crate::error::OrderError;
 use crate::value_object::{
@@ -1006,7 +1006,12 @@ impl<E: Executor> super::Command<E> {
     /// so. One it knows moves on: an awaited one is made or fails, a made
     /// one may still fail. Nothing goes back: a failed refund stays failed,
     /// a made one is never awaited again, and the same word twice is a
-    /// no-op.
+    /// no-op. One the order does not know, of the amount of a refund that
+    /// failed and was not paid back yet, is that refund made good
+    /// (`RefundMadeGood`: a merchant refunded the payment again at the
+    /// provider) rather than a refund of its own, unless a refund of that
+    /// amount is being asked for through timada; and were it to fail in
+    /// turn, the refund it made good is failed again.
     pub async fn record_refund_as(
         &self,
         actor: &str,
@@ -1025,6 +1030,51 @@ impl<E: Executor> super::Command<E> {
             routing_key,
         )
         .await
+    }
+
+    /// Records that the money of a refund that failed was sent to the
+    /// shopper another way, with the member's word of how (`note`, which
+    /// must say something: `PaidBackNoteMissing`; at most
+    /// [`MAX_NOTE_LEN`](crate::MAX_NOTE_LEN) characters, `InvalidNote`).
+    /// No money moves and no document is issued. Said twice is a no-op;
+    /// refused for a refund the order does not hold as failed
+    /// (`RefundNotFailed`): one made, on its way, or unknown.
+    pub async fn mark_refund_paid_back(
+        &self,
+        actor: &str,
+        order_id: &str,
+        refund_id: &str,
+        note: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), OrderError> {
+        let Some(note) = normalize_note(Some(note))? else {
+            return Err(OrderError::PaidBackNoteMissing);
+        };
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            match order.refund(refund_id).map(|refund| refund.standing) {
+                Some(RefundStanding::PaidBack) => return Ok(()),
+                Some(RefundStanding::Failed) => {}
+                _ => return Err(OrderError::RefundNotFailed),
+            }
+            let written = order
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&RefundPaidBack {
+                    refund_id: refund_id.to_owned(),
+                    note: note.clone(),
+                    paid_back_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(()),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
     }
 
     /// Takes the telling of the merchants that the refund failed, before
@@ -1084,15 +1134,48 @@ impl<E: Executor> super::Command<E> {
                 refund_id: refund_id.to_owned(),
                 awaited_by: actor.to_owned(),
             };
-            let failed = |reason: &Option<String>, amount_cents| RefundFailed {
+            let failed_of = |refund_id: &str, reason: &Option<String>, amount_cents| RefundFailed {
                 refund_id: refund_id.to_owned(),
                 amount_cents,
                 reason: reason.clone(),
                 failed_by: actor.to_owned(),
             };
+            let failed =
+                |reason: &Option<String>, amount_cents| failed_of(refund_id, reason, amount_cents);
             let mut write = order.write()?;
             write.routing_key_opt(routing_key.clone());
             match (known, progress) {
+                // A second refund taken as a failed one made good (#1162):
+                // nothing of its own to move on. Were it to fail in turn,
+                // the refund it made good is failed again.
+                (None, _) if order.knows_refund(refund_id) => {
+                    match (order.refund_made_good_by(refund_id), progress) {
+                        (Some(original), RefundProgress::Failed { reason }) => {
+                            write.event(&failed_of(
+                                &original.refund_id,
+                                reason,
+                                original.amount_cents,
+                            ));
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                // One the order does not know, of the amount of a refund
+                // that failed and is still owed: the merchant refunded the
+                // payment again at the provider. The failed one made good,
+                // not a refund of its own.
+                (None, RefundProgress::Made | RefundProgress::Awaited)
+                    if order.failed_refund_of(amount_cents).is_some() =>
+                {
+                    let Some(original) = order.failed_refund_of(amount_cents) else {
+                        return Ok(false);
+                    };
+                    write.event(&RefundMadeGood {
+                        refund_id: original.refund_id.clone(),
+                        by_refund_id: refund_id.to_owned(),
+                        made_good_by: actor.to_owned(),
+                    });
+                }
                 (None, _) => {
                     write.event(&Refunded {
                         payment_id: order.payment.payment_id.clone(),
