@@ -23,6 +23,15 @@
 //! there by hand since is left alone, and the proposal says so. A product
 //! to keep out of ads is marked in the catalog, and the feed says so: it
 //! is never removed from the shop.
+//!
+//! A country whose campaign shows a feed of its own is judged on what the
+//! ads sold in that country, and a product that cost clicks there and that
+//! no ad sold there is proposed to be kept out of that country's ads alone
+//! (`{product}@DE`, #1218): its feed marks it, the other countries' do
+//! not, so a product that sells in France stays in France's ads. The
+//! campaign made before each country had its own, and a shop with one
+//! feed for every country, have one mark for all: there a product is
+//! judged on what it sold everywhere.
 
 use std::collections::BTreeMap;
 
@@ -54,6 +63,7 @@ use crate::cluster::Executor;
 use crate::db::Db;
 use crate::google::Google;
 use crate::proposals::{Catalog, Draft, Refusal, Subject, prepare};
+use crate::sales_report::{Paid, paid_of};
 use timada_google::tuning_id_of;
 
 /// The cursor identity of the subscription, in the store.
@@ -191,13 +201,29 @@ pub async fn subject(
         })
     };
     if kind == KIND_ADS_EXCLUSION {
-        let product = Catalog::new(store.clone(), tenant_id)
-            .load_product(subject_id)
-            .await?;
-        return Ok(product.and_then(|product| {
+        // In one country's ads (`{product}@DE`), or in every country's.
+        let (product_id, country) = in_country(subject_id);
+        let catalog = Catalog::new(store.clone(), tenant_id);
+        let Some(product) = catalog.load_product(product_id).await? else {
+            return Ok(None);
+        };
+        let Some(country) = country else {
             let held = if product.out_of_ads { KEPT_OUT } else { SHOWN };
-            one(product.name, TUNED_ADS, held.to_owned())
-        }));
+            return Ok(one(product.name, TUNED_ADS, held.to_owned()));
+        };
+        // Kept out of every country's is kept out of this one's.
+        let out = product.out_of_ads
+            || catalog
+                .load_ads_countries(product_id)
+                .await?
+                .iter()
+                .any(|held| held == country);
+        let held = if out { KEPT_OUT } else { SHOWN };
+        return Ok(one(
+            format!("{} · {country}", product.name),
+            TUNED_ADS,
+            held.to_owned(),
+        ));
     }
     let Some((campaign, about, country)) = campaign_about(store, tenant_id, subject_id).await?
     else {
@@ -263,9 +289,26 @@ pub async fn apply(
     let actor = proposal.answered_by.as_str();
     let subject_id = proposal.subject_id.as_str();
     if proposal.kind == KIND_ADS_EXCLUSION {
-        let done = Catalog::new(store.clone(), tenant_id)
-            .set_product_in_ads(actor, subject_id, change.after == SHOWN)
-            .await;
+        let catalog = Catalog::new(store.clone(), tenant_id);
+        let in_ads = change.after == SHOWN;
+        let done = match in_country(subject_id) {
+            (product_id, Some(country)) => {
+                // The mark about every country stands over a country's.
+                let everywhere = catalog
+                    .load_product(product_id)
+                    .await?
+                    .is_some_and(|product| product.out_of_ads);
+                if in_ads && everywhere {
+                    return refused(
+                        "The product is kept out of every country's ads: let it back in on its own page first.",
+                    );
+                }
+                catalog
+                    .set_product_in_ads_in(actor, product_id, country, in_ads)
+                    .await
+            }
+            (product_id, None) => catalog.set_product_in_ads(actor, product_id, in_ads).await,
+        };
         return match done {
             Ok(()) => Ok(Made::Done),
             Err(err) if err.is_store_fault() => Err(err.into()),
@@ -570,6 +613,13 @@ const CATEGORY_SALES_TO_TELL: i64 = 3;
 pub(crate) struct CountryEvens {
     products: BTreeMap<String, i64>,
     categories: BTreeMap<String, i64>,
+    /// How many of each product the orders that came from an ad of Google
+    /// Ads bought there, whatever they were paid in and whether or not
+    /// they know what they left: what tells a product no ad sold there
+    /// from one that did (#1218). Unlike the break-evens, the orders no ad
+    /// brought are not counted, as they are not in the shop's own count:
+    /// they say nothing of what the clicks are worth.
+    sold: BTreeMap<String, i64>,
 }
 
 impl CountryEvens {
@@ -593,7 +643,11 @@ impl CountryEvens {
         }
         // A product's rows are a channel each: added up by currency first.
         let mut by_currency: BTreeMap<(String, String), (i64, i64, i64)> = BTreeMap::new();
+        let mut sold: BTreeMap<String, i64> = BTreeMap::new();
         for row in timada_orders::sales_by_product_in(db, tenant_id, period, country).await? {
+            if paid_of(row.source.as_deref()) == Paid::GoogleAds {
+                *sold.entry(row.product_id.clone()).or_default() += row.quantity;
+            }
             let sum = by_currency
                 .entry((row.product_id, row.currency))
                 .or_default();
@@ -631,6 +685,7 @@ impl CountryEvens {
         Ok(Self {
             products: told(products, 1),
             categories: told(categories, CATEGORY_SALES_TO_TELL),
+            sold,
         })
     }
 }
@@ -718,13 +773,34 @@ pub(crate) async fn prepare_round(
     let report =
         crate::sales_report::ad_report(db, Some(rates), tenant_id, period, &first, &last).await?;
     let items = timada_catalog::feed_items(db, tenant_id).await?;
+    // The country the campaign was made for, which is not always the one
+    // it stands for (`country`, never empty): the first campaign, made
+    // before each country had its own, names none wherever it shows.
+    let named = campaign.country();
     // What the campaign's own country says of its break-evens: a category
     // that loses money there is not bid up on what it earns in another
-    // (#1101). The first campaign, made before each country had its own,
-    // names none and is held to the shop's.
-    let there = match country.as_str() {
+    // (#1101). The first campaign names none and is held to the shop's.
+    let there = match named {
         "" => CountryEvens::default(),
         country => CountryEvens::read(db, tenant_id, period, country).await?,
+    };
+    // Whether a product may be kept out of this country's ads alone: the
+    // country has feeds of its own, which carry its mark. The campaign
+    // made before each country had its own shows every feed, and a shop
+    // that never chose its languages has one feed for every country:
+    // there the mark is the product's, for all of them (#1218).
+    let apart = match named {
+        "" => false,
+        country => match timada_tenancy::Command(store.clone())
+            .load_tenant_any(tenant_id)
+            .await?
+        {
+            Some(shop) => crate::feed::markets_of(store, &shop)
+                .await?
+                .iter()
+                .any(|market| market.country == country),
+            None => false,
+        },
     };
     // How many break-evens were the country's own, and the shop's.
     let (mut own, mut shops) = (0usize, 0usize);
@@ -792,10 +868,16 @@ pub(crate) async fn prepare_round(
                 ProductFigures {
                     product_id: product_id.to_owned(),
                     name: name.to_owned(),
-                    // Over every country: a product kept out of ads is
-                    // kept out of every country's, so one that sells
-                    // anywhere is not one that never sold.
-                    sold: sold.map_or(0, |row| row.quantity),
+                    // What the ads sold in this country, when the product
+                    // may be kept out of its ads alone. Otherwise over
+                    // every country: kept out, it is kept out of every
+                    // country's, so one that sells anywhere is not one
+                    // that never sold.
+                    sold: if apart {
+                        there.sold.get(product_id).copied().unwrap_or(0)
+                    } else {
+                        sold.map_or(0, |row| row.quantity)
+                    },
                     break_even,
                     ..ProductFigures::default()
                 },
@@ -868,7 +950,9 @@ pub(crate) async fn prepare_round(
 
     // Sales no rate counts: a product that sold only in them reads as
     // never sold, so no product is kept out of ads on this round's word.
-    if !report.left_out.is_empty() {
+    // A country judged on its own deliveries counts units, whatever they
+    // were paid in: nothing is left out of those.
+    if !apart && !report.left_out.is_empty() {
         round
             .suggestions
             .retain(|suggestion| suggestion.field != TUNED_ADS);
@@ -895,9 +979,13 @@ pub(crate) async fn prepare_round(
                 kind,
                 Draft {
                     kind: kind.to_owned(),
-                    // A device and a search are a country's; a product is
-                    // kept out of the feed, so out of every country's ads.
+                    // A device and a search are a country's; so is a
+                    // product kept out, where the country's feed is its
+                    // own. Otherwise it is kept out of every country's.
                     subject_id: match kind {
+                        KIND_ADS_EXCLUSION if apart => {
+                            format!("{}@{country}", suggestion.subject_id)
+                        }
                         KIND_ADS_EXCLUSION => suggestion.subject_id.clone(),
                         _ if suggestion.subject_id.starts_with(GROUP_PREFIX) => {
                             suggestion.subject_id.clone()
@@ -1008,7 +1096,7 @@ pub(crate) async fn prepare_round(
         }
     }
     // Which sales the round was held to (#1101).
-    if country.is_empty() {
+    if named.is_empty() {
         if countries > 1 {
             round.notes.push(
                 "This campaign names no country: the break-even of a category or a product is the shop's, over every country it sells in. A product kept out of ads is kept out in every country."
@@ -1030,10 +1118,20 @@ pub(crate) async fn prepare_round(
                 "{own} of the break-evens are {name}'s own, from the orders delivered there over these days; the other {shops} are the shop's, over every country it sells in, for what sold too little in {name} to tell."
             ),
         };
-        if !said.is_empty() {
-            round.notes.push(format!(
-                "{said} What a product sold is counted over every country: one kept out of ads is kept out of every country's."
-            ));
+        let sold = if apart {
+            format!(
+                "What a product sold is counted in {name} alone: one that cost clicks there and that no ad sold there is proposed to be kept out of {name}'s ads alone, and stays in the other countries'."
+            )
+        } else {
+            "What a product sold is counted over every country: the shop has one feed for all of them, so one kept out of ads is kept out of every country's."
+                .to_owned()
+        };
+        // A note each: the two in one pass what a round keeps of a note,
+        // and its end is cut.
+        if apart || !said.is_empty() {
+            round
+                .notes
+                .extend([said, sold].into_iter().filter(|note| !note.is_empty()));
         }
     }
     let prepared = proposals.len();

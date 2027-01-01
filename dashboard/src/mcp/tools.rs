@@ -428,7 +428,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_product",
-        description: "One product as the shop holds it: its texts, what search engines show, its categories, the facts of its table (attributes), the ways it varies (options) and for each variant its price, the value it takes of each option, its code, its picture, whether it is on sale and in stock and what it costs the shop; its pictures with their addresses and what each is said to show; the supplier's item it came from; whether it is kept out of ads; and for each thing it sells what it leaves and the return on ad spend at which an ad pays for itself, when its cost is known, for a draft too; and the same in each country the shop prices apart or said the costs of (`margins_by_country`): at the price paid there, with the VAT and the costs of a sale there, in the product's currency.",
+        description: "One product as the shop holds it: its texts, what search engines show, its categories, the facts of its table (attributes), the ways it varies (options) and for each variant its price, the value it takes of each option, its code, its picture, whether it is on sale and in stock and what it costs the shop; its pictures with their addresses and what each is said to show; the supplier's item it came from; whether it is kept out of ads, in every country (`kept_out_of_ads`) or in some only (`kept_out_of_ads_in`); and for each thing it sells what it leaves and the return on ad spend at which an ad pays for itself, when its cost is known, for a draft too; and the same in each country the shop prices apart or said the costs of (`margins_by_country`): at the price paid there, with the VAT and the costs of a sale there, in the product's currency.",
         permissions: &[PERMISSION_PRODUCTS_READ],
         writes: false,
         arguments: &[SHOP, ("product_id", "string", true, "The product's id.")],
@@ -934,12 +934,18 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_ads_exclusion",
-        description: "Prepares keeping a product out of ads for a person to approve. The product stays in the shop; once approved the shopping feed says campaigns leave it out, in every country: the feeds share the mark. For every product of a category at once, propose_category_change takes kept_out_of_ads.",
+        description: "Prepares keeping a product out of ads for a person to approve. The product stays in the shop; once approved the shopping feed says campaigns leave it out. With country, in that country's ads alone: its own feeds mark it and the other countries' go on showing it, for a product that costs its clicks there and sells elsewhere (a shop with one feed for every country has no feed to mark: leave country out there). Without, in every country. For every product of a category at once, propose_category_change takes kept_out_of_ads.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
             SHOP,
             ("product_id", "string", true, "The product's id."),
+            (
+                "country",
+                "string",
+                false,
+                "Two letters, as DE: keep it out of this country's ads alone. Left out, out of every country's.",
+            ),
             REASON,
         ],
     },
@@ -2801,9 +2807,23 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             proposed(caller, tenant_id, draft).await?
         }
         "propose_ads_exclusion" => {
+            let product_id = needed(arguments, "product_id")?;
+            let subject_id = match text(arguments, "country") {
+                None => product_id.to_owned(),
+                Some(given) => {
+                    let country = given.trim().to_ascii_uppercase();
+                    if timada_google::geo_target_of(&country).is_none() {
+                        return Err(Refused::Arguments(
+                            "« country » is two letters, as DE, of a country Google Ads shows in."
+                                .to_owned(),
+                        ));
+                    }
+                    format!("{product_id}@{country}")
+                }
+            };
             let draft = Draft {
                 kind: KIND_ADS_EXCLUSION.to_owned(),
-                subject_id: needed(arguments, "product_id")?.to_owned(),
+                subject_id,
                 values: vec![(TUNED_ADS.to_owned(), KEPT_OUT.to_owned())],
                 reason: needed(arguments, "reason")?.to_owned(),
                 ..Draft::default()

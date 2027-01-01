@@ -336,19 +336,23 @@ impl Rig {
         now: u64,
         rates: &timada_invoicing::rates::RateTable,
     ) -> Vec<ProposalState> {
+        self.round_on(&self.tuning(), now, rates).await
+    }
+
+    /// The same, for the campaign the stream `id` tunes.
+    async fn round_on(
+        &self,
+        id: &str,
+        now: u64,
+        rates: &timada_invoicing::rates::RateTable,
+    ) -> Vec<ProposalState> {
         self.connections()
-            .request_round(ALICE, &self.tuning(), &self.shop)
+            .request_round(ALICE, id, &self.shop)
             .await
             .unwrap();
-        prepare_round(
-            &self.store,
-            (&self.db, rates),
-            &self.shop,
-            &self.tuning(),
-            now,
-        )
-        .await
-        .unwrap();
+        prepare_round(&self.store, (&self.db, rates), &self.shop, id, now)
+            .await
+            .unwrap();
         self.catch_up().await;
         let waiting = waiting_proposals(
             &self.db,
@@ -363,6 +367,18 @@ impl Rig {
             proposals.push(self.proposal(&row.id).await);
         }
         proposals
+    }
+
+    /// What the last round of the stream `id` left alone, and why.
+    async fn notes(&self, id: &str) -> Vec<String> {
+        self.connections()
+            .load_tuning(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_round
+            .unwrap()
+            .notes
     }
 
     async fn proposal(&self, id: &str) -> ProposalState {
@@ -870,15 +886,18 @@ async fn a_countrys_campaign_is_tuned_alone() {
     let last = round.last_round.unwrap();
     assert_eq!(last.error, None);
     // The round says whose break-evens it was held to (#1101): Germany's
-    // own, from what was delivered there.
-    assert!(
-        last.notes
-            .iter()
-            .any(|note| note.starts_with("Every break-even is Germany's own")
-                && note.contains("counted over every country")),
-        "{:?}",
-        last.notes
-    );
+    // own, from what was delivered there. Its one feed is every country's:
+    // so is what a product sold.
+    for said in [
+        "Every break-even is Germany's own",
+        "What a product sold is counted over every country",
+    ] {
+        assert!(
+            last.notes.iter().any(|note| note.starts_with(said)),
+            "{said}: {:?}",
+            last.notes
+        );
+    }
     // France's rounds are where they were: none asked for.
     assert!(
         connections
@@ -980,6 +999,288 @@ async fn delivered(
         )
         .await
         .unwrap();
+}
+
+/// Says that an ad of Google Ads brought the order `order`.
+async fn from_an_ad(rig: &Rig, order: &str) {
+    rig.db
+        .execute(
+            "UPDATE orders_sales SET source = 'google / cpc'
+             WHERE tenant_id = ?1 AND order_id = ?2",
+            (rig.shop.as_str(), order),
+        )
+        .await
+        .unwrap();
+}
+
+/// The shop chooses its language and delivers to `countries`: it has a
+/// feed for each.
+async fn feeds_for(rig: &Rig, countries: &[&str]) {
+    timada_pages::Command::new(rig.store.clone(), &rig.shop)
+        .set_languages(ALICE, "fr", &[])
+        .await
+        .unwrap();
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .add_shipping_method(
+            ALICE,
+            timada_orders::NewShippingMethod {
+                name: "Colis".to_owned(),
+                price_cents: 490,
+                currency: "EUR".to_owned(),
+                countries: countries.iter().map(|code| (*code).to_owned()).collect(),
+                free_above_cents: None,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// The campaign the shop was given before each country had its own, number
+/// 500 at Google Ads: it shows in `countries` (`BE, DE`), and the tree got
+/// 160 clicks there as well. The stream that tunes it.
+async fn first_campaign(rig: &Rig, countries: &str) -> String {
+    use timada_google::aggregator::{CampaignCreated, CampaignSetting};
+    let settings = [
+        (timada_google::CAMPAIGN_NAME, "Shopping"),
+        (CAMPAIGN_DAILY_BUDGET, "10"),
+        (CAMPAIGN_BID, "0.30"),
+        (timada_google::CAMPAIGN_COUNTRIES, countries),
+        (CAMPAIGN_START, START_LIVE),
+        (CAMPAIGN_AD_GROUPS, "01CAT Arbres"),
+    ];
+    let mut write = evento::append(timada_google::campaign_stream_id(
+        &rig.shop,
+        CAMPAIGN_SHOPPING,
+    ));
+    write.original_version(0);
+    write.event(&CampaignCreated {
+        tenant_id: rig.shop.clone(),
+        customer_id: ACCOUNT.to_owned(),
+        kind: CAMPAIGN_SHOPPING.to_owned(),
+        campaign_id: "500".to_owned(),
+        name: "Shopping".to_owned(),
+        settings: settings
+            .into_iter()
+            .map(|(field, value)| CampaignSetting {
+                field: field.to_owned(),
+                value: value.to_owned(),
+            })
+            .collect(),
+        ad_groups: vec![CampaignAdGroup {
+            ad_group_id: "801".into(),
+            category_id: "01CAT".into(),
+            name: "Arbres".into(),
+        }],
+        live: true,
+        proposal_id: "proposal-first".to_owned(),
+        created_by: ALICE.to_owned(),
+    });
+    write.commit(&rig.store).await.unwrap();
+    rig.connections()
+        .record_ads_day(
+            "reader",
+            &rig.shop,
+            ACCOUNT,
+            AdsDayReport {
+                day: timada_core::civil::format_date(rig.now - 2 * DAY),
+                currency: "EUR".into(),
+                campaigns: vec![AdsCampaignRow {
+                    campaign_id: "500".into(),
+                    name: "Shopping".into(),
+                    device: "desktop".into(),
+                    numbers: numbers(160, 8, 0),
+                }],
+                ad_groups: vec![AdsAdGroupRow {
+                    campaign_id: "500".into(),
+                    ad_group_id: "801".into(),
+                    name: "Arbres".into(),
+                    numbers: numbers(160, 8, 0),
+                }],
+                products: vec![AdsProductRow {
+                    item_id: rig.tree.to_lowercase(),
+                    campaign_id: "500".into(),
+                    ad_group_id: "801".into(),
+                    numbers: numbers(160, 8, 0),
+                }],
+                terms: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    rig.catch_up().await;
+    timada_google::tuning_id(&rig.shop)
+}
+
+/// A country whose feeds are its own is judged on what the ads sold there,
+/// and keeps a product out of its own ads alone (#1218): the tree that
+/// cost France 160 clicks and that no ad sold there is one they sell in
+/// Germany, so it leaves France's ads and stays in Germany's.
+#[tokio::test]
+async fn a_product_that_sells_elsewhere_is_kept_out_of_one_countrys_ads() {
+    let rig = Rig::new().await;
+    feeds_for(&rig, &["FR", "DE"]).await;
+    // An ad sold two of them in Germany; none in France.
+    delivered(&rig, "de-1", ("DE", "EUR"), &rig.tree, (2, 6_000, None)).await;
+    from_an_ad(&rig, "de-1").await;
+
+    let proposals = rig.round(rig.now).await;
+    let subject = format!("{}@FR", rig.tree);
+    let drained = about(&proposals, &subject);
+    assert_eq!(drained.kind, KIND_ADS_EXCLUSION);
+    assert_eq!(drained.subject_name, "Arbre à chat XXL · FR");
+    assert_eq!(
+        (
+            drained.changes[0].before.as_str(),
+            drained.changes[0].after.as_str()
+        ),
+        (SHOWN, KEPT_OUT)
+    );
+    // Nothing about every country at once.
+    assert!(
+        proposals
+            .iter()
+            .all(|proposal| proposal.subject_id != rig.tree),
+        "{proposals:#?}"
+    );
+    let notes = rig.notes(&rig.tuning()).await;
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("kept out of France's ads alone")),
+        "{notes:?}"
+    );
+
+    let applied = rig.approved(drained).await;
+    assert_eq!(applied.status, ProposalStatus::Applied, "{}", applied.note);
+    let catalog = Catalog::new(rig.store.clone(), &rig.shop);
+    assert_eq!(
+        catalog.load_ads_countries(&rig.tree).await.unwrap(),
+        vec!["FR".to_owned()]
+    );
+    // The product's own mark, about every country, was not touched: the
+    // feeds of the other countries go on showing it.
+    let product = catalog.load_product(&rig.tree).await.unwrap().unwrap();
+    assert!(!product.out_of_ads);
+    assert!(rig.mutations().is_empty());
+
+    // The numbers still hold it: the next round does not propose it again.
+    let next = rig.round(rig.now).await;
+    assert!(
+        next.iter().all(|proposal| proposal.subject_id != subject),
+        "{next:#?}"
+    );
+}
+
+/// What keeps a product in a country's ads is what they sold there. Two
+/// trees France bought without an ad say nothing of what its 160 clicks
+/// are worth; two that came from one do.
+#[tokio::test]
+async fn a_sale_no_ad_brought_does_not_keep_a_product_in_a_countrys_ads() {
+    for brought in [false, true] {
+        let rig = Rig::new().await;
+        feeds_for(&rig, &["FR", "DE"]).await;
+        delivered(&rig, "fr-1", ("FR", "EUR"), &rig.tree, (2, 6_000, None)).await;
+        if brought {
+            from_an_ad(&rig, "fr-1").await;
+        }
+        let proposals = rig.round(rig.now).await;
+        let subject = format!("{}@FR", rig.tree);
+        assert_eq!(
+            proposals
+                .iter()
+                .any(|proposal| proposal.subject_id == subject),
+            !brought,
+            "brought by an ad: {brought}, {proposals:#?}"
+        );
+    }
+}
+
+/// The campaign made before each country had its own names none, whichever
+/// it stands for, and shows every feed: a product is judged on what the
+/// ads sold in every country, and is kept out of all of them at once.
+#[tokio::test]
+async fn the_campaign_that_names_no_country_keeps_one_mark_for_all() {
+    for sold in [false, true] {
+        let rig = Rig::new().await;
+        feeds_for(&rig, &["FR", "BE", "DE"]).await;
+        // France has a campaign of its own: this one stands for Belgium,
+        // the first country it shows in.
+        let first = first_campaign(&rig, "BE, DE").await;
+        if sold {
+            delivered(&rig, "de-1", ("DE", "EUR"), &rig.tree, (2, 6_000, None)).await;
+            from_an_ad(&rig, "de-1").await;
+        }
+        let proposals = rig
+            .round_on(
+                &first,
+                rig.now,
+                &timada_invoicing::rates::RateTable::default(),
+            )
+            .await;
+        let kept_out: Vec<&str> = proposals
+            .iter()
+            .filter(|proposal| proposal.kind == KIND_ADS_EXCLUSION)
+            .map(|proposal| proposal.subject_id.as_str())
+            .collect();
+        // Not `{tree}@BE`, and nothing for one an ad sold in Germany.
+        if sold {
+            assert!(kept_out.is_empty(), "{kept_out:?}");
+        } else {
+            assert_eq!(kept_out, [rig.tree.as_str()]);
+        }
+        let notes = rig.notes(&first).await;
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.starts_with("This campaign names no country")),
+            "{notes:?}"
+        );
+    }
+}
+
+/// What a round says of its break-evens and of what a product sold are a
+/// note each: in one, they passed what a round keeps of a note, and the
+/// end was cut in the middle of a word.
+#[tokio::test]
+async fn what_a_round_says_of_its_sales_is_kept_whole() {
+    let rig = Rig::new().await;
+    feeds_for(&rig, &["FR", "DE"]).await;
+    // Three of the category's products sold in France: its own break-even.
+    rig.db
+        .execute(
+            "INSERT INTO catalog_product_categories (tenant_id, product_id, category_id)
+             VALUES (?1, 'griffoir', '01CAT')",
+            (rig.shop.as_str(),),
+        )
+        .await
+        .unwrap();
+    delivered(
+        &rig,
+        "fr-1",
+        ("FR", "EUR"),
+        "griffoir",
+        (3, 9_000, Some(3_000)),
+    )
+    .await;
+    rig.round(rig.now).await;
+    let notes = rig.notes(&rig.tuning()).await;
+    for (starts, ends) in [
+        (
+            "Every break-even is France's own",
+            "for 1 they left before ads.",
+        ),
+        (
+            "What a product sold is counted in France alone",
+            "stays in the other countries'.",
+        ),
+    ] {
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.starts_with(starts) && note.ends_with(ends)),
+            "{starts}: {notes:#?}"
+        );
+    }
 }
 
 /// A country's break-evens are told by what was delivered there alone

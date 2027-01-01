@@ -973,6 +973,34 @@ pub mod country_cost {
     }
 }
 
+/// The events of the countries a product is kept out of the ads of, in
+/// their own module: the macro names an event struct after its variant.
+pub mod product_ads {
+    /// The countries whose campaigns leave one product out: one stream per
+    /// product, with the deterministic id
+    /// [`product_ads_id`](crate::product_ads_id). Away from the product's
+    /// own stream, which a storefront reads and whose `AdsExcluded` is
+    /// about every country at once: a product that costs its clicks in one
+    /// country may sell in another (#1218).
+    #[evento::aggregate(name = "timada-catalog/ProductAds")]
+    pub enum ProductAds {
+        /// The campaigns of `country` (two letters, upper case) are to
+        /// leave the product out: that country's feeds say so on the
+        /// label for campaigns, the other countries' do not.
+        ExcludedIn {
+            product_id: String,
+            country: String,
+            excluded_by: String,
+        },
+        /// The product may be advertised in `country` again.
+        AllowedIn {
+            product_id: String,
+            country: String,
+            allowed_by: String,
+        },
+    }
+}
+
 /// The events of the countries a shop prices apart, in their own module:
 /// the macro names an event struct after its variant.
 pub mod market {

@@ -829,3 +829,104 @@ async fn what_a_language_does_not_say_yet_is_listed_by_name() {
         );
     }
 }
+
+/// A product is kept out of one country's ads and no other's (#1218): the
+/// country's feed reads the mark by an index, and it goes with the
+/// product.
+#[tokio::test]
+async fn a_product_is_kept_out_of_one_countrys_ads() {
+    use timada_catalog::{CatalogError, PRODUCTS_OUT_OF_ADS_IN, products_out_of_ads_in};
+    let (executor, pool) = executor_with_pool().await;
+    let cmd = Command::new(executor.clone(), TENANT);
+    let tree = create_product(&cmd, "Cat Tree").await;
+    let bowl = create_product(&cmd, "Bowl").await;
+    assert!(cmd.load_ads_countries(&tree.id).await.unwrap().is_empty());
+    cmd.set_product_in_ads_in(ALICE, &tree.id, "de", false)
+        .await
+        .unwrap();
+    cmd.set_product_in_ads_in(ALICE, &tree.id, "GB", false)
+        .await
+        .unwrap();
+    cmd.set_product_in_ads_in(ALICE, &bowl.id, "DE", false)
+        .await
+        .unwrap();
+    // The same again writes nothing, and neither does letting it back
+    // where it never was out.
+    cmd.set_product_in_ads_in(ALICE, &tree.id, "DE", false)
+        .await
+        .unwrap();
+    cmd.set_product_in_ads_in(ALICE, &tree.id, "FR", true)
+        .await
+        .unwrap();
+    assert_eq!(
+        cmd.load_ads_countries(&tree.id).await.unwrap(),
+        vec!["DE".to_owned(), "GB".to_owned()]
+    );
+    // The product's own mark, about every country, is another matter.
+    assert!(
+        !cmd.load_product(&tree.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .out_of_ads
+    );
+    assert!(matches!(
+        cmd.set_product_in_ads_in(ALICE, &tree.id, "Germany", false)
+            .await,
+        Err(CatalogError::InvalidCountry)
+    ));
+    assert!(matches!(
+        cmd.set_product_in_ads_in(ALICE, "no-such-product", "DE", false)
+            .await,
+        Err(CatalogError::NotFound)
+    ));
+
+    catch_up(&executor, &pool).await;
+    let out = async |country: &str| {
+        products_out_of_ads_in(&pool, TENANT, country)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let mut both = vec![tree.id.clone(), bowl.id.clone()];
+    both.sort();
+    assert_eq!(out("DE").await, both);
+    assert_eq!(out("GB").await, vec![tree.id.clone()]);
+    assert!(out("FR").await.is_empty());
+    assert!(
+        products_out_of_ads_in(&pool, "another-tenant", "DE")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Let back in Germany, it stays out of the United Kingdom's.
+    cmd.set_product_in_ads_in(ALICE, &tree.id, "DE", true)
+        .await
+        .unwrap();
+    catch_up(&executor, &pool).await;
+    assert_eq!(out("DE").await, vec![bowl.id.clone()]);
+    assert_eq!(out("GB").await, vec![tree.id.clone()]);
+
+    let plan: Vec<(i64, i64, i64, String)> = pool
+        .fetch_all(
+            &format!("EXPLAIN QUERY PLAN {PRODUCTS_OUT_OF_ADS_IN}"),
+            (TENANT, "DE"),
+        )
+        .await
+        .unwrap();
+    let plan: Vec<String> = plan.into_iter().map(|(_, _, _, detail)| detail).collect();
+    assert!(
+        plan.iter().any(|step| step.contains("SEARCH"))
+            && !plan.iter().any(|step| step.contains("SCAN")),
+        "{}",
+        plan.join("\n")
+    );
+
+    // A product deleted for good takes its rows with it.
+    cmd.archive_product(ALICE, &bowl.id).await.unwrap();
+    cmd.delete_product(ALICE, &bowl.id).await.unwrap();
+    catch_up(&executor, &pool).await;
+    assert!(out("DE").await.is_empty());
+}

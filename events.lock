@@ -137,6 +137,8 @@ event timada-catalog/Product::VariantPriced { variant_id: String, amount_cents: 
 event timada-catalog/Product::VariantRemoved { variant_id: String, removed_by: String }
 event timada-catalog/Product::VariantSkuChanged { variant_id: String, sku: Option<String>, changed_by: String }
 event timada-catalog/Product::VariantsRepriced { prices: Vec<VariantPrice>, currency: String, repriced_by: String }
+event timada-catalog/ProductAds::AllowedIn { product_id: String, country: String, allowed_by: String }
+event timada-catalog/ProductAds::ExcludedIn { product_id: String, country: String, excluded_by: String }
 event timada-catalog/ProductCost::BorderFreeSet { product_id: String, free: bool, set_by: String }
 event timada-catalog/ProductCost::CostSet { product_id: String, amount_cents: Option<u64>, set_by: String }
 event timada-catalog/ProductCost::OwnCostsSet { product_id: String, shipping_cents: Option<u64>, import_cents: Option<u64>, set_by: String }

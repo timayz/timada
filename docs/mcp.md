@@ -157,7 +157,7 @@ with the right to approve does.
 | `propose_category_change` | A category's name, description, text below the products, search engines' title and description, the category above it, the questions its page answers, and whether campaigns show its products | `proposals:prepare`, `products:read` |
 | `propose_category_removal` | A category retired for good, once nothing live sits under it | `proposals:prepare`, `products:read` |
 | `propose_category` | A new category, created as a draft once approved | `proposals:prepare`, `products:read` |
-| `propose_ads_exclusion` | A product kept out of ads; it stays in the shop | `proposals:prepare`, `orders:read` |
+| `propose_ads_exclusion` | A product kept out of ads, in every country or with `country` in that one's alone; it stays in the shop | `proposals:prepare`, `orders:read` |
 | `fetch_keywords` | **Spends.** The keywords of one to five seeds, for a study of the key's user or one started here: on its own, narrowed from another (`narrowed_from`), or another made again for another country (`country_of`: up to twenty seeds as that country searches, the first five fetched now) | a key that may spend |
 | `draft_text` | **Spends.** The writer's texts for a product or a category, as the proposal the writer prepares | a key that may spend, `proposals:prepare`, `products:read` |
 | `draft_translation` | **Spends.** The writer's translation of a product, a category, a page or an article into one of the shop's other languages, as a proposal | a key that may spend, `proposals:prepare`; `products:read` or `pages:read` |

@@ -71,6 +71,7 @@ pub fn read_model_subscription<E: Executor>(db: Db) -> SubscriptionBuilder<E> {
         .handler(on_country_cost_event())
         .handler(on_country_delivery_event())
         .handler(on_country_delivery_defaults_event())
+        .handler(on_product_ads_event())
         .any_routing_key()
 }
 
@@ -268,6 +269,34 @@ async fn on_word_event<E: Executor>(
     )
     .await?;
     Ok(())
+}
+
+/// The countries a product is kept out of the ads of, its rows written
+/// whole.
+#[evento::subscription_all]
+async fn on_product_ads_event<E: Executor>(
+    context: &Context<'_, E>,
+    event: RawEvent<crate::aggregator::product_ads::ProductAds>,
+) -> anyhow::Result<()> {
+    let db: Db = context.extract();
+    let Some(state) = crate::command::product_ads_projection()
+        .load(&event.aggregate_id)
+        .tenant(&event.tenant)
+        .execute(context.executor)
+        .await?
+    else {
+        return Ok(());
+    };
+    if superseded(&event, state.aggregate_version) {
+        return Ok(());
+    }
+    crate::query::feed::settle_ads_countries(
+        &db,
+        &event.tenant,
+        &state.product_id,
+        &state.countries,
+    )
+    .await
 }
 
 /// What a supplier asks for a product delivered to a country, one row a
@@ -675,6 +704,7 @@ pub(crate) async fn delete_product_rows(
                 "DELETE FROM catalog_feed_products WHERE tenant_id = ?1 AND id = ?2",
                 "DELETE FROM catalog_product_costs WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_country_costs WHERE tenant_id = ?1 AND product_id = ?2",
+                "DELETE FROM catalog_country_ads WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_country_delivery WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_country_prices WHERE tenant_id = ?1 AND product_id = ?2",
                 "DELETE FROM catalog_products WHERE tenant_id = ?1 AND id = ?2",

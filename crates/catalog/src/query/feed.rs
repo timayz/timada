@@ -427,6 +427,59 @@ pub(crate) async fn settle_supplier_costs(
     Ok(())
 }
 
+/// Writes the countries a product is kept out of the ads of, whole: the
+/// rows it had go, the ones it has now come, in one transaction.
+pub(crate) async fn settle_ads_countries(
+    db: &Db,
+    tenant_id: &str,
+    product_id: &str,
+    countries: &BTreeSet<String>,
+) -> Result<()> {
+    let countries: Vec<String> = countries.iter().cloned().collect();
+    let env = (tenant_id, product_id, countries);
+    db.write(&env, |tx, (tenant_id, product_id, countries)| {
+        Box::pin(async move {
+            execute(
+                tx,
+                "DELETE FROM catalog_country_ads WHERE tenant_id = ?1 AND product_id = ?2",
+                (*tenant_id, *product_id),
+            )
+            .await?;
+            for country in countries {
+                execute(
+                    tx,
+                    "INSERT INTO catalog_country_ads (tenant_id, country, product_id)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT (tenant_id, country, product_id) DO NOTHING",
+                    (*tenant_id, country.as_str(), *product_id),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// See [`products_out_of_ads_in`]: a seek on the table's key.
+pub const PRODUCTS_OUT_OF_ADS_IN: &str = "SELECT product_id FROM catalog_country_ads
+     WHERE tenant_id = ?1 AND country = ?2";
+
+/// The products the campaigns of `country` (two letters, upper case)
+/// leave out, by id, as the read model has them: what that country's feed
+/// marks on its label for campaigns. Those kept out of every country's ads
+/// are the product's own mark, not here.
+pub async fn products_out_of_ads_in(
+    db: &Db,
+    tenant_id: &str,
+    country: &str,
+) -> Result<BTreeSet<String>> {
+    let rows: Vec<(String,)> = db
+        .fetch_all(PRODUCTS_OUT_OF_ADS_IN, (tenant_id, country))
+        .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
 /// What a supplier asks for a product delivered to `country`, as the read
 /// model has it; `None` while no read said. A seek a product.
 pub async fn supplier_costs(
@@ -682,6 +735,10 @@ pub struct FeedAds {
     pub label: usize,
     /// The categories campaigns leave out, by id.
     pub categories: BTreeSet<String>,
+    /// The products the campaigns of the feed's own country leave out, by
+    /// id, whatever the other countries do (#1218). The shop's own feed,
+    /// which is for no country, has the ones its home country leaves out.
+    pub products: BTreeSet<String>,
 }
 
 /// What the feed's label for campaigns says of a product filed first
@@ -694,9 +751,11 @@ pub fn ads_category_label(category_id: &str) -> String {
 
 impl FeedAds {
     /// Whether campaigns leave `product` out: it is kept out of ads
-    /// itself, or its main category is.
+    /// itself, in every country or in this feed's, or its main category
+    /// is.
     fn leaves_out(&self, product: &FeedProduct) -> bool {
         product.out_of_ads
+            || self.products.contains(&product.id)
             || product
                 .categories
                 .first()
@@ -1712,6 +1771,7 @@ mod tests {
         shop.ads = Some(FeedAds {
             label: 0,
             categories: BTreeSet::from(["01GLOVES".to_owned()]),
+            products: BTreeSet::new(),
         });
         let mut product = mug();
         product.categories = vec!["01GLOVES".into(), "01OTHER".into()];
@@ -1734,6 +1794,24 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains("high margin"), "{out}");
+
+        // A product this feed's country keeps out says so here, whatever
+        // its category; the feed of a country that does not, or of none,
+        // says its category (#1218).
+        let mut there = shop.clone();
+        if let Some(ads) = &mut there.ads {
+            ads.products.insert(product.id.clone());
+        }
+        let out = items(&product, &there);
+        assert!(
+            out.contains("<g:custom_label_0>no_ads</g:custom_label_0>"),
+            "{out}"
+        );
+        let out = items(&product, &shop);
+        assert!(
+            out.contains("<g:custom_label_0>01other</g:custom_label_0>"),
+            "{out}"
+        );
 
         // A product kept out itself says so whatever its category.
         product.out_of_ads = true;
