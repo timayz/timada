@@ -256,6 +256,21 @@ pub const MIGRATIONS: Migrations<'static> = Migrations::new(
             PRIMARY KEY (tenant_id, country)
         );",
         ),
+        // The countries a product is kept out of the ads of, a row a
+        // country and a product: what the feed of that country marks on
+        // its label for campaigns (#1218). Keyed by the country first, as
+        // a feed reads it; the index is for a product's own page.
+        Migration::up(
+            "0007_country_ads",
+            "CREATE TABLE catalog_country_ads (
+            tenant_id TEXT NOT NULL,
+            country TEXT NOT NULL,
+            product_id TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, country, product_id)
+        );
+        CREATE INDEX catalog_country_ads_product
+            ON catalog_country_ads (tenant_id, product_id);",
+        ),
     ],
 );
 
@@ -279,4 +294,5 @@ pub const TABLES: &[&str] = &[
     "catalog_country_costs",
     "catalog_country_delivery",
     "catalog_country_delivery_defaults",
+    "catalog_country_ads",
 ];

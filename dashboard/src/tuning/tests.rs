@@ -982,6 +982,90 @@ async fn delivered(
         .unwrap();
 }
 
+/// A country whose feeds are its own is judged on what it was delivered,
+/// and keeps a product out of its own ads alone (#1218): the tree that
+/// cost France 160 clicks and sold nothing there sells in Germany, so it
+/// leaves France's ads and stays in Germany's.
+#[tokio::test]
+async fn a_product_that_sells_elsewhere_is_kept_out_of_one_countrys_ads() {
+    let rig = Rig::new().await;
+    timada_pages::Command::new(rig.store.clone(), &rig.shop)
+        .set_languages(ALICE, "fr", &[])
+        .await
+        .unwrap();
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .add_shipping_method(
+            ALICE,
+            timada_orders::NewShippingMethod {
+                name: "Colis".to_owned(),
+                price_cents: 490,
+                currency: "EUR".to_owned(),
+                countries: vec!["FR".to_owned(), "DE".to_owned()],
+                free_above_cents: None,
+            },
+        )
+        .await
+        .unwrap();
+    // Germany bought two of them; France none.
+    delivered(&rig, "de-1", ("DE", "EUR"), &rig.tree, (2, 6_000, None)).await;
+
+    let proposals = rig.round(rig.now).await;
+    let subject = format!("{}@FR", rig.tree);
+    let drained = about(&proposals, &subject);
+    assert_eq!(drained.kind, KIND_ADS_EXCLUSION);
+    assert_eq!(drained.subject_name, "Arbre à chat XXL · FR");
+    assert_eq!(
+        (
+            drained.changes[0].before.as_str(),
+            drained.changes[0].after.as_str()
+        ),
+        (SHOWN, KEPT_OUT)
+    );
+    // Nothing about every country at once.
+    assert!(
+        proposals
+            .iter()
+            .all(|proposal| proposal.subject_id != rig.tree),
+        "{proposals:#?}"
+    );
+    let round = rig
+        .connections()
+        .load_tuning(&rig.tuning())
+        .await
+        .unwrap()
+        .unwrap()
+        .last_round
+        .unwrap();
+    assert!(
+        round
+            .notes
+            .iter()
+            .any(|note| note.contains("kept out of France's ads alone")),
+        "{:?}",
+        round.notes
+    );
+
+    let applied = rig.approved(drained).await;
+    assert_eq!(applied.status, ProposalStatus::Applied, "{}", applied.note);
+    let catalog = Catalog::new(rig.store.clone(), &rig.shop);
+    assert_eq!(
+        catalog.load_ads_countries(&rig.tree).await.unwrap(),
+        vec!["FR".to_owned()]
+    );
+    // The product's own mark, about every country, was not touched: the
+    // feeds of the other countries go on showing it.
+    let product = catalog.load_product(&rig.tree).await.unwrap().unwrap();
+    assert!(!product.out_of_ads);
+    assert!(rig.mutations().is_empty());
+
+    // The numbers still hold it: the next round does not propose it again.
+    let next = rig.round(rig.now).await;
+    assert!(
+        next.iter().all(|proposal| proposal.subject_id != subject),
+        "{next:#?}"
+    );
+}
+
 /// A country's break-evens are told by what was delivered there alone
 /// (#1101): a product from its first sale that knows what it left, a
 /// category from three, and nothing from what another country bought.

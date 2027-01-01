@@ -409,6 +409,11 @@ pub fn country_cost_id(product_id: &str, country: &str) -> String {
     evento::hash_ids(vec!["country-cost", product_id, country])
 }
 
+/// The stream of the countries a product is kept out of the ads of.
+pub fn product_ads_id(product_id: &str) -> String {
+    evento::hash_ids(vec!["product-ads", product_id])
+}
+
 /// The stream of how long delivery of a product takes to `country` (two
 /// letters, upper case).
 pub fn country_delivery_id(product_id: &str, country: &str) -> String {

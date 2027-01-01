@@ -375,6 +375,8 @@ pub async fn get(
         "images": images,
         "supplier": supplier,
         "kept_out_of_ads": product.out_of_ads,
+        // One country at a time: that country's feeds alone mark it.
+        "kept_out_of_ads_in": catalog.load_ads_countries(product_id).await?,
         // In the order of what it sells: itself, or its variants on sale.
         "margins": margins,
         // The countries read apart: those the shop prices apart and those

@@ -700,12 +700,30 @@ country, as before. The round says which it used under "Left alone": «
 campaign made before each country had its own names no country, and is
 held to the shop's.
 
-One thing is still the shop's, over every country:
+### A product kept out of one country's ads (#1218)
 
-- **A product kept out of ads.** The feeds share the mark, so it is kept
-  out in every country. A round proposes it only for a product the shop's
-  orders never sold, whatever the country: what a product sold is counted
-  over every country, in a country's round too.
+A product that costs its clicks in Germany may sell in France. So a product
+is kept out of ads in two ways: in every country (`Product::AdsExcluded`,
+the product's own mark), or in one country at a time
+(`timada-catalog/ProductAds`, a stream a product, `ExcludedIn` /
+`AllowedIn`; the read model's `catalog_country_ads`). The feeds of that
+country, in each of its languages, say `no_ads` on the label for campaigns
+(`FeedAds::products`, filled by `feed::in_market`); the other countries'
+feeds, and the shop's own, say the product's category as before. The
+product's Shopping feed tab has a tick box a country, and
+`propose_ads_exclusion` takes `country`.
+
+A round of a country whose feeds are its own then judges a product on what
+that country was delivered (`CountryEvens::sold`, units whatever they were
+paid in): one that cost clicks there and never sold there is proposed to be
+kept out of that country's ads alone (`{product}@DE`), and stays in the
+others'. Two cases still have one mark for every country, and count what a
+product sold everywhere:
+
+- the campaign made before each country had its own, which shows every
+  feed;
+- a shop that never chose its languages: it has one feed, for no country,
+  so there is no feed of the country to mark.
 
 ### The target return moves in small steps
 
@@ -738,7 +756,9 @@ its first 21 days.
   (`Product::AdsExcluded`, also a checkbox on its Shopping feed tab). The
   feed then says `no_ads` on its label for campaigns, so no ad group shows
   it once Merchant Center read the feed again. It is never removed from
-  the shop, and nothing is sent to Google Ads.
+  the shop, and nothing is sent to Google Ads. A proposal about one
+  country (`{product}@DE`) marks it for that country alone
+  (`ProductAds::ExcludedIn`, below).
 
 Not built here, as the issue leaves them for later rounds: the move to a
 target return per margin tier, then to profit as the conversion value.

@@ -834,6 +834,34 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .delivery_days
         .map_or_else(|| "None given".to_owned(), crate::ui::delivery_days_label);
     let slug = tenant.slug.clone();
+    // The countries the shop's campaigns are made for, each with whether
+    // this product is kept out of its ads alone (#1218); then the ones it
+    // was kept out of and the shop no longer delivers to.
+    let mut ads_countries: Vec<(String, bool)> = Vec::new();
+    if tab == Tab::Shopping {
+        let executor = context::<crate::cluster::Executor>(cx);
+        let out = timada_catalog::load_ads_countries(executor, &tenant.id, &product.id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?;
+        let sold_in = crate::campaigns::countries_of(executor, &tenant.id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?;
+        ads_countries = sold_in
+            .iter()
+            .map(|country| (country.clone(), out.contains(country)))
+            .collect();
+        for country in out {
+            if !sold_in.contains(&country) {
+                ads_countries.push((country, true));
+            }
+        }
+    }
+    let ads_out_in: Vec<&str> = ads_countries
+        .iter()
+        .filter(|(_, out)| *out)
+        .map(|(country, _)| country.as_str())
+        .collect();
+    let ads_out_in = ads_out_in.join(" ");
     let current_currency = product
         .price
         .as_ref()
@@ -1832,14 +1860,26 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
                 section_card(
                     title: Some("Ads"),
-                    description: Some("A product whose clicks cost more than it sells for is worth keeping in the shop and out of the campaigns. The feed then says so on the label for campaigns, and no ad group shows it."),
-                    attrs: attributes! { data-product-ads=(if product.out_of_ads { "out" } else { "in" }) },
+                    description: Some("A product whose clicks cost more than it sells for is worth keeping in the shop and out of the campaigns. The feed then says so on the label for campaigns, and no ad group shows it. A product that costs in one country may sell in another: kept out of one country's ads, that country's feed alone says so."),
+                    attrs: attributes! { data-product-ads=(if product.out_of_ads { "out" } else { "in" }) data-product-ads-out-in=(&ads_out_in) },
                     <form method="post" action=(href!(ads::ads, slug: slug.clone(), product_id: product.id.clone()))>
                         <fieldset disabled=(!editable) class="flex max-w-xl flex-col gap-4">
                             label(
                                 checkbox(attrs: attributes! { name="out_of_ads" value="on" checked=(product.out_of_ads) })
-                                "Keep it out of ads"
+                                "Keep it out of ads, in every country"
                             )
+                            if !ads_countries.is_empty() {
+                                <fieldset class="flex flex-col gap-2">
+                                    <legend class="mb-2 text-sm font-medium">"Keep it out of the ads of one country"</legend>
+                                    for (country, out) in &ads_countries {
+                                        label(
+                                            checkbox(attrs: attributes! { name=(format!("out_in_{country}")) value="on" checked=(*out) })
+                                            (crate::sales_report::countries::country_name(country))
+                                        )
+                                    }
+                                    <p class="text-sm text-muted-foreground">"The country's own feeds mark it, the other countries' go on showing it. A shop with one feed for every country has no feed to mark: keep the product out of every country's there."</p>
+                                </fieldset>
+                            }
                             if editable {
                                 <div>button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Save ads")</div>
                             }

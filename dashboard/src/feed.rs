@@ -76,6 +76,8 @@ pub async fn shop_of(
         Some(label) => Some(timada_catalog::FeedAds {
             label: usize::from(label),
             categories: timada_catalog::categories_out_of_ads(db, &tenant.id).await?,
+            // The shop's own feed is for no country.
+            products: Default::default(),
         }),
         None => None,
     };
@@ -215,6 +217,12 @@ pub async fn in_market(
         timada_catalog::country_default_delivery_days(db, &tenant.id, &market.country).await?
     {
         shop.delivery_days = Some(days);
+    }
+    // The products this country's campaigns leave out, whatever the
+    // others do: marked on this feed's label alone (#1218).
+    if let Some(ads) = &mut shop.ads {
+        ads.products =
+            timada_catalog::products_out_of_ads_in(db, &tenant.id, &market.country).await?;
     }
     let languages = timada_pages::Command::new(store.clone(), &tenant.id)
         .languages()
