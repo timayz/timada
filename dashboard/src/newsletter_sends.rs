@@ -112,35 +112,84 @@ fn newsletter_links<'a>(
     }
 }
 
+/// The language of the shop a campaign lists its new products in: the one
+/// of the subscribers it goes to, when the storefront has an address for
+/// it beside the main one's (`/de`). `None` for a campaign sent to
+/// everyone, in the main language, or in one the shop is not read in:
+/// those list the products as the main language says them.
+fn listed_in<'a>(
+    languages: Option<&timada_pages::ShopLanguages>,
+    campaign: Option<&'a str>,
+) -> Option<&'a str> {
+    let language = campaign?;
+    languages?
+        .others
+        .iter()
+        .any(|other| other == language)
+        .then_some(language)
+}
+
 /// The shop's published products made after `since` (unix seconds), as a
 /// campaign shows them: linked to their page on the storefront (their
 /// default address, under their main category), with their first picture
 /// and their price as `language` writes it.
+///
+/// A campaign sent to the subscribers of one of the shop's other languages
+/// (`listed`, as [`listed_in`] gives it) lists each at its address and
+/// under its name there, as that language's feed does (#1217): the
+/// categories and the product go by the slugs they have in it, under the
+/// language's prefix. A product with no translation keeps its name and
+/// its slug, which is where the storefront shows it in that language.
 pub async fn new_products(
     db: &Db,
     cx: &Cx,
     tenant: &timada_tenancy::TenantState,
     storefront: &str,
     since: i64,
-    language: &str,
+    (language, listed): (&str, Option<&str>),
 ) -> anyhow::Result<Vec<NewProductVars>> {
     let media = topcoat::context::context::<Arc<crate::media::Media>>(cx);
-    let paths = timada_catalog::category_paths(db, &tenant.id).await?;
+    let (paths, prefix) = match listed {
+        Some(listed) => (
+            timada_catalog::category_paths_in(db, &tenant.id, listed).await?,
+            format!("/{listed}"),
+        ),
+        None => (
+            timada_catalog::category_paths(db, &tenant.id).await?,
+            String::new(),
+        ),
+    };
     let new = timada_catalog::new_products(db, &tenant.id, since, NEW_PRODUCTS_SHOWN).await?;
-    // Each at its default address, under its main category.
-    let mut links = Vec::with_capacity(new.len());
+    // Each at its default address, under its main category, and under the
+    // name it has where the campaign is read.
+    let mut shown = Vec::with_capacity(new.len());
     for product in &new {
         let filed = timada_catalog::filed_under(db, &tenant.id, &product.id).await?;
-        links.push(format!(
-            "{}{}",
+        let theirs = match listed {
+            Some(listed) => {
+                timada_catalog::product_wording(db, &tenant.id, &product.id, listed).await?
+            }
+            None => None,
+        };
+        let worded = |theirs: Option<&String>, own: &String| {
+            theirs
+                .filter(|theirs| !theirs.trim().is_empty())
+                .unwrap_or(own)
+                .clone()
+        };
+        let name = worded(theirs.as_ref().map(|theirs| &theirs.name), &product.name);
+        let slug = worded(theirs.as_ref().map(|theirs| &theirs.slug), &product.slug);
+        let url = format!(
+            "{}{prefix}{}",
             storefront.trim_end_matches('/'),
-            paths.product(&filed, &product.slug)
-        ));
+            paths.product(&filed, &slug)
+        );
+        shown.push((name, url));
     }
     Ok(new
         .into_iter()
-        .zip(links)
-        .map(|(product, url)| NewProductVars {
+        .zip(shown)
+        .map(|(product, (name, url))| NewProductVars {
             url,
             price: price_in(&product, language),
             // The row holds the listing rendition's path below the
@@ -149,7 +198,7 @@ pub async fn new_products(
                 .thumbnail
                 .as_deref()
                 .map(|file| format!("{}/{file}", media.tenant_url(&tenant.id))),
-            name: product.name,
+            name,
         })
         .collect())
 }
@@ -568,8 +617,9 @@ pub async fn send_batch<E: evento::Executor + Clone>(
     };
     let since = campaign.sent_at.unwrap_or(campaign.created_at) as i64 - NEW_PRODUCTS_LOOKBACK_SECS;
     let language = amounts_language(tenant, campaign.language.as_deref());
-    let new_products = new_products(db, cx, tenant, &storefront, since, language).await?;
     let read_in = crate::mail_links::languages_of(store, &tenant.id).await?;
+    let listed = listed_in(read_in.as_ref(), campaign.language.as_deref());
+    let new_products = new_products(db, cx, tenant, &storefront, since, (language, listed)).await?;
     let out = Outgoing {
         newsletter: &newsletter,
         db,
@@ -1034,8 +1084,9 @@ pub async fn send_edition_batch<E: evento::Executor + Clone>(
         .max()
         .unwrap_or(edition.opened_at as i64 - NEW_PRODUCTS_LOOKBACK_SECS);
     let language = amounts_language(tenant, edition.language.as_deref());
-    let new_products = new_products(db, cx, tenant, &storefront, since, language).await?;
     let read_in = crate::mail_links::languages_of(store, &tenant.id).await?;
+    let listed = listed_in(read_in.as_ref(), edition.language.as_deref());
+    let new_products = new_products(db, cx, tenant, &storefront, since, (language, listed)).await?;
     let out = Outgoing {
         newsletter: &newsletter,
         db,
@@ -1865,6 +1916,128 @@ mod tests {
             "{wire}"
         );
         assert!(!wire.contains("Secret teapot"));
+    }
+
+    /// A campaign sent to the subscribers of one language lists each new
+    /// product at its address and under its name there, and one sent to
+    /// everyone keeps the main language's (#1217): a German campaign
+    /// showed German prices beside links to the French pages, or to
+    /// addresses the storefront does not have where the slugs differ.
+    #[tokio::test]
+    async fn a_campaign_in_one_language_lists_the_products_at_their_address_there() {
+        let (store, db) = store().await;
+        let keys = Arc::new(MemoryKeys::default());
+        subscribe(&store, &keys, "ada@example.com").await;
+        timada_orders::Command::new(store.clone(), TENANT)
+            .set_storefront_address("user-alice", Some(SHOP))
+            .await
+            .unwrap();
+        timada_pages::Command::new(store.clone(), TENANT)
+            .set_languages("user-alice", "fr", &["de".to_owned()])
+            .await
+            .unwrap();
+        let catalog = timada_catalog::Command::new(store.clone(), TENANT);
+        let cups = catalog
+            .create_category(
+                "user-alice",
+                timada_catalog::CreateCategory {
+                    name: "Tasses".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let named = |name: &str| timada_catalog::TranslationText {
+            name: name.into(),
+            ..Default::default()
+        };
+        catalog
+            .translate(
+                "user-alice",
+                timada_catalog::TranslationKind::Category,
+                &cups.id,
+                "de",
+                named("Tassen"),
+            )
+            .await
+            .unwrap();
+        // A mug worded in German, and a teapot that is not.
+        let mut made = Vec::new();
+        for name in ["Tasse bleue", "Théière"] {
+            let product = catalog
+                .create_product(
+                    "user-alice",
+                    timada_catalog::CreateProduct {
+                        name: name.to_owned(),
+                        slug: None,
+                    },
+                )
+                .await
+                .unwrap();
+            catalog
+                .categorize_product("user-alice", &product.id, &cups.id)
+                .await
+                .unwrap();
+            catalog
+                .price_product("user-alice", &product.id, 1250, "EUR")
+                .await
+                .unwrap();
+            catalog
+                .publish_product("user-alice", &product.id)
+                .await
+                .unwrap();
+            made.push(product);
+        }
+        catalog
+            .translate(
+                "user-alice",
+                timada_catalog::TranslationKind::Product,
+                &made[0].id,
+                "de",
+                named("Blaue Tasse"),
+            )
+            .await
+            .unwrap();
+        catch_up(&store, &db, keys.clone()).await;
+
+        let shop = shop();
+        let (cx, _, _, _) = mail(&shop);
+        let languages = crate::mail_links::languages_of(&store, TENANT)
+            .await
+            .unwrap();
+        let listed = async |language: Option<&str>| {
+            let listed = listed_in(languages.as_ref(), language);
+            let mut shown: Vec<(String, String)> =
+                new_products(&db, &cx, &shop, SHOP, 0, ("de", listed))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|product| (product.name, product.url))
+                    .collect();
+            shown.sort();
+            shown
+        };
+        let pair = |name: &str, url: &str| (name.to_owned(), url.to_owned());
+        // In German: the category and the mug under their German slugs,
+        // the teapot, which has no German wording, under its own, where
+        // the storefront shows it in German.
+        assert_eq!(
+            listed(Some("de")).await,
+            [
+                pair("Blaue Tasse", "https://shop.example/de/tassen/blaue-tasse"),
+                pair("Théière", "https://shop.example/de/tassen/theiere"),
+            ]
+        );
+        // To everyone, and in the main language: as the shop says them.
+        let main = [
+            pair("Tasse bleue", "https://shop.example/tasses/tasse-bleue"),
+            pair("Théière", "https://shop.example/tasses/theiere"),
+        ];
+        assert_eq!(listed(None).await, main);
+        assert_eq!(listed(Some("fr")).await, main);
+        // A language the storefront has no address for: under a prefix
+        // it does not know, a link would answer « not found ».
+        assert_eq!(listed(Some("it")).await, main);
     }
 
     async fn sent_campaign(store: &evento::Turso, tenant_id: &str) -> String {
