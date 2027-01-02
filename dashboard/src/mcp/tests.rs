@@ -4718,6 +4718,14 @@ async fn a_prepared_replacement_waits_and_offers_the_shopper_nothing() {
     assert!(!refused, "{prepared}");
     let id = prepared["proposal_id"].as_str().unwrap().to_owned();
     let waiting = proposals.load_proposal(&id).await.unwrap().unwrap();
+    // Worth approving until the offer can no longer be made, not for the
+    // usual month.
+    let order = orders
+        .load_order(&unfilled.order_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.valid_until, order.replacement_answer_before(0, 0));
     assert_eq!(waiting.status, ProposalStatus::Waiting);
     assert_eq!(waiting.kind, "order_replacement");
     assert_eq!(

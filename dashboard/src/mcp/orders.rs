@@ -337,6 +337,41 @@ pub async fn unfilled(
     }))
 }
 
+/// Unix seconds the offer a replacement `draft` prepares can no longer be
+/// made at: for a paid order, when the goods are refunded on their own
+/// (the shop's days, [`OrderState::missing_since`]); for one whose money is
+/// held, when the hold ends too soon for an answer. The proposal is worth
+/// approving until then, and ends with it. `None`, which leaves the usual
+/// time, for goods the order does not hold (the proposal is refused
+/// further on), and for a time already over or past the usual one.
+pub async fn offer_deadline(
+    caller: &Caller<'_>,
+    shop: &timada_tenancy::TenantState,
+    draft: &Draft,
+) -> Result<Option<u64>, Refused> {
+    let Some((order_id, goods)) = crate::replacements::proposed::goods_of(&draft.subject_id) else {
+        return Ok(None);
+    };
+    let Some(order) = timada_orders::Command::new(caller.store.clone(), &shop.id)
+        .load_order(order_id)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let wait_secs = u64::from(shop.replacement_answer_days()) * 86_400;
+    let deadline = if order.replaces_paid() {
+        order
+            .unfilled
+            .iter()
+            .find(|line| line.product_id == goods.product_id && line.variant_id == goods.variant_id)
+            .map(|line| order.missing_since(line).saturating_add(wait_secs))
+    } else {
+        Some(order.replacement_answer_before(0, 0))
+    };
+    let usual = caller.now + timada_proposals::DEFAULT_VALID_SECS;
+    Ok(deadline.filter(|at| *at > caller.now && *at < usual))
+}
+
 /// The proposal of what the shopper of an order is offered in place of
 /// goods of it: every place of the offer is said, the ones left empty too,
 /// so what stood at a place the proposal leaves out is taken off.

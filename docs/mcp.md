@@ -621,9 +621,9 @@ told.
 - the proposal names every place of the offer, so a second call about the
   same goods stands in place of the first, which is withdrawn;
 - for a paid order the offer has a deadline: a proposal nobody approved
-  by `refund_after` ends in the goods being refunded. Nothing ends the
-  proposal then: it waits on, and is found out of date when a person
-  answers it;
+  by `refund_after` ends in the goods being refunded. The proposal is
+  worth approving until then and no longer (`valid_until`; `offer_before`
+  for an order whose money is only held): past it, it is expired;
 - approving asks `orders:manage` of a person. Once approved, each choice
   is checked where it is sold and where it is bought, the offer is made
   and the shopper is mailed it. Nothing is sent to the shopper before;

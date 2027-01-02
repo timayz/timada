@@ -1859,7 +1859,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_order_replacement",
-        description: "Prepares what the shopper of an order is offered in place of goods its supplier can no longer fill, for a person who may manage the orders to approve: one to three other products of the shop, in the order the shopper reads them, as list_unfilled_orders gives the goods and their candidates. The shopper is told nothing while it waits. For a paid order the offer has a deadline all the same: goods nothing was offered for within the shop's days are refunded on their own (« refund_after » in list_unfilled_orders), so a proposal nobody approved by then ends in a refund, and is found out of date when a person answers it. Once approved, each choice is checked where it is sold and where it is bought, the offer is made and the shopper is mailed it; they take one of the choices or their money back for the goods. A cheaper choice costs them less, a dearer one is sent at the price they paid. An offer that cannot be made any more (a choice no longer on sale or out of stock, the hold on the payment about to end) fails the proposal, with why. A second call about the same goods stands in place of the first.",
+        description: "Prepares what the shopper of an order is offered in place of goods its supplier can no longer fill, for a person who may manage the orders to approve: one to three other products of the shop, in the order the shopper reads them, as list_unfilled_orders gives the goods and their candidates. The shopper is told nothing while it waits. For a paid order the offer has a deadline all the same: goods nothing was offered for within the shop's days are refunded on their own (« refund_after » in list_unfilled_orders), so a proposal nobody approved by then ends in a refund, and expires with it. Once approved, each choice is checked where it is sold and where it is bought, the offer is made and the shopper is mailed it; they take one of the choices or their money back for the goods. A cheaper choice costs them less, a dearer one is sent at the price they paid. An offer that cannot be made any more (a choice no longer on sale or out of stock, the hold on the payment about to end) fails the proposal, with why. A second call about the same goods stands in place of the first.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
@@ -2912,7 +2912,11 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             Box::pin(super::orders::unfilled(caller, shop)).await?
         }
         "propose_order_replacement" => {
-            let draft = super::orders::replacement_draft(arguments)?;
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            let mut draft = super::orders::replacement_draft(arguments)?;
+            // Worth approving until the offer can no longer be made.
+            draft.valid_until =
+                Box::pin(super::orders::offer_deadline(caller, shop, &draft)).await?;
             proposed(caller, tenant_id, draft).await?
         }
         "search_supplier" => {
