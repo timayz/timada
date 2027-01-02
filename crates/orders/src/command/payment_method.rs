@@ -1,6 +1,6 @@
 use evento::{Executor, ProjectionAggregate, WriteError};
 
-use crate::aggregator::{PaymentsDisabled, PaymentsEnabled};
+use crate::aggregator::{MethodsRead, PaymentsDisabled, PaymentsEnabled};
 use crate::error::OrderError;
 use crate::value_object::payment_method_id;
 
@@ -64,6 +64,54 @@ impl<E: Executor> super::Command<E> {
             Err(WriteError::InvalidOriginalVersion) if self.payment_setup().await? == setup => {
                 Ok(())
             }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Records what the merchant's account at the provider offers, as just
+    /// read from it at `now` (unix seconds): `methods` as the provider
+    /// names them, in any order, each once. The same as the reading before
+    /// is written again only once that one is
+    /// [`PAYMENT_OFFER_SAME_SECS`](crate::PAYMENT_OFFER_SAME_SECS) old: a
+    /// page read often does not fill the stream, and what is read keeps a
+    /// date a day old at most. Two readings written at once both succeed:
+    /// the one that lost the race found the account the same a moment ago.
+    pub async fn record_payment_offer(
+        &self,
+        actor: &str,
+        methods: &[String],
+        now: u64,
+        routing_key: Option<String>,
+    ) -> Result<(), OrderError> {
+        let mut methods: Vec<String> = methods
+            .iter()
+            .map(|method| method.trim().to_ascii_lowercase())
+            .filter(|method| !method.is_empty())
+            .collect();
+        methods.sort();
+        methods.dedup();
+        let state = self.load_payment_offer().await?;
+        if state.as_ref().is_some_and(|state| {
+            state.methods == methods
+                && now.saturating_sub(state.read_at) < crate::PAYMENT_OFFER_SAME_SECS
+        }) {
+            return Ok(());
+        }
+        let mut write = match &state {
+            Some(state) => state.write()?,
+            None => {
+                let mut write = evento::append(crate::payment_offer_id());
+                write.original_version(0);
+                write
+            }
+        };
+        write.routing_key_opt(routing_key);
+        write.event(&MethodsRead {
+            methods,
+            read_by: actor.to_owned(),
+        });
+        match write.tenant(&self.tenant).commit(&self.executor).await {
+            Ok(_) | Err(WriteError::InvalidOriginalVersion) => Ok(()),
             Err(err) => Err(err.into()),
         }
     }

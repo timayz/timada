@@ -434,6 +434,10 @@ impl PaymentGateway for FakeStripe {
         self.reachable()?;
         Ok(self.endpoints.lock().unwrap().clone())
     }
+
+    async fn payment_methods(&self, _secret_key: &str) -> anyhow::Result<Vec<String>> {
+        Ok(vec!["card".to_owned()])
+    }
 }
 
 /// A supplier, as far as these tests need it: each read does what a test set.

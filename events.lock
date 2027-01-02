@@ -454,6 +454,7 @@ event timada-orders/OrderReference::Claimed { order_id: String }
 event timada-orders/OrderReference::Released { released_by: String }
 event timada-orders/PaymentMethod::PaymentsDisabled { disabled_by: String }
 event timada-orders/PaymentMethod::PaymentsEnabled { provider: String, publishable_key: String, enabled_by: String }
+event timada-orders/PaymentOffer::MethodsRead { methods: Vec<String>, read_by: String }
 event timada-orders/ReturnPolicy::ReturnPolicyCleared { cleared_by: String }
 event timada-orders/ReturnPolicy::ReturnPolicySet { days: u32, free: bool, set_by: String }
 event timada-orders/SalesTaxNotice::MailClaimed { by: String, until: u64 }

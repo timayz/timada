@@ -755,6 +755,23 @@ pub enum OrderReference {
     },
 }
 
+/// What the merchant's account at the provider offers a shopper, as last
+/// read from it (#1113): the payment methods turned on there. One stream
+/// per tenant store, with the id
+/// [`payment_offer_id`](crate::payment_offer_id), written when a member
+/// reads the account or connects it. Apart from
+/// [`PaymentMethod`], which a shop's pages read: this is the dashboard's
+/// to know, to say which method a country expects is missing.
+#[evento::aggregate(name = "timada-orders/PaymentOffer")]
+pub enum PaymentOffer {
+    /// The methods the account has turned on, as the provider names them
+    /// (`card`, `ideal`, `klarna`), sorted. Replaces what was read before.
+    MethodsRead {
+        methods: Vec<String>,
+        read_by: String,
+    },
+}
+
 /// How the tenant's shoppers pay, as their browsers need to know it before
 /// any payment is open: the provider and the merchant's public key. One
 /// stream per tenant store, with the id [`payment_method_id`](crate::payment_method_id).

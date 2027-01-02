@@ -307,6 +307,12 @@ pub trait PaymentGateway: Send + Sync {
     /// provider that could not be reached, or a key that may not read them
     /// (a restricted one).
     async fn webhook_endpoints(&self, secret_key: &str) -> anyhow::Result<Vec<WebhookEndpoint>>;
+    /// The payment methods the account has turned on, as the provider
+    /// names them (`card`, `ideal`, `klarna`): what a shopper may be
+    /// offered at the checkout, before the country, the currency and the
+    /// amount of a payment narrow it. An error is a provider that could
+    /// not be reached, or a key that may not read them (a restricted one).
+    async fn payment_methods(&self, secret_key: &str) -> anyhow::Result<Vec<String>>;
 }
 
 /// Reads [`Cancellation`] off a payment's status, for one the shopper may
@@ -552,6 +558,57 @@ impl StripeRequest for ListWebhookEndpoints {
         // An account has sixteen at most.
         RequestBuilder::new(StripeMethod::Get, "/webhook_endpoints").query(&[("limit", 100)])
     }
+}
+
+/// Stripe's list of an account's payment method configurations. Each
+/// holds one entry a payment method, under the method's own name, so the
+/// list is read as plain JSON: a method Stripe adds tomorrow is one more
+/// name, not a field this code lacks.
+struct ListPaymentMethodConfigurations;
+
+impl StripeRequest for ListPaymentMethodConfigurations {
+    type Output = miniserde::json::Value;
+
+    fn build(&self) -> RequestBuilder {
+        RequestBuilder::new(StripeMethod::Get, "/payment_method_configurations")
+            .query(&[("limit", 100)])
+    }
+}
+
+/// The methods turned on in the configuration a payment of the account
+/// goes by, read off Stripe's list of them: the account's default one
+/// (`is_default`), the one its dashboard edits under Settings › Payment
+/// methods and a payment that names no configuration takes. A method is
+/// on when Stripe says it is `available`: turned on, and its capability
+/// active in the key's mode. `None` when the list holds no default
+/// configuration to read.
+fn methods_on(list: &miniserde::json::Value) -> Option<Vec<String>> {
+    use miniserde::json::Value;
+
+    let Value::Object(list) = list else {
+        return None;
+    };
+    let Some(Value::Array(configurations)) = list.get("data") else {
+        return None;
+    };
+    let is = |configuration: &miniserde::json::Object, flag: &str| {
+        matches!(configuration.get(flag), Some(Value::Bool(true)))
+    };
+    let default = configurations
+        .iter()
+        .find_map(|configuration| match configuration {
+            Value::Object(configuration) if is(configuration, "is_default") => Some(configuration),
+            _ => None,
+        })?;
+    let mut methods: Vec<String> = default
+        .iter()
+        .filter_map(|(name, entry)| match entry {
+            Value::Object(entry) if is(entry, "available") => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    methods.sort();
+    Some(methods)
 }
 
 fn idempotent(key: &str) -> anyhow::Result<RequestStrategy> {
@@ -806,6 +863,12 @@ impl PaymentGateway for StripeGateway {
             })
             .collect())
     }
+    async fn payment_methods(&self, secret_key: &str) -> anyhow::Result<Vec<String>> {
+        let client = self.client(secret_key)?;
+        let list = self.read(&ListPaymentMethodConfigurations, &client).await?;
+        methods_on(&list)
+            .ok_or_else(|| anyhow::anyhow!("Stripe listed no default payment method configuration"))
+    }
 }
 
 #[cfg(test)]
@@ -904,6 +967,57 @@ mod tests {
             .await,
         ));
         let err = refused.webhook_endpoints("rk_test_123").await.unwrap_err();
+        assert!(refusal(&err).is_some(), "{err:#}");
+    }
+
+    /// Stripe's list of payment method configurations, as its API
+    /// documents it: the methods available in the account's default one
+    /// are the ones turned on, whatever another configuration says.
+    #[tokio::test]
+    async fn the_methods_turned_on_are_read_from_the_default_configuration() {
+        let stripe = StripeGateway::new(Some(
+            stand_in(
+                "200 OK",
+                r#"{"object":"list","url":"/v1/payment_method_configurations","has_more":false,"data":[
+                    {"id":"pmc_2","object":"payment_method_configuration","active":true,"application":null,"is_default":false,"livemode":false,"name":"Subscriptions","parent":null,
+                     "card":{"available":true,"display_preference":{"overridable":null,"preference":"on","value":"on"}},
+                     "twint":{"available":true,"display_preference":{"overridable":null,"preference":"on","value":"on"}}},
+                    {"id":"pmc_1","object":"payment_method_configuration","active":true,"application":null,"is_default":true,"livemode":false,"name":"Default","parent":null,
+                     "card":{"available":true,"display_preference":{"overridable":null,"preference":"none","value":"on"}},
+                     "ideal":{"available":true,"display_preference":{"overridable":null,"preference":"on","value":"on"}},
+                     "bancontact":{"available":false,"display_preference":{"overridable":null,"preference":"off","value":"off"}},
+                     "klarna":{"available":false,"display_preference":{"overridable":null,"preference":"on","value":"on"}},
+                     "apple_pay":{"available":true,"display_preference":{"overridable":null,"preference":"none","value":"on"}}}
+                ]}"#,
+            )
+            .await,
+        ));
+        // Klarna is turned on and its capability is not active: not
+        // offered. The other configuration's TWINT is not this one's.
+        assert_eq!(
+            stripe.payment_methods("sk_test_123").await.unwrap(),
+            ["apple_pay", "card", "ideal"]
+        );
+
+        // No default configuration in the list: nothing to go by.
+        let none = StripeGateway::new(Some(
+            stand_in(
+                "200 OK",
+                r#"{"object":"list","url":"/v1/payment_method_configurations","has_more":false,"data":[]}"#,
+            )
+            .await,
+        ));
+        assert!(none.payment_methods("sk_test_123").await.is_err());
+
+        // A restricted key that may not read them is Stripe's refusal.
+        let refused = StripeGateway::new(Some(
+            stand_in(
+                "403 Forbidden",
+                r#"{"error":{"type":"invalid_request_error","message":"The provided key does not have the required permissions for this endpoint."}}"#,
+            )
+            .await,
+        ));
+        let err = refused.payment_methods("rk_test_123").await.unwrap_err();
         assert!(refusal(&err).is_some(), "{err:#}");
     }
 

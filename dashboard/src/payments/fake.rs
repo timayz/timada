@@ -148,4 +148,10 @@ impl PaymentGateway for FakeGateway {
         self.reachable()?;
         Ok(Vec::new())
     }
+
+    async fn payment_methods(&self, _secret_key: &str) -> anyhow::Result<Vec<String>> {
+        self.reachable()?;
+        // A card alone: what an account has before anything is turned on.
+        Ok(vec!["card".to_owned()])
+    }
 }

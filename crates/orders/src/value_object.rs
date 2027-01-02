@@ -798,6 +798,16 @@ pub fn payment_method_id() -> String {
     evento::hash_ids(vec!["payment-method"])
 }
 
+/// The stream of what the tenant's account at the provider offers, as last
+/// read: one per tenant store.
+pub fn payment_offer_id() -> String {
+    evento::hash_ids(vec!["payment-offer"])
+}
+
+/// How long a reading of the account's methods that found the same as the
+/// one before is not written again.
+pub const PAYMENT_OFFER_SAME_SECS: u64 = 24 * 60 * 60;
+
 /// The stream of whether the tenant sells to businesses: one per tenant store.
 pub fn business_buyers_id() -> String {
     evento::hash_ids(vec!["business-buyers"])

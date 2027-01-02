@@ -259,6 +259,29 @@ the order the cart became when it did. The mail does not carry the address.
   events forwarded by `stripe listen` belong to no endpoint, so a local shop is told it
   has none.
 
+  **What shoppers are offered (#1113).** The same page says which payment methods the
+  account has turned on, and, for each country the shop delivers to (its shipping
+  methods' countries, its home country first), what shoppers there expect
+  (`payments::offer::expected_payments`, a card first) and which of those is missing:
+  turned off in the account, or one the checkout cannot offer at all (cash on delivery,
+  Vipps). The methods are read from Stripe, from the account's default payment method
+  configuration (`GET /v1/payment_method_configurations`, the entry `is_default`): a
+  method is on when Stripe says it is `available`, that is turned on with its
+  capability active in the key's mode. They are read when the account is connected and
+  when a member presses *Read the account again*, and kept on the shop's own stream
+  (`timada-orders/PaymentOffer::MethodsRead`): the page and the path for opening a
+  country read what was found and when, without asking Stripe each time. A reading the
+  same as the one before is written again once a day at most. When Stripe does not
+  answer within three seconds, or the key is a restricted one without *Payment Method
+  Configurations: Read*, the page says so and what was read before stands. A standard
+  secret key reads them.
+
+  What Stripe says is the account's, not a checkout's: a method turned on is offered
+  only where its country, its currency and the amount fit (TWINT in Swiss francs, Swish
+  in kronor), which only a checkout opened with an address there shows. The
+  [path for opening a country](launch.md) goes by a reading for thirty days
+  (`OFFER_STANDS_SECS`); past them its payments step asks for another.
+
   "Stop taking payments" stops new checkouts at once: storefronts stop offering the card
   form and new requests to pay are refused. The keys stay, sealed, while anything is held
   or owed (an order's money held or being taken, cancelled or refunded, a card form still
@@ -415,6 +438,15 @@ STRIPE_TEST_SECRET_KEY=sk_test_… cargo test -p timada-dashboard --test payment
 - The webhook is signed by the test itself, so it does not cover Stripe delivering
   one. The checklist's `stripe listen` step does.
 - It leaves one refunded 25.00 EUR payment in Stripe's test dashboard per run.
+
+The reading of the account's payment methods (#1113) was written from Stripe's
+documentation of the payment method configurations and tried against a stand-in
+alone. To check it on a real account: open the payments page of a connected shop,
+press *Read the account again*, and compare *Turned on at Stripe* with Settings ›
+Payment methods in Stripe's dashboard, in the key's mode; turn a method off there
+(iDEAL), read again, and see it leave the list and be named missing for the
+Netherlands. With a restricted key that lacks the permission, the page must say Stripe
+did not tell.
 
 ## Automated tests
 
