@@ -1886,6 +1886,7 @@ async fn an_agent_prepares_what_a_tuning_round_prepares() {
                     name: "Arbres".into(),
                 }],
                 proposal_id: "proposal-0".to_owned(),
+                final_url: String::new(),
             },
         )
         .await

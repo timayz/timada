@@ -76,7 +76,11 @@ pub fn permissions_of(kind: &str) -> Option<(&'static str, &'static str)> {
             Some((PERMISSION_PRODUCTS_READ, PERMISSION_PRODUCTS_MANAGE))
         }
         // What the ads cost is read with the orders.
-        KIND_ADS_CAMPAIGN | KIND_ADS_BID | KIND_ADS_EXCLUSION | KIND_ADS_NEGATIVE_TERM => {
+        KIND_ADS_CAMPAIGN
+        | KIND_ADS_BID
+        | KIND_ADS_EXCLUSION
+        | KIND_ADS_NEGATIVE_TERM
+        | timada_proposals::KIND_ADS_ADDRESS => {
             Some((PERMISSION_ORDERS_READ, PERMISSION_ADS_MANAGE))
         }
         // What creating a study's categories in the shop asks.
@@ -144,6 +148,11 @@ pub fn field_label(field: &str) -> String {
         _ if attributed(field).is_some() => {
             format!("Fact: {}", attributed(field).unwrap_or_default())
         }
+        _ if crate::campaigns::address::field_label(field).is_some() => {
+            crate::campaigns::address::field_label(field)
+                .unwrap_or_default()
+                .to_owned()
+        }
         _ if crate::tuning::field_label(field).is_some() => crate::tuning::field_label(field)
             .unwrap_or_default()
             .to_owned(),
@@ -203,6 +212,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         KIND_ADS_EXCLUSION => "Ads exclusion",
         KIND_ADS_NEGATIVE_TERM => "Negative search term",
         KIND_ADS_CAMPAIGN => "Campaign",
+        timada_proposals::KIND_ADS_ADDRESS => "Where an ad leads",
         timada_proposals::KIND_IMPORT => "Import from the supplier",
         timada_proposals::KIND_STUDY_LINK => "Niche study",
         kind if crate::shop_setup::is_kind(kind) => {
@@ -259,6 +269,9 @@ pub fn normalized(
         KIND_ADS_BID | KIND_ADS_EXCLUSION | KIND_ADS_NEGATIVE_TERM
     ) {
         return Ok(crate::tuning::normalized(field, value)?);
+    }
+    if kind == timada_proposals::KIND_ADS_ADDRESS {
+        return Ok(crate::campaigns::address::normalized(value)?);
     }
     if crate::promotions::is_kind(kind) {
         return Ok(crate::promotions::normalized(field, value)?);
@@ -514,7 +527,13 @@ pub async fn subject(
     // all hold this future, and a thread's stack holds theirs.
     match kind {
         KIND_ADS_BID | KIND_ADS_EXCLUSION | KIND_ADS_NEGATIVE_TERM => {
-            crate::tuning::subject(store, tenant_id, kind, subject_id).await
+            Box::pin(crate::tuning::subject(store, tenant_id, kind, subject_id)).await
+        }
+        timada_proposals::KIND_ADS_ADDRESS => {
+            Box::pin(crate::campaigns::address::subject(
+                store, tenant_id, subject_id,
+            ))
+            .await
         }
         kind if crate::promotions::is_kind(kind) => {
             Box::pin(crate::promotions::subject(
@@ -1390,6 +1409,29 @@ pub async fn approve(
             &changes,
         )
         .await?;
+    }
+    if proposal.kind == timada_proposals::KIND_ADS_ADDRESS {
+        // What the ad would be led to is the shop's, not the campaign's:
+        // it may have moved while the campaign held the same.
+        for change in &changes {
+            let edited = proposal
+                .change(&change.field)
+                .is_some_and(|prepared| prepared.after != change.after);
+            let moved = Box::pin(crate::campaigns::address::moved_since(
+                store,
+                tenant_id,
+                &proposal.subject_id,
+                &change.after,
+                edited,
+            ))
+            .await?;
+            if let Some(today) = moved {
+                proposals
+                    .record_out_of_date(actor, &proposal.id, &change.field, &today)
+                    .await?;
+                return Err(Refusal::OutOfDate);
+            }
+        }
     }
     proposals
         .approve(actor, &proposal.id, normalized_edits, now)

@@ -230,6 +230,7 @@ impl Rig {
                         },
                     ],
                     proposal_id: "proposal-0".to_owned(),
+                    final_url: String::new(),
                 },
             )
             .await
@@ -791,6 +792,7 @@ async fn a_countrys_campaign_is_tuned_alone() {
                     name: "Kratzbaeume".into(),
                 }],
                 proposal_id: "proposal-1".to_owned(),
+                final_url: String::new(),
             },
         )
         .await

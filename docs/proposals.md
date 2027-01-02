@@ -13,7 +13,7 @@ proposal means, and how it is applied, in `dashboard/src/proposals/`.
 
 | Field | What it says |
 |---|---|
-| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule`, `market`, `country_price` and `country_costs` for [what a country priced apart pays and costs](markets.md#proposed), `crawlers` and `language` for two choices of the storefront, and for [what a thing says in another language](#translations) `product_translation`, `category_translation`, `page_translation`, `article_translation`, `words` and `shipping_names`, and `order_replacement` for [what replaces goods of an order](#replacements-for-an-orders-goods) |
+| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_address`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule`, `market`, `country_price` and `country_costs` for [what a country priced apart pays and costs](markets.md#proposed), `crawlers` and `language` for two choices of the storefront, and for [what a thing says in another language](#translations) `product_translation`, `category_translation`, `page_translation`, `article_translation`, `words` and `shipping_names`, and `order_replacement` for [what replaces goods of an order](#replacements-for-an-orders-goods) |
 | subject | The product's or the category's id; for a category to create, the category above it (empty for the top level) |
 | changes | The fields it changes (a product's texts and each variant's price at most), each with the value it held when the proposal was prepared (`before`) and the value it would take (`after`) |
 | reason | Why: the rule and the numbers it read, or the note of whoever prepared it |
@@ -29,6 +29,7 @@ The fields a kind may change:
 | `category` | `name`, `description`, `body`, `meta_title`, `meta_description`. Where it sits and whether it stays: `parent` (the id of the category above it, empty for the top level), `ads` (`shown` or `kept out`), `questions` (blocks an empty line apart, a question then its answer, as its own form takes them), `removed` (`no` to `yes`: archived for good) |
 | `new_category` | `name`, `meta_title` |
 | `ads_campaign` | the campaign's settings (`name`, `daily_budget`, `bid`, `country`, `feed_label`, `language`, …); the subject is the kind of campaign (`shopping`, `brand`, `demand`) and its country. See [the first campaign](google.md#the-first-campaign-691) |
+| `ads_address` | `final_url`: where the ad of a campaign on the shop's name, or of a Demand Gen campaign, leads. The subject is the campaign's, as `ads_campaign`'s. See [where an ad leads](google.md#where-an-ad-leads-1209) |
 | `ads_bid` | `max_cpc` of an ad group (`group:{id}`), or `adjustment` of a kind of device (`device:{device}`) |
 | `ads_exclusion` | `ads` of a product: `shown` or `kept out` |
 | `ads_negative_term` | `search` of a search: `shown` or `excluded`. The subject is the search as typed, the one subject with spaces in it |
@@ -286,7 +287,7 @@ Approving also asks for the permission the change itself needs
 (`products:manage` for the three catalog kinds, for a market, a country's
 prices and a country's costs, `pages:manage` for the AI crawlers and a
 language to open, `ads:manage` for a
-campaign and for what a [tuning round](google.md#tuning-rounds-692)
+campaign, for [where an ad leads](google.md#where-an-ad-leads-1209) and for what a [tuning round](google.md#tuning-rounds-692)
 prepares, `discounts:manage` for an offer or a discount, `products:manage` or `pages:manage` for a translation, `orders:manage` for what replaces goods of an order): a proposal is not a way around it. A member who holds `proposals:approve` alone can read and
 refuse. Owners hold everything.
 

@@ -1136,6 +1136,18 @@ pub const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        name: "propose_ad_address",
+        description: "Prepares leading the ad of a country's campaign on the shop's name (kind brand), or of its Demand Gen campaign (kind demand), where the shop would send it today, for a person who may manage the ads to approve. An ad leads to the address the shop had for its country the day the campaign was created: /en?country=GB while the shop had no address for the United Kingdom, /en-gb once it has. ads_report names each campaign with where its ad leads (« ad_leads_to ») and, when the shop would send it elsewhere today, where (« ad_would_lead_to »). Once approved the ad's final URL is changed at Google Ads, which then looks at the ad again: it may stop showing until then. An ad led elsewhere at Google Ads by hand is left as it is. Refused when the ad already leads there.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            ("kind", "string", true, "brand or demand."),
+            COUNTRY_OF_CAMPAIGN,
+            REASON,
+        ],
+    },
+    Tool {
         name: "fetch_keywords",
         description: "Fetches the keywords of seeds for a niche study of the key's user: one that exists (study_id), or one started here (name, country, language), or one started here from main keywords of another no specialist holds (name, narrowed_from: that study's country and language, its sale to start from, and a link back to it), or another of theirs made again for another country (name, country, language, country_of: the same niche searched elsewhere, with that study's sale, brands and count of products to start from; seeds are what that country searches, up to twenty, of which the first five are fetched now). The country is one list_keyword_places names, or any other by its two letters where the source has search volumes alone; a study is not started where it has nothing, nor left behind when not one seed could be fetched. Costs money: each seed is a paid call to the keyword source, made now, unless a fetch of the same seed, country and language made not long ago answers it for free. Only for a key its user let spend; counted against that user's cap of the day and the platform's, and refused with the cap named when there is no room.",
         permissions: &[],
@@ -2425,7 +2437,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 "searches": terms,
                 "by_country": by_country,
                 "cost_of_no_country": amount(of_no_country.cost_cents()),
-                "campaigns_held": super::ads::campaigns_held(caller, tenant_id).await?,
+                "campaigns_held": Box::pin(super::ads::campaigns_held(caller, tenant_id)).await?,
                 "campaign": campaign,
             })
         }
@@ -2998,6 +3010,11 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "propose_ads_campaign" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
             let draft = super::ads::campaign(caller, shop, arguments).await?;
+            proposed(caller, tenant_id, draft).await?
+        }
+        "propose_ad_address" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            let draft = Box::pin(super::ads::ad_address(caller, shop, arguments)).await?;
             proposed(caller, tenant_id, draft).await?
         }
         _ => return Err(Refused::Arguments("No such tool.".to_owned())),

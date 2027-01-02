@@ -85,6 +85,7 @@ async fn shop(turso: &Turso) -> (String, u64) {
                     name: "Arbres".into(),
                 }],
                 proposal_id: "proposal-0".to_owned(),
+                final_url: String::new(),
             },
         )
         .await
@@ -371,6 +372,7 @@ async fn germany(turso: &Turso, shop: &str) -> u64 {
                     name: "Arbres".into(),
                 }],
                 proposal_id: "proposal-1".to_owned(),
+                final_url: String::new(),
             },
         )
         .await

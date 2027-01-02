@@ -185,6 +185,7 @@ with the right to approve does.
 | `propose_ads_bid` | In a country's Shopping campaign: what a click of an ad group is paid at most, or a kind of device's adjustment (`country`; the home country when left out) | `proposals:prepare`, `orders:read` |
 | `propose_ads_negative_term` | A search a country's Shopping campaign no longer shows for, as typed (`country`; the home country when left out) | `proposals:prepare`, `orders:read` |
 | `propose_ads_campaign` | A country's Shopping campaign, its Search campaign on the shop's name, or its Demand Gen campaign (`country`; the shop's home country when left out): the settings given, the dashboard's own for the rest | `proposals:prepare`, `orders:read` |
+| `propose_ad_address` | Leading the ad of a country's campaign on the shop's name, or of its Demand Gen campaign, where the shop would send it today (`country`; the home country when left out) | `proposals:prepare`, `orders:read` |
 
 A proposal an agent prepared says so: it is prepared under the key's user,
 and its source reads `agent {the key's label}`, which the waiting list is
@@ -650,7 +651,14 @@ page prepare, of the same kind about the same subject. So:
   ready for it, and while one waits already;
 - when a round and an agent each prepared a bid for one ad group, the
   agent is told (`also_waiting`), and once one is approved the other is
-  found out of date: it was prepared against a bid that no longer holds.
+  found out of date: it was prepared against a bid that no longer holds;
+- an ad of a campaign on the shop's name or of a Demand Gen campaign
+  leads where the shop sent it the day the campaign was created.
+  `ads_report` says where (`ad_leads_to` under `campaigns_held`) and,
+  when the shop would send it elsewhere today, where
+  (`ad_would_lead_to`): `propose_ad_address` prepares the change, which
+  is marked, as Google looks at an ad again once where it leads changed
+  ([Google Ads](google.md#where-an-ad-leads-1209)).
 
 ## What is not there yet
 

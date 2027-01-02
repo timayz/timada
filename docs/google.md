@@ -377,8 +377,9 @@ nor hidden behind them.
   country (`/en?country=GB`) as the links of the country's feed do, so a
   country priced apart is shown its prices from the first page. The country
   the shop started in is not named. The address is the one the shop has when
-  the campaign is created: an address a country gets later is not taken over
-  by an ad that exists, whose final URL is changed in Google Ads.
+  the campaign is created, and the campaign keeps it: when a country gets an
+  address of its own later, the ad is [led there through a
+  proposal](#where-an-ad-leads-1209).
 - Google Ads knows a campaign by its name, and creating one adopts the
   campaign of that name it finds in the account (an attempt that did not get
   to record it). So each of the shop's campaigns has a name of its own: a name
@@ -525,8 +526,60 @@ are tuned by [rounds](#tuning-rounds-692), the rest by hand at Google Ads. A
 shop that moves to another Google Ads account may create its campaigns
 again there.
 
+### Where an ad leads (#1209)
+
+The ad of a campaign on the shop's name, and of a Demand Gen campaign,
+leads to the address the shop had for the campaign's country the day the
+campaign was created (`campaigns::address_today`): `/en?country=GB` while
+the shop has no address for the United Kingdom, `/en-gb` once it has. An
+ad made before keeps the first one. It still works (the country is named,
+so the prices are the country's), but the pages of `/en-gb` are the ones
+worded for that country, and the ones its feed lists.
+
+- **Kept.** The campaign's stream records the address with the campaign
+  (`Campaign::AdAddressSet`, written beside `CampaignCreated`), and the
+  campaigns page shows it (*Ad leads to*). A campaign made before this was
+  kept holds none.
+- **Told.** When the address the shop would send the ad to today is not
+  the one kept (the country got an address of its own under *Languages*,
+  or lost it, or the storefront's address moved), the country's campaigns
+  page says so on the campaign's card, with both addresses. A campaign
+  that holds none is told the same way: nobody knows where its ad leads
+  until it is read.
+- **Changed through a proposal.** *Prepare the change* (`ads:manage`)
+  prepares a proposal of the kind `ads_address` about the campaign, its
+  one field the address (`dashboard/src/campaigns/address.rs`); an agent
+  prepares the same with `propose_ad_address`. It is marked: changing
+  where an ad leads sends it back to Google's review, and it may stop
+  showing until Google has looked at it again. Approved by a member who
+  holds `ads:manage`, the campaign's ads are read at Google Ads
+  (`FROM ad_group_ad`, their `final_urls`), the ones that lead where the
+  campaign says they do are led to the address approved (`adOperation`,
+  `updateMask: final_urls`), all or none, and the stream records it. An ad
+  that leads there already is left alone. So is one a member led elsewhere
+  at Google Ads, to a page of a sale say: when the campaign has no other,
+  the proposal fails and says where it leads. Nobody knows where the ads
+  of a campaign that kept no address led: each that leads elsewhere is
+  changed. An address that is not the shop's own, or a page of it, is
+  refused: the proposal leads an ad to the shop, nowhere else.
+- **Out of date** when the shop changed its addresses again while the
+  proposal waited (`/en-gb` taken off, the storefront moved): the ad would
+  be led where the shop no longer is. An address the member types while
+  approving is theirs to choose.
+- Nothing is changed on its own: a country's address moving prepares
+  nothing, the page and `ads_report` (`ad_would_lead_to`) say it until a
+  member or an agent prepares the change.
+
 ### Not confirmed against a real account
 
+- That an ad takes a new final URL in place: the `adOperation` update
+  with the mask `final_urls` is written from Google's reference of the
+  mutate operations, for a responsive search ad and for a Demand Gen
+  product ad alike. Google's guide of responsive search ads says their
+  `final_urls` are updated so; nothing read says it of a Demand Gen
+  product ad. If Google refuses it for one of the two (an ad that
+  must be made again), the proposal fails with Google's words and
+  nothing is recorded: to be tried with the rest of #1137.
 - That Explorer access may create campaigns: the documentation restricts
   account creation, users, planning and billing, and does not list
   campaigns.

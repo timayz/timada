@@ -30,7 +30,7 @@
 use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Event};
 
 use crate::aggregator::{
-    AdjustmentSet, BidSet, Campaign, CampaignAdGroup, CampaignBook, CampaignCreated,
+    AdAddressSet, AdjustmentSet, BidSet, Campaign, CampaignAdGroup, CampaignBook, CampaignCreated,
     CampaignListed, CampaignSetting, CountryLeft, LeaveFailed, LeaveRequested, LiveFailed,
     LiveRequested, PauseFailed, PauseRequested, Paused, TermExcluded, WentLive,
 };
@@ -110,6 +110,10 @@ pub struct CampaignState {
     /// The countries Google Ads did not take it out of, the last time,
     /// each with why: it still shows there.
     pub leave_errors: Vec<(String, String)>,
+    /// Where its ad leads, as Google Ads was last told by here; empty for a
+    /// Shopping campaign, whose ads lead to the products, and for a
+    /// campaign made before this was kept.
+    pub ad_address: String,
 }
 
 impl CampaignState {
@@ -237,6 +241,7 @@ pub fn campaign_projection<E: Executor>() -> Projection<E, CampaignState> {
         .handler(on_leave_requested())
         .handler(on_country_left())
         .handler(on_leave_failed())
+        .handler(on_ad_address_set())
         .strict()
 }
 
@@ -428,6 +433,31 @@ async fn on_leave_failed(
     Ok(())
 }
 
+#[evento::handler]
+async fn on_ad_address_set(
+    event: Event<AdAddressSet>,
+    campaign: &mut CampaignState,
+) -> anyhow::Result<()> {
+    campaign.ad_address = event.data.final_url.to_owned();
+    Ok(())
+}
+
+/// The longest address an ad is recorded as leading to.
+pub const MAX_AD_ADDRESS_LEN: usize = 2_048;
+
+/// An address an ad may lead to, as kept: `http(s)://…`, no blank in it.
+pub fn normalize_ad_address(address: &str) -> Result<String, GoogleError> {
+    let address = address.trim();
+    let web = address
+        .strip_prefix("https://")
+        .or_else(|| address.strip_prefix("http://"))
+        .is_some_and(|rest| !rest.is_empty());
+    if !web || address.len() > MAX_AD_ADDRESS_LEN || address.contains(char::is_whitespace) {
+        return Err(GoogleError::InvalidAdAddress);
+    }
+    Ok(address.to_owned())
+}
+
 /// The countries a shop has a campaign in, kind by kind.
 #[evento::projection(id = id, name = "timada-google/CampaignBookState")]
 #[evento::snapshot(none)]
@@ -471,6 +501,9 @@ pub struct CreatedCampaign {
     pub ad_groups: Vec<CampaignAdGroup>,
     /// The proposal it was approved through.
     pub proposal_id: String,
+    /// Where its ad leads, for a campaign on the shop's name or a Demand
+    /// Gen campaign; empty for any other.
+    pub final_url: String,
 }
 
 /// Whether `id` is one of Google Ads' own: digits.
@@ -684,6 +717,16 @@ impl<E: Executor> Command<E> {
             proposal_id: created.proposal_id.clone(),
             created_by: actor.to_owned(),
         };
+        // Where its ad leads is kept with it: what says, later, that the
+        // shop would send it elsewhere.
+        let address = match created.final_url.trim() {
+            "" => None,
+            address => Some(AdAddressSet {
+                final_url: normalize_ad_address(address)?,
+                proposal_id: created.proposal_id.clone(),
+                set_by: actor.to_owned(),
+            }),
+        };
         // Listed first: a campaign is never there without its line.
         self.list_campaign(tenant_id, &created.kind, &plan.country, routing_key.clone())
             .await?;
@@ -697,6 +740,36 @@ impl<E: Executor> Command<E> {
                 return Ok(false);
             }
             write.event(&event);
+            if let Some(address) = &address {
+                write.event(address);
+            }
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Records that the ad of the campaign of the stream `id` now leads to
+    /// `final_url`, as Google Ads was told. Whether it was written: the
+    /// same address again is left alone.
+    pub async fn record_ad_address(
+        &self,
+        actor: &str,
+        id: &str,
+        final_url: &str,
+        proposal_id: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, GoogleError> {
+        let final_url = normalize_ad_address(final_url)?;
+        self.settle_campaign(id, routing_key, |campaign, write| {
+            let campaign = campaign.ok_or(GoogleError::NoCampaign)?;
+            if campaign.ad_address == final_url {
+                return Ok(false);
+            }
+            write.event(&AdAddressSet {
+                final_url: final_url.clone(),
+                proposal_id: proposal_id.to_owned(),
+                set_by: actor.to_owned(),
+            });
             Ok(true)
         })
         .await

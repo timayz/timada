@@ -165,6 +165,7 @@ impl Rig {
                         name: "Arbres à chat".into(),
                     }],
                     proposal_id: "proposal-1".to_owned(),
+                    final_url: String::new(),
                 },
             )
             .await

@@ -20,6 +20,11 @@ pub const KIND_ADS_NEGATIVE_TERM: &str = "ads_negative_term";
 /// A campaign to create in the shop's Google Ads account: its subject is
 /// the kind of campaign, its fields the campaign's settings.
 pub const KIND_ADS_CAMPAIGN: &str = "ads_campaign";
+/// Where the ad of a campaign on the shop's name, or of a Demand Gen
+/// campaign, leads: its subject is the campaign's (its kind and its
+/// country), its one field the address. Approved, the ad's final URL is
+/// changed at Google Ads.
+pub const KIND_ADS_ADDRESS: &str = "ads_address";
 
 /// A checkout offer to create: its subject is the product one unit of
 /// which it prices, its fields what the offer says.
@@ -161,7 +166,7 @@ pub fn translated(subject_id: &str) -> Option<(&str, &str)> {
 }
 
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 31] = [
+pub const KINDS: [&str; 32] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -169,6 +174,7 @@ pub const KINDS: [&str; 31] = [
     KIND_ADS_EXCLUSION,
     KIND_ADS_NEGATIVE_TERM,
     KIND_ADS_CAMPAIGN,
+    KIND_ADS_ADDRESS,
     KIND_NEW_OFFER,
     KIND_NEW_DISCOUNT,
     KIND_OFFER,
@@ -390,6 +396,7 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
         | KIND_ADS_EXCLUSION
         | KIND_ADS_NEGATIVE_TERM
         | KIND_ADS_CAMPAIGN
+        | KIND_ADS_ADDRESS
         | KIND_NEW_OFFER
         | KIND_NEW_DISCOUNT
         | KIND_OFFER
