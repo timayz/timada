@@ -834,18 +834,27 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .delivery_days
         .map_or_else(|| "None given".to_owned(), crate::ui::delivery_days_label);
     let slug = tenant.slug.clone();
-    // The countries the shop's campaigns are made for, each with whether
-    // this product is kept out of its ads alone (#1218); then the ones it
-    // was kept out of and the shop no longer delivers to.
+    // The countries the shop's campaigns are made for that have feeds of
+    // their own, each with whether this product is kept out of its ads
+    // alone (#1218); then the ones it was kept out of and the shop no
+    // longer delivers to, or no longer has a feed for. A country whose
+    // feed is every country's has no box: nothing would carry its mark
+    // (#1235).
     let mut ads_countries: Vec<(String, bool)> = Vec::new();
+    let mut ads_one_feed = false;
     if tab == Tab::Shopping {
         let executor = context::<crate::cluster::Executor>(cx);
         let out = timada_catalog::load_ads_countries(executor, &tenant.id, &product.id)
             .await
             .map_err(topcoat::Error::from_anyhow)?;
-        let sold_in = crate::campaigns::countries_of(executor, &tenant.id)
+        let marked = crate::feed::countries_with_feeds(executor, &tenant)
             .await
             .map_err(topcoat::Error::from_anyhow)?;
+        let mut sold_in = crate::campaigns::countries_of(executor, &tenant.id)
+            .await
+            .map_err(topcoat::Error::from_anyhow)?;
+        ads_one_feed = sold_in.iter().any(|country| !marked.contains(country));
+        sold_in.retain(|country| marked.contains(country));
         ads_countries = sold_in
             .iter()
             .map(|country| (country.clone(), out.contains(country)))
@@ -1877,8 +1886,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                             (crate::sales_report::countries::country_name(country))
                                         )
                                     }
-                                    <p class="text-sm text-muted-foreground">"The country's own feeds mark it, the other countries' go on showing it. The shop's own feed marks what its home country keeps out. A shop with one feed for every country has no feed to mark: keep the product out of every country's there."</p>
+                                    <p class="text-sm text-muted-foreground">"The country's own feeds mark it, the other countries' go on showing it. The shop's own feed marks what its home country keeps out."</p>
                                 </fieldset>
+                            }
+                            if ads_one_feed {
+                                <p class="text-sm text-muted-foreground" data-product-ads-one-feed="">"A country with no feed of its own has no box here: its ads show the shop's one feed, which would mark the product for every country. The shop gets a feed a country once it has chosen its languages, under Languages."</p>
                             }
                             if editable {
                                 <div>button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, "Save ads")</div>

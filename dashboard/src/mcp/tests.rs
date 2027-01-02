@@ -7122,3 +7122,80 @@ fn a_tool_of_each_group_answers_on_half_the_usual_stack() {
         .join()
         .unwrap();
 }
+
+/// A product is proposed out of one country's ads where the country has
+/// a feed of its own, and nowhere else (#1235): in a shop whose one feed
+/// is every country's, nothing would carry the mark, and the proposal,
+/// once approved, read as applied.
+#[tokio::test]
+async fn a_product_is_kept_out_of_one_countrys_ads_where_the_country_has_a_feed() {
+    let rig = Rig::new().await;
+    let token = rig
+        .key(&[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ])
+        .await;
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .add_shipping_method(
+            ALICE,
+            timada_orders::NewShippingMethod {
+                name: "Colis".to_owned(),
+                price_cents: 490,
+                currency: "EUR".to_owned(),
+                countries: vec!["FR".to_owned(), "DE".to_owned()],
+                free_above_cents: None,
+            },
+        )
+        .await
+        .unwrap();
+    let ask = async |country: Option<&str>| {
+        let mut arguments = json!({
+            "shop": "acme-moto",
+            "product_id": rig.product,
+            "reason": "Its clicks cost more than it sells for there.",
+        });
+        if let Some(country) = country {
+            arguments["country"] = json!(country);
+        }
+        Box::pin(rig.call_with(&token, "propose_ads_exclusion", arguments)).await
+    };
+
+    // The shop never chose its languages: its one feed is every country's.
+    let (refused, why) = ask(Some("de")).await;
+    assert!(refused, "{why}");
+    let why = why.as_str().unwrap().to_owned();
+    assert!(why.starts_with("DE has no feed of its own"), "{why}");
+    assert!(why.ends_with("Leave « country » out to keep it out of every country's ads."));
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    // Out of every country's, it is proposed there as before.
+    let (refused, prepared) = ask(None).await;
+    assert!(!refused, "{prepared}");
+    let everywhere = proposals
+        .load_proposal(prepared["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(everywhere.subject_id, rig.product);
+
+    // With its languages chosen, each country it delivers to has feeds.
+    timada_pages::Command::new(rig.store.clone(), &rig.shop)
+        .set_languages(ALICE, "fr", &[])
+        .await
+        .unwrap();
+    let (refused, prepared) = ask(Some("de")).await;
+    assert!(!refused, "{prepared}");
+    let there = proposals
+        .load_proposal(prepared["proposal_id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(there.subject_id, format!("{}@DE", rig.product));
+    assert_eq!(there.status, ProposalStatus::Waiting);
+    // A country it does not deliver to has none.
+    let (refused, why) = ask(Some("NL")).await;
+    assert!(refused, "{why}");
+    assert!(
+        why.as_str()
+            .unwrap()
+            .starts_with("NL has no feed of its own"),
+        "{why}"
+    );
+}

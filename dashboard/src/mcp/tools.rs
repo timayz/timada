@@ -967,7 +967,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_ads_exclusion",
-        description: "Prepares keeping a product out of ads for a person to approve. The product stays in the shop; once approved the shopping feed says campaigns leave it out. With country, in that country's ads alone: its own feeds mark it and the other countries' go on showing it, for a product that costs its clicks there and sells elsewhere (a shop with one feed for every country has no feed to mark: leave country out there). Without, in every country. For every product of a category at once, propose_category_change takes kept_out_of_ads.",
+        description: "Prepares keeping a product out of ads for a person to approve. The product stays in the shop; once approved the shopping feed says campaigns leave it out. With country, in that country's ads alone: its own feeds mark it and the other countries' go on showing it, for a product that costs its clicks there and sells elsewhere (refused for a country that has no feed of its own, as in a shop with one feed for every country: leave country out there). Without, in every country. For every product of a category at once, propose_category_change takes kept_out_of_ads.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
@@ -977,7 +977,7 @@ pub const TOOLS: &[Tool] = &[
                 "country",
                 "string",
                 false,
-                "Two letters, as DE: keep it out of this country's ads alone. Left out, out of every country's.",
+                "Two letters, as DE: keep it out of this country's ads alone, where the country has a feed of its own. Left out, out of every country's.",
             ),
             REASON,
         ],
@@ -2745,7 +2745,10 @@ async fn ads_tools(
 ) -> Result<Value, Refused> {
     let tenant_id = shop.as_ref().map_or("", |shop| shop.id.as_str());
     Ok(match name {
-        "propose_ads_exclusion" => Box::pin(ads_exclusion(caller, tenant_id, arguments)).await?,
+        "propose_ads_exclusion" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            Box::pin(ads_exclusion(caller, shop, arguments)).await?
+        }
         "propose_ads_bid" | "propose_ads_negative_term" => {
             let draft = if name == "propose_ads_bid" {
                 super::ads::bid(caller, tenant_id, arguments).await?
@@ -3250,11 +3253,15 @@ async fn checkpoints(
 }
 
 /// Prepares keeping a product out of the ads, everywhere or in one country.
+///
+/// A country whose feed is every country's is refused: the proposal would
+/// read as applied once approved, with no feed to carry the mark (#1235).
 async fn ads_exclusion(
     caller: &Caller<'_>,
-    tenant_id: &str,
+    shop: &TenantState,
     arguments: &Value,
 ) -> Result<Value, Refused> {
+    let tenant_id = shop.id.as_str();
     let product_id = needed(arguments, "product_id")?;
     let subject_id = match text(arguments, "country") {
         None => product_id.to_owned(),
@@ -3265,6 +3272,12 @@ async fn ads_exclusion(
                     "« country » is two letters, as DE, of a country Google Ads shows in."
                         .to_owned(),
                 ));
+            }
+            let marked = crate::feed::countries_with_feeds(caller.store, shop).await?;
+            if !marked.contains(&country) {
+                return Err(Refused::Tool(format!(
+                    "{country} has no feed of its own: the shop's one feed is every country's, so nothing would mark the product for {country} alone. Leave « country » out to keep it out of every country's ads."
+                )));
             }
             format!("{product_id}@{country}")
         }
