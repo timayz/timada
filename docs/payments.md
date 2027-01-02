@@ -377,6 +377,11 @@ turning payments on for a merchant. Follow the steps above, then tick each line.
 - [ ] **Refund in Stripe.** Refund part of a payment by hand in Stripe's test dashboard.
       `stripe listen` logs a `204` for `charge.refunded`, and the refund reaches the order
       with its credit note.
+- [ ] **A refund's mark.** In Stripe's test dashboard, the refund of *Refund on cancel*
+      shows `timada_refund` under its metadata, and the one made by hand does not. That is
+      what tells a refund timada asked for from one made in Stripe (#1242): were Stripe not
+      to give the mark back on its list of refunds, a refund is read by its amount, as
+      before.
 
 Last run:
 
