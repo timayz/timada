@@ -30,6 +30,7 @@ use crate::sales_report::countries::{
     ads_by_country, campaign_countries, country_name, country_report,
 };
 use crate::sales_report::opening::openings;
+use timada_tenancy::TenantState;
 
 /// How many products, searches and pages a report names.
 const TOP: i64 = 50;
@@ -2244,9 +2245,8 @@ async fn sales_report(
 /// Answers the tool `name` for `caller`.
 pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<Value, Refused> {
     let Some(tool) = TOOLS.iter().find(|tool| tool.name == name) else {
-        return Err(Refused::Arguments("No such tool.".to_owned()));
+        return Err(no_such_tool());
     };
-    let (store, db) = (caller.store, caller.db);
     // The shop asked about, with what the tool needs of the key there.
     let shop = match tool.arguments.first() {
         Some(first) if first.0 == "shop" => Some(
@@ -2256,7 +2256,88 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         ),
         _ => None,
     };
+    // A group of tools a function, each on the heap: no frame holds every
+    // tool's temporaries (#1236). A new tool goes in the group it reads
+    // with, and one whose own body is long gets a function of its own.
+    match name {
+        "list_shops"
+        | "list_categories"
+        | "list_products"
+        | "get_product"
+        | "supplier_settings"
+        | "propose_product_change"
+        | "propose_category_change"
+        | "propose_category_removal"
+        | "propose_product_removal"
+        | "propose_product_changes"
+        | "propose_category" => Box::pin(catalog_tools(caller, &shop, name, arguments)).await,
+        "sales_report" | "ads_report" | "search_console" | "merchant_center" => {
+            Box::pin(report_tools(caller, &shop, name, arguments)).await
+        }
+        "launch_path" | "check_market" | "checkpoints" => {
+            Box::pin(launch_tools(caller, &shop, name, arguments)).await
+        }
+        "list_studies"
+        | "get_study"
+        | "list_keyword_places"
+        | "fetch_keywords"
+        | "propose_study_checks"
+        | "propose_study_sale"
+        | "propose_study_link"
+        | "fetch_first_results" => Box::pin(study_tools(caller, &shop, name, arguments)).await,
+        "list_proposals" | "withdraw_proposal" | "list_offers" | "list_discounts"
+        | "propose_offer" | "propose_discount" => {
+            Box::pin(offer_tools(caller, &shop, name, arguments)).await
+        }
+        "list_pages"
+        | "get_page"
+        | "list_shipping"
+        | "country_settings"
+        | "storefront_settings"
+        | "propose_country_costs"
+        | "propose_crawlers"
+        | "propose_language"
+        | "propose_page"
+        | "propose_shipping_method"
+        | "propose_return_terms"
+        | "check_shop_name"
+        | "propose_shop_name"
+        | "propose_pricing_rule" => Box::pin(shop_tools(caller, &shop, name, arguments)).await,
+        "draft_text"
+        | "draft_translation"
+        | "list_untranslated"
+        | "propose_words"
+        | "propose_shipping_names"
+        | "propose_translations" => Box::pin(wording_tools(caller, &shop, name, arguments)).await,
+        "list_imports"
+        | "list_unfilled_orders"
+        | "propose_order_replacement"
+        | "search_supplier"
+        | "get_supplier_item"
+        | "propose_import" => Box::pin(supply_tools(caller, &shop, name, arguments)).await,
+        "propose_ads_exclusion"
+        | "propose_ads_bid"
+        | "propose_ads_negative_term"
+        | "propose_ads_campaign"
+        | "propose_ad_address" => Box::pin(ads_tools(caller, &shop, name, arguments)).await,
+        _ => Err(no_such_tool()),
+    }
+}
+
+/// What a name no tool bears is answered.
+fn no_such_tool() -> Refused {
+    Refused::Arguments("No such tool.".to_owned())
+}
+
+/// What the catalog holds, and what is proposed of a product or a category.
+async fn catalog_tools(
+    caller: &Caller<'_>,
+    shop: &Option<TenantState>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
     let tenant_id = shop.as_ref().map_or("", |shop| shop.id.as_str());
+    let db = caller.db;
     Ok(match name {
         "list_shops" => {
             let shops: Vec<Value> = caller
@@ -2305,444 +2386,6 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "supplier_settings" => {
             super::products::supplier_settings(shop.as_ref().expect("a tool that takes a shop"))
         }
-        "sales_report" => {
-            let shop = shop.as_ref().expect("a tool that takes a shop");
-            Box::pin(sales_report(caller, shop, arguments)).await?
-        }
-        "ads_report" => {
-            let days = days(arguments)?;
-            let Some(customer_id) = ads_account_of(db, tenant_id).await? else {
-                return Err(Refused::Tool(
-                    "The shop has no Google Ads account chosen.".to_owned(),
-                ));
-            };
-            let Some(last) = last_ads_day(db, tenant_id, &customer_id).await? else {
-                return Err(Refused::Tool("Google Ads was not read yet.".to_owned()));
-            };
-            let first = day_before(&last, days - 1);
-            let totals = ads_totals(db, tenant_id, &customer_id, &first, &last).await?;
-            let figures = totals.figures();
-            let items = timada_catalog::feed_items(db, tenant_id).await?;
-            let lines = |lines: Vec<AdsLine>, named: bool| -> Vec<Value> {
-                lines
-                    .iter()
-                    .map(|line| {
-                        let mut row = ads_figures(line);
-                        row["id"] = json!(line.key);
-                        if named {
-                            row["name"] = json!(line.name);
-                        }
-                        row
-                    })
-                    .collect()
-            };
-            // With a country named, that country's Shopping campaign alone.
-            let named = text(arguments, "country").map(str::trim);
-            if let Some(country) = named
-                && timada_google::geo_target_of(&country.to_ascii_uppercase()).is_none()
-            {
-                return Err(Refused::Arguments(
-                    "« country » is a country's two letters, as DE.".to_owned(),
-                ));
-            }
-            let (campaign, held) = super::ads::campaign_report(caller, tenant_id, named).await?;
-            let within = named.map(|_| held.map(|held| held.campaign_id));
-            // The rows of that campaign alone; none for a country that
-            // has no campaign; `None` for the whole account.
-            let alone = async |by: Within| -> anyhow::Result<Option<Vec<AdsLine>>> {
-                Ok(match &within {
-                    None => None,
-                    Some(None) => Some(Vec::new()),
-                    Some(Some(campaign_id)) => Some(
-                        ads_within_campaign(
-                            db,
-                            by,
-                            tenant_id,
-                            (&customer_id, campaign_id),
-                            (first.as_str(), last.as_str()),
-                            TOP,
-                        )
-                        .await?,
-                    ),
-                })
-            };
-            let by_product = match alone(Within::Products).await? {
-                Some(lines) => lines,
-                None => ads_by_product(db, tenant_id, &customer_id, &first, &last, TOP).await?,
-            };
-            let by_term = match alone(Within::Terms).await? {
-                Some(lines) => lines,
-                None => ads_by_term(db, tenant_id, &customer_id, &first, &last, TOP).await?,
-            };
-            let by_group = match alone(Within::AdGroups).await? {
-                Some(lines) => lines,
-                None => ads_by_ad_group(db, tenant_id, &customer_id, &first, &last).await?,
-            };
-            let products: Vec<Value> = by_product
-                .iter()
-                .map(|line| {
-                    let mut row = ads_figures(line);
-                    row["item"] = json!(line.key);
-                    if let Some((product_id, name)) = items.product_of(&line.key) {
-                        row["product_id"] = json!(product_id);
-                        row["name"] = json!(name);
-                    }
-                    row
-                })
-                .collect();
-            let terms: Vec<Value> = by_term
-                .iter()
-                .map(|line| {
-                    let mut row = ads_figures(line);
-                    row["search"] = json!(line.key);
-                    row
-                })
-                .collect();
-            // The campaigns added up by the country each is for.
-            let campaigns = campaign_countries(caller.store, tenant_id).await?;
-            let (spent, of_no_country) =
-                ads_by_country(db, &campaigns, tenant_id, &customer_id, (&first, &last)).await?;
-            let by_country: Vec<Value> = spent
-                .iter()
-                .map(|country| {
-                    let figures = country.figures;
-                    json!({
-                        "country": country.country,
-                        "name": country_name(&country.country),
-                        "campaign_ids": country.campaigns,
-                        "cost": amount(figures.cost_cents()),
-                        "impressions": figures.impressions,
-                        "clicks": figures.clicks,
-                        "conversions": figures.conversions_milli as f64 / 1_000.0,
-                        "conversion_value": amount(figures.value_cents()),
-                        "return_on_ad_spend": figures.return_hundredths().map(|back| back as f64 / 100.0),
-                    })
-                })
-                .collect();
-            json!({
-                "first_day": first,
-                "last_day": last,
-                "currency": totals.currency,
-                "totals": {
-                    "cost": amount(figures.cost_cents()),
-                    "impressions": figures.impressions,
-                    "clicks": figures.clicks,
-                    "conversions": figures.conversions_milli as f64 / 1_000.0,
-                    "conversion_value": amount(figures.value_cents()),
-                    "return_on_ad_spend": figures.return_hundredths().map(|back| back as f64 / 100.0),
-                },
-                "campaigns": lines(ads_by_campaign(db, tenant_id, &customer_id, &first, &last).await?, true),
-                "ad_groups": lines(by_group, true),
-                "products": products,
-                "searches": terms,
-                "by_country": by_country,
-                "cost_of_no_country": amount(of_no_country.cost_cents()),
-                "campaigns_held": Box::pin(super::ads::campaigns_held(caller, tenant_id)).await?,
-                "campaign": campaign,
-            })
-        }
-        "search_console" => {
-            let days = days(arguments)?;
-            let site = timada_google::Command(store.clone())
-                .load_connection(tenant_id)
-                .await?
-                .filter(|connection| connection.covers(ACCESS_SEARCH_CONSOLE))
-                .and_then(|connection| connection.site);
-            let Some(site) = site else {
-                return Err(Refused::Tool(
-                    "Search Console is not connected for the shop.".to_owned(),
-                ));
-            };
-            let Some(last) = last_search_day(db, tenant_id, &site).await? else {
-                return Err(Refused::Tool("Search Console was not read yet.".to_owned()));
-            };
-            let first = day_before(&last, days - 1);
-            let totals = search_totals(db, tenant_id, &site, &first, &last).await?;
-            let row = |key: &str, line: &timada_google::SearchLine| {
-                json!({
-                    key: line.key,
-                    "clicks": line.clicks,
-                    "impressions": line.impressions,
-                    "position": line.figures().position_tenths().map(|tenths| tenths as f64 / 10.0),
-                })
-            };
-            let queries: Vec<Value> = top_queries(db, tenant_id, &site, &first, &last, TOP)
-                .await?
-                .iter()
-                .map(|line| row("query", line))
-                .collect();
-            let pages: Vec<Value> = top_pages(db, tenant_id, &site, &first, &last, TOP)
-                .await?
-                .iter()
-                .map(|line| row("page", line))
-                .collect();
-            json!({
-                "site": site,
-                "first_day": first,
-                "last_day": last,
-                "clicks": totals.clicks,
-                "impressions": totals.impressions,
-                "position": totals.figures().position_tenths().map(|tenths| tenths as f64 / 10.0),
-                "queries": queries,
-                "pages": pages,
-            })
-        }
-        "merchant_center" => {
-            let account = timada_google::Command(store.clone())
-                .load_connection(tenant_id)
-                .await?
-                .filter(|connection| connection.covers(ACCESS_MERCHANT_CENTER))
-                .and_then(|connection| connection.merchant);
-            let Some(account) = account else {
-                return Err(Refused::Tool(
-                    "Merchant Center is not connected for the shop.".to_owned(),
-                ));
-            };
-            let country = match text(arguments, "country") {
-                None => None,
-                Some(given) => Some(timada_launch::normalize_country(given).ok_or_else(|| {
-                    Refused::Arguments("« country » is two letters, as DE.".to_owned())
-                })?),
-            };
-            let Some(standing) = crate::merchant_standing::standing(
-                db,
-                tenant_id,
-                &account.account_id,
-                country.as_deref(),
-            )
-            .await?
-            else {
-                return Err(Refused::Tool(
-                    "Merchant Center was not read yet.".to_owned(),
-                ));
-            };
-            let countries =
-                timada_google::merchant_countries(db, tenant_id, &account.account_id).await?;
-            let tally = |tally: timada_google::MerchantTally| {
-                json!({
-                    "accepted": tally.accepted,
-                    "pending": tally.pending,
-                    "refused": tally.refused,
-                    "not_sent": tally.absent,
-                })
-            };
-            json!({
-                "account": account.account_id,
-                "country": country,
-                "countries": countries,
-                "read_at": standing.read_at,
-                "shopping_ads": tally(standing.ads),
-                "free_listings": tally(standing.listings),
-                "not_on_sale_in_the_country": standing.not_on_sale,
-                "every_product_accepted_for_ads": standing.all_accepted_for_ads(),
-            })
-        }
-        "launch_path" => {
-            let shop = shop.as_ref().expect("a tool that takes a shop");
-            let home = crate::campaigns::home_country(store, tenant_id).await?;
-            let country = match text(arguments, "country") {
-                None => None,
-                Some(given) => Some(timada_launch::normalize_country(given).ok_or_else(|| {
-                    Refused::Arguments("« country » is two letters, as DE.".to_owned())
-                })?),
-            }
-            // The shop's own path is its home country's.
-            .filter(|country| *country != home);
-            let (steps, language) = match &country {
-                Some(country) => {
-                    let no_rates = timada_invoicing::rates::RateTable::default();
-                    let rates = caller.deps.rates.unwrap_or(&no_rates);
-                    let path = Box::pin(crate::launch_path::country::country_path(
-                        store,
-                        (db, rates),
-                        shop,
-                        country,
-                    ))
-                    .await?;
-                    (path.steps, path.language)
-                }
-                None => (crate::launch_path::path(store, db, shop).await?, None),
-            };
-            let others = crate::launch_path::country::countries(store, db, tenant_id).await?;
-            let steps: Vec<Value> = steps
-                .iter()
-                .map(|step| {
-                    json!({
-                        "step": step.key,
-                        "part": step.group,
-                        "label": step.label,
-                        "state": step.state.key(),
-                        "found": step.detail,
-                        "before_ads": step.before_ads,
-                        "a_member_confirms": step.confirms,
-                    })
-                })
-                .collect();
-            json!({
-                "country": country.as_deref().unwrap_or(&home),
-                "shown_in": language,
-                "steps": steps,
-                "other_countries": others,
-            })
-        }
-        "check_market" => {
-            let country = timada_launch::normalize_country(needed(arguments, "country")?)
-                .ok_or_else(|| {
-                    Refused::Arguments("« country » is two letters, as DE.".to_owned())
-                })?;
-            match crate::market_check::ask(store, tenant_id, caller.user_id, &country, caller.now)
-                .await
-            {
-                Ok(()) => json!({
-                    "country": country,
-                    "asked": true,
-                    "note": "The check runs now. Read launch_path with this country in a moment: the step market_check says what was found.",
-                }),
-                Err(timada_launch::LaunchError::MarketCheckRunning) => {
-                    return Err(Refused::Tool(
-                        "The market is being checked already: read launch_path with this country in a moment."
-                            .to_owned(),
-                    ));
-                }
-                Err(timada_launch::LaunchError::MarketCheckAtHome) => {
-                    return Err(Refused::Tool(format!(
-                        "{country} is the country the shop started in: its path is the shop's own (launch_path without a country), which has no market check."
-                    )));
-                }
-                Err(err) => return Err(anyhow::Error::from(err).into()),
-            }
-        }
-        "checkpoints" => {
-            let home = crate::campaigns::home_country(store, tenant_id).await?;
-            let country = match text(arguments, "country") {
-                None => None,
-                Some(given) => Some(timada_launch::normalize_country(given).ok_or_else(|| {
-                    Refused::Arguments("« country » is two letters, as DE.".to_owned())
-                })?),
-            }
-            // The shop's own checkpoints are its home country's.
-            .filter(|country| *country != home);
-            let launches = timada_launch::Command::new(store.clone(), tenant_id);
-            let (launch, standing) = match &country {
-                Some(country) => (
-                    launches.load_country_launch(country).await?,
-                    crate::checkpoints::standing_in(store, tenant_id, country, caller.now).await?,
-                ),
-                None => {
-                    // Without a source of rates, sales in another
-                    // currency are told as left out.
-                    let no_rates = timada_invoicing::rates::RateTable::default();
-                    let rates = caller.deps.rates.unwrap_or(&no_rates);
-                    (
-                        launches.load_launch().await?,
-                        crate::checkpoints::standing(store, (db, rates), tenant_id, caller.now)
-                            .await?,
-                    )
-                }
-            };
-            let target = launch
-                .as_ref()
-                .and_then(|launch| launch.target())
-                .map(|target| {
-                    json!({
-                        "monthly_profit_after_ads": format_amount(target.monthly_profit_cents),
-                        "currency": target.currency,
-                        "by": target.by_day,
-                    })
-                });
-            let reached: Vec<Value> = launch
-                .iter()
-                .flat_map(|launch| &launch.reached)
-                .map(|reached| {
-                    json!({
-                        "day": reached.checkpoint,
-                        "read_at": reached.reached_at,
-                        "numbers": reached.figures.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>(),
-                        "says": reached.advice,
-                        "why": reached.why,
-                        "decided": reached.decision.as_ref().map(|decision| json!({ "decision": decision.decision, "note": decision.note })),
-                    })
-                })
-                .collect();
-            // A reading of a campaign started before this one says nothing
-            // of this one.
-            let reached: Vec<Value> = match &country {
-                Some(_) => launch
-                    .iter()
-                    .flat_map(|launch| &launch.reached)
-                    .zip(reached)
-                    .filter(|(held, _)| Some(held.started_at) == standing.started_at)
-                    .map(|(_, said)| said)
-                    .collect(),
-                None => reached,
-            };
-            // What the checkpoints are judged on: a country's own where
-            // it said one, the shop's otherwise.
-            let judged_on = match &country {
-                Some(country) => launches.country_thresholds(country).await?,
-                None => launch
-                    .as_ref()
-                    .map(|launch| launch.thresholds())
-                    .unwrap_or_default(),
-            };
-            let thresholds: Vec<Value> = timada_launch::THRESHOLDS
-                .iter()
-                .filter(|(name, _)| {
-                    country.is_none() || timada_launch::COUNTRY_THRESHOLDS.contains(name)
-                })
-                .map(|(name, _)| {
-                    let mut said = json!({ "name": name, "value": judged_on.value(name) });
-                    if country.is_some() {
-                        said["own"] = json!(
-                            launch
-                                .as_ref()
-                                .is_some_and(|launch| launch.said(name).is_some())
-                        );
-                    }
-                    said
-                })
-                .collect();
-            if let Some(country) = &country {
-                return Ok(json!({
-                    "country": country,
-                    "thresholds": thresholds,
-                    "campaign_live_since": standing.started_at,
-                    "next": standing.ahead.map(|(day, at)| json!({ "day": day, "at": at })),
-                    "read": reached,
-                }));
-            }
-            json!({
-                "target": target,
-                "first_campaign_live_since": standing.started_at,
-                "next": standing.ahead.map(|(day, at)| json!({ "day": day, "at": at })),
-                "last_thirty_days_profit_after_ads": standing.month_cents.map(amount),
-                "sales_left_out_for_want_of_a_rate": standing.left_out,
-                "currency": standing.currency,
-                "thresholds": thresholds,
-                "read": reached,
-            })
-        }
-        "list_studies" => {
-            let studies: Vec<Value> = timada_research::studies_of_user(db, caller.user_id, TOP)
-                .await?
-                .iter()
-                .map(|study| {
-                    json!({
-                        "id": study.id,
-                        "name": study.name,
-                        "country": study.country,
-                        "language": study.language,
-                        "verdict": study.verdict,
-                        "keywords_scored": study.scored_keywords,
-                        "searches_a_month": study.kept_volume,
-                        "break_even_return_on_ad_spend": study.break_even_roas.map(|even| even as f64 / 100.0),
-                    })
-                })
-                .collect();
-            json!({ "studies": studies })
-        }
-        "list_proposals" => super::proposals::list(caller, tenant_id, arguments).await?,
-        "withdraw_proposal" => super::proposals::withdraw(caller, tenant_id, arguments).await?,
         "propose_product_change" if is_given(arguments, "country") => {
             let draft = Box::pin(super::markets::price_draft(caller, tenant_id, arguments)).await?;
             proposed(caller, tenant_id, draft).await?
@@ -2810,6 +2453,118 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             let draft = super::catalog::product_removal(caller, tenant_id, arguments).await?;
             proposed(caller, tenant_id, draft).await?
         }
+        "propose_product_changes" => {
+            Box::pin(super::bulk::product_changes(caller, tenant_id, arguments)).await?
+        }
+        "propose_category" => {
+            let mut values = vec![(FIELD_NAME.to_owned(), needed(arguments, "name")?.to_owned())];
+            values.extend(given(arguments, &[FIELD_META_TITLE]));
+            let draft = Draft {
+                kind: KIND_NEW_CATEGORY.to_owned(),
+                subject_id: text(arguments, "parent_id").unwrap_or_default().to_owned(),
+                values,
+                reason: needed(arguments, "reason")?.to_owned(),
+                ..Draft::default()
+            };
+            proposed(caller, tenant_id, draft).await?
+        }
+        _ => return Err(no_such_tool()),
+    })
+}
+
+/// What was sold, and what Google says of the shop.
+async fn report_tools(
+    caller: &Caller<'_>,
+    shop: &Option<TenantState>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.as_ref().map_or("", |shop| shop.id.as_str());
+    Ok(match name {
+        "sales_report" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            Box::pin(sales_report(caller, shop, arguments)).await?
+        }
+        "ads_report" => Box::pin(ads_report(caller, tenant_id, arguments)).await?,
+        "search_console" => Box::pin(search_console(caller, tenant_id, arguments)).await?,
+        "merchant_center" => Box::pin(merchant_center(caller, tenant_id, arguments)).await?,
+        _ => return Err(no_such_tool()),
+    })
+}
+
+/// The path to a first sale and its checkpoints.
+async fn launch_tools(
+    caller: &Caller<'_>,
+    shop: &Option<TenantState>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.as_ref().map_or("", |shop| shop.id.as_str());
+    Ok(match name {
+        "launch_path" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            Box::pin(launch_path(caller, shop, arguments)).await?
+        }
+        "check_market" => Box::pin(check_market(caller, tenant_id, arguments)).await?,
+        "checkpoints" => Box::pin(checkpoints(caller, tenant_id, arguments)).await?,
+        _ => return Err(no_such_tool()),
+    })
+}
+
+/// The niche studies of the key's user.
+async fn study_tools(
+    caller: &Caller<'_>,
+    shop: &Option<TenantState>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.as_ref().map_or("", |shop| shop.id.as_str());
+    let db = caller.db;
+    Ok(match name {
+        "list_studies" => {
+            let studies: Vec<Value> = timada_research::studies_of_user(db, caller.user_id, TOP)
+                .await?
+                .iter()
+                .map(|study| {
+                    json!({
+                        "id": study.id,
+                        "name": study.name,
+                        "country": study.country,
+                        "language": study.language,
+                        "verdict": study.verdict,
+                        "keywords_scored": study.scored_keywords,
+                        "searches_a_month": study.kept_volume,
+                        "break_even_return_on_ad_spend": study.break_even_roas.map(|even| even as f64 / 100.0),
+                    })
+                })
+                .collect();
+            json!({ "studies": studies })
+        }
+        "get_study" => super::studies::get(caller, arguments).await?,
+        "list_keyword_places" => super::studies::places(caller).await?,
+        "fetch_keywords" => super::studies::fetch(caller, arguments).await?,
+        "propose_study_checks" => super::studies::suggest_checks(caller, arguments).await?,
+        "propose_study_sale" => super::studies::suggest_sale(caller, arguments).await?,
+        "propose_study_link" => {
+            let draft = super::studies::link(caller, arguments).await?;
+            proposed(caller, tenant_id, draft).await?
+        }
+        "fetch_first_results" => super::studies::first_results(caller, arguments).await?,
+        _ => return Err(no_such_tool()),
+    })
+}
+
+/// The proposals that wait, the offers and the discount codes.
+async fn offer_tools(
+    caller: &Caller<'_>,
+    shop: &Option<TenantState>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.as_ref().map_or("", |shop| shop.id.as_str());
+    Ok(match name {
+        "list_proposals" => super::proposals::list(caller, tenant_id, arguments).await?,
+        "withdraw_proposal" => super::proposals::withdraw(caller, tenant_id, arguments).await?,
         "list_offers" => super::promotions::offers(caller, tenant_id).await?,
         "list_discounts" => super::promotions::discounts(caller, tenant_id).await?,
         "propose_offer" => {
@@ -2824,14 +2579,23 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             let draft = super::promotions::discount(caller, tenant_id, arguments).await?;
             proposed(caller, tenant_id, draft).await?
         }
-        "get_study" => super::studies::get(caller, arguments).await?,
-        "list_keyword_places" => super::studies::places(caller).await?,
-        "fetch_keywords" => super::studies::fetch(caller, arguments).await?,
+        _ => return Err(no_such_tool()),
+    })
+}
+
+/// What the shop says of itself and how it sells: pages, shipping, countries, name.
+async fn shop_tools(
+    caller: &Caller<'_>,
+    shop: &Option<TenantState>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.as_ref().map_or("", |shop| shop.id.as_str());
+    Ok(match name {
         "list_pages" => super::shop::pages(caller, tenant_id).await?,
         "get_page" => super::shop::page(caller, tenant_id, arguments).await?,
         "list_shipping" => super::shop::shipping(caller, tenant_id).await?,
-        // Each on the heap: the tools' own function is close to what a
-        // thread's stack holds.
+        // Each on the heap: what they read is deep.
         "country_settings" => Box::pin(super::markets::settings(caller, tenant_id)).await?,
         "storefront_settings" => Box::pin(super::shop::storefront(caller, tenant_id)).await?,
         "propose_country_costs" => {
@@ -2894,18 +2658,55 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             };
             proposed(caller, tenant_id, draft).await?
         }
-        "propose_study_checks" => super::studies::suggest_checks(caller, arguments).await?,
-        "propose_study_sale" => super::studies::suggest_sale(caller, arguments).await?,
-        "propose_study_link" => {
-            let draft = super::studies::link(caller, arguments).await?;
-            proposed(caller, tenant_id, draft).await?
-        }
-        "fetch_first_results" => super::studies::first_results(caller, arguments).await?,
+        _ => return Err(no_such_tool()),
+    })
+}
+
+/// The writer's drafts and the shop's other languages.
+async fn wording_tools(
+    caller: &Caller<'_>,
+    shop: &Option<TenantState>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.as_ref().map_or("", |shop| shop.id.as_str());
+    Ok(match name {
         "draft_text" => super::drafts::draft(caller, tenant_id, arguments).await?,
         "draft_translation" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
             super::drafts::translation(caller, shop, arguments).await?
         }
+        "list_untranslated" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            super::translations::untranslated_list(caller, shop, arguments).await?
+        }
+        "propose_words" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            let draft = super::translations::words_draft(caller, shop, arguments).await?;
+            proposed(caller, tenant_id, draft).await?
+        }
+        "propose_shipping_names" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            let draft = super::translations::shipping_names_draft(caller, shop, arguments).await?;
+            proposed(caller, tenant_id, draft).await?
+        }
+        "propose_translations" => {
+            let shop = shop.as_ref().expect("a tool that takes a shop");
+            super::translations::propose(caller, shop, arguments).await?
+        }
+        _ => return Err(no_such_tool()),
+    })
+}
+
+/// The supplier: what it sells, what was imported, the orders it cannot fill.
+async fn supply_tools(
+    caller: &Caller<'_>,
+    shop: &Option<TenantState>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.as_ref().map_or("", |shop| shop.id.as_str());
+    Ok(match name {
         "list_imports" => super::imports::listed(caller, tenant_id, arguments).await?,
         "list_unfilled_orders" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
@@ -2931,63 +2732,20 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             let shop = shop.as_ref().expect("a tool that takes a shop");
             super::imports::import(caller, shop, arguments).await?
         }
-        "list_untranslated" => {
-            let shop = shop.as_ref().expect("a tool that takes a shop");
-            super::translations::untranslated_list(caller, shop, arguments).await?
-        }
-        "propose_words" => {
-            let shop = shop.as_ref().expect("a tool that takes a shop");
-            let draft = super::translations::words_draft(caller, shop, arguments).await?;
-            proposed(caller, tenant_id, draft).await?
-        }
-        "propose_shipping_names" => {
-            let shop = shop.as_ref().expect("a tool that takes a shop");
-            let draft = super::translations::shipping_names_draft(caller, shop, arguments).await?;
-            proposed(caller, tenant_id, draft).await?
-        }
-        "propose_translations" => {
-            let shop = shop.as_ref().expect("a tool that takes a shop");
-            super::translations::propose(caller, shop, arguments).await?
-        }
-        "propose_product_changes" => {
-            Box::pin(super::bulk::product_changes(caller, tenant_id, arguments)).await?
-        }
-        "propose_category" => {
-            let mut values = vec![(FIELD_NAME.to_owned(), needed(arguments, "name")?.to_owned())];
-            values.extend(given(arguments, &[FIELD_META_TITLE]));
-            let draft = Draft {
-                kind: KIND_NEW_CATEGORY.to_owned(),
-                subject_id: text(arguments, "parent_id").unwrap_or_default().to_owned(),
-                values,
-                reason: needed(arguments, "reason")?.to_owned(),
-                ..Draft::default()
-            };
-            proposed(caller, tenant_id, draft).await?
-        }
-        "propose_ads_exclusion" => {
-            let product_id = needed(arguments, "product_id")?;
-            let subject_id = match text(arguments, "country") {
-                None => product_id.to_owned(),
-                Some(given) => {
-                    let country = given.trim().to_ascii_uppercase();
-                    if timada_google::geo_target_of(&country).is_none() {
-                        return Err(Refused::Arguments(
-                            "« country » is two letters, as DE, of a country Google Ads shows in."
-                                .to_owned(),
-                        ));
-                    }
-                    format!("{product_id}@{country}")
-                }
-            };
-            let draft = Draft {
-                kind: KIND_ADS_EXCLUSION.to_owned(),
-                subject_id,
-                values: vec![(TUNED_ADS.to_owned(), KEPT_OUT.to_owned())],
-                reason: needed(arguments, "reason")?.to_owned(),
-                ..Draft::default()
-            };
-            proposed(caller, tenant_id, draft).await?
-        }
+        _ => return Err(no_such_tool()),
+    })
+}
+
+/// What is proposed of the shop's ads.
+async fn ads_tools(
+    caller: &Caller<'_>,
+    shop: &Option<TenantState>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.as_ref().map_or("", |shop| shop.id.as_str());
+    Ok(match name {
+        "propose_ads_exclusion" => Box::pin(ads_exclusion(caller, tenant_id, arguments)).await?,
         "propose_ads_bid" | "propose_ads_negative_term" => {
             let draft = if name == "propose_ads_bid" {
                 super::ads::bid(caller, tenant_id, arguments).await?
@@ -3038,6 +2796,485 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                 None => proposed(caller, tenant_id, draft).await?,
             }
         }
-        _ => return Err(Refused::Arguments("No such tool.".to_owned())),
+        _ => return Err(no_such_tool()),
     })
+}
+
+/// What Google Ads spent and brought back over the days asked.
+async fn ads_report(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let db = caller.db;
+    let days = days(arguments)?;
+    let Some(customer_id) = ads_account_of(db, tenant_id).await? else {
+        return Err(Refused::Tool(
+            "The shop has no Google Ads account chosen.".to_owned(),
+        ));
+    };
+    let Some(last) = last_ads_day(db, tenant_id, &customer_id).await? else {
+        return Err(Refused::Tool("Google Ads was not read yet.".to_owned()));
+    };
+    let first = day_before(&last, days - 1);
+    let totals = ads_totals(db, tenant_id, &customer_id, &first, &last).await?;
+    let figures = totals.figures();
+    let items = timada_catalog::feed_items(db, tenant_id).await?;
+    let lines = |lines: Vec<AdsLine>, named: bool| -> Vec<Value> {
+        lines
+            .iter()
+            .map(|line| {
+                let mut row = ads_figures(line);
+                row["id"] = json!(line.key);
+                if named {
+                    row["name"] = json!(line.name);
+                }
+                row
+            })
+            .collect()
+    };
+    // With a country named, that country's Shopping campaign alone.
+    let named = text(arguments, "country").map(str::trim);
+    if let Some(country) = named
+        && timada_google::geo_target_of(&country.to_ascii_uppercase()).is_none()
+    {
+        return Err(Refused::Arguments(
+            "« country » is a country's two letters, as DE.".to_owned(),
+        ));
+    }
+    let (campaign, held) = super::ads::campaign_report(caller, tenant_id, named).await?;
+    let within = named.map(|_| held.map(|held| held.campaign_id));
+    // The rows of that campaign alone; none for a country that
+    // has no campaign; `None` for the whole account.
+    let alone = async |by: Within| -> anyhow::Result<Option<Vec<AdsLine>>> {
+        Ok(match &within {
+            None => None,
+            Some(None) => Some(Vec::new()),
+            Some(Some(campaign_id)) => Some(
+                ads_within_campaign(
+                    db,
+                    by,
+                    tenant_id,
+                    (&customer_id, campaign_id),
+                    (first.as_str(), last.as_str()),
+                    TOP,
+                )
+                .await?,
+            ),
+        })
+    };
+    let by_product = match alone(Within::Products).await? {
+        Some(lines) => lines,
+        None => ads_by_product(db, tenant_id, &customer_id, &first, &last, TOP).await?,
+    };
+    let by_term = match alone(Within::Terms).await? {
+        Some(lines) => lines,
+        None => ads_by_term(db, tenant_id, &customer_id, &first, &last, TOP).await?,
+    };
+    let by_group = match alone(Within::AdGroups).await? {
+        Some(lines) => lines,
+        None => ads_by_ad_group(db, tenant_id, &customer_id, &first, &last).await?,
+    };
+    let products: Vec<Value> = by_product
+        .iter()
+        .map(|line| {
+            let mut row = ads_figures(line);
+            row["item"] = json!(line.key);
+            if let Some((product_id, name)) = items.product_of(&line.key) {
+                row["product_id"] = json!(product_id);
+                row["name"] = json!(name);
+            }
+            row
+        })
+        .collect();
+    let terms: Vec<Value> = by_term
+        .iter()
+        .map(|line| {
+            let mut row = ads_figures(line);
+            row["search"] = json!(line.key);
+            row
+        })
+        .collect();
+    // The campaigns added up by the country each is for.
+    let campaigns = campaign_countries(caller.store, tenant_id).await?;
+    let (spent, of_no_country) =
+        ads_by_country(db, &campaigns, tenant_id, &customer_id, (&first, &last)).await?;
+    let by_country: Vec<Value> = spent
+        .iter()
+        .map(|country| {
+            let figures = country.figures;
+            json!({
+                "country": country.country,
+                "name": country_name(&country.country),
+                "campaign_ids": country.campaigns,
+                "cost": amount(figures.cost_cents()),
+                "impressions": figures.impressions,
+                "clicks": figures.clicks,
+                "conversions": figures.conversions_milli as f64 / 1_000.0,
+                "conversion_value": amount(figures.value_cents()),
+                "return_on_ad_spend": figures.return_hundredths().map(|back| back as f64 / 100.0),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "first_day": first,
+        "last_day": last,
+        "currency": totals.currency,
+        "totals": {
+            "cost": amount(figures.cost_cents()),
+            "impressions": figures.impressions,
+            "clicks": figures.clicks,
+            "conversions": figures.conversions_milli as f64 / 1_000.0,
+            "conversion_value": amount(figures.value_cents()),
+            "return_on_ad_spend": figures.return_hundredths().map(|back| back as f64 / 100.0),
+        },
+        "campaigns": lines(ads_by_campaign(db, tenant_id, &customer_id, &first, &last).await?, true),
+        "ad_groups": lines(by_group, true),
+        "products": products,
+        "searches": terms,
+        "by_country": by_country,
+        "cost_of_no_country": amount(of_no_country.cost_cents()),
+        "campaigns_held": Box::pin(super::ads::campaigns_held(caller, tenant_id)).await?,
+        "campaign": campaign,
+    }))
+}
+
+/// What Search Console read of the shop over the days asked.
+async fn search_console(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let (store, db) = (caller.store, caller.db);
+    let days = days(arguments)?;
+    let site = timada_google::Command(store.clone())
+        .load_connection(tenant_id)
+        .await?
+        .filter(|connection| connection.covers(ACCESS_SEARCH_CONSOLE))
+        .and_then(|connection| connection.site);
+    let Some(site) = site else {
+        return Err(Refused::Tool(
+            "Search Console is not connected for the shop.".to_owned(),
+        ));
+    };
+    let Some(last) = last_search_day(db, tenant_id, &site).await? else {
+        return Err(Refused::Tool("Search Console was not read yet.".to_owned()));
+    };
+    let first = day_before(&last, days - 1);
+    let totals = search_totals(db, tenant_id, &site, &first, &last).await?;
+    let row = |key: &str, line: &timada_google::SearchLine| {
+        json!({
+            key: line.key,
+            "clicks": line.clicks,
+            "impressions": line.impressions,
+            "position": line.figures().position_tenths().map(|tenths| tenths as f64 / 10.0),
+        })
+    };
+    let queries: Vec<Value> = top_queries(db, tenant_id, &site, &first, &last, TOP)
+        .await?
+        .iter()
+        .map(|line| row("query", line))
+        .collect();
+    let pages: Vec<Value> = top_pages(db, tenant_id, &site, &first, &last, TOP)
+        .await?
+        .iter()
+        .map(|line| row("page", line))
+        .collect();
+    Ok(json!({
+        "site": site,
+        "first_day": first,
+        "last_day": last,
+        "clicks": totals.clicks,
+        "impressions": totals.impressions,
+        "position": totals.figures().position_tenths().map(|tenths| tenths as f64 / 10.0),
+        "queries": queries,
+        "pages": pages,
+    }))
+}
+
+/// Where the shop's products stand in Merchant Center.
+async fn merchant_center(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let (store, db) = (caller.store, caller.db);
+    let account = timada_google::Command(store.clone())
+        .load_connection(tenant_id)
+        .await?
+        .filter(|connection| connection.covers(ACCESS_MERCHANT_CENTER))
+        .and_then(|connection| connection.merchant);
+    let Some(account) = account else {
+        return Err(Refused::Tool(
+            "Merchant Center is not connected for the shop.".to_owned(),
+        ));
+    };
+    let country =
+        match text(arguments, "country") {
+            None => None,
+            Some(given) => Some(timada_launch::normalize_country(given).ok_or_else(|| {
+                Refused::Arguments("« country » is two letters, as DE.".to_owned())
+            })?),
+        };
+    let Some(standing) =
+        crate::merchant_standing::standing(db, tenant_id, &account.account_id, country.as_deref())
+            .await?
+    else {
+        return Err(Refused::Tool(
+            "Merchant Center was not read yet.".to_owned(),
+        ));
+    };
+    let countries = timada_google::merchant_countries(db, tenant_id, &account.account_id).await?;
+    let tally = |tally: timada_google::MerchantTally| {
+        json!({
+            "accepted": tally.accepted,
+            "pending": tally.pending,
+            "refused": tally.refused,
+            "not_sent": tally.absent,
+        })
+    };
+    Ok(json!({
+        "account": account.account_id,
+        "country": country,
+        "countries": countries,
+        "read_at": standing.read_at,
+        "shopping_ads": tally(standing.ads),
+        "free_listings": tally(standing.listings),
+        "not_on_sale_in_the_country": standing.not_on_sale,
+        "every_product_accepted_for_ads": standing.all_accepted_for_ads(),
+    }))
+}
+
+/// The shop's path, or the one of a country it opens.
+async fn launch_path(
+    caller: &Caller<'_>,
+    shop: &TenantState,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let tenant_id = shop.id.as_str();
+    let (store, db) = (caller.store, caller.db);
+    let home = crate::campaigns::home_country(store, tenant_id).await?;
+    let country =
+        match text(arguments, "country") {
+            None => None,
+            Some(given) => Some(timada_launch::normalize_country(given).ok_or_else(|| {
+                Refused::Arguments("« country » is two letters, as DE.".to_owned())
+            })?),
+        }
+        // The shop's own path is its home country's.
+        .filter(|country| *country != home);
+    let (steps, language) = match &country {
+        Some(country) => {
+            let no_rates = timada_invoicing::rates::RateTable::default();
+            let rates = caller.deps.rates.unwrap_or(&no_rates);
+            let path = Box::pin(crate::launch_path::country::country_path(
+                store,
+                (db, rates),
+                shop,
+                country,
+            ))
+            .await?;
+            (path.steps, path.language)
+        }
+        None => (crate::launch_path::path(store, db, shop).await?, None),
+    };
+    let others = crate::launch_path::country::countries(store, db, tenant_id).await?;
+    let steps: Vec<Value> = steps
+        .iter()
+        .map(|step| {
+            json!({
+                "step": step.key,
+                "part": step.group,
+                "label": step.label,
+                "state": step.state.key(),
+                "found": step.detail,
+                "before_ads": step.before_ads,
+                "a_member_confirms": step.confirms,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "country": country.as_deref().unwrap_or(&home),
+        "shown_in": language,
+        "steps": steps,
+        "other_countries": others,
+    }))
+}
+
+/// Asks for a country's market to be checked.
+async fn check_market(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let store = caller.store;
+    let country = timada_launch::normalize_country(needed(arguments, "country")?)
+        .ok_or_else(|| Refused::Arguments("« country » is two letters, as DE.".to_owned()))?;
+    Ok(
+        match crate::market_check::ask(store, tenant_id, caller.user_id, &country, caller.now).await
+        {
+            Ok(()) => json!({
+                "country": country,
+                "asked": true,
+                "note": "The check runs now. Read launch_path with this country in a moment: the step market_check says what was found.",
+            }),
+            Err(timada_launch::LaunchError::MarketCheckRunning) => {
+                return Err(Refused::Tool(
+                "The market is being checked already: read launch_path with this country in a moment."
+                    .to_owned(),
+            ));
+            }
+            Err(timada_launch::LaunchError::MarketCheckAtHome) => {
+                return Err(Refused::Tool(format!(
+                    "{country} is the country the shop started in: its path is the shop's own (launch_path without a country), which has no market check."
+                )));
+            }
+            Err(err) => return Err(anyhow::Error::from(err).into()),
+        },
+    )
+}
+
+/// The checkpoints of the shop, or of a country's campaign.
+async fn checkpoints(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let (store, db) = (caller.store, caller.db);
+    let home = crate::campaigns::home_country(store, tenant_id).await?;
+    let country =
+        match text(arguments, "country") {
+            None => None,
+            Some(given) => Some(timada_launch::normalize_country(given).ok_or_else(|| {
+                Refused::Arguments("« country » is two letters, as DE.".to_owned())
+            })?),
+        }
+        // The shop's own checkpoints are its home country's.
+        .filter(|country| *country != home);
+    let launches = timada_launch::Command::new(store.clone(), tenant_id);
+    let (launch, standing) = match &country {
+        Some(country) => (
+            launches.load_country_launch(country).await?,
+            crate::checkpoints::standing_in(store, tenant_id, country, caller.now).await?,
+        ),
+        None => {
+            // Without a source of rates, sales in another
+            // currency are told as left out.
+            let no_rates = timada_invoicing::rates::RateTable::default();
+            let rates = caller.deps.rates.unwrap_or(&no_rates);
+            (
+                launches.load_launch().await?,
+                crate::checkpoints::standing(store, (db, rates), tenant_id, caller.now).await?,
+            )
+        }
+    };
+    let target = launch
+        .as_ref()
+        .and_then(|launch| launch.target())
+        .map(|target| {
+            json!({
+                "monthly_profit_after_ads": format_amount(target.monthly_profit_cents),
+                "currency": target.currency,
+                "by": target.by_day,
+            })
+        });
+    let reached: Vec<Value> = launch
+        .iter()
+        .flat_map(|launch| &launch.reached)
+        .map(|reached| {
+            json!({
+                "day": reached.checkpoint,
+                "read_at": reached.reached_at,
+                "numbers": reached.figures.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>(),
+                "says": reached.advice,
+                "why": reached.why,
+                "decided": reached.decision.as_ref().map(|decision| json!({ "decision": decision.decision, "note": decision.note })),
+            })
+        })
+        .collect();
+    // A reading of a campaign started before this one says nothing
+    // of this one.
+    let reached: Vec<Value> = match &country {
+        Some(_) => launch
+            .iter()
+            .flat_map(|launch| &launch.reached)
+            .zip(reached)
+            .filter(|(held, _)| Some(held.started_at) == standing.started_at)
+            .map(|(_, said)| said)
+            .collect(),
+        None => reached,
+    };
+    // What the checkpoints are judged on: a country's own where
+    // it said one, the shop's otherwise.
+    let judged_on = match &country {
+        Some(country) => launches.country_thresholds(country).await?,
+        None => launch
+            .as_ref()
+            .map(|launch| launch.thresholds())
+            .unwrap_or_default(),
+    };
+    let thresholds: Vec<Value> = timada_launch::THRESHOLDS
+        .iter()
+        .filter(|(name, _)| country.is_none() || timada_launch::COUNTRY_THRESHOLDS.contains(name))
+        .map(|(name, _)| {
+            let mut said = json!({ "name": name, "value": judged_on.value(name) });
+            if country.is_some() {
+                said["own"] = json!(
+                    launch
+                        .as_ref()
+                        .is_some_and(|launch| launch.said(name).is_some())
+                );
+            }
+            said
+        })
+        .collect();
+    if let Some(country) = &country {
+        return Ok(json!({
+            "country": country,
+            "thresholds": thresholds,
+            "campaign_live_since": standing.started_at,
+            "next": standing.ahead.map(|(day, at)| json!({ "day": day, "at": at })),
+            "read": reached,
+        }));
+    }
+    Ok(json!({
+        "target": target,
+        "first_campaign_live_since": standing.started_at,
+        "next": standing.ahead.map(|(day, at)| json!({ "day": day, "at": at })),
+        "last_thirty_days_profit_after_ads": standing.month_cents.map(amount),
+        "sales_left_out_for_want_of_a_rate": standing.left_out,
+        "currency": standing.currency,
+        "thresholds": thresholds,
+        "read": reached,
+    }))
+}
+
+/// Prepares keeping a product out of the ads, everywhere or in one country.
+async fn ads_exclusion(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let product_id = needed(arguments, "product_id")?;
+    let subject_id = match text(arguments, "country") {
+        None => product_id.to_owned(),
+        Some(given) => {
+            let country = given.trim().to_ascii_uppercase();
+            if timada_google::geo_target_of(&country).is_none() {
+                return Err(Refused::Arguments(
+                    "« country » is two letters, as DE, of a country Google Ads shows in."
+                        .to_owned(),
+                ));
+            }
+            format!("{product_id}@{country}")
+        }
+    };
+    let draft = Draft {
+        kind: KIND_ADS_EXCLUSION.to_owned(),
+        subject_id,
+        values: vec![(TUNED_ADS.to_owned(), KEPT_OUT.to_owned())],
+        reason: needed(arguments, "reason")?.to_owned(),
+        ..Draft::default()
+    };
+    proposed(caller, tenant_id, draft).await
 }

@@ -7045,3 +7045,80 @@ async fn an_agent_prepares_where_an_ad_leads_once() {
         "https://acme.example/en-gb"
     );
 }
+
+/// The stack a tool is given here: half of what a test's thread, or one
+/// of the server's workers, has.
+const SMALL_STACK: usize = 1 << 20;
+
+/// One tool of each group the tools' function hands over to answers on a
+/// thread with half the usual stack (#1236): the function held every
+/// tool's temporaries in one frame, which took nearly the whole of a
+/// thread's. A tool that grows its group past this fails here and says
+/// so, before it aborts every test of the run.
+#[test]
+fn a_tool_of_each_group_answers_on_half_the_usual_stack() {
+    let asked = async {
+        let rig = Rig::new().await;
+        // Alice owns the shop: a key of hers reaches every tool.
+        let token = timada_tenancy::Command(rig.store.clone())
+            .mint_agent_key(
+                ALICE,
+                MintAgentKey {
+                    label: "Everything".to_owned(),
+                    shops: vec![(
+                        rig.shop.clone(),
+                        timada_tenancy::PERMISSIONS
+                            .iter()
+                            .map(|held| (*held).to_owned())
+                            .collect(),
+                    )],
+                    ..MintAgentKey::default()
+                },
+            )
+            .await
+            .unwrap()
+            .token;
+        let shop = json!({ "shop": "acme-moto" });
+        let product = json!({ "shop": "acme-moto", "product_id": rig.product });
+        let exclusion = json!({
+            "shop": "acme-moto",
+            "product_id": rig.product,
+            "reason": "Its clicks cost more than it sells for.",
+        });
+        for (name, arguments) in [
+            ("list_categories", shop.clone()),
+            ("get_product", product),
+            ("sales_report", shop.clone()),
+            ("ads_report", shop.clone()),
+            ("launch_path", shop.clone()),
+            ("checkpoints", shop.clone()),
+            ("list_studies", json!({})),
+            ("list_offers", shop.clone()),
+            ("country_settings", shop.clone()),
+            (
+                "list_untranslated",
+                json!({ "shop": "acme-moto", "language": "de" }),
+            ),
+            ("list_unfilled_orders", shop.clone()),
+            ("propose_ads_exclusion", exclusion),
+        ] {
+            // Whatever it answers, it is the tool's own answer.
+            let (_, answer) = rig.call_with(&token, name, arguments).await;
+            let said = answer.to_string();
+            assert!(!said.contains("No such tool"), "{name}: {said}");
+            assert!(!said.contains("does not cover"), "{name}: {said}");
+        }
+    };
+    std::thread::Builder::new()
+        .stack_size(SMALL_STACK)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(asked);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
