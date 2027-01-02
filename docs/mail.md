@@ -245,7 +245,12 @@ goes for the review request's link, the newsletter's confirmation and the link t
 leaves the list (the language the subscriber asked in, else the campaign's), and an
 automated mail's order page and opt-out link (the order's language, else the shop's
 default). Links a merchant typed in a campaign or an automated mail are left as
-typed, and the new products a campaign lists keep the main language's address.
+typed. The new products a campaign lists (`{{ new_products }}`) follow the campaign:
+sent to the subscribers of one of the shop's other languages, each is listed at its
+address and under its name there, as that language's feed lists it (the category's
+and the product's slugs in it, under `/de`; a product with no translation keeps its
+own, which is where the storefront shows it in that language); sent to everyone, or
+in the main language, each keeps the main language's (#1217).
 
 Every mail also has `shop.logo_url`, `shop.accent` and `shop.footer`. Set them under
 "Look of your mails" on the same page. Each is empty until set, so check it with
