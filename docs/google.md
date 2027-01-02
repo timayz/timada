@@ -769,7 +769,10 @@ the product's own mark), or in one country at a time
 country, in each of its languages, say `no_ads` on the label for campaigns
 (`FeedAds::products`, filled by `feed::in_market`); the other countries'
 feeds say the product's category as before. The product's Shopping feed tab
-has a tick box a country, and `propose_ads_exclusion` takes `country`.
+has a tick box a country, and `propose_ads_exclusion` takes `country`: for
+the countries that have feeds of their own (`feed::countries_with_feeds`)
+and no other. Where the shop's one feed is every country's, no box is
+offered and the tool refuses `country`, saying to leave it out (#1235).
 
 The shop's own feed (`/feeds/{token}/google`) is for no country, but it is
 the first a merchant gives Merchant Center, and nothing tells whether the
@@ -876,8 +879,11 @@ What to keep in mind when reading it:
   the same way: a country paid in its own currency (pounds beside a euro
   account) has its sales read at their day's rate. When a rate is missing, a
   checkpoint gives no return and says that sales were left out, the thirty
-  days are not told, and a round proposes to keep no product out of ads (one
-  sold only in that currency would read as never sold).
+  days are not told, and a round that counts over every country (the first
+  campaign's, or a country's whose feed is every country's) proposes to keep
+  no product out of ads: one sold only in that currency would read as never
+  sold. A round of a country that has feeds of its own counts the units
+  delivered there, whatever they were paid in, and does propose it.
 - The days are the same calendar days on both sides: the shop's clock for the orders,
   the account's for the spend. Two different time zones shift a day's edges by their
   difference.

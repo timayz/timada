@@ -196,6 +196,22 @@ pub async fn markets_of(store: &Executor, tenant: &TenantState) -> anyhow::Resul
         .collect())
 }
 
+/// The countries that have feeds of their own ([`markets_of`]): the ones
+/// a product can be kept out of the ads of alone, their feeds carrying the
+/// mark. None for a shop whose one feed is every country's: a product
+/// marked there leaves the ads of all of them, which is said of the
+/// product, not of a country (#1218, #1235).
+pub async fn countries_with_feeds(
+    store: &Executor,
+    tenant: &TenantState,
+) -> anyhow::Result<BTreeSet<String>> {
+    Ok(markets_of(store, tenant)
+        .await?
+        .into_iter()
+        .map(|market| market.country)
+        .collect())
+}
+
 /// What a feed in another language, or at a country's own address, words
 /// its products with.
 pub struct FeedWording {

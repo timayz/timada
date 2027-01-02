@@ -91,6 +91,11 @@ test("a shop chooses its Google Ads account and reads what its ads cost and brou
     // no country has a row and its cost is told apart.
     await expect(page.locator("[data-ads-countries]")).toHaveAttribute("data-ads-countries", "0");
     await expect(table("countries").locator("[data-ads-row]")).toHaveCount(0);
+    // The table does not speak for the account, which did show ads, and
+    // the sentence below says « more » of nothing.
+    await expect(table("countries")).toContainText("No campaign shown over these days is for one country.");
+    await expect(table("countries")).not.toContainText("Nothing shown over these days.");
+    await expect(page.locator("[data-ads-no-country]")).not.toContainText("more went");
     await expect(page.locator("[data-ads-no-country]")).toHaveAttribute("data-ads-no-country", "2400");
     await expect(page.locator("[data-ads-no-country]")).toContainText("80 clicks, a return of 3.33");
     await expect(table("devices").locator("[data-ads-row]").nth(0)).toContainText("Phones");

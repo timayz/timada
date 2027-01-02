@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { registerWithEmail, uniqueEmail } from "./email";
+import { addShippingMethod } from "./shop";
+import { publishProduct } from "./storefront";
 import { createTenant, uniqueTenant } from "./tenants";
 
 // The tuning of a shop's first campaign, as far as a browser reaches it
@@ -59,4 +61,76 @@ test("a shop sets its tuning thresholds and keeps a product out of ads", async (
   await ads.getByRole("button", { name: "Save ads" }).click();
   await expect(page.getByRole("status")).toContainText("It may be advertised.");
   await expect(ads).toHaveAttribute("data-product-ads", "in");
+});
+
+// A product kept out of one country's ads (#1218, #1235): the box of a
+// country is offered once the country has feeds of its own, and its feeds
+// alone say so.
+test("a product is kept out of one country's ads where the country has a feed", async ({ page, request }) => {
+  await registerWithEmail(page, uniqueEmail("tuning"));
+  const shop = uniqueTenant("Tuning");
+  await createTenant(page, shop.name);
+  const productUrl = await publishProduct(page, shop.slug, "Arbre a chat", "49.00");
+  await addShippingMethod(page, shop.slug, "Colis suivi", "4,90", "France FR");
+  await addShippingMethod(page, shop.slug, "Paket", "6,90", "Germany DE");
+
+  // The shop never chose its languages: its one feed is every country's,
+  // and a country has no box.
+  await page.goto(`${productUrl}?tab=shopping`);
+  const ads = page.locator("[data-product-ads]");
+  const countries = ads.getByRole("group", { name: "Keep it out of the ads of one country" });
+  await expect(ads.getByLabel("Keep it out of ads, in every country")).not.toBeChecked();
+  await expect(countries).toHaveCount(0);
+  await expect(ads.locator("[data-product-ads-one-feed]")).toContainText("A country with no feed of its own has no box here");
+
+  // With its languages chosen, each country it delivers to has its feeds.
+  await page.goto(`/t/${shop.slug}/languages`);
+  const languages = page.locator("form[data-shop-languages]");
+  await languages.getByLabel("Main language").selectOption("fr");
+  await languages.getByRole("button", { name: "Save the languages" }).click();
+  await expect(page.getByRole("status")).toContainText("Languages saved");
+  await page.goto(`${productUrl}?tab=shopping`);
+  await expect(ads.locator("[data-product-ads-one-feed]")).toHaveCount(0);
+  await expect(countries.getByRole("checkbox")).toHaveCount(2);
+  await countries.getByLabel("Germany").check();
+  await ads.getByRole("button", { name: "Save ads" }).click();
+  await expect(page.getByRole("status")).toContainText("Kept out of the ads of the countries ticked.");
+  await expect(ads).toHaveAttribute("data-product-ads", "in");
+  await expect(ads).toHaveAttribute("data-product-ads-out-in", "DE");
+  await expect(countries.getByLabel("Germany")).toBeChecked();
+  await expect(countries.getByLabel("France")).not.toBeChecked();
+
+  // Germany's feed marks it on the label for campaigns, France's does not.
+  await page.goto(`/t/${shop.slug}/api-keys`);
+  await page.getByLabel("Where shoppers find the shop").fill("https://shop.example");
+  await page.getByRole("button", { name: "Save address" }).click();
+  await page.goto(`/t/${shop.slug}/feed`);
+  await page.getByLabel("Label for campaigns").selectOption({ label: "Custom label 0" });
+  await page.getByRole("button", { name: "Save the label" }).click();
+  await expect(page.getByRole("status")).toContainText("Label saved.");
+  await page.getByRole("button", { name: "Open the feed" }).click();
+  await expect(page.getByRole("status")).toContainText("The feed is open at a new address.");
+  const market = (code: string) =>
+    page.locator(`[data-feed-market="${code}"] [data-feed-market-address="google"]`).inputValue();
+  const german = await market("de-fr");
+  const french = await market("fr-fr");
+  const marked = "<g:custom_label_0>no_ads</g:custom_label_0>";
+  await expect(async () => {
+    const answer = await request.get(german);
+    expect(answer.status()).toBe(200);
+    expect(await answer.text()).toContain(marked);
+  }).toPass({ timeout: 15_000 });
+  const there = await (await request.get(french)).text();
+  expect(there).toContain("<g:title>Arbre a chat</g:title>");
+  expect(there).not.toContain(marked);
+
+  // Let back in, Germany's feed shows it as France's does.
+  await page.goto(`${productUrl}?tab=shopping`);
+  await countries.getByLabel("Germany").uncheck();
+  await ads.getByRole("button", { name: "Save ads" }).click();
+  await expect(page.getByRole("status")).toContainText("It may be advertised.");
+  await expect(ads).toHaveAttribute("data-product-ads-out-in", "");
+  await expect(async () => {
+    expect(await (await request.get(german)).text()).not.toContain(marked);
+  }).toPass({ timeout: 15_000 });
 });

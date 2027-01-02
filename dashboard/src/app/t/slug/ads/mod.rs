@@ -180,6 +180,14 @@ fn by_category(products: &[AdsLine], items: &FeedItems) -> Vec<Row> {
     rows
 }
 
+/// What a table with no row says: nothing of the account was shown.
+const NOTHING_SHOWN: &str = "Nothing shown over these days.";
+
+/// What the countries' table says with no row. Campaigns made at Google
+/// Ads itself say no country: the account may well have shown ads, so the
+/// table does not speak for it (#1235).
+const NO_COUNTRY_SHOWN: &str = "No campaign shown over these days is for one country.";
+
 /// A table of rows with what each cost and brought.
 #[component]
 async fn figures_table(
@@ -189,6 +197,8 @@ async fn figures_table(
     head: &str,
     currency: &str,
     rows: &[Row],
+    /// What the table says when it has no row.
+    empty: &str,
 ) -> Result<impl View> {
     Ok(view! {
         table(
@@ -206,7 +216,7 @@ async fn figures_table(
             )
             table_body(
                 if rows.is_empty() {
-                    empty_row(colspan: 7, text: "Nothing shown over these days.")
+                    empty_row(colspan: 7, text: empty)
                 }
                 for row in rows {
                     table_row(
@@ -550,17 +560,17 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
                 section_card(
                     title: Some("By campaign"),
-                    figures_table(name: "campaigns", head: "Campaign", currency: &currency, rows: &campaigns)
+                    figures_table(name: "campaigns", head: "Campaign", currency: &currency, rows: &campaigns, empty: NOTHING_SHOWN)
                 )
                 section_card(
                     title: Some("By country"),
                     description: Some("Each country's own campaigns added up: the ones created from the campaigns page, which are for one country each. The campaign made before each country had its own counts whole for the country it stands for."),
                     attrs: attributes! { data-ads-countries=(held) },
-                    figures_table(name: "countries", head: "Country", currency: &currency, rows: &countries)
+                    figures_table(name: "countries", head: "Country", currency: &currency, rows: &countries, empty: NO_COUNTRY_SHOWN)
                     if of_no_country.cost_micros > 0 || of_no_country.impressions > 0 {
                         <p class="mt-4 text-sm text-muted-foreground" data-ads-no-country=(of_no_country.cost_cents())>
                             (money(of_no_country.cost_cents(), &currency))
-                            " more went to campaigns that were not created from the "
+                            (if countries.is_empty() { " went to campaigns that were not created from the " } else { " more went to campaigns that were not created from the " })
                             <a href=(href!(campaigns::index, slug: slug.clone())) class=(LINK)>"campaigns page"</a>
                             ": they say no country, and count in none ("
                             (count(of_no_country.clicks)) " clicks, a return of " (ratio(of_no_country.return_hundredths())) ")."
@@ -569,26 +579,26 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 )
                 section_card(
                     title: Some("By device"),
-                    figures_table(name: "devices", head: "Device", currency: &currency, rows: &devices)
+                    figures_table(name: "devices", head: "Device", currency: &currency, rows: &devices, empty: NOTHING_SHOWN)
                 )
                 section_card(
                     title: Some("By ad group"),
-                    figures_table(name: "ad-groups", head: "Ad group", currency: &currency, rows: &ad_groups)
+                    figures_table(name: "ad-groups", head: "Ad group", currency: &currency, rows: &ad_groups, empty: NOTHING_SHOWN)
                 )
                 section_card(
                     title: Some("By category"),
                     description: Some("The products below, added up by the categories the catalog files them under today. A product in two categories counts in both, so these do not add up to the totals; neither do campaigns that show no product."),
-                    figures_table(name: "categories", head: "Category", currency: &currency, rows: &categories)
+                    figures_table(name: "categories", head: "Category", currency: &currency, rows: &categories, empty: NOTHING_SHOWN)
                 )
                 section_card(
                     title: Some("By product"),
                     description: Some(&products_note),
-                    figures_table(name: "products", head: "Product", currency: &currency, rows: &products)
+                    figures_table(name: "products", head: "Product", currency: &currency, rows: &products, empty: NOTHING_SHOWN)
                 )
                 section_card(
                     title: Some("By search"),
                     description: Some(&terms_note),
-                    figures_table(name: "terms", head: "Search", currency: &currency, rows: &terms)
+                    figures_table(name: "terms", head: "Search", currency: &currency, rows: &terms, empty: NOTHING_SHOWN)
                 )
             }
         )
