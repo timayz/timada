@@ -262,7 +262,8 @@ pub trait PaymentGateway: Send + Sync {
         idempotency_key: &str,
     ) -> anyhow::Result<RefundRecord>;
     /// The refunds the provider holds for the payment, the ones made by this
-    /// server and the ones made in the provider's own dashboard alike.
+    /// server and the ones made in the provider's own dashboard alike, the
+    /// oldest first: one made again after another failed is read after it.
     async fn refunds_of(
         &self,
         secret_key: &str,
@@ -682,7 +683,8 @@ impl PaymentGateway for StripeGateway {
         let client = self.client(secret_key)?;
         let request = ListRefund::new().payment_intent(payment_id).limit(100);
         let refunds = self.read(&request, &client).await?;
-        Ok(refunds.data.into_iter().map(refund_record).collect())
+        // Stripe lists the most recent one first.
+        Ok(refunds.data.into_iter().rev().map(refund_record).collect())
     }
 
     /// Stripe cancels a payment only while nobody confirmed it, so its
@@ -887,6 +889,34 @@ mod tests {
         ));
         let err = refused.webhook_endpoints("rk_test_123").await.unwrap_err();
         assert!(refusal(&err).is_some(), "{err:#}");
+    }
+
+    /// Stripe lists a payment's refunds with the most recent first; they
+    /// are read from the oldest on.
+    #[tokio::test]
+    async fn the_refunds_of_a_payment_are_read_from_the_oldest_on() {
+        let stripe = StripeGateway::new(Some(
+            stand_in(
+                "200 OK",
+                r#"{"object":"list","url":"/v1/refunds","has_more":false,"data":[
+                    {"id":"re_2","object":"refund","amount":1000,"balance_transaction":null,"charge":"ch_1","created":1700000600,"currency":"eur","metadata":{},"payment_intent":"pi_1","reason":null,"receipt_number":null,"source_transfer_reversal":null,"status":"succeeded","transfer_reversal":null},
+                    {"id":"re_1","object":"refund","amount":1000,"balance_transaction":null,"charge":"ch_1","created":1700000000,"currency":"eur","failure_reason":"insufficient_funds","metadata":{},"payment_intent":"pi_1","reason":null,"receipt_number":null,"source_transfer_reversal":null,"status":"failed","transfer_reversal":null}
+                ]}"#,
+            )
+            .await,
+        ));
+        let refunds = stripe.refunds_of("sk_test_123", "pi_1").await.unwrap();
+        let read: Vec<(&str, RefundState)> = refunds
+            .iter()
+            .map(|refund| (refund.refund_id.as_str(), refund.state))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("re_1", RefundState::Failed),
+                ("re_2", RefundState::Succeeded)
+            ]
+        );
     }
 
     #[tokio::test]

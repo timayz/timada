@@ -145,13 +145,14 @@ export class FakeStripe {
       }
       return made;
     }
-    // The refunds of a payment one of whose refunds the test said failed:
-    // stripe-mock knows none of that, the list is kept here.
+    // The refunds of a payment one of whose refunds the test said failed,
+    // or made by hand: stripe-mock knows none of that, the list is kept
+    // here, and answered with the most recent first, as Stripe does.
     if (req.method === "GET" && path === "/v1/refunds") {
       const query = new URL(req.url ?? "", "http://stripe").searchParams;
       const data = this.kept.filter((refund) => refund.payment_intent === query.get("payment_intent"));
-      if (data.some((refund) => refund.status === "failed")) {
-        return { status: 200, json: { object: "list", url: path, has_more: false, data } };
+      if (data.some((refund) => refund.status === "failed" || String(refund.id).startsWith("re_hand_"))) {
+        return { status: 200, json: { object: "list", url: path, has_more: false, data: data.reverse() } };
       }
     }
     const answer = await this.forward(req, body);
