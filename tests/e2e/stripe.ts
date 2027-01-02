@@ -46,6 +46,8 @@ export class FakeStripe {
   private readonly refundByKey = new Map<string, ReturnType<FakeStripe["forward"]>>();
   /// Each refund made, as Stripe answered it, and how it stands since.
   private readonly kept: Record<string, unknown>[] = [];
+  /// How many refunds were made in Stripe's own dashboard.
+  private byHand = 0;
   /// The endpoints the merchant added in Stripe's dashboard: where its
   /// webhooks go, and the events each is sent.
   endpoints: { url: string; enabled_events: string[]; status?: string }[] = [];
@@ -82,6 +84,18 @@ export class FakeStripe {
   /// The last payment opened.
   lastIntent(): Intent | undefined {
     return [...this.intents.values()].at(-1);
+  }
+
+  /// The merchant refunds the payment, or some of it, in Stripe's own
+  /// dashboard: the shop is told by `charge.refunded`. The refund's id.
+  async refundByHand(paymentIntent: string, amount: number): Promise<string> {
+    const shape = await fetch(`${STRIPE_MOCK}/v1/refunds/re_1`, {
+      headers: { authorization: "Bearer sk_test_123" },
+    });
+    const id = `re_hand_${++this.byHand}`;
+    const refund = (await shape.json()) as Record<string, unknown>;
+    this.kept.push({ ...refund, id, amount, payment_intent: paymentIntent, status: "succeeded" });
+    return id;
   }
 
   /// The bank sends back the money of the payment's refunds: each failed,

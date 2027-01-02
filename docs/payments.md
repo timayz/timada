@@ -163,8 +163,8 @@ bank sends the money back: only Stripe's webhook says so.
 A **failed refund** returns to the shop's Stripe balance and Stripe does not send it
 again. The order keeps what it recorded and its credit note stands: the shop owes the
 money to the shopper another way (a bank transfer). The order's page shows *Refund
-failed* with Stripe's reason, and the members who may manage orders are mailed once
-per refund. A refund made by hand in Stripe that fails before the order ever knew it
+failed* with Stripe's reason, and the members who may manage orders are mailed, once
+each time it fails. A refund made by hand in Stripe that fails before the order ever knew it
 moved no money and is not recorded.
 
 Once the money is sent, a member who may manage orders says so on the order's page
@@ -172,14 +172,33 @@ Once the money is sent, a member who may manage orders says so on the order's pa
 No money moves through Stripe and no document is issued: the refund and its credit
 note stand, and the page shows *Refund failed, paid back* from then on.
 
+Said for a refund that a second one in Stripe made good meanwhile, it is refused rather
+than dropped without a word.
+
 A merchant may instead **refund the payment again in Stripe's own dashboard** (after
-topping up the balance, say). Stripe then holds a refund the order does not know: when
-it is of the amount of a failed refund still owed, it is recorded as that refund made
-good (`Order::RefundMadeGood`), not as a refund of its own. Nothing more is counted as
-given back and no second credit note is issued. Were that second refund to fail in
-turn, the first is failed again (`Order::RefundFailed`) and the members are mailed
-again. A second refund of another amount, or one made after a member said the money
-was paid back another way, is a refund of its own, with its credit note. timada itself
+topping up the balance, say). Stripe then holds a refund the order does not know. What it
+gives back is read from its amount (`OrderState::read_refund`):
+
+- of the amount of a failed refund still owed, or of all of them together, it is those
+  made good (`Order::RefundMadeGood`), not a refund of its own. Nothing more is counted as
+  given back and no second credit note is issued;
+- of more than the order has left to give back, it is of their money too, whatever its
+  amount: Stripe gives back no more than was paid. The whole payment refunded in Stripe
+  once a part of it failed makes that part good, and is a refund of its own for the rest,
+  with a credit note of the rest;
+- of any other amount, it is a refund of its own, with its credit note. So is one made
+  after a member said the money was paid back another way.
+
+Stripe lists a payment's refunds with the most recent first; they are read from the oldest
+on, so a failure timada was not told of is known before the refund made again after it.
+One on its way is followed as any other until Stripe made it, and the page says so. Were it
+to fail in turn, what it made good is failed again (`Order::RefundFailed`) and the members
+are mailed again.
+
+Only the amount tells a refund made again from one made for something else, other goods of
+the same price say. Where the order has as much left to give back, its page offers *It was
+another refund* (`Order::RefundToldApart`): it counts as a refund of its own from then on,
+with its credit note, and the one that failed is owed to the shopper again. timada itself
 offers no *Refund again through Stripe*: Stripe's advice for a failed refund is to pay
 another way.
 

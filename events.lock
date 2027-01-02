@@ -426,6 +426,7 @@ event timada-orders/Order::RefundFailureTold { refund_id: String, told_by: Strin
 event timada-orders/Order::RefundMadeGood { refund_id: String, by_refund_id: String, made_good_by: String }
 event timada-orders/Order::RefundPaidBack { refund_id: String, note: String, paid_back_by: String }
 event timada-orders/Order::RefundRequested { payment_id: String, amount_cents: u64, idempotency_key: String, requested_by: String }
+event timada-orders/Order::RefundToldApart { by_refund_id: String, told_apart_by: String }
 event timada-orders/Order::Refunded { payment_id: String, refund_id: String, amount_cents: u64, refunded_by: String }
 event timada-orders/Order::ReplacementAccepted { product_id: String, variant_id: Option<String>, choice: ReplacementChoice, accepted_by: String }
 event timada-orders/Order::ReplacementDeclined { product_id: String, variant_id: Option<String>, declined_by: String }

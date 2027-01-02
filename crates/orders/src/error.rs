@@ -60,6 +60,8 @@ pub enum OrderError {
     PaidBackNoteMissing,
     #[error("only a refund that failed is marked as paid back another way")]
     RefundNotFailed,
+    #[error("that refund can only be the failed one made good")]
+    RefundNotApart,
     #[error("order not found")]
     OrderNotFound,
     #[error("a cancelled order cannot be fulfilled")]
@@ -230,6 +232,7 @@ impl OrderError {
             Self::InvalidNote => "invalid_note",
             Self::PaidBackNoteMissing => "paid_back_note_missing",
             Self::RefundNotFailed => "refund_not_failed",
+            Self::RefundNotApart => "refund_not_apart",
             Self::OrderNotFound => "order_not_found",
             Self::OrderCancelled => "order_cancelled",
             Self::NotCancellable => "not_cancellable",

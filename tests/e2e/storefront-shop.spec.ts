@@ -14,7 +14,7 @@ import {
   fillPlace,
   payButton,
   paymentSucceeded,
-  refundFailed,
+  refundTold,
   placeOrder,
 } from "./shop";
 import { StorefrontApp, PNG, mintKey, publishProduct } from "./storefront";
@@ -697,7 +697,7 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     const [failedRefund] = stripe.failRefunds(second.id, "insufficient_funds");
     expect(
       (
-        await refundFailed(
+        await refundTold(
           request,
           webhookUrl,
           second.id,
@@ -737,6 +737,61 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
     await expect(
       page.locator(`[data-document="A${year}-000001"]`),
     ).toContainText("Credit note");
+
+    // The first order, refunded in part in Stripe's own dashboard. The
+    // refund fails, and the merchant makes it again there: it is taken as
+    // that one made good, and counted once (#1162).
+    const told = async (refundId: string | null) =>
+      expect(
+        (
+          await refundTold(
+            request,
+            webhookUrl,
+            intent.id,
+            refundId,
+            "whsec_e2e",
+          )
+        ).status(),
+      ).toBe(204);
+    await page.goto(`/t/${slug}/orders`);
+    await row.getByRole("link", { name: reference }).click();
+    const orderPage = page.url();
+    const refunded = page.locator("[data-order-refunded]");
+    const first = await stripe.refundByHand(intent.id, 500);
+    await told(null);
+    await page.goto(orderPage);
+    await expect(refunded).toHaveText("5.00 €", { timeout: 15_000 });
+    stripe.failRefunds(intent.id, "declined");
+    await told(first);
+    await page.goto(orderPage);
+    await expect(
+      page.locator(`[data-order-refund-failed="${first}"]`),
+    ).toContainText("declined");
+    await expect(
+      page.locator(`[data-order-paid-back="${first}"]`),
+    ).toBeVisible();
+    const again = await stripe.refundByHand(intent.id, 500);
+    await told(null);
+    await page.goto(orderPage);
+    await expect(
+      page.locator(`[data-order-refund-paid-back="${first}"]`),
+    ).toContainText(`by a second refund made in Stripe, ${again}`);
+    await expect(refunded).toHaveText("5.00 €");
+    await expect(page.locator("[data-order-paid-back]")).toHaveCount(0);
+    // It was for something else of the same price, the merchant says: a
+    // refund of its own, and the one that failed is owed again.
+    await page
+      .locator(`[data-order-another-refund="${again}"]`)
+      .getByRole("button", { name: "It was another refund" })
+      .click();
+    await expect(page.getByRole("status")).toContainText(
+      "Noted: it is a refund of its own",
+    );
+    await expect(refunded).toHaveText("10.00 €");
+    await expect(
+      page.locator(`[data-order-refund-failed="${first}"]`),
+    ).toContainText("declined");
+    await expect(page.locator("[data-order-another-refund]")).toHaveCount(0);
   } finally {
     await stripe.stop();
   }

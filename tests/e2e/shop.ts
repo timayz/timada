@@ -43,21 +43,32 @@ export async function paymentSucceeded(
   });
 }
 
-/// Stripe tells the shop a refund of the payment failed.
-export async function refundFailed(
+/// Stripe tells the shop a refund of the payment failed, or, with no
+/// `refundId`, that some of it was refunded, in its own dashboard say.
+export async function refundTold(
   request: APIRequestContext,
   webhookUrl: string,
   paymentId: string,
-  refundId: string,
+  refundId: string | null,
   secret: string,
 ) {
-  const body = JSON.stringify({
-    id: `evt_failed_${refundId}`,
-    type: "refund.failed",
-    data: {
-      object: { id: refundId, object: "refund", payment_intent: paymentId },
-    },
-  });
+  const body = JSON.stringify(
+    refundId
+      ? {
+          id: `evt_failed_${refundId}`,
+          type: "refund.failed",
+          data: {
+            object: { id: refundId, object: "refund", payment_intent: paymentId },
+          },
+        }
+      : {
+          id: `evt_refunded_${paymentId}`,
+          type: "charge.refunded",
+          data: {
+            object: { id: "ch_1", object: "charge", payment_intent: paymentId },
+          },
+        },
+  );
   return request.post(webhookUrl, {
     data: body,
     headers: {

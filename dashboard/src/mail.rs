@@ -426,7 +426,8 @@ pub async fn send_refund_failed_notice(
             view! {
                 <p>"Stripe could not make the refund of " <strong>(amount)</strong> " on order " <strong>(reference)</strong> " for " <strong>(tenant_name)</strong> if let Some(reason) = reason { " (Stripe said: " (reason) ")" } ". The shopper has not received it."</p>
                 <p>"The money is back on the shop's Stripe balance, and Stripe will not send it again on its own. Send it to the shopper another way, a bank transfer for instance: ask them where."</p>
-                <p>"Once it is sent, say so on the order's page (" <em>"Paid back another way"</em> "), with a word of how. The order still counts the refund, and its credit note stands: nothing is to be refunded again from the order's page. A refund of the same amount made again in Stripe is taken as this one made good, and counted once."</p>
+                <p>"Once it is sent, say so on the order's page (" <em>"Paid back another way"</em> "), with a word of how. The order still counts the refund, and its credit note stands: nothing is to be refunded again from the order's page."</p>
+                <p>"If you would rather refund it again in Stripe, refund exactly this amount: it is then taken as this one made good, and counted once, with nothing to say on the order's page. Another amount counts as one more refund, with a credit note of its own."</p>
                 <p><a href=(link)>"Open the order"</a></p>
                 <p>"Or open this address: " (link)</p>
             },

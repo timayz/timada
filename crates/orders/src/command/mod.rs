@@ -48,11 +48,11 @@ use crate::aggregator::{
     PaymentReturnConfirmed, PaymentReturnFailed, PaymentReturnFailureTold, PaymentReturnRefused,
     PaymentReturnRequested, PaymentReturned, PaymentsDisabled, PaymentsEnabled, Placed,
     QuantitySet, RefundAwaited, RefundConfirmed, RefundFailed, RefundFailureTold, RefundMadeGood,
-    RefundPaidBack, RefundRequested, Refunded, Released as ReferenceReleased, ReplacementAccepted,
-    ReplacementDeclined, ReplacementOffered, ReplacementWithdrawn, SettledOutside, ShippingCharged,
-    ShippingGranted, ShippingMethodChosen, SourceGiven, SourceSet, StorefrontAddressCleared,
-    StorefrontAddressSet, SupplierOrderRefused, SupplierOrderRuledOut, SupplierOrderStarted,
-    SupplierOrderUncertain, TimeZoneGiven, TimeZoneSet, UnsentGoodsTold,
+    RefundPaidBack, RefundRequested, RefundToldApart, Refunded, Released as ReferenceReleased,
+    ReplacementAccepted, ReplacementDeclined, ReplacementOffered, ReplacementWithdrawn,
+    SettledOutside, ShippingCharged, ShippingGranted, ShippingMethodChosen, SourceGiven, SourceSet,
+    StorefrontAddressCleared, StorefrontAddressSet, SupplierOrderRefused, SupplierOrderRuledOut,
+    SupplierOrderStarted, SupplierOrderUncertain, TimeZoneGiven, TimeZoneSet, UnsentGoodsTold,
 };
 use crate::value_object::{
     Browser, OrderCosts, OrderLine, OrderSource, Payment, ReplacementChoice, ShippingAddress,
@@ -1589,6 +1589,21 @@ pub struct PaidBack {
     /// did.
     #[serde(default)]
     pub refund_id: Option<String>,
+    /// That second refund is on its way: the provider holds it and has not
+    /// made it yet.
+    #[serde(default)]
+    pub awaited: bool,
+}
+
+/// What a refund found at the provider, which the order does not know,
+/// comes to ([`OrderState::read_refund`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefundRead {
+    /// The failed refunds it makes good, by id.
+    pub makes_good: Vec<String>,
+    /// What it gives back beside them: a refund of its own. Nothing for one
+    /// that only makes others good.
+    pub own_cents: u64,
 }
 
 /// Where a refund the provider took stands.
@@ -1744,22 +1759,57 @@ impl OrderState {
             .find(|refund| refund.refund_id == refund_id)
     }
 
-    /// The refund that failed and is still owed to the shopper which a
-    /// refund of `amount_cents` the order does not know makes good: the
-    /// oldest failed one of that very amount. None while a refund of that
-    /// amount is asked for through timada: the one the provider then holds
-    /// is the one asked for.
-    pub fn failed_refund_of(&self, amount_cents: u64) -> Option<&OrderRefund> {
-        if self
+    /// What a refund of `amount_cents` the order does not know, found at the
+    /// provider, gives back. The merchant may have refunded there what a
+    /// refund that failed still owes the shopper: of the amount of one of
+    /// them, the oldest, or of all of them together, it makes them good and
+    /// is no refund of its own.
+    ///
+    /// The provider gives back no more than was paid. So one of more than
+    /// the order has left to give back ([`outstanding_cents`](Self::outstanding_cents))
+    /// is of the money of refunds that failed too, whatever its amount (the
+    /// whole payment, refunded there once a part failed): it makes good the
+    /// ones that account for what is past that, and the rest of it is a
+    /// refund of its own.
+    ///
+    /// Neither while a refund of that amount is asked for through timada:
+    /// the one the provider then holds is the one asked for.
+    pub fn read_refund(&self, amount_cents: u64) -> RefundRead {
+        let own = RefundRead {
+            makes_good: Vec::new(),
+            own_cents: amount_cents,
+        };
+        let asked = self
             .pending_refund
             .as_ref()
-            .is_some_and(|asked| asked.amount_cents == amount_cents)
-        {
-            return None;
+            .is_some_and(|asked| asked.amount_cents == amount_cents);
+        let owed: Vec<(&str, u64)> = self
+            .refunds
+            .iter()
+            .filter(|refund| refund.standing == RefundStanding::Failed)
+            .map(|refund| (refund.refund_id.as_str(), refund.amount_cents))
+            .collect();
+        if asked || owed.is_empty() {
+            return own;
         }
-        self.refunds.iter().find(|refund| {
-            refund.standing == RefundStanding::Failed && refund.amount_cents == amount_cents
-        })
+        // Each alone, the oldest first, then all of them.
+        let candidates = || {
+            owed.iter()
+                .map(std::slice::from_ref)
+                .chain([owed.as_slice()])
+        };
+        let sum = |refunds: &[(&str, u64)]| refunds.iter().map(|(_, cents)| cents).sum::<u64>();
+        let left = self.outstanding_cents();
+        candidates()
+            .find(|refunds| sum(refunds) == amount_cents)
+            .or_else(|| {
+                let past = amount_cents.checked_sub(left).filter(|past| *past > 0)?;
+                candidates().find(|refunds| (past..amount_cents).contains(&sum(refunds)))
+            })
+            .map_or(own, |refunds| RefundRead {
+                makes_good: refunds.iter().map(|(id, _)| (*id).to_owned()).collect(),
+                own_cents: amount_cents - sum(refunds),
+            })
     }
 
     /// Whether the order knows the provider's refund of that id: one it
@@ -1774,10 +1824,10 @@ impl OrderState {
             })
     }
 
-    /// The failed refund the provider's refund `by_refund_id` made good,
-    /// while it stands so.
-    pub fn refund_made_good_by(&self, by_refund_id: &str) -> Option<&OrderRefund> {
-        self.refunds.iter().find(|refund| {
+    /// The failed refunds the provider's refund `by_refund_id` made good,
+    /// while they stand so.
+    pub fn refunds_made_good_by(&self, by_refund_id: &str) -> impl Iterator<Item = &OrderRefund> {
+        self.refunds.iter().filter(move |refund| {
             refund
                 .paid_back
                 .as_ref()
@@ -1785,13 +1835,31 @@ impl OrderState {
         })
     }
 
+    /// Whether the provider's refund `by_refund_id`, taken for failed ones
+    /// made good, may be told apart as a refund of its own: it is none yet,
+    /// and the order has as much left to give back. One of more than that
+    /// can only be of the money of refunds that failed.
+    pub fn may_tell_apart(&self, by_refund_id: &str) -> bool {
+        let made_good: u64 = self
+            .refunds_made_good_by(by_refund_id)
+            .map(|refund| refund.amount_cents)
+            .sum();
+        made_good > 0
+            && self.refund(by_refund_id).is_none()
+            && made_good <= self.outstanding_cents()
+    }
+
     /// Unix seconds since when the order waits for the provider to make a
-    /// refund it holds: the oldest of those, none when no refund is awaited.
+    /// refund it holds, a second one that makes a failed one good included:
+    /// the oldest of those, none when no refund is awaited.
     pub fn refund_awaited_since(&self) -> Option<u64> {
         self.refunds
             .iter()
-            .filter(|refund| refund.standing == RefundStanding::Awaited)
-            .map(|refund| refund.recorded_at)
+            .filter_map(|refund| match (&refund.paid_back, refund.standing) {
+                (_, RefundStanding::Awaited) => Some(refund.recorded_at),
+                (Some(paid), RefundStanding::PaidBack) if paid.awaited => Some(paid.at),
+                _ => None,
+            })
             .min()
     }
 
@@ -2334,6 +2402,7 @@ pub fn order_projection<E: Executor>() -> Projection<E, OrderState> {
         .handler(on_refund_failed())
         .handler(on_refund_failure_told())
         .handler(on_refund_paid_back())
+        .handler(on_refund_told_apart())
         .handler(on_refund_made_good())
         .handler(on_discounted())
         .handler(on_billing_address_set())
@@ -2686,6 +2755,9 @@ async fn on_refund_awaited(
     {
         refund.standing = RefundStanding::Awaited;
     }
+    for paid in paid_back_by(order, &event.data.refund_id) {
+        paid.awaited = true;
+    }
     order.updated_at = event.timestamp;
     Ok(())
 }
@@ -2699,6 +2771,9 @@ async fn on_refund_confirmed(
         && refund.standing == RefundStanding::Awaited
     {
         refund.standing = RefundStanding::Made;
+    }
+    for paid in paid_back_by(order, &event.data.refund_id) {
+        paid.awaited = false;
     }
     order.updated_at = event.timestamp;
     Ok(())
@@ -2749,6 +2824,7 @@ async fn on_refund_paid_back(
             by: event.data.paid_back_by.to_owned(),
             note: Some(event.data.note.to_owned()),
             refund_id: None,
+            awaited: false,
         });
     }
     order.updated_at = event.timestamp;
@@ -2775,10 +2851,47 @@ async fn on_refund_made_good(
             by: event.data.made_good_by.to_owned(),
             note: None,
             refund_id: Some(event.data.by_refund_id.to_owned()),
+            awaited: false,
         });
     }
     order.updated_at = event.timestamp;
     Ok(())
+}
+
+#[evento::handler]
+async fn on_refund_told_apart(
+    event: Event<RefundToldApart>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    let by = &event.data.by_refund_id;
+    for refund in &mut order.refunds {
+        let made_good = refund
+            .paid_back
+            .as_ref()
+            .is_some_and(|paid| paid.refund_id.as_ref() == Some(by));
+        if made_good {
+            // Owed again. The merchants were told when it failed, and the
+            // member who says so knows.
+            refund.paid_back = None;
+            refund.standing = RefundStanding::Failed;
+            refund.second_refunds.retain(|second| second != by);
+        }
+    }
+    order.updated_at = event.timestamp;
+    Ok(())
+}
+
+/// How the failed refunds the provider's refund `by_refund_id` made good
+/// were paid back.
+fn paid_back_by<'a>(
+    order: &'a mut OrderState,
+    by_refund_id: &'a str,
+) -> impl Iterator<Item = &'a mut PaidBack> {
+    order
+        .refunds
+        .iter_mut()
+        .filter_map(|refund| refund.paid_back.as_mut())
+        .filter(move |paid| paid.refund_id.as_deref() == Some(by_refund_id))
 }
 
 /// The refund of that id as the order recorded it.

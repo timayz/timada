@@ -507,16 +507,26 @@ pub enum Order {
         paid_back_by: String,
     },
     /// The provider holds a refund the order did not know (`by_refund_id`),
-    /// of the amount of one that failed (`refund_id`) and was not paid back
+    /// of the money of one that failed (`refund_id`) and was not paid back
     /// yet: the merchant refunded the payment again at the provider. It is
     /// the failed refund made good, not a refund of its own: nothing more
-    /// is counted as given back and no credit note follows. Were it to fail
-    /// in turn, a `RefundFailed` of `refund_id` says so. Written by the
+    /// is counted as given back and no credit note follows. What it gives
+    /// back beside is a `Refunded` of its own, in the same write; while the
+    /// provider has not made it, a `RefundAwaited` of it says so. Were it to
+    /// fail in turn, a `RefundFailed` of `refund_id` says so. Written by the
     /// dashboard, never a shopper.
     RefundMadeGood {
         refund_id: String,
         by_refund_id: String,
         made_good_by: String,
+    },
+    /// A member says the provider's refund `by_refund_id`, taken for a
+    /// failed one made good (`RefundMadeGood`) because of its amount, was
+    /// for something else. What it made good is owed again, and a `Refunded`
+    /// of its own follows in the same write, with its credit note.
+    RefundToldApart {
+        by_refund_id: String,
+        told_apart_by: String,
     },
     /// The order is billed at another address than its `shipping`, written
     /// with `Placed`; without it, the invoice goes to the shipping address.

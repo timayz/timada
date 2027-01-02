@@ -2389,6 +2389,200 @@ async fn a_second_refund_made_in_stripe_makes_the_failed_one_good() {
     h.finish().await;
 }
 
+/// An order of 25.00 paid in the shop of `h`, and a part of it refunded
+/// from the dashboard: the order, the payment, and the refund made.
+async fn refunded_part(h: &Harness, tenant: &TenantState, amount_cents: u64) -> (String, String) {
+    let order_id = h.buy(tenant, checkout(Some(2500))).await;
+    let orders = timada_orders::Command::new(h.store(tenant), &tenant.id);
+    let account = h.account(tenant).await;
+    let pending = orders
+        .request_refund("alice", &order_id, amount_cents)
+        .await
+        .unwrap();
+    payments::settle::refund(&h.payments, &account, &orders, &order_id, &pending)
+        .await
+        .unwrap();
+    (order_id, pending.payment_id)
+}
+
+/// Stripe's word on the payment's refunds: `charge.refunded`, or
+/// `refund.failed`.
+fn refund_event(id: &str, kind: &str, payment_id: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","type":"{kind}","data":{{"object":{{"id":"obj_{id}","payment_intent":"{payment_id}"}}}}}}"#
+    )
+}
+
+/// The word that a refund failed never came (the shop's endpoint does not
+/// send `refund.failed`), and the merchant refunds again in Stripe: timada
+/// learns of both at once, from the oldest on. It counts once, under one
+/// credit note (#1162).
+#[tokio::test]
+async fn a_failed_refund_and_the_one_made_again_learned_at_once_count_once() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let invoicing = timada_invoicing::Command::new(h.store(&acme), &acme.id);
+    let (order_id, payment_id) = refunded_part(&h, &acme, 1000).await;
+    eventually(async || invoicing.load_credit_note_of_refund("re_1").await.unwrap()).await;
+    h.stripe
+        .refund_stands("re_1", RefundState::Failed, Some("insufficient_funds"));
+    h.stripe
+        .refunds
+        .lock()
+        .unwrap()
+        .push((payment_id.clone(), 1000));
+    let refunded = refund_event("evt_31", "charge.refunded", &payment_id);
+    assert_eq!(
+        h.webhook(&acme, &refunded, signed(&refunded)).await,
+        Outcome::Reconciled { recorded: 2 }
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 1000, "counted once");
+    assert_eq!(order.refunds.len(), 1);
+    let refund = order.refund("re_1").unwrap();
+    assert_eq!(refund.standing, RefundStanding::PaidBack);
+    assert_eq!(refund.failure.as_deref(), Some("insufficient_funds"));
+
+    // It was for other goods of the same price, the member says: a refund
+    // of its own, with its credit note, and the failed one owed again.
+    orders
+        .tell_refund_apart("alice", &order_id, "re_2")
+        .await
+        .unwrap();
+    eventually(async || invoicing.load_credit_note_of_refund("re_2").await.unwrap()).await;
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 2000);
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::Failed
+    );
+    // Stripe's word again writes nothing.
+    assert_eq!(
+        h.webhook(&acme, &refunded, signed(&refunded)).await,
+        Outcome::Reconciled { recorded: 0 }
+    );
+    h.finish().await;
+}
+
+/// A refund made again in Stripe is on its way, and then fails, and no word
+/// of it comes: the sweep reads it as it reads any other, and the shopper
+/// is owed the money again (#1162).
+#[tokio::test]
+async fn the_sweep_follows_a_refund_made_again_until_stripe_made_it() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let sweep = PendingPayments::new(
+        h.db.clone(),
+        h.store(&acme),
+        h.payments.clone(),
+        h.goods.clone(),
+    );
+    let (order_id, payment_id) = refunded_part(&h, &acme, 1000).await;
+    h.stripe
+        .refund_stands("re_1", RefundState::Failed, Some("insufficient_funds"));
+    let failed = refund_event("evt_40", "refund.failed", &payment_id);
+    h.webhook(&acme, &failed, signed(&failed)).await;
+    h.stripe
+        .refunds
+        .lock()
+        .unwrap()
+        .push((payment_id.clone(), 1000));
+    h.stripe.refund_stands("re_2", RefundState::Pending, None);
+    let refunded = refund_event("evt_41", "charge.refunded", &payment_id);
+    h.webhook(&acme, &refunded, signed(&refunded)).await;
+    let standing = async || {
+        let order = orders.load_order(&order_id).await.unwrap().unwrap();
+        let refund = order.refund("re_1").unwrap().clone();
+        (refund.standing, refund.paid_back.is_some_and(|p| p.awaited))
+    };
+    assert_eq!(standing().await, (RefundStanding::PaidBack, true));
+    let read = async || {
+        timada_orders::read_model_subscription::<cluster::Executor>(h.db.clone())
+            .run_once(&h.platform.0)
+            .await
+            .unwrap();
+        timada_orders::refunds_awaited(&h.db, 10)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(read().await, 1);
+
+    h.stripe
+        .refund_stands("re_2", RefundState::Failed, Some("declined"));
+    let later = now() as u64 + payments::AWAITED_RECHECK_SECS + 1;
+    assert_eq!(sweep.sweep(later).await.unwrap(), 1);
+    assert_eq!(standing().await, (RefundStanding::Failed, false));
+    assert_eq!(read().await, 0);
+    h.finish().await;
+}
+
+/// The whole payment refunded in Stripe once its two parts failed, as its
+/// own form proposes: the order counts no more given back than was paid,
+/// and no third credit note is issued (#1162).
+#[tokio::test]
+async fn the_whole_payment_refunded_after_its_parts_failed_counts_once() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let invoicing = timada_invoicing::Command::new(h.store(&acme), &acme.id);
+    let account = h.account(&acme).await;
+    let (order_id, payment_id) = refunded_part(&h, &acme, 500).await;
+    let pending = orders
+        .request_refund("alice", &order_id, 2000)
+        .await
+        .unwrap();
+    payments::settle::refund(&h.payments, &account, &orders, &order_id, &pending)
+        .await
+        .unwrap();
+    for refund_id in ["re_1", "re_2"] {
+        h.stripe
+            .refund_stands(refund_id, RefundState::Failed, Some("declined"));
+    }
+    let failed = refund_event("evt_50", "refund.failed", &payment_id);
+    assert_eq!(
+        h.webhook(&acme, &failed, signed(&failed)).await,
+        Outcome::Reconciled { recorded: 2 }
+    );
+    h.stripe
+        .refunds
+        .lock()
+        .unwrap()
+        .push((payment_id.clone(), 2500));
+    let refunded = refund_event("evt_51", "charge.refunded", &payment_id);
+    h.webhook(&acme, &refunded, signed(&refunded)).await;
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!((order.refunded_cents, order.paid_cents), (2500, 2500));
+    assert!(
+        order
+            .refunds
+            .iter()
+            .all(|refund| refund.standing == RefundStanding::PaidBack)
+    );
+    for refund_id in ["re_1", "re_2"] {
+        eventually(async || {
+            invoicing
+                .load_credit_note_of_refund(refund_id)
+                .await
+                .unwrap()
+        })
+        .await;
+    }
+    assert!(
+        invoicing
+            .load_credit_note_of_refund("re_3")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    h.finish().await;
+}
+
 /// Stripe's word about a refund on its way never comes (the endpoint does
 /// not send `refund.updated`): the sweep reads it at Stripe, and records
 /// that it failed, or was made; then leaves the order alone. A refund that
