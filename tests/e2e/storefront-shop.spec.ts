@@ -711,11 +711,15 @@ test("a shopper pays with Stripe and the merchant fulfils or refunds the order",
       "insufficient_funds",
     );
     const paidBack = page.locator("[data-order-paid-back]");
+    // With no word of how, the browser keeps the form and shows the field
+    // that lacks it: nothing was sent, as the page read again says.
+    const how = paidBack.getByLabel("How the 8.00 € were paid back");
     await paidBack.getByRole("button", { name: "Paid back another way" }).click();
+    await expect(how).toBeFocused();
+    await page.reload();
+    await expect(page.locator("[data-order-refund-failed]")).toHaveCount(1);
     await expect(page.locator("[data-order-refund-paid-back]")).toHaveCount(0);
-    await paidBack
-      .getByLabel("How it was paid back")
-      .fill("Bank transfer of 12 March");
+    await how.fill("Bank transfer of 12 March");
     await paidBack.getByRole("button", { name: "Paid back another way" }).click();
     await expect(page.getByRole("status")).toContainText(
       "Noted: the refund was paid back another way.",

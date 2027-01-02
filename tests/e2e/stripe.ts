@@ -149,7 +149,14 @@ export class FakeStripe {
       const amount = Number(form.get("amount"));
       this.refunds.push({ payment_intent: paymentIntent, amount });
       const made = this.forward(req, body).then((answer) => {
-        this.kept.push({ ...answer.json, amount, payment_intent: paymentIntent });
+        // The mark timada asks with comes back on every read of it.
+        const metadata = Object.fromEntries(
+          [...form].flatMap(([name, value]) => {
+            const match = /^metadata\[(.+)\]$/.exec(name);
+            return match ? [[match[1], value]] : [];
+          }),
+        );
+        this.kept.push({ ...answer.json, amount, metadata, payment_intent: paymentIntent });
         return answer;
       });
       if (key) {

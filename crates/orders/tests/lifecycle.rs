@@ -2037,3 +2037,30 @@ async fn a_refund_taken_for_a_failed_one_is_told_apart() {
         "{pending:?}"
     );
 }
+
+/// A refund the host asked for itself is its own, whatever failed refund
+/// has its amount (#1242).
+#[tokio::test]
+async fn a_refund_asked_for_makes_no_failed_one_good() {
+    let (orders, catalog) = store().await;
+    let order_id = paid(&orders, &catalog).await;
+    let failed = RefundProgress::Failed { reason: None };
+    orders
+        .record_asked_refund(DASHBOARD, &order_id, "re_1", 500, &RefundProgress::Made)
+        .await
+        .unwrap();
+    orders
+        .record_refund_as(DASHBOARD, &order_id, "re_1", 500, &failed)
+        .await
+        .unwrap();
+    orders
+        .record_asked_refund(DASHBOARD, &order_id, "re_2", 500, &RefundProgress::Made)
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 1000);
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::Failed
+    );
+}

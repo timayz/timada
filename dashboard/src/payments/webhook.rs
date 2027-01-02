@@ -705,15 +705,30 @@ pub(super) async fn reconcile_refunds(
         if !known && !refund.stands() {
             continue;
         }
-        let written = orders
-            .record_refund_as(
-                DASHBOARD_ACTOR,
-                &order.id,
-                &refund.refund_id,
-                refund.amount_cents,
-                &refund.progress(),
-            )
-            .await?;
+        let (id, progress) = (refund.refund_id.as_str(), refund.progress());
+        // One asked for here whose answer was lost is what was asked for,
+        // and never a failed one the merchant made good.
+        let written = if refund.asked_here {
+            orders
+                .record_asked_refund(
+                    DASHBOARD_ACTOR,
+                    &order.id,
+                    id,
+                    refund.amount_cents,
+                    &progress,
+                )
+                .await?
+        } else {
+            orders
+                .record_refund_as(
+                    DASHBOARD_ACTOR,
+                    &order.id,
+                    id,
+                    refund.amount_cents,
+                    &progress,
+                )
+                .await?
+        };
         if !written {
             continue;
         }

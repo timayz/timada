@@ -195,6 +195,11 @@ One on its way is followed as any other until Stripe made it, and the page says 
 to fail in turn, what it made good is failed again (`Order::RefundFailed`) and the members
 are mailed again.
 
+A refund timada asks Stripe for carries a mark (`metadata[timada_refund]`, the key it was
+asked under). One that bears it is what timada asked for, even when Stripe's answer was
+lost and another refund cleared the request meanwhile: it makes no failed refund good,
+whatever its amount.
+
 Only the amount tells a refund made again from one made for something else, other goods of
 the same price say. Where the order has as much left to give back, its page offers *It was
 another refund* (`Order::RefundToldApart`): it counts as a refund of its own from then on,
@@ -372,6 +377,11 @@ turning payments on for a merchant. Follow the steps above, then tick each line.
 - [ ] **Refund in Stripe.** Refund part of a payment by hand in Stripe's test dashboard.
       `stripe listen` logs a `204` for `charge.refunded`, and the refund reaches the order
       with its credit note.
+- [ ] **A refund's mark.** In Stripe's test dashboard, the refund of *Refund on cancel*
+      shows `timada_refund` under its metadata, and the one made by hand does not. That is
+      what tells a refund timada asked for from one made in Stripe (#1242): were Stripe not
+      to give the mark back on its list of refunds, a refund is read by its amount, as
+      before.
 
 Last run:
 

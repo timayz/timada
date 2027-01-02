@@ -987,16 +987,15 @@ impl<E: Executor> super::Command<E> {
         amount_cents: u64,
         routing_key: Option<String>,
     ) -> Result<(), OrderError> {
-        self.write_refund(
-            actor,
-            order_id,
+        let refund = ReadRefund {
             refund_id,
             amount_cents,
-            &RefundProgress::Made,
-            routing_key,
-        )
-        .await
-        .map(|_| ())
+            progress: &RefundProgress::Made,
+            asked_here: false,
+        };
+        self.write_refund(actor, order_id, refund, routing_key)
+            .await
+            .map(|_| ())
     }
 
     /// Records a refund the provider took for the order's payment, and how
@@ -1023,15 +1022,38 @@ impl<E: Executor> super::Command<E> {
         progress: &RefundProgress,
         routing_key: Option<String>,
     ) -> Result<bool, OrderError> {
-        self.write_refund(
-            actor,
-            order_id,
+        let refund = ReadRefund {
             refund_id,
             amount_cents,
             progress,
-            routing_key,
-        )
-        .await
+            asked_here: false,
+        };
+        self.write_refund(actor, order_id, refund, routing_key)
+            .await
+    }
+
+    /// [`record_refund_as`](Self::record_refund_as) for a refund the host
+    /// knows it asked the provider for itself (the provider answered it, or
+    /// gives back the mark it was asked with): a refund of its own,
+    /// whatever its amount, and never one the merchant made there in place
+    /// of one that failed.
+    pub async fn record_asked_refund(
+        &self,
+        actor: &str,
+        order_id: &str,
+        refund_id: &str,
+        amount_cents: u64,
+        progress: &RefundProgress,
+        routing_key: Option<String>,
+    ) -> Result<bool, OrderError> {
+        let refund = ReadRefund {
+            refund_id,
+            amount_cents,
+            progress,
+            asked_here: true,
+        };
+        self.write_refund(actor, order_id, refund, routing_key)
+            .await
     }
 
     /// Records that the money of a refund that failed was sent to the
@@ -1190,17 +1212,30 @@ impl<E: Executor> super::Command<E> {
     }
 }
 
+/// A refund as the provider holds it, to record on the order.
+struct ReadRefund<'a> {
+    refund_id: &'a str,
+    amount_cents: u64,
+    progress: &'a RefundProgress,
+    /// Asked for through the host: it makes no failed refund good.
+    asked_here: bool,
+}
+
 impl<E: Executor> super::Command<E> {
     /// What [`record_refund_as`](Self::record_refund_as) writes.
     async fn write_refund(
         &self,
         actor: &str,
         order_id: &str,
-        refund_id: &str,
-        amount_cents: u64,
-        progress: &RefundProgress,
+        refund: ReadRefund<'_>,
         routing_key: Option<String>,
     ) -> Result<bool, OrderError> {
+        let ReadRefund {
+            refund_id,
+            amount_cents,
+            progress,
+            asked_here,
+        } = refund;
         for attempt in 1..=ORDER_WRITE_ATTEMPTS {
             let order = self.require_order(order_id).await?;
             let own = order.refund(refund_id);
@@ -1220,6 +1255,10 @@ impl<E: Executor> super::Command<E> {
                 // One refused from its first word gave nothing back: it
                 // makes nothing good.
                 let read = match progress {
+                    _ if asked_here => RefundRead {
+                        own_cents: amount_cents,
+                        ..RefundRead::default()
+                    },
                     RefundProgress::Failed { .. } => RefundRead {
                         own_cents: amount_cents,
                         ..RefundRead::default()

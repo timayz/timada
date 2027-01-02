@@ -256,7 +256,7 @@ async fn record_refund(
     refund: &RefundRecord,
 ) -> anyhow::Result<()> {
     orders
-        .record_refund_as(
+        .record_asked_refund(
             DASHBOARD_ACTOR,
             order_id,
             &refund.refund_id,
