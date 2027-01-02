@@ -562,6 +562,10 @@ worded for that country, and the ones its feed lists.
   of a campaign that kept no address led: each that leads elsewhere is
   changed. An address that is not the shop's own, or a page of it, is
   refused: the proposal leads an ad to the shop, nowhere else.
+- **Out of date** when the shop changed its addresses again while the
+  proposal waited (`/en-gb` taken off, the storefront moved): the ad would
+  be led where the shop no longer is. An address the member types while
+  approving is theirs to choose.
 - Nothing is changed on its own: a country's address moving prepares
   nothing, the page and `ads_report` (`ad_would_lead_to`) say it until a
   member or an agent prepares the change.

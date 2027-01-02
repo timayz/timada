@@ -2128,3 +2128,43 @@ async fn an_ad_is_led_to_no_address_that_only_begins_as_the_shops() {
     }
 }
 
+/// The shop takes the country's address off again while the change waits:
+/// the proposal ends out of date, whether it is found when a member
+/// approves or once they did, and the ad stays where it leads.
+#[tokio::test]
+async fn an_ad_is_not_led_to_an_address_the_shop_has_no_more() {
+    let rig = Rig::new().await;
+    let draft = an_ad_to_lead(&rig).await;
+    let first = "https://acme.example/en?country=GB";
+    let pages = timada_pages::Command::new(rig.store.clone(), &rig.shop);
+    let speaks = async |others: &[&str]| {
+        let others: Vec<String> = others.iter().map(|other| (*other).to_owned()).collect();
+        pages.set_languages(ALICE, "fr", &others).await.unwrap();
+    };
+
+    // Found out when a member approves.
+    let id = prepare(&rig.store, &rig.shop, BOB, draft.clone(), now())
+        .await
+        .unwrap();
+    speaks(&["en"]).await;
+    let waiting = rig.proposal(&id).await;
+    let answered = approve(&rig.store, &rig.shop, ALICE, &waiting, Vec::new(), now()).await;
+    assert!(matches!(answered, Err(Refusal::OutOfDate)), "{answered:?}");
+    let ended = rig.proposal(&id).await;
+    assert_eq!(ended.status, ProposalStatus::OutOfDate);
+    assert!(ended.note.contains(first), "{}", ended.note);
+
+    // Or between the approval and the change.
+    speaks(&["en", "en-gb"]).await;
+    let id = rig.approved(draft, &[]).await;
+    speaks(&["en"]).await;
+    rig.settle(&id).await;
+    let failed = rig.proposal(&id).await;
+    assert_eq!(failed.status, ProposalStatus::Failed, "{}", failed.note);
+    assert!(
+        failed.note.contains(first) && failed.note.contains("prepare the change again"),
+        "{}",
+        failed.note
+    );
+    assert_eq!(leads(&rig), [first]);
+}

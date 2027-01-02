@@ -1410,6 +1410,29 @@ pub async fn approve(
         )
         .await?;
     }
+    if proposal.kind == timada_proposals::KIND_ADS_ADDRESS {
+        // What the ad would be led to is the shop's, not the campaign's:
+        // it may have moved while the campaign held the same.
+        for change in &changes {
+            let edited = proposal
+                .change(&change.field)
+                .is_some_and(|prepared| prepared.after != change.after);
+            let moved = Box::pin(crate::campaigns::address::moved_since(
+                store,
+                tenant_id,
+                &proposal.subject_id,
+                &change.after,
+                edited,
+            ))
+            .await?;
+            if let Some(today) = moved {
+                proposals
+                    .record_out_of_date(actor, &proposal.id, &change.field, &today)
+                    .await?;
+                return Err(Refusal::OutOfDate);
+            }
+        }
+    }
     proposals
         .approve(actor, &proposal.id, normalized_edits, now)
         .await?;

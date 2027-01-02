@@ -17,6 +17,10 @@
 //! say, is theirs. A campaign made before its address was kept holds none:
 //! the page offers the same proposal, which reads the ad at Google Ads and
 //! changes it only where it leads elsewhere.
+//!
+//! A proposal that waited while the shop changed its addresses again ends
+//! out of date ([`moved_since`]): the ad would be led where the shop no
+//! longer is.
 
 use std::collections::BTreeMap;
 
@@ -185,6 +189,35 @@ fn is_the_shops(address: &str, shop: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
 }
 
+/// Where the shop would send the ad by now, when that is no longer where
+/// the proposal about `subject_id` leads it (`after`): the country's
+/// address was taken off, or changed again, while the proposal waited.
+/// Empty for a shop that has no address any more. `None` while it still
+/// holds, and for an address the member typed (`edited`), which is theirs
+/// to choose.
+pub async fn moved_since(
+    store: &Executor,
+    tenant_id: &str,
+    subject_id: &str,
+    after: &str,
+    edited: bool,
+) -> anyhow::Result<Option<String>> {
+    if edited {
+        return Ok(None);
+    }
+    let Some((kind, country)) = campaign_of_subject(subject_id) else {
+        return Ok(None);
+    };
+    let Some(campaign) = held(store, tenant_id, kind, country).await? else {
+        return Ok(None);
+    };
+    let language = campaign.setting(CAMPAIGN_LANGUAGE);
+    let today = address_today(store, tenant_id, language, country)
+        .await?
+        .unwrap_or_default();
+    Ok((today != after).then_some(today))
+}
+
 /// Leads the ad of the campaign the approved `proposal` names to the
 /// address it says, at Google Ads, and records it, as the member who
 /// approved. An ad that leads neither there nor where the campaign says it
@@ -207,6 +240,23 @@ pub async fn apply(
     else {
         return refused("It says no address.");
     };
+    // The shop changed its addresses between the approval and now.
+    let moved = moved_since(
+        store,
+        tenant_id,
+        &proposal.subject_id,
+        after,
+        proposal.edited,
+    )
+    .await?;
+    if let Some(today) = moved {
+        return refused(match today.as_str() {
+            "" => "The shop has no address for the ad to lead to any more.".to_owned(),
+            today => {
+                format!("The shop would send this ad to {today} by now: prepare the change again.")
+            }
+        });
+    }
     // An ad of the shop's leads to the shop: nowhere else is this
     // proposal's to send it.
     let address = timada_orders::Command::new(store.clone(), tenant_id)
