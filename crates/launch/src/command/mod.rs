@@ -111,6 +111,20 @@ pub struct Reached {
     pub decision: Option<Decision>,
 }
 
+/// `text` in `max` characters at most: cut after a whole word, and said to
+/// be cut.
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(2)).collect();
+    let whole = match kept.rsplit_once(char::is_whitespace) {
+        Some((words, _)) if !words.is_empty() => words.trim_end_matches([',', ' ']),
+        _ => kept.as_str(),
+    };
+    format!("{whole} …")
+}
+
 /// A country's market as it was last checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MarketCheck {
@@ -125,12 +139,35 @@ pub struct MarketCheck {
     /// Unix seconds the members who may answer were told it failed, when
     /// they were.
     pub failure_told_at: Option<u64>,
+    /// What the check before this one found wrong, a sentence each.
+    pub failed_before: Vec<String>,
 }
 
 impl MarketCheck {
     /// Whether everything looked at holds.
     pub fn passed(&self) -> bool {
         !self.lines.is_empty() && self.lines.iter().all(|(_, holds, _)| *holds)
+    }
+
+    /// What does not hold and was not said by the check before, in the same
+    /// words: what came with the storefront deployed in between. A line
+    /// that failed otherwise before (one address lost, then all of them) is
+    /// said again.
+    pub fn newly_failed(&self) -> Vec<&str> {
+        self.failed(|found| !self.failed_before.contains(found))
+    }
+
+    /// What does not hold, and did not before either.
+    pub fn still_failed(&self) -> Vec<&str> {
+        self.failed(|found| self.failed_before.contains(found))
+    }
+
+    fn failed(&self, kept: impl Fn(&String) -> bool) -> Vec<&str> {
+        self.lines
+            .iter()
+            .filter(|(_, holds, found)| !holds && kept(found))
+            .map(|(_, _, found)| found.as_str())
+            .collect()
     }
 
     /// Whether it was made because a new storefront was deployed.
@@ -555,6 +592,18 @@ async fn on_market_checked(
     launch
         .confirmed
         .retain(|(step, ..)| step != STEP_COUNTRY_MARKET);
+    let failed_before = launch
+        .market
+        .take()
+        .map(|before| {
+            before
+                .lines
+                .into_iter()
+                .filter(|(_, holds, _)| !holds)
+                .map(|(_, _, found)| found)
+                .collect()
+        })
+        .unwrap_or_default();
     launch.market = Some(MarketCheck {
         checked_at: event.timestamp,
         lines: event
@@ -565,6 +614,7 @@ async fn on_market_checked(
             .collect(),
         asked_by,
         failure_told_at: None,
+        failed_before,
     });
     Ok(())
 }
@@ -1090,7 +1140,7 @@ impl<E: Executor> Command<E> {
             .map(|(key, holds, found)| MarketLine {
                 key: key.clone(),
                 holds: *holds,
-                found: found.chars().take(MAX_MARKET_FOUND_LEN).collect(),
+                found: cut(found, MAX_MARKET_FOUND_LEN),
             })
             .collect();
         self.settle_on(

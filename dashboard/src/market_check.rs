@@ -60,6 +60,10 @@ use crate::sales_report::countries::country_name;
 /// The cursor identity of the subscription that checks the markets.
 pub const SUBSCRIPTION: &str = "timada-dashboard/market-checks";
 
+/// The cursor identity of the one that checks them again once a new
+/// storefront was deployed.
+pub const RELEASE_SUBSCRIPTION: &str = "timada-dashboard/market-release-checks";
+
 /// How many products one read of the feed's rows takes.
 const PAGE: i64 = 200;
 
@@ -90,6 +94,10 @@ const MAX_PAGE_BYTES: usize = 1_024 * 1_024;
 
 /// How many addresses a line names before it says "and n more".
 const NAMED: usize = 5;
+
+/// And how many characters of them: a check keeps so much of a sentence,
+/// and addresses of long categories would have it cut before its end.
+const NAMED_CHARS: usize = 300;
 
 /// What a browser says when its visitor goes to a page. A storefront
 /// tells a visitor from a script by these (`timada_storefront::navigating`)
@@ -210,18 +218,30 @@ pub fn said(page: &str) -> Said {
 
 /// What a page says of an offer that a shopper can buy: the ends of the
 /// words schema.org has for it.
-const OFFERED: [&str; 5] = [
+const OFFERED: [&str; 7] = [
     "InStock",
     "LimitedAvailability",
     "OnlineOnly",
     "PreOrder",
+    "PreSale",
     "BackOrder",
+    "MadeToOrder",
+];
+
+/// What it says of one that a shopper cannot buy there.
+const NOT_OFFERED: [&str; 5] = [
+    "OutOfStock",
+    "SoldOut",
+    "Discontinued",
+    "InStoreOnly",
+    "Reserved",
 ];
 
 /// Whether a product's page offers it, in what it tells search engines
 /// (`"availability": "https://schema.org/InStock"`): offered when one of
 /// its offers is (a combination left of several), not when each says it
-/// is sold out; `None` for a page that says nothing of it.
+/// is sold out; `None` for a page that says nothing of it, or nothing but
+/// words the check does not know.
 pub fn in_stock(page: &str) -> Option<bool> {
     const KEY: &str = "\"availability\"";
     let mut said = None;
@@ -236,14 +256,22 @@ pub fn in_stock(page: &str) -> Option<bool> {
         else {
             continue;
         };
-        let offered = OFFERED.iter().any(|word| value.ends_with(word));
-        said = Some(said.unwrap_or(false) || offered);
+        let word = value.rsplit('/').next().unwrap_or(value).trim();
+        if OFFERED.contains(&word) {
+            said = Some(true);
+        } else if NOT_OFFERED.contains(&word) {
+            said = Some(said.unwrap_or(false));
+        }
     }
     said
 }
 
+/// The longest language tag a page is taken at its word for.
+const MAX_LANGUAGE_TAG: usize = 35;
+
 /// The language a page says it is worded in (`<html lang="de">`), as
-/// written; `None` for a page that says none.
+/// written; `None` for a page that says none, or something that is no
+/// language tag: what it says is quoted in the mail of a failed check.
 pub fn page_language(page: &str) -> Option<String> {
     // The tag opens the page: nothing past its first lines is read for it.
     let head: String = page.chars().take(4_096).collect();
@@ -262,18 +290,29 @@ pub fn page_language(page: &str) -> Option<String> {
         _ => value.split(|c: char| c.is_ascii_whitespace()).next()?,
     };
     let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
+    (!value.is_empty()
+        && value.len() <= MAX_LANGUAGE_TAG
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    .then(|| value.to_owned())
 }
 
 /// `names`, the first few of them, then how many more.
 fn listed(names: &[String]) -> String {
-    let shown = names
+    let mut chars = 0;
+    let first: Vec<&str> = names
         .iter()
         .take(NAMED)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    match names.len().saturating_sub(NAMED) {
+        .enumerate()
+        .take_while(|(nth, name)| {
+            chars += name.chars().count();
+            *nth == 0 || chars <= NAMED_CHARS
+        })
+        .map(|(_, name)| name.as_str())
+        .collect();
+    let shown = first.join(", ");
+    match names.len() - first.len() {
         0 => shown,
         more => format!("{shown} and {more} more"),
     }
@@ -767,6 +806,9 @@ struct Parts {
     db: Db,
     checker: Arc<Checker>,
     node: String,
+    /// Whether it makes the checks a deployment asks for, or the ones
+    /// people do.
+    release: bool,
 }
 
 /// Asks, for `actor`, for the market of `country` to be checked
@@ -789,10 +831,15 @@ pub async fn ask(
         .await
 }
 
-/// Checks a country's market when it is asked for, and records what was
-/// found. A saga: it follows the node's own work group, in every shop.
-/// `node` names this node among the ones that hear the same askings
-/// ([`crate::cluster::node_name`]).
+/// Checks a country's market when a member or an agent asks for it, and
+/// records what was found. A saga: it follows the node's own work group, in
+/// every shop. `node` names this node among the ones that hear the same
+/// askings ([`crate::cluster::node_name`]).
+///
+/// The checks a deployment asks for are [`release_subscription`]'s: a shop
+/// open to twenty countries has twenty of them, a minute each at worst, one
+/// after the other, and nobody waits on them, where a member who clicked
+/// waits on theirs.
 pub fn subscription<E: evento::Executor>(
     store: Executor,
     db: Db,
@@ -805,6 +852,27 @@ pub fn subscription<E: evento::Executor>(
             db,
             checker,
             node,
+            release: false,
+        })
+        .handler(on_market_check_requested())
+        .retry(5)
+}
+
+/// Asks for the checks of a shop's markets once its new storefront settled,
+/// and makes them, as [`subscription`] makes the ones people ask for.
+pub fn release_subscription<E: evento::Executor>(
+    store: Executor,
+    db: Db,
+    checker: Arc<Checker>,
+    node: String,
+) -> SubscriptionBuilder<E> {
+    SubscriptionBuilder::new(RELEASE_SUBSCRIPTION)
+        .data(Parts {
+            store,
+            db,
+            checker,
+            node,
+            release: true,
         })
         .handler(on_market_check_requested())
         .handler(on_build_settled())
@@ -829,20 +897,21 @@ async fn on_build_settled<E: evento::Executor>(
     }
     let parts: Parts = context.extract();
     let settled_ms = event.timestamp * 1000 + u64::from(event.timestamp_subsec);
-    check_again(&parts.store, &parts.db, &event.tenant, settled_ms).await
+    check_again(&parts.store, &event.tenant, settled_ms).await
 }
 
-/// Asks for the check of each country of the shop `tenant_id` whose
-/// market was checked before, for the storefront that has been alone to
+/// Asks for the check of each country the shop `tenant_id` sells in, by
+/// name of a shipping method, and whose market was checked before, for the storefront that has been alone to
 /// answer since `since_ms` (unix milliseconds).
 pub(crate) async fn check_again(
     store: &Executor,
-    db: &Db,
     tenant_id: &str,
     since_ms: u64,
 ) -> anyhow::Result<()> {
     let launches = timada_launch::Command::new(store.clone(), tenant_id);
-    for country in crate::launch_path::country::countries(store, db, tenant_id).await? {
+    // One the shop only has a study for is sold in by nobody: every line of
+    // its check fails, and the members would be mailed it each time.
+    for country in crate::launch_path::country::delivered_to(store, tenant_id).await? {
         match launches
             .request_release_check(&country, since_ms, crate::auth::now())
             .await
@@ -866,6 +935,9 @@ async fn on_market_check_requested<E: evento::Executor>(
     event: Event<MarketCheckRequested>,
 ) -> anyhow::Result<()> {
     let parts: Parts = context.extract();
+    if parts.release != (event.data.requested_by == timada_launch::RELEASE_ACTOR) {
+        return Ok(());
+    }
     run(
         &parts.store,
         &parts.db,

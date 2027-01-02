@@ -86,7 +86,7 @@ pub use addresses::*;
 pub use announcements::*;
 pub use articles::*;
 pub use automations::*;
-pub use build::{BUILD_HEADER, of_this_program as build_of_this_program};
+pub use build::{ADDRESS_HEADER, BUILD_HEADER, of_this_program as build_of_this_program};
 pub use cart::*;
 pub use cart_forms::*;
 pub use checkout::*;

@@ -233,19 +233,26 @@ pub(crate) struct Api {
 }
 
 impl Api {
-    /// `build` is stated with every call
-    /// ([`BUILD_HEADER`](crate::BUILD_HEADER)), when there is one.
+    /// `build` is stated with every call, when there is one: which build
+    /// the shop runs ([`BUILD_HEADER`](crate::BUILD_HEADER)), and the
+    /// address it is run at ([`ADDRESS_HEADER`](crate::ADDRESS_HEADER))
+    /// when it says one.
     pub(crate) fn new(
         url: &str,
         token: &str,
         timeout: Duration,
-        build: Option<&str>,
+        build: Option<(&str, Option<&str>)>,
     ) -> anyhow::Result<Self> {
         // rustls needs a process-wide crypto provider; installing twice is fine.
         let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut headers = reqwest::header::HeaderMap::new();
-        if let Some(build) = build.and_then(|build| build.parse().ok()) {
+        if let Some((build, address)) = build
+            && let Ok(build) = build.parse()
+        {
             headers.insert(crate::BUILD_HEADER, build);
+            if let Some(address) = address.and_then(|address| address.parse().ok()) {
+                headers.insert(crate::ADDRESS_HEADER, address);
+            }
         }
         let client = reqwest::Client::builder()
             // Photos take longer to send than a question to the store.

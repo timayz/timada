@@ -200,18 +200,34 @@ pub struct CountryPath {
 /// the ones its shipping methods name and the ones it has a study for, in
 /// the order of their letters.
 pub async fn countries(store: &Executor, db: &Db, tenant_id: &str) -> anyhow::Result<Vec<String>> {
+    let studied = timada_research::shop_studies(db, tenant_id)
+        .await?
+        .into_iter()
+        .map(|study| study.country)
+        .collect();
+    shipped_or(store, tenant_id, studied).await
+}
+
+/// The countries the shop sells in beside the one it started in: the ones
+/// its shipping methods name, in the order of their letters.
+pub async fn delivered_to(store: &Executor, tenant_id: &str) -> anyhow::Result<Vec<String>> {
+    shipped_or(store, tenant_id, Vec::new()).await
+}
+
+/// The countries the shop's shipping methods name and the `others`, each
+/// once, but the one the shop started in.
+async fn shipped_or(
+    store: &Executor,
+    tenant_id: &str,
+    others: Vec<String>,
+) -> anyhow::Result<Vec<String>> {
     let home = home_country(store, tenant_id).await?;
     let mut countries: Vec<String> = timada_orders::Command::new(store.clone(), tenant_id)
         .shipping_methods()
         .await?
         .into_iter()
         .flat_map(|method| method.countries)
-        .chain(
-            timada_research::shop_studies(db, tenant_id)
-                .await?
-                .into_iter()
-                .map(|study| study.country),
-        )
+        .chain(others)
         .filter(|country| *country != home)
         .filter(|country| timada_launch::normalize_country(country).as_deref() == Some(country))
         .collect();

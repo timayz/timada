@@ -33,6 +33,12 @@ use sha2::{Digest, Sha256};
 /// The header the build is stated in.
 pub const BUILD_HEADER: &str = "x-storefront-build";
 
+/// The header the shop's own address is stated in beside its build
+/// ([`StoreConfig::public_url`](crate::StoreConfig::public_url)), when it
+/// has one: a shop run somewhere else with the live shop's key, its next
+/// image tried on a staging host say, is no deployment of it.
+pub const ADDRESS_HEADER: &str = "x-storefront-address";
+
 /// The longest build the dashboard keeps.
 const MAX_LEN: usize = 80;
 
@@ -249,8 +255,12 @@ mod tests {
     }
 
     fn client() -> reqwest::Client {
-        let api =
-            crate::reviews::Api::new("http://unused", "tk_1", Duration::from_secs(5), Some("v12"));
+        let api = crate::reviews::Api::new(
+            "http://unused",
+            "tk_1",
+            Duration::from_secs(5),
+            Some(("v12", Some("https://acme.example"))),
+        );
         api.unwrap().client
     }
 
@@ -272,6 +282,10 @@ mod tests {
         let first = heard.lock().unwrap()[0].clone();
         assert!(first.starts_with("post /store/build http/1.1"), "{first}");
         assert!(first.contains("x-storefront-build: v12"), "{first}");
+        assert!(
+            first.contains("x-storefront-address: https://acme.example"),
+            "{first}"
+        );
         assert!(first.contains("authorization: bearer tk_1"), "{first}");
         // The shop stopped: nothing is said any more.
         drop(stating);

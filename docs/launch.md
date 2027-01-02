@@ -280,7 +280,7 @@ code is `dashboard/src/market_check.rs`.
 | `payments` | the shop takes payments |
 | `addresses` | every product and every category the feed names answers 200 at its address in the country's language |
 | `prices` | no product page says its price in another currency than the feed's (read from what the page tells search engines, `priceCurrency`; a storefront that says none passes) |
-| `stock` | every product page offers what the feed says is in stock, and none offers what it says is sold out (#1222). Read from the page's `availability` (`https://schema.org/InStock`, `OutOfStock`): a product is offered when one of its offers is, as the feed lists it in stock when one of its combinations is left. A storefront that says none passes |
+| `stock` | every product page offers what the feed says is in stock, and none offers what it says is sold out (#1222). Read from the page's `availability` (`https://schema.org/InStock`, `OutOfStock`): a product is offered when one of its offers is, as the feed lists it in stock when one of its combinations is left. A storefront that says none, or only words schema.org does not have, passes |
 | `language` | every product page is worded in the language the feed is (#1222): the language of its `<html lang>` against the feed's, whatever the case or the country beside it (`en-GB` is the feed's English: `/en-gb` is the United Kingdom's wording of it). A storefront that says none passes |
 
 The last three read the first megabyte of each product page that answered.
@@ -388,18 +388,30 @@ says « Checked on …, after a new storefront was deployed ».
 - **A storefront that states no build** is left as it was: one built on a
   library up to v0.3.2, a shop of one's own that calls with another
   client, or one run from a debug build, which is a developer's machine
-  whatever key it holds. Nothing is run, nothing fails. Its check is a
+  whatever key it holds. One that says it is run at another address than
+  the shop's own (`x-storefront-address`, the library's `public_url`) is
+  left out too: an image tried on a staging host with the live shop's key
+  is no deployment of it. The dashboard logs a warning when it leaves one
+  out: a live shop whose `public_url` is not the address the shop gives its
+  shoppers would otherwise have its deployments go unheard. Nothing is run, nothing fails. Its check is a
   member's click.
 
-A check made this way is read by nobody, so when it fails the members who
-may answer it are mailed (`tenant:manage`, the ones who can pass over a
-check or ask for another): what does not hold, and a link to the country's
-path. One mail a country and a check, from the platform's own sender
+Only the countries a shipping method names are checked again: one the shop
+has a study for and does not deliver to would fail on every line. These
+checks are made by a saga of their own
+(`timada-dashboard/market-release-checks`), so a shop with twenty countries
+does not keep a member of another waiting on *Check the market*.
+
+A check made this way is read by nobody, so when it finds something the
+check before did not say, the members who may answer it are mailed
+(`tenant:manage`, the ones who can pass over a check or ask for another,
+and `orders:read`, which the path asks): what does not hold since, then
+what did not hold before either, and a link to the country's path. One mail a country and a check, from the platform's own sender
 (`dashboard/src/market_check/notices.rs`, saga
 `timada-dashboard/market-check-notices`): the node that writes
 `Launch::MarketFailureTold` on the country's stream first is the one that
-mails. A check that passes is told to nobody, and so is one a member asked
-for. Nothing is paused or switched off by a check that fails.
+mails. A check that passes, or finds the same as the one before, is told to
+nobody, and so is one a member asked for. Nothing is paused or switched off by a check that fails.
 
 As any other check, this one drops the word of a member who passed over
 the check before it: a host that turns timada's requests away (403, 429)
