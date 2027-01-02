@@ -204,10 +204,10 @@ batch. A single `propose_product_change` is marked the same way.
 ### A second proposal about the same thing
 
 A key that prepares a proposal about fields of a product or a category
-(or of a translation of one thing in one language, or about what replaces
-the same goods of an order) it
-already has a waiting proposal about does not leave two for a person to
-sort out:
+(or of a translation of one thing in one language, or about what a product
+or a sale costs in one country, or about what replaces the same goods of
+an order) it already has a waiting proposal about does not leave two for a
+person to sort out:
 
 - When the earlier one changes nothing but those fields, it is
   **withdrawn**: it ends saying which proposal stands in its place, and

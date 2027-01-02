@@ -5933,6 +5933,85 @@ async fn open_the_uk(rig: &Rig) {
         .unwrap();
 }
 
+/// A key that corrects what it said of a country has one proposal wait, not
+/// two: the older one would be answered first, and the correction then find
+/// a shop that changed.
+#[tokio::test]
+async fn a_corrected_price_or_cost_of_a_country_stands_in_place_of_the_first() {
+    let rig = Rig::new().await;
+    open_the_uk(&rig).await;
+    timada_catalog::Command::new(rig.store.clone(), &rig.shop)
+        .set_sale_costs(
+            ALICE,
+            timada_catalog::ShopCosts {
+                currency: "EUR".to_owned(),
+                shipping_cents: 450,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let call = async |name: &str, mut arguments: Value| {
+        timada_proposals::read_model_subscription::<Evento>(rig.db.clone())
+            .run_once(&rig.store)
+            .await
+            .unwrap();
+        arguments["shop"] = json!("acme-moto");
+        arguments["reason"] = json!("x");
+        Box::pin(rig.call(name, arguments)).await
+    };
+    // Many products in one call, as for the shop's own prices.
+    let batch = |country: Option<&str>, price: &str| {
+        let mut arguments = json!({ "changes": [{ "product_id": rig.product, "price": price }] });
+        if let Some(country) = country {
+            arguments["country"] = json!(country);
+        }
+        arguments
+    };
+    for country in [None, Some("GB")] {
+        let (refused, wrong) = call("propose_product_changes", batch(country, "139.90")).await;
+        assert!(!refused, "{wrong}");
+        let (refused, right) = call("propose_product_changes", batch(country, "13.99")).await;
+        assert!(!refused, "{right}");
+        assert_eq!(
+            right["prepared"][0]["replaced"],
+            json!([wrong["prepared"][0]["proposal_id"]]),
+            "{country:?}: {right}"
+        );
+        // One product at a time, too.
+        let mut one = json!({ "product_id": rig.product, "price": "14.49" });
+        if let Some(country) = country {
+            one["country"] = json!(country);
+        }
+        let (refused, again) = call("propose_product_change", one).await;
+        assert!(!refused, "{again}");
+        assert_eq!(
+            again["replaced"],
+            json!([right["prepared"][0]["proposal_id"]]),
+            "{country:?}: {again}"
+        );
+    }
+    // What a sale there costs the shop.
+    let (_, wrong) = call(
+        "propose_country_costs",
+        json!({ "country": "GB", "shipping": "65.00" }),
+    )
+    .await;
+    let (_, right) = call(
+        "propose_country_costs",
+        json!({ "country": "GB", "shipping": "6.50" }),
+    )
+    .await;
+    assert_eq!(right["replaced"], json!([wrong["proposal_id"]]), "{right}");
+    // Another of its costs waits beside it.
+    let (_, beside) = call(
+        "propose_country_costs",
+        json!({ "country": "GB", "fee_percent": "2.9" }),
+    )
+    .await;
+    assert_eq!(beside["replaced"], Value::Null, "{beside}");
+}
+
 /// A reduction in a country may be said after its price was lowered,
 /// measured from what its shoppers paid until then.
 #[tokio::test]
