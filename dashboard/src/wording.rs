@@ -206,7 +206,7 @@ pub async fn apply(
             .await
         {
             Ok(()) => {}
-            Err(err) if !err.is_user_facing() => return Err(err.into()),
+            Err(err) if err.is_store_fault() => return Err(err.into()),
             Err(err) => return said(&err),
         }
     }

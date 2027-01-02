@@ -67,6 +67,54 @@ pub const COST_FEE_PERCENT: &str = "cost_fee_percent";
 pub const COST_FEE_FIXED: &str = "cost_fee_fixed";
 /// The percentage turning the amount into the shop's currency costs.
 pub const COST_CONVERSION: &str = "cost_conversion";
+
+/// What a proposal that says amounts keeps beside them: the currency they
+/// were said in, for the person who answers and for [`currency_moved`].
+const AMOUNTS_IN: &str = "Amounts in";
+
+/// Whether `field` of a proposal of `kind` is a sum of money, in the
+/// currency of its subject.
+fn is_amount(kind: &str, field: &str) -> bool {
+    match kind {
+        KIND_COUNTRY_PRICE => true,
+        KIND_COUNTRY_COSTS => matches!(field, COST_SHIPPING | COST_IMPORT | COST_FEE_FIXED),
+        _ => false,
+    }
+}
+
+/// The currency the amounts of `changes` are said in, as the fact the
+/// proposal keeps; `None` when it says none.
+pub fn said_in(kind: &str, held: &Subject, changes: &[Change]) -> Option<(String, String)> {
+    changes
+        .iter()
+        .any(|change| is_amount(kind, &change.field))
+        .then(|| held.currency.clone())
+        .flatten()
+        .map(|currency| (AMOUNTS_IN.to_owned(), currency))
+}
+
+/// The currency the subject of `proposal` counts in now, when it is no
+/// longer the one the amounts of `changes` were said in: 6.50 € is not
+/// 6.50 £. `None` while it is, and for a proposal that sets no amount.
+pub fn currency_moved(
+    proposal: &ProposalState,
+    held: &Subject,
+    changes: &[Change],
+) -> Option<String> {
+    if !changes
+        .iter()
+        .any(|change| is_amount(&proposal.kind, &change.field) && !change.after.is_empty())
+    {
+        return None;
+    }
+    let said = proposal
+        .facts
+        .iter()
+        .find(|fact| fact.label == AMOUNTS_IN)?;
+    let now = held.currency.as_deref().unwrap_or_default();
+    (said.value != now).then(|| now.to_owned())
+}
+
 /// Whether `kind` is one this module reads and applies.
 pub fn is_kind(kind: &str) -> bool {
     matches!(kind, KIND_MARKET | KIND_COUNTRY_PRICE | KIND_COUNTRY_COSTS)
@@ -635,17 +683,15 @@ pub async fn apply(
                         &"a country priced apart has a currency, a multiplier and an ending",
                     );
                 };
-                match catalog.open_market(actor, market).await {
-                    // What its imports start from, once it is a market.
-                    Ok(()) => match ends(MARKET_BASIS) {
-                        "" => Ok(()),
-                        basis => {
-                            catalog
-                                .set_market_cost_basis(actor, country, basis == BASIS_COST)
-                                .await
-                        }
-                    },
-                    Err(err) => Err(err),
+                // With what its imports start from, in one write: a node
+                // that stops leaves no country opened half the way.
+                match ends(MARKET_BASIS) {
+                    "" => catalog.open_market(actor, market).await,
+                    basis => {
+                        catalog
+                            .open_market_from(actor, market, basis == BASIS_COST)
+                            .await
+                    }
                 }
             };
             match made {

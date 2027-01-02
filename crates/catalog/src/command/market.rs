@@ -445,6 +445,57 @@ impl<E: Executor> Command<E> {
             Ok(state.write()?)
         }
     }
+
+    /// Writes what changes of a market, its rule and what the rule starts
+    /// from (`None` leaves that as it is), in one commit.
+    async fn write_market(
+        &self,
+        actor: &str,
+        market: Market,
+        from_cost: Option<bool>,
+        routing_key: Option<String>,
+    ) -> Result<(), CatalogError> {
+        let market = Market {
+            country: normalize_country(&market.country)?,
+            currency: normalize_currency(&market.currency)?,
+            ..market
+        };
+        if !(MIN_MARKET_MULTIPLIER_BPS..=MAX_MARKET_MULTIPLIER_BPS).contains(&market.multiplier_bps)
+        {
+            return Err(CatalogError::InvalidMarketMultiplier);
+        }
+        let state = self.load_markets_state().await?;
+        let known = state.market(&market.country);
+        if known.is_none() && state.markets.len() >= MAX_MARKETS {
+            return Err(CatalogError::TooManyMarkets);
+        }
+        let opened = known != Some(&market);
+        let basis = from_cost.filter(|from| *from != state.is_cost_based(&market.country));
+        if !opened && basis.is_none() {
+            return Ok(());
+        }
+        let country = market.country.clone();
+        let mut write = self.write_markets(&state)?;
+        write.routing_key_opt(routing_key);
+        if opened {
+            write.event(&MarketOpened {
+                country: market.country,
+                currency: market.currency,
+                multiplier_bps: market.multiplier_bps,
+                ending: market.ending.as_str().to_owned(),
+                opened_by: actor.to_owned(),
+            });
+        }
+        if let Some(from_cost) = basis {
+            write.event(&MarketCostBasisSet {
+                country,
+                from_cost,
+                set_by: actor.to_owned(),
+            });
+        }
+        write.tenant(&self.tenant).commit(&self.executor).await?;
+        Ok(())
+    }
 }
 
 /// A write to a product's prices in a country at the version `state` was
@@ -475,37 +526,22 @@ impl<E: Executor> Command<E> {
         market: Market,
         routing_key: Option<String>,
     ) -> Result<(), CatalogError> {
-        let market = Market {
-            country: normalize_country(&market.country)?,
-            currency: normalize_currency(&market.currency)?,
-            ..market
-        };
-        if !(MIN_MARKET_MULTIPLIER_BPS..=MAX_MARKET_MULTIPLIER_BPS).contains(&market.multiplier_bps)
-        {
-            return Err(CatalogError::InvalidMarketMultiplier);
-        }
-        let state = self.load_markets_state().await?;
-        match state.market(&market.country) {
-            Some(known) if *known == market => return Ok(()),
-            Some(_) => {}
-            None if state.markets.len() >= MAX_MARKETS => {
-                return Err(CatalogError::TooManyMarkets);
-            }
-            None => {}
-        }
-        self.write_markets(&state)?
-            .routing_key_opt(routing_key)
-            .event(&MarketOpened {
-                country: market.country,
-                currency: market.currency,
-                multiplier_bps: market.multiplier_bps,
-                ending: market.ending.as_str().to_owned(),
-                opened_by: actor.to_owned(),
-            })
-            .tenant(&self.tenant)
-            .commit(&self.executor)
-            .await?;
-        Ok(())
+        self.write_market(actor, market, None, routing_key).await
+    }
+
+    /// [`open_market`](Self::open_market) and
+    /// [`set_market_cost_basis`](Self::set_market_cost_basis) in one write:
+    /// the country is priced apart and its rule starts from the supplier's
+    /// cost (or the shop's price), or neither is so.
+    pub async fn open_market_from(
+        &self,
+        actor: &str,
+        market: Market,
+        from_cost: bool,
+        routing_key: Option<String>,
+    ) -> Result<(), CatalogError> {
+        self.write_market(actor, market, Some(from_cost), routing_key)
+            .await
     }
 
     /// The country pays the shop's own price again. One that is no market

@@ -604,7 +604,7 @@ pub async fn apply(
                 .await;
             match renamed {
                 Ok(()) => Ok(Made::Done),
-                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) if err.is_store_fault() => Err(err.into()),
                 Err(err) => said(&err),
             }
         }
@@ -620,7 +620,7 @@ pub async fn apply(
                 .await;
             match set {
                 Ok(()) => Ok(Made::Done),
-                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) if err.is_store_fault() => Err(err.into()),
                 Err(err) => said(&err),
             }
         }
@@ -630,20 +630,17 @@ pub async fn apply(
             };
             match pages.set_crawlers(actor, settings).await {
                 Ok(()) => Ok(Made::Done),
-                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) if err.is_store_fault() => Err(err.into()),
                 Err(err) => said(&err),
             }
         }
         KIND_LANGUAGE => {
-            let Some(languages) = pages.languages().await? else {
+            if pages.languages().await?.is_none() {
                 return said(&"the shop has not said its languages yet");
-            };
-            // The ones it is read in already, and this one more.
-            let mut others = languages.addressed();
-            others.push(proposal.subject_id.clone());
-            match pages.set_languages(actor, &languages.main, &others).await {
+            }
+            match pages.open_language(actor, &proposal.subject_id).await {
                 Ok(()) => Ok(Made::Done),
-                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) if err.is_store_fault() => Err(err.into()),
                 Err(err) => said(&err),
             }
         }
@@ -657,7 +654,7 @@ pub async fn apply(
                 });
             match orders.set_return_policy(actor, terms).await {
                 Ok(()) => Ok(Made::Done),
-                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) if err.is_store_fault() => Err(err.into()),
                 Err(err) => said(&err),
             }
         }
@@ -683,7 +680,7 @@ pub async fn apply(
                 .await;
             match added {
                 Ok(_) => Ok(Made::Done),
-                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) if err.is_store_fault() => Err(err.into()),
                 Err(err) => said(&err),
             }
         }
@@ -701,7 +698,7 @@ pub async fn apply(
                 .await;
             match written {
                 Ok(_) => Ok(Made::Done),
-                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) if err.is_store_fault() => Err(err.into()),
                 Err(err) => said(&err),
             }
         }
@@ -722,7 +719,7 @@ pub async fn apply(
             };
             match edited.await {
                 Ok(()) => Ok(Made::Done),
-                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) if err.is_store_fault() => Err(err.into()),
                 Err(err) => said(&err),
             }
         }

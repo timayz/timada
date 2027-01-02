@@ -209,3 +209,46 @@ async fn a_country_off_the_list_and_too_many_wordings_are_refused() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_language_is_opened_beside_the_ones_there_are() {
+    let pages = command().await;
+    // No main language yet: nothing to open one beside.
+    let opened = pages.open_language(ALICE, "en").await;
+    assert!(
+        matches!(opened, Err(PageError::InvalidLanguage)),
+        "{opened:?}"
+    );
+    pages
+        .set_languages(ALICE, "fr", &codes(&["de"]))
+        .await
+        .unwrap();
+    for language in ["en", "en-gb", "en", "fr"] {
+        pages.open_language(ALICE, language).await.unwrap();
+    }
+    assert_eq!(
+        pages.languages().await.unwrap(),
+        Some(ShopLanguages {
+            main: "fr".to_owned(),
+            others: codes(&["en", "de"]),
+            countries: codes(&["en-gb"]),
+        })
+    );
+}
+
+#[tokio::test]
+async fn languages_opened_at_once_are_all_there() {
+    let pages = command().await;
+    pages.set_languages(ALICE, "fr", &[]).await.unwrap();
+    let (en, de, es) = tokio::join!(
+        pages.open_language(ALICE, "en"),
+        pages.open_language(ALICE, "de"),
+        pages.open_language(ALICE, "es"),
+    );
+    en.unwrap();
+    de.unwrap();
+    es.unwrap();
+    let mut others = pages.languages().await.unwrap().unwrap().others;
+    others.sort();
+    assert_eq!(others, codes(&["de", "en", "es"]));
+}

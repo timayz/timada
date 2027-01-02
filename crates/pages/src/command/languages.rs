@@ -1,6 +1,6 @@
 //! The languages a shop's storefront is read in.
 
-use evento::{Executor, ProjectionAggregate, metadata::Event};
+use evento::{Executor, ProjectionAggregate, WriteError, metadata::Event};
 use timada_core::languages::{
     country_of, is_country_language, is_language, is_wording, language_of, language_rank,
     wording_rank,
@@ -11,6 +11,10 @@ use crate::error::PageError;
 use crate::value_object::{
     MAX_LANGUAGE_COUNTRIES, MAX_OTHER_LANGUAGES, language_countries_id, languages_id,
 };
+
+/// How many times opening a language is tried again when another change of
+/// the list is written first.
+const MAX_OPEN_ATTEMPTS: usize = 5;
 
 /// The languages a storefront is read in, as ISO 639-1 codes from
 /// [`LANGUAGES`](timada_core::languages::LANGUAGES), and the ones it is
@@ -321,5 +325,87 @@ impl<E: Executor> super::Command<E> {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Opens one more language beside the ones the storefront is read in
+    /// already, or one worded for a country (`en-gb`), whatever else of
+    /// the list changes meanwhile: it is added to the list as it is when
+    /// it is written, never to one read before. One it is read in already
+    /// is a no-op. A shop that said no language yet has no main one to
+    /// open another beside ([`PageError::InvalidLanguage`]).
+    pub async fn open_language(
+        &self,
+        actor: &str,
+        language: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), PageError> {
+        let language = normalize_wording(language)?;
+        for _ in 0..MAX_OPEN_ATTEMPTS {
+            let Some(state) = self.load_languages_state().await? else {
+                return Err(PageError::InvalidLanguage);
+            };
+            if state.main == language {
+                return Ok(());
+            }
+            let written = if is_country_language(&language) {
+                let worded = self.load_language_countries_state().await?;
+                let mut countries = worded
+                    .as_ref()
+                    .map(|worded| worded.countries.clone())
+                    .unwrap_or_default();
+                if countries.contains(&language) {
+                    return Ok(());
+                }
+                if countries.len() >= MAX_LANGUAGE_COUNTRIES {
+                    return Err(PageError::TooManyLanguageCountries);
+                }
+                countries.push(language.clone());
+                countries.sort_by_key(|code| wording_rank(code));
+                let mut write = match &worded {
+                    Some(worded) => worded.write()?,
+                    None => {
+                        let mut write = evento::append(language_countries_id());
+                        write.original_version(0);
+                        write
+                    }
+                };
+                write
+                    .routing_key_opt(routing_key.clone())
+                    .event(&CountriesSet {
+                        countries,
+                        set_by: actor.to_owned(),
+                    })
+                    .tenant(&self.tenant)
+                    .commit(&self.executor)
+                    .await
+            } else {
+                let mut others = state.others.clone();
+                if others.contains(&language) {
+                    return Ok(());
+                }
+                if others.len() >= MAX_OTHER_LANGUAGES {
+                    return Err(PageError::TooManyLanguages);
+                }
+                others.push(language.clone());
+                others.sort_by_key(|code| language_rank(code));
+                state
+                    .write()?
+                    .routing_key_opt(routing_key.clone())
+                    .event(&LanguagesSet {
+                        main: state.main.clone(),
+                        others,
+                        set_by: actor.to_owned(),
+                    })
+                    .tenant(&self.tenant)
+                    .commit(&self.executor)
+                    .await
+            };
+            match written {
+                Ok(_) => return Ok(()),
+                Err(WriteError::InvalidOriginalVersion) => continue,
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(WriteError::InvalidOriginalVersion.into())
     }
 }
