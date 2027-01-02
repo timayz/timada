@@ -727,3 +727,45 @@ async fn a_reduction_is_shown_against_what_the_country_paid_until_then() {
     .unwrap();
     assert_eq!(shown().await, (52_690, Some(54_890)));
 }
+
+/// The shop lowers its price, then says so: the country's price was worked
+/// out at the lower one in between, and shows the reduction all the same,
+/// from what its shoppers paid until the price was lowered.
+#[tokio::test]
+async fn a_reduction_said_after_the_price_was_lowered_shows_in_the_country() {
+    let (_, store, _) = store().await;
+    let catalog = timada_catalog::Command::new(store.clone(), TENANT);
+    let mug = product(&catalog, "Mug", 4990).await;
+    catalog.publish_product(ALICE, &mug).await.unwrap();
+    // The store's clock tells seconds: 43.90 £ is to outlast the one the
+    // product went on sale in.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    catalog
+        .open_market(ALICE, market("GB", "GBP", PriceEnding::Ninety))
+        .await
+        .unwrap();
+    let worked = async || {
+        work_out(&store, &rates(), TENANT, &mug, None, NOW, None)
+            .await
+            .unwrap();
+        let held = catalog
+            .load_country_price(&mug, "GB")
+            .await
+            .unwrap()
+            .unwrap();
+        let amount = held.amount_of(None).unwrap();
+        (amount.amount_cents, amount.compare_at_cents)
+    };
+    // 49.90 € at 0.8671 is 43.27 £.
+    assert_eq!(worked().await, (4_390, None));
+    catalog
+        .price_product(ALICE, &mug, 3990, "EUR")
+        .await
+        .unwrap();
+    assert_eq!(worked().await, (3_490, None));
+    catalog
+        .set_compare_at(ALICE, &mug, None, Some(4990))
+        .await
+        .unwrap();
+    assert_eq!(worked().await, (3_490, Some(4_390)));
+}

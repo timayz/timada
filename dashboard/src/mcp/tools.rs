@@ -812,7 +812,7 @@ pub const TOOLS: &[Tool] = &[
                 "compare_at",
                 "string",
                 false,
-                "The price a reduction is shown against, struck through beside the price, as 24.90; empty announces none. Only for a product sold as is (propose_product_changes takes a variant's). The shop refuses one that is not above the price, or above the lowest the product was on sale at in the thirty days before its current price: a reduction is measured from a price shoppers really had. With « country »: the same for the price typed there, at most what that country was shown before.",
+                "The price a reduction is shown against, struck through beside the price, as 24.90; empty announces none. Only for a product sold as is (propose_product_changes takes a variant's). The shop refuses one that is not above the price, or above the lowest the product was on sale at in the thirty days before its current price: a reduction is measured from a price shoppers really had. With « country »: the same for the price typed there, above it and at most the lowest that country was shown over the thirty days before that price.",
             ),
             (
                 "country",

@@ -24,9 +24,12 @@
 //!
 //! A price a reduction is shown against is worked out with the price, at
 //! the same rate and by the same rule, and never set above what the
-//! country was shown until then (`Market::work_out_after`, #1106): a rate
+//! country was shown before (`Market::work_out_after`, #1106): a rate
 //! or a rule that moved since would cross out a price nobody there was
-//! ever asked.
+//! ever asked. What it was shown before is read over the thirty days
+//! before its price there began (`CountryPriceState::compare_at_ceiling`),
+//! so a reduction the shop announces after it lowered its price shows
+//! there too.
 
 use std::sync::Arc;
 
@@ -283,8 +286,11 @@ pub async fn work_out<E: evento::Executor + Clone>(
             }
         };
         // A reduction is never shown against more than the country was
-        // shown until now (#1106).
-        let shown = |variant: Option<&str>| held.as_ref()?.shown_before(variant);
+        // shown before (#1106).
+        let shown = |variant: Option<&str>, cents: u64| {
+            held.as_ref()?
+                .compare_at_ceiling(variant, cents, now, product.on_sale_since(variant))
+        };
         let Some(amounts) = market.work_out_after(&shop, shown, |cents| rate.convert(cents)) else {
             tracing::warn!(tenant = %tenant_id, product = %product_id, country = %market.country, "a price does not fit once converted: the country's prices are left to be typed");
             continue;
@@ -392,7 +398,21 @@ pub async fn work_out_from_cost<E: evento::Executor + Clone>(
             return Ok(false);
         }
     };
-    let shown = |variant: Option<&str>| held.as_ref()?.shown_before(variant);
+    // Only a thing the supplier does not fill may carry a reduction, the
+    // shop's own: since when it is on sale is read for that alone.
+    let reduced = basis
+        .amounts
+        .iter()
+        .any(|amount| amount.compare_at_cents.is_some());
+    let product = match reduced {
+        true => catalog.load_product(product_id).await?,
+        false => None,
+    };
+    let shown = |variant: Option<&str>, cents: u64| {
+        let since = product.as_ref()?.on_sale_since(variant);
+        held.as_ref()?
+            .compare_at_ceiling(variant, cents, now, since)
+    };
     let Some(amounts) = market.work_out_after(&basis.amounts, shown, |cents| rate.convert(cents))
     else {
         tracing::warn!(tenant = %tenant_id, product = %product_id, country = %market.country, "a price does not fit once converted: the country's prices are left to be typed");

@@ -461,10 +461,12 @@ pub fn whole(kind: &str, held: &Subject, changes: &[Change]) -> Result<(), NotTa
 }
 
 /// Whether the shop would show the reductions `changes` announce in a
-/// country: the price one is shown against is at most what the country
-/// was shown for the thing before (the price it saw crossed out while a
-/// reduction was already on, else its price), so a reduction is measured
-/// from a price its shoppers really had. Asked when a proposal is
+/// country: the price one is shown against is at most the lowest the
+/// country was shown for the thing over the thirty days before the price it
+/// goes with (the price it sees crossed out while a reduction is on), so a
+/// reduction is measured from a price its shoppers really had
+/// ([`compare_at_ceiling`](timada_catalog::CountryPriceState::compare_at_ceiling)).
+/// A product that is not on sale had none. Asked when a proposal is
 /// prepared, and again when it is approved with what the member typed.
 pub async fn check(
     store: &Executor,
@@ -491,21 +493,50 @@ pub async fn check(
         Some(market) => catalog.load_market_price(product_id, market).await?,
         None => None,
     };
+    // What a draft costs in a country is worked out from the day it is
+    // priced: nobody was asked it.
+    let Some(product) = catalog
+        .load_product(product_id)
+        .await?
+        .filter(|product| product.is_published())
+    else {
+        return Ok(Err(NotTaken(
+            "the product is not on sale: a reduction is measured from a price its shoppers had"
+                .to_owned(),
+        )));
+    };
     for change in asked {
         let variant_id = compared_variant(&change.field);
-        let Some(before) = shown
-            .as_ref()
-            .and_then(|shown| shown.shown_before(variant_id))
-        else {
+        let price_field = match variant_id {
+            Some(variant_id) => variant_price_field(variant_id),
+            None => FIELD_PRICE.to_owned(),
+        };
+        // `whole` asked for the price already, and that it is below.
+        let (Ok(price), Ok(compare_at)) = (
+            parse_amount(ends_at(held, changes, &price_field)),
+            parse_amount(&change.after),
+        ) else {
+            continue;
+        };
+        let Some(most) = shown.as_ref().and_then(|shown| {
+            let since = product.on_sale_since(variant_id);
+            shown.compare_at_ceiling(variant_id, price, crate::auth::now(), since)
+        }) else {
             return Ok(Err(NotTaken(
                 "the country was shown no price for it yet: a reduction is measured from one its shoppers had"
                     .to_owned(),
             )));
         };
-        if parse_amount(&change.after).is_ok_and(|compare_at| compare_at > before) {
+        if most <= price {
             return Ok(Err(NotTaken(format!(
-                "a reduction there is shown against at most {}, what the country was shown before: {} is above it",
-                format_amount(before),
+                "over the thirty days before, the country was shown no price above {}: there is no reduction to announce",
+                format_amount(price)
+            ))));
+        }
+        if compare_at > most {
+            return Ok(Err(NotTaken(format!(
+                "a reduction there is shown against at most {}, the lowest the country was shown over the thirty days before: {} is above it",
+                format_amount(most),
                 change.after
             ))));
         }

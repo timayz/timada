@@ -71,20 +71,23 @@ A typed price stands before the one worked out
 is shown against; worked out, it is the shop's by the same rule, kept while
 it stays above the price.
 
-**What is crossed out is never above what the country was shown until
-then** (`Market::work_out_after`, `CountryPriceState::shown_before`,
+**What is crossed out is never above what the country was shown
+before** (`Market::work_out_after`, `CountryPriceState::compare_at_ceiling`,
 #1106). The price and the one it is reduced from are both worked out at
 the day's rate and by today's rule, so a rate or a multiplier that moved
 since the country's prices were last worked out would cross out a price
 nobody there was ever asked: sold 548.90 kr at 11.00 kr a euro, a product
 reduced from 49.90 € to 39.90 € on a day at 11.50 would show 573.90 kr
 crossed out. It shows 548.90 kr: the lower of what the rule gives and what
-the country was shown, which is the price crossed out there while a
-reduction was already on, else the price itself. A reduction in the
-European Union is told against the lowest price of the thirty days before
-(directive 98/6/EC, art. 6a); the shop's own price is held to that by its
-`PriceTrail`, and this keeps a worked-out one from saying more than the
-shop's does. A country shown nothing yet (a market that opens, a new
+the country was shown. A reduction in the European Union is told against
+the lowest price of the thirty days before (directive 98/6/EC, art. 6a).
+The shop's own price is held to that by its `PriceTrail`, and each thing
+has one in each country: what the country was shown is the lowest it cost
+there over the thirty days before its price there began, or the price
+crossed out there while a reduction is on. So a reduction the shop says a
+day after it lowered its price shows in the country too. Only the time the
+product was on sale counts: a draft has its prices in each country from
+the day it is priced, and nobody was asked them. A country shown nothing yet (a market that opens, a new
 product) starts from what the rule gives. A price typed by hand is the
 merchant's to answer for.
 
@@ -405,10 +408,11 @@ products there in one batch, each marked when it would lose money.
 
 A price a reduction is shown against in a country (`compare_at`) goes
 with a price typed there, above it, and a proposal is refused one above
-what the country was shown for the thing before
-(`CountryPriceState::shown_before`: the price it saw crossed out while a
-reduction was on, else its price). The tab lets a member type any price
-above; a proposal may only measure a reduction from a price the
+the lowest the country was shown for the thing over the thirty days before
+that price (`CountryPriceState::compare_at_ceiling`, the same reading as
+above), or while the product is not on sale. It may come with a lower
+price, or alone once the price was lowered. The tab lets a member type any
+price above; a proposal may only measure a reduction from a price the
 country's shoppers had.
 
 `propose_country_costs` prepares a country's costs (the Costs page's

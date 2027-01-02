@@ -276,11 +276,13 @@ is: a person who holds the page's own permission approves (#1207).
   one that is not above the price, or above the lowest the thing was on
   sale at in the thirty days before its current price, as the product's
   page does: a reduction is measured from a price shoppers really had.
-  With `country` it is the one shown beside the price typed there: above
-  that price, and at most what the country was shown for the thing before
-  (the price it saw crossed out while a reduction was on, else its
-  price). What the rules on announced reductions ask beyond that is still
-  the merchant's to know: the proposal is theirs to approve.
+  Given with a new price, it is read as it will stand beside it, so the
+  price never goes on sale without its reduction. With `country` it is the
+  one shown beside the price typed there: above that price, and at most
+  the lowest the country was shown for the thing over the thirty days
+  before it (the price it sees crossed out while a reduction is on). What
+  the rules on announced reductions ask beyond that is still the
+  merchant's to know: the proposal is theirs to approve.
 - **A country's costs.** `propose_country_costs` says what differs from
   the shop's usual for one country; what it leaves out stays, and an
   empty value is the shop's usual again. The shop's usual costs come

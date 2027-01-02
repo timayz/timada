@@ -440,13 +440,45 @@ impl ProductState {
     /// in the thirty days before its current price. `None` when it was on
     /// sale at nothing else over those days.
     pub fn compare_at_ceiling(&self, variant_id: Option<&str>) -> Option<u64> {
-        match variant_id {
-            Some(variant_id) => self
-                .variant(variant_id)?
-                .price_trail
-                .lowest_before_current(),
-            None => self.price_trail.lowest_before_current(),
+        self.price_trail_of(variant_id)?.lowest_before_current()
+    }
+
+    /// [`compare_at_ceiling`](Self::compare_at_ceiling) once the thing costs
+    /// `amount_cents` from `at` (unix seconds) on: what
+    /// [`set_compare_at`](super::Command::set_compare_at) would say of a
+    /// reduction that comes with a new price, asked before that price is
+    /// written. A price nobody can pay yet (the product is off sale) leaves
+    /// no trace.
+    pub fn compare_at_ceiling_once(
+        &self,
+        variant_id: Option<&str>,
+        amount_cents: u64,
+        at: u64,
+    ) -> Option<u64> {
+        let trail = self.price_trail_of(variant_id)?;
+        if self.is_published() {
+            trail.lowest_before(amount_cents, at)
+        } else {
+            trail.lowest_before_current()
         }
+    }
+
+    /// Unix seconds since when the product (`variant_id` `None`) or one of
+    /// its variants has been on sale, as far back as what it cost is kept;
+    /// `None` for one nobody could ever pay.
+    pub fn on_sale_since(&self, variant_id: Option<&str>) -> Option<u64> {
+        self.price_trail_of(variant_id)?
+            .points()
+            .iter()
+            .find(|point| point.amount_cents.is_some())
+            .map(|point| point.at)
+    }
+
+    fn price_trail_of(&self, variant_id: Option<&str>) -> Option<&PriceTrail> {
+        Some(match variant_id {
+            Some(variant_id) => &self.variant(variant_id)?.price_trail,
+            None => &self.price_trail,
+        })
     }
 
     /// Notes what everything it sells is on sale at from `at` on, or that

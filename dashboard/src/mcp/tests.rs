@@ -5666,7 +5666,7 @@ async fn an_agent_proposes_the_rest_of_what_a_country_holds() {
     assert_eq!(settings["markets"][0]["basis"], "cost");
 
     // The price a reduction is shown against there: with a price typed,
-    // above it, and at most what the country was shown before.
+    // above it, and at most the lowest the country was shown before.
     catalog
         .set_country_prices(
             ALICE,
@@ -5680,6 +5680,18 @@ async fn an_agent_proposes_the_rest_of_what_a_country_holds() {
         )
         .await
         .unwrap();
+    // A draft has its prices there too, and nobody was asked them.
+    let (refused, why) = call(
+        "propose_product_change",
+        json!({
+            "product_id": rig.product, "country": "GB", "price": "13.99", "compare_at": "17.99",
+            "reason": "x",
+        }),
+    )
+    .await;
+    assert!(refused, "{why}");
+    assert!(why.to_string().contains("is not on sale"), "{why}");
+    catalog.publish_product(ALICE, &rig.product).await.unwrap();
     for (arguments, said) in [
         (
             json!({ "price": "13.99", "compare_at": "25.00" }),
@@ -5902,6 +5914,72 @@ async fn an_agent_proposes_the_rest_of_what_a_country_holds() {
     assert!(catalog.load_cost_based_markets().await.unwrap().is_empty());
     let (_, settings) = call("country_settings", json!({})).await;
     assert_eq!(settings["markets"], json!([]));
+}
+
+/// A market of the rig's shop: the United Kingdom, in pounds, at the shop's
+/// own price.
+async fn open_the_uk(rig: &Rig) {
+    timada_catalog::Command::new(rig.store.clone(), &rig.shop)
+        .open_market(
+            ALICE,
+            timada_catalog::Market {
+                country: "GB".to_owned(),
+                currency: "GBP".to_owned(),
+                multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                ending: timada_catalog::PriceEnding::default(),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// A reduction in a country may be said after its price was lowered,
+/// measured from what its shoppers paid until then.
+#[tokio::test]
+async fn a_reduction_in_a_country_is_proposed_after_its_price_was_lowered() {
+    let rig = Rig::new().await;
+    open_the_uk(&rig).await;
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    catalog.publish_product(ALICE, &rig.product).await.unwrap();
+    // The store's clock tells seconds: 17.99 £ is to outlast the one the
+    // product went on sale in.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let typed = async |cents: u64| {
+        let price = timada_catalog::HandPrice {
+            variant_id: None,
+            amount_cents: Some(cents),
+            compare_at_cents: None,
+        };
+        catalog
+            .set_country_prices(ALICE, &rig.product, "GB", &[price])
+            .await
+            .unwrap();
+    };
+    let reduced_from = async |compare_at: &str| {
+        Box::pin(rig.call(
+            "propose_product_change",
+            json!({
+                "shop": "acme-moto", "product_id": rig.product, "country": "GB",
+                "compare_at": compare_at, "reason": "The January sales.",
+            }),
+        ))
+        .await
+    };
+    // One price ever: nothing to come down from.
+    typed(1799).await;
+    let (refused, why) = reduced_from("19.99").await;
+    assert!(refused, "{why}");
+    assert!(
+        why.to_string().contains("shown no price above 17.99"),
+        "{why}"
+    );
+    // Lowered, and said after.
+    typed(1499).await;
+    let (refused, why) = reduced_from("18.99").await;
+    assert!(refused, "{why}");
+    assert!(why.to_string().contains("at most 17.99"), "{why}");
+    let (refused, prepared) = reduced_from("17.99").await;
+    assert!(!refused, "{prepared}");
 }
 
 /// #1207: the choice about AI crawlers and one more language are proposed,
