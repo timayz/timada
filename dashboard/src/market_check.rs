@@ -265,18 +265,6 @@ pub fn page_language(page: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-/// A language as a page writes it: `de`, `en-GB`.
-fn language_tag(language: &str) -> String {
-    match language.split_once('-') {
-        Some((language, region)) => format!(
-            "{}-{}",
-            language.to_ascii_lowercase(),
-            region.to_ascii_uppercase()
-        ),
-        None => language.to_ascii_lowercase(),
-    }
-}
-
 /// `names`, the first few of them, then how many more.
 fn listed(names: &[String]) -> String {
     let shown = names
@@ -392,8 +380,11 @@ pub async fn check(
         ]);
     };
     // The language the feed is worded in: its product pages are to say
-    // the same.
-    let worded_in = language.as_deref().map(language_tag).unwrap_or_default();
+    // the same, or the country's own wording of it.
+    let worded_in = language
+        .as_deref()
+        .and_then(timada_core::primary_language)
+        .unwrap_or_default();
 
     // Every product the feed lists: what it is priced in, and its address,
     // which names the country as the feed's own links do: the page then
@@ -699,11 +690,17 @@ pub async fn check(
                         _ => {}
                     }
                 }
-                if let Some(language) = &said.language {
-                    if !language.eq_ignore_ascii_case(&worded_in) {
-                        elsewhere.push(format!("{path} ({language})"));
+                // The country's own wording (`en-GB`) is the feed's
+                // language: only the language itself is held against it.
+                if let Some((written, spoken)) = said
+                    .language
+                    .as_ref()
+                    .and_then(|tag| Some((tag, timada_core::primary_language(tag)?)))
+                {
+                    if spoken != worded_in {
+                        elsewhere.push(format!("{path} ({written})"));
                     }
-                    languages.insert(language_tag(language));
+                    languages.insert(spoken);
                 }
             }
             apart.sort();

@@ -281,7 +281,7 @@ code is `dashboard/src/market_check.rs`.
 | `addresses` | every product and every category the feed names answers 200 at its address in the country's language |
 | `prices` | no product page says its price in another currency than the feed's (read from what the page tells search engines, `priceCurrency`; a storefront that says none passes) |
 | `stock` | every product page offers what the feed says is in stock, and none offers what it says is sold out (#1222). Read from the page's `availability` (`https://schema.org/InStock`, `OutOfStock`): a product is offered when one of its offers is, as the feed lists it in stock when one of its combinations is left. A storefront that says none passes |
-| `language` | every product page is worded in the language the feed is (#1222): its `<html lang>` against the feed's (`de`, `en-GB`, whatever the case). A storefront that says none passes |
+| `language` | every product page is worded in the language the feed is (#1222): the language of its `<html lang>` against the feed's, whatever the case or the country beside it (`en-GB` is the feed's English: `/en-gb` is the United Kingdom's wording of it). A storefront that says none passes |
 
 The last three read the first megabyte of each product page that answered.
 The stock is read twice, a moment apart: the feed's from the shop's rows,

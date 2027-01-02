@@ -658,8 +658,6 @@ fn a_page_says_what_it_offers_and_the_language_it_is_worded_in() {
     assert_eq!(page_language(r#"<html><body lang="de">"#), None);
     assert_eq!(page_language("<h1>Da</h1>"), None);
     assert_eq!(said("<h1>Da</h1>"), Said::default());
-    assert_eq!(language_tag("en-gb"), "en-GB");
-    assert_eq!(language_tag("DE"), "de");
 }
 
 /// What the product's page says, as the stand-in answers it.
@@ -778,6 +776,74 @@ async fn with_owner_mail(turso: &evento::Turso, db: &Db) {
         .run_once(&store)
         .await
         .unwrap();
+}
+
+/// A country the shop words its language for (`en-gb` for the United
+/// Kingdom) has pages that say so, `en-GB`: that is the feed's English. So
+/// is a page that names a country of its own accord (#1222).
+#[tokio::test]
+async fn a_countrys_own_wording_is_in_the_feeds_language() {
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso.clone());
+    let page = std::sync::Arc::new(std::sync::Mutex::new(timada_core::languages::hreflang(
+        "en-gb",
+    )));
+    let storefront = StandIn::start({
+        let page = page.clone();
+        move |request| {
+            if request.line.starts_with("GET /en-gb/") {
+                (200, product_page(&page.lock().unwrap(), "InStock"))
+            } else {
+                (404, "Not found".to_owned())
+            }
+        }
+    })
+    .await;
+    let tenant = shop(&turso, &storefront.url).await;
+    timada_pages::Command::new(store.clone(), &tenant.id)
+        .set_languages(ALICE, "fr", &["en-gb".to_owned()])
+        .await
+        .unwrap();
+    timada_orders::Command::new(store.clone(), &tenant.id)
+        .add_shipping_method(
+            ALICE,
+            NewShippingMethod {
+                name: "Royal Mail".to_owned(),
+                price_cents: 690,
+                currency: "EUR".to_owned(),
+                countries: vec!["GB".to_owned()],
+                free_above_cents: None,
+            },
+        )
+        .await
+        .unwrap();
+    let checker = Checker::new(true).unwrap();
+    let wording = async || {
+        let lines = check(&store, &db, &checker, &tenant, "GB").await.unwrap();
+        assert!(found(&lines, MARKET_ADDRESSES).0, "{lines:?}");
+        let (holds, said) = found(&lines, MARKET_LANGUAGE);
+        (holds, said.to_owned())
+    };
+    let holds = (
+        true,
+        "The product pages are worded in en, as the feed is.".to_owned(),
+    );
+    assert_eq!(wording().await, holds);
+    for same in ["en", "EN", "en-US"] {
+        *page.lock().unwrap() = same.to_owned();
+        assert_eq!(wording().await, holds, "{same}");
+    }
+    // Another language is said as the page writes it.
+    *page.lock().unwrap() = "fr-FR".to_owned();
+    let (holds, said) = wording().await;
+    assert!(!holds);
+    assert!(
+        said.starts_with("1 product pages are not worded in en, as the feed is: /en-gb/")
+            && said.ends_with(" (fr-FR)."),
+        "{said}"
+    );
 }
 
 /// A storefront that states a new build has its markets checked again,
