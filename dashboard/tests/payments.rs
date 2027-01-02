@@ -83,6 +83,8 @@ struct FakeStripe {
     /// it says so.
     method: Mutex<Option<String>>,
     refunds: Mutex<Vec<(String, u64)>>,
+    /// The ids of the ones this server asked for, which carry its mark.
+    asked_refunds: Mutex<std::collections::HashSet<String>>,
     /// Refunds are taken and not made at once, as a bank transfer's are.
     refunds_pend: std::sync::atomic::AtomicBool,
     /// How the refunds that are not simply made stand, by their id, with
@@ -196,11 +198,13 @@ impl FakeStripe {
             .get(&refund_id)
             .cloned()
             .unwrap_or((RefundState::Succeeded, None));
+        let asked_here = self.asked_refunds.lock().unwrap().contains(&refund_id);
         RefundRecord {
             refund_id,
             amount_cents,
             state,
             failure_reason,
+            asked_here,
         }
     }
 }
@@ -334,6 +338,7 @@ impl PaymentGateway for FakeStripe {
         let mut refunds = self.refunds.lock().unwrap();
         refunds.push((payment_id.to_owned(), amount_cents));
         let refund_id = format!("re_{}", refunds.len());
+        self.asked_refunds.lock().unwrap().insert(refund_id.clone());
         if self.refunds_pend.load(SeqCst) {
             self.refund_stands(&refund_id, RefundState::Pending, None);
         }
@@ -2463,6 +2468,64 @@ async fn a_failed_refund_and_the_one_made_again_learned_at_once_count_once() {
         h.webhook(&acme, &refunded, signed(&refunded)).await,
         Outcome::Reconciled { recorded: 0 }
     );
+    h.finish().await;
+}
+
+/// A refund timada asked for, of the amount of one that failed, whose
+/// answer was lost while another refund cleared the request: what Stripe
+/// says of it later is a refund of its own, by the mark it was asked with,
+/// and the one that failed is still owed (#1242).
+#[tokio::test]
+async fn a_refund_asked_for_here_never_makes_a_failed_one_good() {
+    let h = harness().await;
+    let acme = h.create("acme").await;
+    let acme = h.connect_stripe(&acme).await;
+    let orders = timada_orders::Command::new(h.store(&acme), &acme.id);
+    let (order_id, payment_id) = refunded_part(&h, &acme, 1000).await;
+    h.stripe
+        .refund_stands("re_1", RefundState::Failed, Some("insufficient_funds"));
+    let told = refund_event("evt_51", "refund.failed", &payment_id);
+    h.webhook(&acme, &told, signed(&told)).await;
+
+    // Asked for and made, and the node stops before it is recorded.
+    let pending = orders
+        .request_refund("alice", &order_id, 1000)
+        .await
+        .unwrap();
+    h.stripe
+        .refund(
+            "sk_test_good",
+            &payment_id,
+            pending.amount_cents,
+            &pending.idempotency_key,
+        )
+        .await
+        .unwrap();
+    // One made by hand is recorded first, and the request is gone.
+    h.stripe
+        .refunds
+        .lock()
+        .unwrap()
+        .push((payment_id.clone(), 300));
+    orders
+        .record_refund("timada-dashboard", &order_id, "re_3", 300)
+        .await
+        .unwrap();
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert!(order.pending_refund.is_none());
+
+    let told = refund_event("evt_52", "charge.refunded", &payment_id);
+    assert_eq!(
+        h.webhook(&acme, &told, signed(&told)).await,
+        Outcome::Reconciled { recorded: 1 }
+    );
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    assert_eq!(order.refunded_cents, 2300);
+    assert_eq!(
+        order.refund("re_1").unwrap().standing,
+        RefundStanding::Failed
+    );
+    assert!(order.refund("re_2").is_some());
     h.finish().await;
 }
 

@@ -74,7 +74,16 @@ pub struct RefundRecord {
     pub state: RefundState,
     /// The provider's word for why it failed, when it failed and gave one.
     pub failure_reason: Option<String>,
+    /// Whether this dashboard asked for it, as the mark it was asked with
+    /// says ([`METADATA_REFUND`]); one made in the provider's own dashboard
+    /// has none.
+    pub asked_here: bool,
 }
+
+/// The metadata a refund is asked with, read back from the provider: the
+/// key it was asked under. What tells it from one the merchant makes in the
+/// provider's own dashboard, were the answer to lose its way.
+pub const METADATA_REFUND: &str = "timada_refund";
 
 /// How the provider says a refund stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,6 +412,9 @@ fn refund_record(refund: stripe_core::Refund) -> RefundRecord {
         amount_cents: refund.amount.max(0) as u64,
         state,
         failure_reason,
+        asked_here: refund
+            .metadata
+            .is_some_and(|metadata| metadata.contains_key(METADATA_REFUND)),
     }
 }
 
@@ -670,7 +682,11 @@ impl PaymentGateway for StripeGateway {
         let client = self.client(secret_key)?;
         let request = CreateRefund::new()
             .payment_intent(payment_id)
-            .amount(amount_cents as i64);
+            .amount(amount_cents as i64)
+            .metadata(HashMap::from([(
+                METADATA_REFUND.to_owned(),
+                idempotency_key.to_owned(),
+            )]));
         let refund = send(&request, Some(idempotent(idempotency_key)?), None, &client).await?;
         Ok(refund_record(refund))
     }
@@ -900,21 +916,22 @@ mod tests {
                 "200 OK",
                 r#"{"object":"list","url":"/v1/refunds","has_more":false,"data":[
                     {"id":"re_2","object":"refund","amount":1000,"balance_transaction":null,"charge":"ch_1","created":1700000600,"currency":"eur","metadata":{},"payment_intent":"pi_1","reason":null,"receipt_number":null,"source_transfer_reversal":null,"status":"succeeded","transfer_reversal":null},
-                    {"id":"re_1","object":"refund","amount":1000,"balance_transaction":null,"charge":"ch_1","created":1700000000,"currency":"eur","failure_reason":"insufficient_funds","metadata":{},"payment_intent":"pi_1","reason":null,"receipt_number":null,"source_transfer_reversal":null,"status":"failed","transfer_reversal":null}
+                    {"id":"re_1","object":"refund","amount":1000,"balance_transaction":null,"charge":"ch_1","created":1700000000,"currency":"eur","failure_reason":"insufficient_funds","metadata":{"timada_refund":"timada-refund-1"},"payment_intent":"pi_1","reason":null,"receipt_number":null,"source_transfer_reversal":null,"status":"failed","transfer_reversal":null}
                 ]}"#,
             )
             .await,
         ));
         let refunds = stripe.refunds_of("sk_test_123", "pi_1").await.unwrap();
-        let read: Vec<(&str, RefundState)> = refunds
+        let read: Vec<(&str, RefundState, bool)> = refunds
             .iter()
-            .map(|refund| (refund.refund_id.as_str(), refund.state))
+            .map(|refund| (refund.refund_id.as_str(), refund.state, refund.asked_here))
             .collect();
+        // The second has no mark of timada's: the merchant made it.
         assert_eq!(
             read,
             [
-                ("re_1", RefundState::Failed),
-                ("re_2", RefundState::Succeeded)
+                ("re_1", RefundState::Failed, true),
+                ("re_2", RefundState::Succeeded, false)
             ]
         );
     }

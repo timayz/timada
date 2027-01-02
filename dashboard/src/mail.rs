@@ -405,18 +405,23 @@ pub async fn send_hold_lapse_reminder(
 /// Tells a member of `tenant_name` that a refund of `amount` (written out,
 /// with its currency) on order `reference` failed at Stripe, `reason` being
 /// Stripe's word for why when it gave one, and what to do, with a link to
-/// the order. Nothing the shopper wrote travels.
+/// the order. `again`: it was made a second time in Stripe, and that one
+/// failed too. Nothing the shopper wrote travels.
 pub async fn send_refund_failed_notice(
     cx: &Cx,
     to: &str,
     tenant_name: &str,
     reference: &str,
     amount: &str,
-    reason: Option<&str>,
+    (reason, again): (Option<&str>, bool),
     link: &str,
 ) -> Result<()> {
     let from = context::<MailSender>(cx).0.clone();
-    let subject = format!("Order {reference}: the refund of {amount} did not reach the shopper");
+    let subject = if again {
+        format!("Order {reference}: the second refund of {amount} failed too")
+    } else {
+        format!("Order {reference}: the refund of {amount} did not reach the shopper")
+    };
     let mail = Mail::builder()
         .from(from)
         .to([Mailbox::new(to)?])
@@ -424,10 +429,10 @@ pub async fn send_refund_failed_notice(
         .html(
             cx,
             view! {
-                <p>"Stripe could not make the refund of " <strong>(amount)</strong> " on order " <strong>(reference)</strong> " for " <strong>(tenant_name)</strong> if let Some(reason) = reason { " (Stripe said: " (reason) ")" } ". The shopper has not received it."</p>
+                <p>(if again { "You refunded it again in Stripe, and Stripe could not make that one either: the refund of " } else { "Stripe could not make the refund of " }) <strong>(amount)</strong> " on order " <strong>(reference)</strong> " for " <strong>(tenant_name)</strong> if let Some(reason) = reason { " (Stripe said: " (reason) ")" } ". The shopper has not received it."</p>
                 <p>"The money is back on the shop's Stripe balance, and Stripe will not send it again on its own. Send it to the shopper another way, a bank transfer for instance: ask them where."</p>
                 <p>"Once it is sent, say so on the order's page (" <em>"Paid back another way"</em> "), with a word of how. The order still counts the refund, and its credit note stands: nothing is to be refunded again from the order's page."</p>
-                <p>"If you would rather refund it again in Stripe, refund exactly this amount: it is then taken as this one made good, and counted once, with nothing to say on the order's page. Another amount counts as one more refund, with a credit note of its own."</p>
+                <p>(if again { "A third refund in Stripe is likely to fail as well. If you make one all the same, refund" } else { "If you would rather refund it again in Stripe, refund" }) " exactly this amount: it is then taken as this one made good, and counted once, with nothing to say on the order's page. Another amount counts as one more refund, with a credit note of its own."</p>
                 <p><a href=(link)>"Open the order"</a></p>
                 <p>"Or open this address: " (link)</p>
             },

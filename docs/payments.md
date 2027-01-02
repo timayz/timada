@@ -195,6 +195,11 @@ One on its way is followed as any other until Stripe made it, and the page says 
 to fail in turn, what it made good is failed again (`Order::RefundFailed`) and the members
 are mailed again.
 
+A refund timada asks Stripe for carries a mark (`metadata[timada_refund]`, the key it was
+asked under). One that bears it is what timada asked for, even when Stripe's answer was
+lost and another refund cleared the request meanwhile: it makes no failed refund good,
+whatever its amount.
+
 Only the amount tells a refund made again from one made for something else, other goods of
 the same price say. Where the order has as much left to give back, its page offers *It was
 another refund* (`Order::RefundToldApart`): it counts as a refund of its own from then on,

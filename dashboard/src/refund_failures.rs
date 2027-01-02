@@ -97,7 +97,10 @@ impl Tell for PlatformMail {
                 &notice.shop.name,
                 &notice.order.reference,
                 &amount,
-                notice.refund.failure.as_deref(),
+                (
+                    notice.refund.failure.as_deref(),
+                    !notice.refund.second_refunds.is_empty(),
+                ),
                 &notice.link,
             )
             .await
