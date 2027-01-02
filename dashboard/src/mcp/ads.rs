@@ -330,8 +330,16 @@ pub async fn ad_address(
     {
         Ok(draft) => Ok(draft),
         Err(crate::campaigns::address::NotPrepared::Same) => Err(Refused::Tool(format!(
-            "The ad of {country}'s campaign already leads where the shop would send it today."
+            "The ad of {country}'s campaign already leads where the shop would send it today, or where a member chose over that."
         ))),
+        Err(crate::campaigns::address::NotPrepared::NoAddress) => Err(Refused::Tool(
+            "The shop has not said where its shoppers find it: there is nowhere to lead an ad to."
+                .to_owned(),
+        )),
+        Err(crate::campaigns::address::NotPrepared::SeveralCountries) => Err(Refused::Tool(
+            "This campaign was made before each country had its own, and shows in several: no one address is theirs all. propose_ads_campaign gives a country its own."
+                .to_owned(),
+        )),
         Err(crate::campaigns::address::NotPrepared::NoCampaign) => Err(Refused::Tool(format!(
             "The shop has no such campaign in {country}."
         ))),

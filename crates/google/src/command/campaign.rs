@@ -30,9 +30,9 @@
 use evento::{Executor, Projection, ProjectionAggregate, WriteError, metadata::Event};
 
 use crate::aggregator::{
-    AdAddressSet, AdjustmentSet, BidSet, Campaign, CampaignAdGroup, CampaignBook, CampaignCreated,
-    CampaignListed, CampaignSetting, CountryLeft, LeaveFailed, LeaveRequested, LiveFailed,
-    LiveRequested, PauseFailed, PauseRequested, Paused, TermExcluded, WentLive,
+    AdAddressChosen, AdAddressSet, AdjustmentSet, BidSet, Campaign, CampaignAdGroup, CampaignBook,
+    CampaignCreated, CampaignListed, CampaignSetting, CountryLeft, LeaveFailed, LeaveRequested,
+    LiveFailed, LiveRequested, PauseFailed, PauseRequested, Paused, TermExcluded, WentLive,
 };
 use crate::error::GoogleError;
 use crate::value_object::{
@@ -114,6 +114,10 @@ pub struct CampaignState {
     /// Shopping campaign, whose ads lead to the products, and for a
     /// campaign made before this was kept.
     pub ad_address: String,
+    /// Where the shop would have sent the ad when a member led it to an
+    /// address of their choice instead; empty for one led where the shop
+    /// sends it.
+    pub ad_address_instead_of: String,
 }
 
 impl CampaignState {
@@ -242,6 +246,7 @@ pub fn campaign_projection<E: Executor>() -> Projection<E, CampaignState> {
         .handler(on_country_left())
         .handler(on_leave_failed())
         .handler(on_ad_address_set())
+        .handler(on_ad_address_chosen())
         .strict()
 }
 
@@ -439,6 +444,17 @@ async fn on_ad_address_set(
     campaign: &mut CampaignState,
 ) -> anyhow::Result<()> {
     campaign.ad_address = event.data.final_url.to_owned();
+    campaign.ad_address_instead_of = String::new();
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_ad_address_chosen(
+    event: Event<AdAddressChosen>,
+    campaign: &mut CampaignState,
+) -> anyhow::Result<()> {
+    campaign.ad_address = event.data.final_url.to_owned();
+    campaign.ad_address_instead_of = event.data.instead_of.to_owned();
     Ok(())
 }
 
@@ -769,6 +785,35 @@ impl<E: Executor> Command<E> {
                 final_url: final_url.clone(),
                 proposal_id: proposal_id.to_owned(),
                 set_by: actor.to_owned(),
+            });
+            Ok(true)
+        })
+        .await
+    }
+
+    /// [`record_ad_address`](Self::record_ad_address) for an address a
+    /// member typed in place of `instead_of`, where the shop would have
+    /// sent the ad.
+    pub async fn record_chosen_ad_address(
+        &self,
+        actor: &str,
+        id: &str,
+        final_url: &str,
+        instead_of: &str,
+        proposal_id: &str,
+        routing_key: Option<String>,
+    ) -> Result<bool, GoogleError> {
+        let final_url = normalize_ad_address(final_url)?;
+        self.settle_campaign(id, routing_key, |campaign, write| {
+            let campaign = campaign.ok_or(GoogleError::NoCampaign)?;
+            if campaign.ad_address == final_url && campaign.ad_address_instead_of == instead_of {
+                return Ok(false);
+            }
+            write.event(&AdAddressChosen {
+                final_url: final_url.clone(),
+                instead_of: instead_of.to_owned(),
+                proposal_id: proposal_id.to_owned(),
+                chosen_by: actor.to_owned(),
             });
             Ok(true)
         })

@@ -73,6 +73,7 @@ fn answer(held: &Mutex<Held>, request: &Request) -> (u16, String) {
         }
         if query.contains("FROM ad_group_ad") {
             assert!(query.contains("ad_group_ad.status != 'REMOVED'"), "{query}");
+            assert!(query.contains("ad_group.status != 'REMOVED'"), "{query}");
             let results: Vec<Value> = held
                 .ads
                 .iter()
@@ -2167,4 +2168,133 @@ async fn an_ad_is_not_led_to_an_address_the_shop_has_no_more() {
         failed.note
     );
     assert_eq!(leads(&rig), [first]);
+}
+
+/// An address the member typed while approving is theirs: the page does not
+/// offer the shop's again, until the shop would send the ad elsewhere than
+/// on the day they chose.
+#[tokio::test]
+async fn an_address_a_member_typed_is_not_offered_to_be_changed_back() {
+    use super::address::{self, FINAL_URL, NotPrepared};
+    let rig = Rig::new().await;
+    let draft = an_ad_to_lead(&rig).await;
+    let own = "https://acme.example/en-gb";
+    let sale = "https://acme.example/en-gb/sale";
+    let id = rig.approved(draft, &[(FINAL_URL, sale)]).await;
+    rig.settle(&id).await;
+    assert_eq!(rig.proposal(&id).await.status, ProposalStatus::Applied);
+    let campaign = rig.campaign_in(CAMPAIGN_BRAND, "GB").await.unwrap();
+    assert_eq!(
+        (
+            campaign.ad_address.as_str(),
+            campaign.ad_address_instead_of.as_str()
+        ),
+        (sale, own)
+    );
+    let offered = async || {
+        address::draft(&rig.store, &rig.shop, (CAMPAIGN_BRAND, "GB"), None)
+            .await
+            .unwrap()
+    };
+    assert_eq!(offered().await.unwrap_err(), NotPrepared::Same);
+    // The shop's address for the country moves: told again.
+    timada_pages::Command::new(rig.store.clone(), &rig.shop)
+        .set_languages(ALICE, "fr", &["en".to_owned()])
+        .await
+        .unwrap();
+    assert!(offered().await.is_ok());
+    // And a shop that has no address is told so, not that the ad leads
+    // there already.
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .set_storefront_address(ALICE, None)
+        .await
+        .unwrap();
+    assert_eq!(offered().await.unwrap_err(), NotPrepared::NoAddress);
+}
+
+/// The shop's company moves to the campaign's country: its address no
+/// longer names it, and the ad that does still leads to the same page.
+#[tokio::test]
+async fn an_ad_that_names_the_home_country_leads_where_it_should() {
+    let rig = Rig::new().await;
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .set_storefront_address(ALICE, Some("https://acme.example"))
+        .await
+        .unwrap();
+    let campaign = |address: &str| timada_google::CampaignState {
+        kind: CAMPAIGN_BRAND.to_owned(),
+        settings: brand_settings("FR", "fr"),
+        ad_address: address.to_owned(),
+        ..Default::default()
+    };
+    let drift = async |address: &str| {
+        super::address::drift(&rig.store, &rig.shop, &campaign(address), "FR")
+            .await
+            .unwrap()
+    };
+    assert_eq!(drift("https://acme.example").await, None);
+    assert_eq!(drift("https://acme.example?country=FR").await, None);
+    assert!(drift("https://acme.example?country=BE").await.is_some());
+    // One made before each country had its own, which shows in two.
+    let several = timada_google::CampaignState {
+        kind: CAMPAIGN_BRAND.to_owned(),
+        settings: vec![
+            (CAMPAIGN_LANGUAGE.to_owned(), "fr".to_owned()),
+            (
+                timada_google::CAMPAIGN_COUNTRIES.to_owned(),
+                "FR, BE".to_owned(),
+            ),
+        ],
+        ..Default::default()
+    };
+    let drift = super::address::drift(&rig.store, &rig.shop, &several, "FR").await;
+    assert_eq!(drift.unwrap(), None);
+}
+
+/// A campaign found at Google Ads under its name and taken as this one is
+/// recorded with where its ad leads there, not where the shop would send
+/// one today.
+#[tokio::test]
+async fn a_campaign_found_is_recorded_with_where_its_ad_leads() {
+    let rig = Rig::new().await;
+    let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    orders
+        .set_storefront_address(ALICE, Some("https://old.example"))
+        .await
+        .unwrap();
+    let draft = Draft {
+        kind: KIND_ADS_CAMPAIGN.to_owned(),
+        subject_id: campaign_subject(CAMPAIGN_BRAND, "GB"),
+        values: brand_settings("GB", "en"),
+        reason: "A Search campaign on the shop's own name.".to_owned(),
+        source: SOURCE.to_owned(),
+        ..Draft::default()
+    };
+    let id = rig.approved(draft, &[]).await;
+    let proposal = rig.proposal(&id).await;
+    rig.settle(&id).await;
+    let led = leads(&rig)[0].clone();
+    assert_eq!(led, "https://old.example?country=GB");
+    let held = rig.campaign_in(CAMPAIGN_BRAND, "GB").await.unwrap();
+    assert_eq!(held.ad_address, led);
+    // A shop that recorded nothing of it (the answer was lost) and moved
+    // since finds the campaign in the same account.
+    let again = Rig::new().await;
+    timada_orders::Command::new(again.store.clone(), &again.shop)
+        .set_storefront_address(ALICE, Some("https://new.example"))
+        .await
+        .unwrap();
+    {
+        let there = rig.held.lock().unwrap();
+        let mut held = again.held.lock().unwrap();
+        held.campaigns = there.campaigns.clone();
+        held.ads = there.ads.clone();
+    }
+    let made = create(&again.store, (&again.google, None), &again.shop, &proposal)
+        .await
+        .unwrap();
+    assert_eq!(made, Made::Done);
+    let found = again.campaign_in(CAMPAIGN_BRAND, "GB").await.unwrap();
+    assert_eq!(found.ad_address, led);
+    assert!(again.mutations().is_empty());
 }

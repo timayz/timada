@@ -6897,3 +6897,151 @@ fn an_order_not_placed_says_where_its_placing_stands() {
         "refused"
     );
 }
+
+/// What an agent reads of where a country's ad leads, and prepares: once,
+/// however often it asks.
+#[tokio::test]
+async fn an_agent_prepares_where_an_ad_leads_once() {
+    use timada_google::aggregator::CampaignAdGroup;
+    use timada_google::{AdsAccount, CreatedCampaign};
+
+    let rig = Rig::new().await;
+    let token = rig
+        .key(&[PERMISSION_ORDERS_READ, PERMISSION_PROPOSALS_PREPARE])
+        .await;
+    let stand_in = crate::google::tests::StandIn::start(|_| (404, String::new())).await;
+    let google = stand_in.google();
+    crate::google::tests::connected(&rig.turso, &google, &rig.shop, "refresh-1").await;
+    let connections = timada_google::Command(rig.store.clone());
+    connections
+        .choose_ads_account(
+            ALICE,
+            &rig.shop,
+            AdsAccount {
+                customer_id: "1234567890".to_owned(),
+                login_customer_id: None,
+                name: "Acme".to_owned(),
+                currency: "EUR".to_owned(),
+                time_zone: "UTC".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let ask = async || {
+        timada_proposals::read_model_subscription::<Evento>(rig.db.clone())
+            .run_once(&rig.store)
+            .await
+            .unwrap();
+        rig.call_with(
+            &token,
+            "propose_ad_address",
+            json!({ "shop": "acme-moto", "kind": "brand", "country": "GB", "reason": "Its own pages." }),
+        )
+        .await
+    };
+    let (refused, why) = ask().await;
+    assert!(refused, "{why}");
+    assert!(why.as_str().unwrap().contains("no such campaign"), "{why}");
+
+    let first = "https://acme.example/en?country=GB";
+    let settings = [
+        ("name", "Acme · name · GB"),
+        ("daily_budget", "5"),
+        ("bid", "0.50"),
+        ("country", "GB"),
+        ("language", "en"),
+        ("keywords", "acme moto"),
+        ("headlines", "Acme Moto\nHelmets and boots\nFree returns"),
+        (
+            "descriptions",
+            "Everything for the road.\nDelivered in the United Kingdom.",
+        ),
+        ("start", "paused"),
+    ];
+    connections
+        .record_campaign(
+            ALICE,
+            &rig.shop,
+            CreatedCampaign {
+                kind: "brand".to_owned(),
+                customer_id: "1234567890".to_owned(),
+                campaign_id: "501".to_owned(),
+                settings: settings
+                    .into_iter()
+                    .map(|(field, value)| (field.to_owned(), value.to_owned()))
+                    .collect(),
+                ad_groups: vec![CampaignAdGroup {
+                    ad_group_id: "601".into(),
+                    category_id: String::new(),
+                    name: "Acme · name · GB".into(),
+                }],
+                proposal_id: "proposal-0".to_owned(),
+                final_url: first.to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    // Nowhere to lead it while the shop has no address.
+    let (refused, why) = ask().await;
+    assert!(
+        refused && why.as_str().unwrap().contains("nowhere to lead"),
+        "{why}"
+    );
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .set_storefront_address(ALICE, Some("https://acme.example"))
+        .await
+        .unwrap();
+    timada_pages::Command::new(rig.store.clone(), &rig.shop)
+        .set_languages(ALICE, "fr", &["en".to_owned(), "en-gb".to_owned()])
+        .await
+        .unwrap();
+    // The report answers once a day of the account was read.
+    connections
+        .record_ads_day(
+            ALICE,
+            &rig.shop,
+            "1234567890",
+            timada_google::AdsDayReport {
+                day: timada_core::civil::format_date(rig.now - 86_400),
+                currency: "EUR".to_owned(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    timada_google::read_model_subscription::<Evento>(rig.db.clone())
+        .run_once(&rig.store)
+        .await
+        .unwrap();
+    let (_, report) = rig
+        .call_with(&token, "ads_report", json!({ "shop": "acme-moto" }))
+        .await;
+    let held = &report["campaigns_held"][0];
+    assert_eq!(held["ad_leads_to"], first, "{report}");
+    assert_eq!(held["ad_would_lead_to"], "https://acme.example/en-gb");
+
+    let (refused, prepared) = ask().await;
+    assert!(!refused, "{prepared}");
+    let id = prepared["proposal_id"].clone();
+    let (refused, again) = ask().await;
+    assert!(!refused, "{again}");
+    assert_eq!(again["proposal_id"], id);
+    assert!(
+        again["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("Prepared already"),
+        "{again}"
+    );
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let waiting = proposals
+        .load_proposal(id.as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.status, ProposalStatus::Waiting);
+    assert_eq!(
+        waiting.change("final_url").unwrap().after,
+        "https://acme.example/en-gb"
+    );
+}

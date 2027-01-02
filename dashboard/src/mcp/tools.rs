@@ -1137,7 +1137,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_ad_address",
-        description: "Prepares leading the ad of a country's campaign on the shop's name (kind brand), or of its Demand Gen campaign (kind demand), where the shop would send it today, for a person who may manage the ads to approve. An ad leads to the address the shop had for its country the day the campaign was created: /en?country=GB while the shop had no address for the United Kingdom, /en-gb once it has. ads_report names each campaign with where its ad leads (« ad_leads_to ») and, when the shop would send it elsewhere today, where (« ad_would_lead_to »). Once approved the ad's final URL is changed at Google Ads, which then looks at the ad again: it may stop showing until then. An ad led elsewhere at Google Ads by hand is left as it is. Refused when the ad already leads there.",
+        description: "Prepares leading the ad of a country's campaign on the shop's name (kind brand), or of its Demand Gen campaign (kind demand), where the shop would send it today, for a person who may manage the ads to approve. An ad leads to the address the shop had for its country the day the campaign was created: /en?country=GB while the shop had no address for the United Kingdom, /en-gb once it has. ads_report names each campaign with where its ad leads (« ad_leads_to ») and, when the shop would send it elsewhere today, where (« ad_would_lead_to »). Once approved the ad's final URL is changed at Google Ads, which then looks at the ad again: it may stop showing until then. An ad led elsewhere at Google Ads by hand is left as it is. When the same change waits already, that proposal is named and none is added. Refused when the ad already leads there, or where a member chose over it.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_ORDERS_READ],
         writes: true,
         arguments: &[
@@ -3019,7 +3019,24 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "propose_ad_address" => {
             let shop = shop.as_ref().expect("a tool that takes a shop");
             let draft = Box::pin(super::ads::ad_address(caller, shop, arguments)).await?;
-            proposed(caller, tenant_id, draft).await?
+            // One for the same address waits, whoever prepared it: an agent
+            // that asks each day does not have a person read it each day.
+            let waits = Box::pin(crate::campaigns::address::waits(
+                caller.db,
+                tenant_id,
+                &draft.subject_id,
+                &draft.values[0].1,
+                caller.now,
+            ))
+            .await?;
+            match waits {
+                Some(id) => json!({
+                    "proposal_id": id,
+                    "status": "waiting",
+                    "note": "Prepared already: this proposal leads the ad to the same address and waits for a person. Nothing was added.",
+                }),
+                None => proposed(caller, tenant_id, draft).await?,
+            }
         }
         _ => return Err(Refused::Arguments("No such tool.".to_owned())),
     })
