@@ -2209,6 +2209,15 @@ impl OrderState {
             .min()
     }
 
+    /// Since when (unix seconds) the paid order waits for the shop to offer
+    /// something in place of `line`: since the goods were found missing, or
+    /// their offer taken back, and not before the money was taken. Goods of
+    /// an order whose money was only held could wait for days, and the shop
+    /// has its own once the shopper paid.
+    pub fn missing_since(&self, line: &UnfilledLine) -> u64 {
+        line.waiting_since.max(self.paid_at.unwrap_or(0))
+    }
+
     /// What the order waits for with nothing on its way, its money taken,
     /// and since when (unix seconds): `None` for any other order. The
     /// shopper paid and nobody is sending them anything, so it does not
@@ -2217,7 +2226,7 @@ impl OrderState {
     ///
     /// Either goods its supplier cannot fill have nothing offered in their
     /// place ([`Unsent::Goods`]), since the first of them was found, or its
-    /// offer taken back. Or, nothing of it being missing or offered, its
+    /// offer taken back ([`missing_since`](Self::missing_since)). Or, nothing of it being missing or offered, its
     /// supplier holds no order for it ([`Unsent::Order`]: never asked, or
     /// it refused), since the money was taken, the supplier last said no,
     /// or the shopper last answered an offer, whichever came last. An order
@@ -2240,7 +2249,7 @@ impl OrderState {
                 self.replacement_offer(&line.product_id, line.variant_id.as_deref())
                     .is_none()
             })
-            .map(|line| line.waiting_since)
+            .map(|line| self.missing_since(line))
             .min();
         if let Some(since) = goods {
             return Some((Unsent::Goods, since));

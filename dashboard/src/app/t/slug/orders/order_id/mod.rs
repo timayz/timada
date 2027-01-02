@@ -332,12 +332,12 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
     // the same plan the forwarder makes, from the read model's rows (the
     // combinations each variant was imported from are in them). The forward
     // itself plans from the items' own streams.
-    let from_aliexpress = connected
-        && !timada_aliexpress::forward_plan_shown(db, access.tenant_id(), &order.lines)
-            .await
-            .map_err(topcoat::Error::from_anyhow)?
-            .items
-            .is_empty();
+    let supplied = !timada_aliexpress::forward_plan_shown(db, access.tenant_id(), &order.lines)
+        .await
+        .map_err(topcoat::Error::from_anyhow)?
+        .items
+        .is_empty();
+    let from_aliexpress = connected && supplied;
     let manages_aliexpress = access.can(cx, PERMISSION_ALIEXPRESS_MANAGE).await?;
     let open = matches!(order.status, OrderStatus::Authorized | OrderStatus::Paid);
     let can_forward =
@@ -591,17 +591,22 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     variant: AlertVariant::Warning,
                     attrs: attributes! { role="status" class="mb-4" data-order-unsent=(what.as_str()) },
                     icon(data: icons::WARNING)
-                    alert_description(
-                        (match what {
-                            Unsent::Goods => "The shopper paid, and AliExpress will not send some of the goods. Offer other products in their place under Replacements, or take them out of the order: if nothing is offered by ",
-                            Unsent::Order => "The shopper paid, and AliExpress has no order for it. Place it below: if it is still not placed on ",
-                        })
-                        <time datetime=(ends_at)>(format_time(ends_at))</time>
-                        (match what {
-                            Unsent::Goods => ", these goods are refunded, and the order cancelled when they were all it held. The shopper is told nothing in the meantime.",
-                            Unsent::Order => ", the order is cancelled and the shopper refunded. The shopper is told nothing in the meantime.",
-                        })
-                    )
+                    if what == Unsent::Order && !supplied {
+                        alert_description("The shopper paid, and AliExpress sells the shop nothing of this order any more: it is yours to send. Mark it as fulfilled once it left, or cancel it. Nothing ends it on its own, and the shopper is told nothing in the meantime.")
+                    } else {
+                        alert_description(
+                            (match what {
+                                Unsent::Goods => "The shopper paid, and AliExpress will not send some of the goods. Offer other products in their place under Replacements, or take them out of the order: if nothing is offered by ",
+                                Unsent::Order if connected => "The shopper paid, and AliExpress has no order for it. Place it below: if it is still not placed on ",
+                                Unsent::Order => "The shopper paid, and AliExpress has no order for it. The shop is not connected to AliExpress: connect it again, then place the order here. If it is still not placed on ",
+                            })
+                            <time datetime=(ends_at)>(format_time(ends_at))</time>
+                            (match what {
+                                Unsent::Goods => ", these goods are refunded, and the order cancelled when they were all it held. The shopper is told nothing in the meantime.",
+                                Unsent::Order => ", the order is cancelled and the shopper refunded. The shopper is told nothing in the meantime.",
+                            })
+                        )
+                    }
                 )
             }
             if let Some(lapses_at) = hold_at_risk {

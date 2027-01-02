@@ -732,7 +732,8 @@ order changes:
   while another is on its way is refused for that moment (`refund_pending`).
 - **No offer.** The shop has the same days to offer something, counted from the
   moment the goods were told missing (or the offer made for them taken back). Past
-  them the sweep settles the goods as it does an offer nobody answered
+  them (counted from the payment for goods found missing while the money was only
+  held) the sweep settles the goods as it does an offer nobody answered
   (`expire_missing`): refunded, and the order cancelled when they were all it held
   (#1096). Until then the order's page says the day at its top, the list of orders
   marks it *Goods missing* and counts it above its rows (*Goods nobody sends* keeps
@@ -790,7 +791,8 @@ last. Past them the order is cancelled and refunded whole (`expire_unordered`). 
 page says the day, the list marks it *Not placed*, and the members who manage the
 orders are mailed at once when AliExpress refused it, after a day when nobody placed
 it. Placing it ends the wait. An order of which AliExpress buys nothing any more
-(its AliExpress goods were taken out) is the shop's to send, and left alone.
+(its AliExpress goods were taken out, or its products unlinked) is the shop's to send,
+and left alone: its page and the mail say so, with no day.
 
 An order whose money the merchant collected outside timada has nothing to refund
 through Stripe: its goods are not replaced here. One whose every AliExpress order

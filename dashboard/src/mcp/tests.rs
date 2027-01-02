@@ -4718,6 +4718,14 @@ async fn a_prepared_replacement_waits_and_offers_the_shopper_nothing() {
     assert!(!refused, "{prepared}");
     let id = prepared["proposal_id"].as_str().unwrap().to_owned();
     let waiting = proposals.load_proposal(&id).await.unwrap().unwrap();
+    // Worth approving until the offer can no longer be made, not for the
+    // usual month.
+    let order = orders
+        .load_order(&unfilled.order_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.valid_until, order.replacement_answer_before(0, 0));
     assert_eq!(waiting.status, ProposalStatus::Waiting);
     assert_eq!(waiting.kind, "order_replacement");
     assert_eq!(
@@ -6624,6 +6632,14 @@ async fn an_agent_reads_when_a_paid_order_nobody_sends_is_refunded() {
     assert_eq!(row["total"], "14.00");
     assert_eq!(row["refunded"], "0.00");
     assert_eq!(row["supplier"], "not asked");
+    assert!(
+        row["to_do"].as_str().unwrap().starts_with("the shop sends"),
+        "{row}"
+    );
+    assert_eq!(
+        (&listed["more_orders"], &listed["more_not_placed"]),
+        (&json!(false), &json!(false))
+    );
     assert_eq!(
         row["waiting_since"],
         json!(timada_core::civil::format_time(since))
@@ -6653,6 +6669,37 @@ async fn an_agent_reads_when_a_paid_order_nobody_sends_is_refunded() {
         json!(timada_core::civil::format_time(since + wait_secs)),
         "{listed}"
     );
+    // No AliExpress account here: connected first, then placed.
+    let to_do = |listed: &Value| {
+        listed["not_placed"][0]["to_do"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        to_do(&listed).starts_with("a member connects AliExpress"),
+        "{listed}"
+    );
+
+    // Unlinked since: nobody sends it, and nothing ends it.
+    links.unlink(ALICE, &link_id).await.unwrap();
+    let listed = list().await;
+    assert_eq!(listed["not_placed"][0]["cancelled_after"], Value::Null);
+    assert!(to_do(&listed).contains("linked to nothing"), "{listed}");
+    let link_id = links.request_import(ALICE, "1005001").await.unwrap();
+    links
+        .record_import(
+            ALICE,
+            &link_id,
+            &unfilled.bowl,
+            vec![timada_aliexpress::aggregator::SkuLink {
+                sku_id: "12000037001".to_owned(),
+                variant_id: None,
+                cost_cents: 600,
+            }],
+        )
+        .await
+        .unwrap();
 
     // Given to the supplier, it is the supplier's to send: no longer named.
     orders
@@ -6799,5 +6846,54 @@ async fn an_amount_whose_currency_moved_is_out_of_date() {
     assert!(
         there.is_none_or(|there| !there.is_by_hand(None)),
         "a price in pounds was kept in euros"
+    );
+}
+
+/// Where a paid order's placing stands, in the words an agent reads: only a
+/// supplier that said no, or an attempt that failed for good, « refused ».
+#[test]
+fn an_order_not_placed_says_where_its_placing_stands() {
+    use super::orders::Asked;
+    use timada_aliexpress::{ForwardState, ForwardStatus};
+    use timada_orders::{OrderState, SupplierOrder};
+    let order = |supplier_order, refused_at| OrderState {
+        supplier_order,
+        supplier_refused_at: refused_at,
+        ..Default::default()
+    };
+    let none = order(SupplierOrder::None, None);
+    let forward = |status, retry, failures| ForwardState {
+        status,
+        retry,
+        failures,
+        failed_at: Some(1_000),
+        last_error: Some("No phone number.".to_owned()),
+        ..Default::default()
+    };
+    let word = |order: &OrderState, forward: Option<&ForwardState>| Asked::of(order, forward).word;
+    assert_eq!(word(&none, None), "not asked");
+    let asked = Asked::of(&none, Some(&forward(ForwardStatus::Requested, false, 0)));
+    assert!(asked.word == "being placed" && asked.on_its_own);
+    // Refused while it was prepared: AliExpress was never asked.
+    let asked = Asked::of(&none, Some(&forward(ForwardStatus::Failed, false, 0)));
+    assert_eq!(asked.word, "refused");
+    assert_eq!(asked.said.as_deref(), Some("No phone number."));
+    assert!(!asked.on_its_own);
+    let asked = Asked::of(&none, Some(&forward(ForwardStatus::Failed, true, 1)));
+    assert_eq!(asked.word, "not placed yet");
+    assert!(asked.on_its_own && asked.again_at.is_some());
+    // « Not on AliExpress », a member said: nobody refused it.
+    let failed = forward(ForwardStatus::Failed, false, 0);
+    assert_eq!(
+        word(&order(SupplierOrder::Refused, None), Some(&failed)),
+        "not there"
+    );
+    assert_eq!(
+        word(&order(SupplierOrder::Refused, Some(5)), Some(&failed)),
+        "refused"
+    );
+    assert_eq!(
+        word(&order(SupplierOrder::Refused, Some(5)), None),
+        "refused"
     );
 }

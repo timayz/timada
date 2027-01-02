@@ -6,6 +6,9 @@
 //! on its own once the days the shop gives are over (the goods refunded, or
 //! the order cancelled and refunded: [`PendingPayments`]); the mail says
 //! which day, so the shop can offer replacements or place the order before.
+//! An order AliExpress buys nothing of any more (its products were unlinked,
+//! or the goods it sold were taken out) is ended by nothing: the mail says
+//! it is the shop's to send.
 //!
 //! Nothing in the event store fires later, so every node sweeps, on a
 //! timer, the orders the read model says are due the notice
@@ -49,8 +52,9 @@ pub struct Notice<'a> {
     /// The goods nobody will send, as they were sold (`Mug × 2`); empty
     /// for an order its supplier was never given.
     pub goods: Vec<String>,
-    /// Unix seconds it ends on its own, the shop doing nothing.
-    pub ends_at: u64,
+    /// Unix seconds it ends on its own, the shop doing nothing; `None` for
+    /// an order no supplier buys anything of, which nothing ends.
+    pub ends_at: Option<u64>,
     /// The addresses of the members who manage the shop's orders.
     pub recipients: &'a [String],
     /// The order's page in the dashboard.
@@ -221,6 +225,19 @@ impl<T: Tell + 'static> UnsentNotices<T> {
                 Unsent::Goods => unsent_goods(&order),
                 Unsent::Order => Vec::new(),
             };
+            // As the sweep that ends it asks: one nobody buys anything of is
+            // left alone.
+            let ends = match what {
+                Unsent::Goods => true,
+                Unsent::Order => {
+                    let links =
+                        timada_aliexpress::order_links(&self.store, tenant_id, &order.lines)
+                            .await?;
+                    !timada_aliexpress::forward_items(&order.lines, &links)
+                        .items
+                        .is_empty()
+                }
+            };
             match self
                 .tell
                 .tell(Notice {
@@ -228,7 +245,7 @@ impl<T: Tell + 'static> UnsentNotices<T> {
                     order: &order,
                     what,
                     goods,
-                    ends_at: since.saturating_add(wait_secs),
+                    ends_at: ends.then(|| since.saturating_add(wait_secs)),
                     recipients: &recipients,
                     link,
                 })
@@ -265,7 +282,7 @@ mod tests {
         order_id: String,
         what: Unsent,
         goods: Vec<String>,
-        ends_at: u64,
+        ends_at: Option<u64>,
         recipients: Vec<String>,
         link: String,
     }
@@ -419,7 +436,7 @@ mod tests {
                 what: Unsent::Goods,
                 goods: vec!["Mug × 2".to_owned()],
                 // The seven days a shop gives when it set none.
-                ends_at: found_at + 7 * DAY_SECS,
+                ends_at: Some(found_at + 7 * DAY_SECS),
                 recipients: vec!["alice@example.org".to_owned()],
                 link: format!("https://dashboard.example/t/{}/orders/{ORDER}", shop.slug),
             }]
@@ -469,5 +486,52 @@ mod tests {
         let order = orders.load_order(ORDER).await.unwrap().unwrap();
         assert_eq!(order.unsent_told_at, None, "not claimed");
         assert!(order.unsent_notice_due_at().is_some());
+    }
+
+    /// A paid order nobody placed: the mail says the day it is cancelled
+    /// while AliExpress sells something of it, and none once it does not,
+    /// as the sweep then leaves the order alone.
+    #[tokio::test]
+    async fn an_order_nobody_buys_anything_of_is_told_with_no_day() {
+        for linked in [true, false] {
+            let (executor, db, shop) = shop_with_paid_order().await;
+            let orders = timada_orders::Command::new(executor.clone(), &shop.id);
+            orders
+                .record_supplier_refusal("timada-aliexpress", ORDER, "aliexpress", "No.")
+                .await
+                .unwrap();
+            let links = timada_aliexpress::Command::new(executor.clone(), &shop.id);
+            let link_id = links.request_import("alice", "1005001").await.unwrap();
+            links
+                .record_import(
+                    "alice",
+                    &link_id,
+                    "mug",
+                    vec![timada_aliexpress::aggregator::SkuLink {
+                        sku_id: "12000037001".to_owned(),
+                        variant_id: None,
+                        cost_cents: 200,
+                    }],
+                )
+                .await
+                .unwrap();
+            if !linked {
+                links.unlink("alice", &link_id).await.unwrap();
+            }
+            catch_up(&db, &executor).await;
+            let order = orders.load_order(ORDER).await.unwrap().unwrap();
+            let (_, since) = order.unsent().unwrap();
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let sweep = UnsentNotices::new(
+                db,
+                executor,
+                Recording(sent.clone()),
+                "https://dashboard.example".to_owned(),
+            );
+            assert_eq!(sweep.sweep(since).await.unwrap(), 1);
+            let sent = sent.lock().unwrap().clone();
+            assert_eq!(sent[0].what, Unsent::Order);
+            assert_eq!(sent[0].ends_at, linked.then_some(since + 7 * DAY_SECS));
+        }
     }
 }

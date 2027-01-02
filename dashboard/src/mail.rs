@@ -529,7 +529,8 @@ pub async fn send_return_failed_notice(
 
 /// Tells a member of `tenant_name` that order `reference`, whose money was
 /// taken, waits with goods nobody will send, and that it ends on its own at
-/// `ends_at` (unix seconds), with a link to the order. `goods` names the
+/// `ends_at` (unix seconds; `None` for one nothing ends, no supplier buying
+/// anything of it any more), with a link to the order. `goods` names the
 /// goods AliExpress will not send with nothing offered in their place
 /// (`Mug × 2`); empty, the order itself was never taken by AliExpress.
 /// Nothing the shopper wrote travels.
@@ -539,11 +540,11 @@ pub async fn send_unsent_notice(
     tenant_name: &str,
     reference: &str,
     goods: &[String],
-    ends_at: u64,
+    ends_at: Option<u64>,
     link: &str,
 ) -> Result<()> {
     let from = context::<MailSender>(cx).0.clone();
-    let until = timada_core::civil::format_time(ends_at);
+    let until = ends_at.map(timada_core::civil::format_time);
     let subject = if goods.is_empty() {
         format!("Order {reference}: paid, and not placed on AliExpress")
     } else {
@@ -558,7 +559,11 @@ pub async fn send_unsent_notice(
             view! {
                 if goods.is_empty() {
                     <p>"The shopper paid order " <strong>(reference)</strong> " for " <strong>(tenant_name)</strong> ", and AliExpress has no order for it: it was not placed there, or AliExpress refused it."</p>
-                    <p>"Place it from the order's page. If it is still not placed on " <strong>(&until)</strong> ", the order is cancelled and the shopper refunded."</p>
+                    if let Some(until) = &until {
+                        <p>"Place it from the order's page. If it is still not placed on " <strong>(until)</strong> ", the order is cancelled and the shopper refunded."</p>
+                    } else {
+                        <p>"AliExpress sells the shop nothing of it any more: send it yourself and mark it as fulfilled, or cancel it from the order's page. Nothing ends it on its own."</p>
+                    }
                 } else {
                     <p>"The shopper paid order " <strong>(reference)</strong> " for " <strong>(tenant_name)</strong> ", and AliExpress will not send these goods:"</p>
                     <ul>
@@ -566,7 +571,7 @@ pub async fn send_unsent_notice(
                             <li>(named)</li>
                         }
                     </ul>
-                    <p>"Offer the shopper other products in their place from the order's page, or take the goods out of the order. If nothing is offered by " <strong>(&until)</strong> ", the goods are refunded, and the order cancelled when they were all it held."</p>
+                    <p>"Offer the shopper other products in their place from the order's page, or take the goods out of the order. If nothing is offered by " <strong>(until.as_deref().unwrap_or_default())</strong> ", the goods are refunded, and the order cancelled when they were all it held."</p>
                 }
                 <p>"The shopper is told nothing in the meantime."</p>
                 <p><a href=(link)>"Open the order"</a></p>
