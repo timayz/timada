@@ -502,7 +502,7 @@ pub async fn apply(
         .await;
     match written {
         Ok(()) => Ok(Made::Done),
-        Err(err) if !err.is_user_facing() => Err(err.into()),
+        Err(err) if err.is_store_fault() => Err(err.into()),
         Err(err) => said(&err),
     }
 }

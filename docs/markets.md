@@ -379,9 +379,14 @@ by `dashboard/src/market_proposals.rs`:
 
 | Kind | About | Once approved |
 |---|---|---|
-| `market` | a country, by its two letters | it is priced apart by the rule proposed, or changes how (`open_market`): every price there nobody typed is worked out again. With `market_basis`, what its imported products start from is set too (`set_market_cost_basis`). Its three values empty, the market is closed (`close_market`) |
+| `market` | a country, by its two letters | it is priced apart by the rule proposed, or changes how (`open_market`): every price there nobody typed is worked out again. With `market_basis`, what its imported products start from is set in the same write (`open_market_from`): a node that stops leaves no country opened half the way. Its three values empty, the market is closed (`close_market`) |
 | `country_price` | a product in a market | the price is typed for the country (`set_country_prices`), or left to the rule again; with `compare_at`, the price a reduction is shown against there |
 | `country_costs` | a country, by its two letters | what a sale there costs the shop where that is not its usual (`set_country_costs`): what the proposal leaves out stays, an empty value is the shop's usual again |
+
+An amount is only worth what its currency is: a proposal that says one, a
+price typed in a country or what a sale there costs, keeps the currency it
+was said in (*Amounts in*) and ends out of date when the country, or the
+shop's costs, count in another by the time it is approved or made.
 
 An agent prepares the first with `propose_pricing_rule` and a `country`
 (what is left out stays as the market has it; a country not priced apart

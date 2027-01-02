@@ -1249,6 +1249,10 @@ pub async fn prepare_marked(
         facts.extend(says.facts);
     }
     if crate::market_proposals::is_kind(&draft.kind) {
+        // First: a proposal keeps so many facts, and this one it is held to.
+        if let Some(said) = crate::market_proposals::said_in(&draft.kind, &held, &changes) {
+            facts.insert(0, said);
+        }
         warnings.extend(
             Box::pin(crate::market_proposals::marks(
                 store,
@@ -1334,7 +1338,8 @@ pub async fn approve(
     let stale = match &held {
         None => Some((changes[0].field.clone(), REMOVED.to_owned())),
         Some(held) => match standing(held, &changes) {
-            Standing::Current => None,
+            Standing::Current => crate::market_proposals::currency_moved(proposal, held, &changes)
+                .map(|found| (crate::shop_setup::SHIPPING_CURRENCY.to_owned(), found)),
             Standing::OutOfDate { field, found } => Some((field, found)),
         },
     };

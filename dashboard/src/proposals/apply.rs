@@ -473,7 +473,12 @@ pub(crate) async fn settle_as(
     let stale = match &held {
         None => Some((proposal.changes[0].field.clone(), REMOVED.to_owned())),
         Some(held) => match standing(held, &proposal.changes) {
-            Standing::Current => None,
+            // Nothing is out of date of what this approval made already.
+            Standing::Current if left(held, &proposal.changes).is_empty() => None,
+            Standing::Current => {
+                crate::market_proposals::currency_moved(&proposal, held, &proposal.changes)
+                    .map(|found| (crate::shop_setup::SHIPPING_CURRENCY.to_owned(), found))
+            }
             Standing::OutOfDate { field, found } => Some((field, found)),
         },
     };

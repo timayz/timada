@@ -6696,3 +6696,108 @@ async fn an_agent_reads_when_a_paid_order_nobody_sends_is_refunded() {
     let listed = list().await;
     assert_eq!(listed["not_placed"], json!([]));
 }
+
+/// An amount is approved in the currency it was said in: 6.50 € is never
+/// saved as 6.50 £, whether the currency moved before the answer or between
+/// the answer and the change.
+#[tokio::test]
+async fn an_amount_whose_currency_moved_is_out_of_date() {
+    let rig = Rig::new().await;
+    open_the_uk(&rig).await;
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    let usual = async |currency: &str| {
+        catalog
+            .set_sale_costs(
+                ALICE,
+                timada_catalog::ShopCosts {
+                    currency: currency.to_owned(),
+                    shipping_cents: 450,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    };
+    let pays_in = async |currency: &str| {
+        catalog
+            .open_market(
+                ALICE,
+                timada_catalog::Market {
+                    country: "GB".to_owned(),
+                    currency: currency.to_owned(),
+                    multiplier_bps: timada_catalog::SAME_PRICE_BPS,
+                    ending: timada_catalog::PriceEnding::default(),
+                },
+            )
+            .await
+            .unwrap();
+    };
+    usual("EUR").await;
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let google = crate::google::Google::new(None, &Default::default());
+    let prepared = async |name: &str, mut arguments: Value| {
+        arguments["shop"] = json!("acme-moto");
+        arguments["country"] = json!("GB");
+        arguments["reason"] = json!("x");
+        let (refused, prepared) = Box::pin(rig.call(name, arguments)).await;
+        assert!(!refused, "{prepared}");
+        let id = prepared["proposal_id"].as_str().unwrap().to_owned();
+        proposals.load_proposal(&id).await.unwrap().unwrap()
+    };
+    let approve = async |waiting: &timada_proposals::ProposalState| {
+        Box::pin(crate::proposals::approve(
+            &rig.store,
+            &rig.shop,
+            ALICE,
+            waiting,
+            Vec::new(),
+            rig.now,
+        ))
+        .await
+    };
+    let ended = async |id: &str| proposals.load_proposal(id).await.unwrap().unwrap();
+
+    // What a parcel costs, said in euros.
+    let costs = prepared("propose_country_costs", json!({ "shipping": "6.50" })).await;
+    assert!(
+        costs.facts.iter().any(|fact| fact.value == "EUR"),
+        "{:?}",
+        costs.facts
+    );
+    // A percentage is one in any currency.
+    let fee = prepared("propose_country_costs", json!({ "fee_percent": "2.9" })).await;
+    usual("GBP").await;
+    let refused = approve(&costs).await;
+    assert!(
+        matches!(refused, Err(crate::proposals::Refusal::OutOfDate)),
+        "{refused:?}"
+    );
+    let costs = ended(&costs.id).await;
+    assert_eq!(costs.status, ProposalStatus::OutOfDate);
+    approve(&fee).await.unwrap();
+    crate::proposals::apply::settle(&rig.store, &google, &rig.shop, &fee.id)
+        .await
+        .unwrap();
+    assert_eq!(ended(&fee.id).await.status, ProposalStatus::Applied);
+
+    // A price typed there, and the country turned to euros once approved.
+    let price = prepared(
+        "propose_product_change",
+        json!({ "product_id": rig.product, "price": "14.49" }),
+    )
+    .await;
+    approve(&price).await.unwrap();
+    pays_in("EUR").await;
+    crate::proposals::apply::settle(&rig.store, &google, &rig.shop, &price.id)
+        .await
+        .unwrap();
+    assert_eq!(ended(&price.id).await.status, ProposalStatus::OutOfDate);
+    let there = catalog
+        .load_country_price(&rig.product, "GB")
+        .await
+        .unwrap();
+    assert!(
+        there.is_none_or(|there| !there.is_by_hand(None)),
+        "a price in pounds was kept in euros"
+    );
+}

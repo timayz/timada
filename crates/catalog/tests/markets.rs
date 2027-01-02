@@ -547,3 +547,26 @@ async fn a_market_starts_from_the_suppliers_cost_once_the_shop_says_so() {
     cmd.open_market(ALICE, pounds()).await.unwrap();
     assert!(cmd.load_cost_based_markets().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_market_opened_from_the_suppliers_cost_is_one_write() {
+    let cmd = command().await;
+    cmd.open_market_from(ALICE, pounds(), true).await.unwrap();
+    assert_eq!(cmd.load_markets().await.unwrap(), [pounds()]);
+    assert_eq!(cmd.load_cost_based_markets().await.unwrap(), ["GB"]);
+    // Said again, and with the rule or the basis alone moved.
+    cmd.open_market_from(ALICE, pounds(), true).await.unwrap();
+    let dearer = Market {
+        multiplier_bps: 12_000,
+        ..pounds()
+    };
+    cmd.open_market_from(ALICE, dearer.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(cmd.load_cost_based_markets().await.unwrap(), ["GB"]);
+    cmd.open_market_from(ALICE, dearer.clone(), false)
+        .await
+        .unwrap();
+    assert_eq!(cmd.load_markets().await.unwrap(), [dearer]);
+    assert!(cmd.load_cost_based_markets().await.unwrap().is_empty());
+}

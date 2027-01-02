@@ -88,6 +88,18 @@ pub enum PageError {
 }
 
 impl PageError {
+    /// Whether the failure is the store's rather than the request's: a write
+    /// it is not taking for the moment, a write that kept losing to another
+    /// on the same stream, a read that failed. A saga fails its pass on
+    /// these, and on these only (see `timada_core::is_store_write_fault`).
+    pub fn is_store_fault(&self) -> bool {
+        match self {
+            Self::Write(err) => timada_core::is_store_write_fault(err),
+            Self::Other(_) => true,
+            _ => false,
+        }
+    }
+
     /// Whether the message can be shown to the person who made the request
     /// (as opposed to an infrastructure failure).
     pub fn is_user_facing(&self) -> bool {
@@ -138,5 +150,19 @@ impl PageError {
             Self::Write(err) => return timada_core::write_refusal(err),
             Self::Other(_) => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_the_store_did_not_take_is_the_stores_fault() {
+        let away = PageError::Write(WriteError::Unavailable(anyhow::anyhow!("paused")));
+        // Told to a person, and tried again by a saga.
+        assert!(away.is_user_facing() && away.is_store_fault());
+        assert!(PageError::Write(WriteError::InvalidOriginalVersion).is_store_fault());
+        assert!(!PageError::SlugTaken.is_store_fault());
     }
 }
