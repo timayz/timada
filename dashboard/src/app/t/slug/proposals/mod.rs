@@ -236,8 +236,13 @@ pub fn subject_url(cx: &Cx, slug: &str, kind: &str, subject_id: &str) -> Option<
             Some(href!(super::shipping::index, slug: slug.to_owned()).resolve(cx))
         }
         timada_proposals::KIND_WORDS => None,
+        // The campaigns of its country.
         timada_proposals::KIND_ADS_CAMPAIGN | timada_proposals::KIND_ADS_ADDRESS => {
-            Some(href!(super::ads::campaigns::index, slug: slug.to_owned()).resolve(cx))
+            let country = timada_google::campaign_of_subject(subject_id)
+                .map_or("", |(_, country)| country);
+            Some(super::ads::campaigns::campaigns_url(
+                cx, slug, country, None, None,
+            ))
         }
         KIND_PRODUCT => Some(
             href!(product_id::index, slug: slug.to_owned(), product_id::product_id: subject_id.to_owned())

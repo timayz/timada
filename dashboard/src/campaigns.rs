@@ -70,7 +70,7 @@ use timada_google::{
     GOOGLE_ACTOR, GoogleError, MAX_AD_DESCRIPTION_LEN, MAX_ADS_NAME_LEN, MAX_BUSINESS_NAME_LEN,
     MAX_CAMPAIGN_AD_GROUPS, MAX_DEMAND_HEADLINE_LEN, MAX_HEADLINE_LEN, MIN_LOGO_SIDE, START_PAUSED,
     ad_group_line, campaign_of_subject, campaign_subject, geo_target_of, language_constant_of,
-    plan_of,
+    normalize_ad_address, plan_of,
 };
 use timada_proposals::{KIND_ADS_CAMPAIGN, MAX_REASON_LEN, ProposalState, waiting_about};
 
@@ -1399,14 +1399,17 @@ pub async fn create(
             plan.name
         ))
     };
+    // Whether the campaign was there already, rather than created now.
+    let mut found = false;
     let (campaign_id, ad_groups) = match find().await {
         Err(fault) => return refused(said(&fault)),
-        Ok(Some(found)) => {
-            if let Some(there) = held_elsewhere(found.campaign_id.clone()).await? {
+        Ok(Some(there_already)) => {
+            if let Some(there) = held_elsewhere(there_already.campaign_id.clone()).await? {
                 return another_countrys(&there);
             }
-            match adopted(&plan, &found) {
-                Some(ad_groups) => (found.campaign_id, ad_groups),
+            found = true;
+            match adopted(&plan, &there_already) {
+                Some(ad_groups) => (there_already.campaign_id, ad_groups),
                 None => return not_this_one(),
             }
         }
@@ -1450,12 +1453,14 @@ pub async fn create(
                 // answering it, or by an earlier try whose answer was lost.
                 // The campaign is looked for again, and taken as this one.
                 Err(fault) if crate::google::name_is_taken(&fault) => match find().await {
-                    Ok(Some(found)) => {
-                        if let Some(there) = held_elsewhere(found.campaign_id.clone()).await? {
+                    Ok(Some(there_already)) => {
+                        let number = there_already.campaign_id.clone();
+                        if let Some(there) = held_elsewhere(number).await? {
                             return another_countrys(&there);
                         }
-                        match adopted(&plan, &found) {
-                            Some(ad_groups) => (found.campaign_id, ad_groups),
+                        found = true;
+                        match adopted(&plan, &there_already) {
+                            Some(ad_groups) => (there_already.campaign_id, ad_groups),
                             None => return not_this_one(),
                         }
                     }
@@ -1465,6 +1470,30 @@ pub async fn create(
                 Err(fault) => return refused(said(&fault)),
             }
         }
+    };
+    // One found at Google Ads leads where it was made to lead, which may
+    // not be where the shop sends an ad today: read there, and kept as
+    // unknown when it cannot be.
+    let final_url = if found && !context.final_url.is_empty() {
+        let ads = asked(google, store, &connection, |access| {
+            let (account, campaign_id) = (&account, campaign_id.as_str());
+            async move { google.ads_campaign_ads(&access, account, campaign_id).await }
+        })
+        .await
+        .unwrap_or_else(|fault| {
+            tracing::warn!(tenant = %tenant_id, campaign = %campaign_id, %fault, "where the ad of a campaign found at Google Ads leads was not read");
+            Vec::new()
+        });
+        let leads = |address: &str| ads.iter().any(|(_, leads)| leads == address);
+        if leads(&context.final_url) {
+            context.final_url.clone()
+        } else {
+            ads.iter()
+                .find_map(|(_, leads)| normalize_ad_address(leads).ok())
+                .unwrap_or_default()
+        }
+    } else {
+        context.final_url.clone()
     };
     let recorded = connections
         .record_campaign(
@@ -1477,7 +1506,7 @@ pub async fn create(
                 settings,
                 ad_groups,
                 proposal_id: proposal.id.clone(),
-                final_url: context.final_url.clone(),
+                final_url,
             },
         )
         .await;

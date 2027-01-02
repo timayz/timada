@@ -668,8 +668,8 @@ page prepare, of the same kind about the same subject. So:
   leads where the shop sent it the day the campaign was created.
   `ads_report` says where (`ad_leads_to` under `campaigns_held`) and,
   when the shop would send it elsewhere today, where
-  (`ad_would_lead_to`): `propose_ad_address` prepares the change, which
-  is marked, as Google looks at an ad again once where it leads changed
+  (`ad_would_lead_to`): `propose_ad_address` prepares the change (or names
+  the proposal that waits to make the same one), which is marked, as Google looks at an ad again once where it leads changed
   ([Google Ads](google.md#where-an-ad-leads-1209)).
 
 ## What is not there yet

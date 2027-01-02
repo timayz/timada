@@ -1,6 +1,4 @@
 use serde::Deserialize;
-use timada_google::campaign_subject;
-use timada_proposals::{KIND_ADS_ADDRESS, waiting_about};
 use timada_tenancy::PERMISSION_ADS_MANAGE;
 use topcoat::{
     Result,
@@ -16,7 +14,7 @@ use super::{campaigns_url, known};
 use crate::app::t::slug::proposals::proposal_id::proposal_url;
 use crate::app::t::slug::require_tenant;
 use crate::auth::now;
-use crate::campaigns::address::draft;
+use crate::campaigns::address::{draft, waits};
 use crate::db::Db;
 use crate::proposals::Refusal;
 
@@ -30,7 +28,8 @@ pub struct AddressForm {
 
 /// Prepares, as a proposal, leading a country's ad where the shop would
 /// send it today: nothing is sent to Google Ads until a member approves
-/// it. Refused when the ad leads there already, and while one waits.
+/// it. Refused when the ad leads there already, and while one
+/// for the same address waits.
 #[route(POST)]
 pub async fn address(cx: &Cx, Form(form): Form<AddressForm>) -> Result<SeeOther> {
     let access = require_tenant(cx).await?;
@@ -50,17 +49,6 @@ pub async fn address(cx: &Cx, Form(form): Form<AddressForm>) -> Result<SeeOther>
             None,
         )))
     };
-    let waits = waiting_about(
-        db,
-        access.tenant_id(),
-        KIND_ADS_ADDRESS,
-        &campaign_subject(kind, &country),
-    )
-    .await
-    .map_err(failed)?;
-    if waits.is_some() {
-        return refused("ad_address_waits");
-    }
     let draft = match draft(store, access.tenant_id(), (kind, &country), None)
         .await
         .map_err(failed)?
@@ -71,6 +59,14 @@ pub async fn address(cx: &Cx, Form(form): Form<AddressForm>) -> Result<SeeOther>
         }
         Err(not) => return refused(not.code()),
     };
+    let (_, today) = &draft.values[0];
+    if waits(db, access.tenant_id(), &draft.subject_id, today, now())
+        .await
+        .map_err(failed)?
+        .is_some()
+    {
+        return refused("ad_address_waits");
+    }
     let prepared =
         crate::proposals::prepare(store, access.tenant_id(), &access.user_id, draft, now()).await;
     match prepared {

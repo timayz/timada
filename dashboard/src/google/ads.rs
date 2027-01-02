@@ -928,8 +928,9 @@ impl Google {
         }))
     }
 
-    /// The ads of the campaign `campaign_id` that were not removed: each
-    /// by its resource name, with where it leads. One question.
+    /// The ads of the campaign `campaign_id` that were not removed, nor
+    /// their ad group: each by its resource name, with where it leads. One
+    /// question.
     pub async fn ads_campaign_ads(
         &self,
         access_token: &str,
@@ -944,7 +945,7 @@ impl Google {
                 &format!(
                     "SELECT ad_group_ad.ad.resource_name, ad_group_ad.ad.final_urls \
                      FROM ad_group_ad WHERE campaign.id = {campaign_id} \
-                     AND ad_group_ad.status != 'REMOVED'"
+                     AND ad_group_ad.status != 'REMOVED' AND ad_group.status != 'REMOVED'"
                 ),
             )
             .await?;

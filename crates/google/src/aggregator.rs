@@ -568,6 +568,16 @@ pub enum Campaign {
         proposal_id: String,
         set_by: String,
     },
+    /// The same, for an address the member who approved typed in place of
+    /// `instead_of`, where the shop would have sent the ad that day: it is
+    /// theirs, and nobody offers to lead the ad there again while the shop
+    /// would still send it there.
+    AdAddressChosen {
+        final_url: String,
+        instead_of: String,
+        proposal_id: String,
+        chosen_by: String,
+    },
 }
 
 /// The countries a shop has a campaign in, kind by kind: what finds its

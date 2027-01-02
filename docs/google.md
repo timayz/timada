@@ -533,19 +533,23 @@ leads to the address the shop had for the campaign's country the day the
 campaign was created (`campaigns::address_today`): `/en?country=GB` while
 the shop has no address for the United Kingdom, `/en-gb` once it has. An
 ad made before keeps the first one. It still works (the country is named,
-so the prices are the country's), but the pages of `/en-gb` are the ones
-worded for that country, and the ones its feed lists.
+so the prices are the country's), and the storefront sends its visitors on
+to `/en-gb`: led there itself, the ad spares them the detour, and Google
+reads the page it advertises.
 
 - **Kept.** The campaign's stream records the address with the campaign
   (`Campaign::AdAddressSet`, written beside `CampaignCreated`), and the
-  campaigns page shows it (*Ad leads to*). A campaign made before this was
-  kept holds none.
+  campaigns page shows it (*Ad led to, by timada*): what timada last set, not
+  what a member set at Google Ads since. A campaign made before this was
+  kept holds none. One found at Google Ads under its name, and taken as this
+  one, is kept with where its ad leads there.
 - **Told.** When the address the shop would send the ad to today is not
   the one kept (the country got an address of its own under *Languages*,
   or lost it, or the storefront's address moved), the country's campaigns
   page says so on the campaign's card, with both addresses. A campaign
   that holds none is told the same way: nobody knows where its ad leads
-  until it is read.
+  until it is read. One that shows in several countries, made before each
+  had its own, is not: no one address is theirs all.
 - **Changed through a proposal.** *Prepare the change* (`ads:manage`)
   prepares a proposal of the kind `ads_address` about the campaign, its
   one field the address (`dashboard/src/campaigns/address.rs`); an agent
@@ -565,7 +569,9 @@ worded for that country, and the ones its feed lists.
 - **Out of date** when the shop changed its addresses again while the
   proposal waited (`/en-gb` taken off, the storefront moved): the ad would
   be led where the shop no longer is. An address the member types while
-  approving is theirs to choose.
+  approving is theirs to choose (`Campaign::AdAddressChosen`, with the one it
+  stands in place of): the page offers the change again only once the shop
+  would send the ad elsewhere than on that day.
 - Nothing is changed on its own: a country's address moving prepares
   nothing, the page and `ads_report` (`ad_would_lead_to`) say it until a
   member or an agent prepares the change.

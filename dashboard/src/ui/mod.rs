@@ -406,6 +406,12 @@ pub fn describe_error(code: &str) -> &'static str {
             "An ad leads to a web address, as https://shop.example/en-gb."
         }
         "ad_address_same" => "The ad already leads where the shop would send it today.",
+        "ad_address_none" => {
+            "The shop has not said where its shoppers find it: give its address first."
+        }
+        "ad_address_several_countries" => {
+            "This campaign shows in several countries, each with its own address: give each country a campaign of its own."
+        }
         "ad_address_waits" => {
             "The change is prepared already and waits for an answer, under Proposals."
         }

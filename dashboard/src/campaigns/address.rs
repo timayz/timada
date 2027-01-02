@@ -14,7 +14,10 @@
 //! Google looks at an ad again once where it leads changed: the proposal
 //! says so. Only the ads that lead where the campaign says they do are
 //! changed: one a member led elsewhere at Google Ads, to a page of a sale
-//! say, is theirs. A campaign made before its address was kept holds none:
+//! say, is theirs, and so is an address the member typed while approving: it
+//! is told again only once the shop would send the ad elsewhere than on the
+//! day they chose. A campaign that shows in several countries, made before
+//! each had its own, has no one address to be led to. A campaign made before its address was kept holds none:
 //! the page offers the same proposal, which reads the ad at Google Ads and
 //! changes it only where it leads elsewhere.
 //!
@@ -28,10 +31,11 @@ use timada_google::{
     ACCESS_ADS, CAMPAIGN_BRAND, CAMPAIGN_DEMAND, CAMPAIGN_LANGUAGE, CampaignState,
     campaign_of_subject, campaign_subject, normalize_ad_address,
 };
-use timada_proposals::{KIND_ADS_ADDRESS, ProposalState};
+use timada_proposals::{KIND_ADS_ADDRESS, ProposalState, waiting_about_subject};
 
 use super::{Made, address_today, asked, connections, held, kind_label, refused, said};
 use crate::cluster::Executor;
+use crate::db::Db;
 use crate::google::Google;
 use crate::proposals::{Draft, Subject};
 
@@ -41,6 +45,9 @@ pub const FINAL_URL: &str = "final_url";
 /// What the proposal is marked with: the person who answers reads it
 /// before approving.
 pub const REVIEW_WARNING: &str = "Changing where an ad leads sends it back to Google's review: it may stop showing until Google has looked at it again, usually within a day.";
+
+/// How many of the proposals that wait about a campaign are looked at.
+const WAITING_READ: i64 = 20;
 
 /// Whether a campaign of `kind` has one ad of its own, which leads to the
 /// shop: a Shopping campaign's ads lead to the products, by the feed.
@@ -67,24 +74,40 @@ pub struct Drift {
     pub today: String,
 }
 
+impl Drift {
+    /// Whether the shop has pages worded for the campaign's country, which
+    /// `today` leads to (`/en-gb`), rather than the ones of a language with
+    /// the country named (`/en?country=GB`).
+    pub fn to_own_pages(&self, language: &str, country: &str) -> bool {
+        self.today
+            .ends_with(&format!("/{language}-{}", country.to_ascii_lowercase()))
+    }
+}
+
 /// Whether the ad of `campaign`, which stands for `country`, leads
 /// elsewhere than the shop would send it today, or nobody kept where it
-/// leads: `None` when it leads there, for a campaign with no ad of its
-/// own, and for a shop that has no address.
+/// leads: `None` when it leads there, when a member chose another address
+/// over that one, for a campaign with no ad of its own or that shows in
+/// several countries, and for a shop that has no address.
 pub async fn drift(
     store: &Executor,
     tenant_id: &str,
     campaign: &CampaignState,
     country: &str,
 ) -> anyhow::Result<Option<Drift>> {
-    if !has_address(&campaign.kind) {
+    if !has_address(&campaign.kind) || campaign.countries().len() > 1 {
         return Ok(None);
     }
     let language = campaign.setting(CAMPAIGN_LANGUAGE);
     let Some(today) = address_today(store, tenant_id, language, country).await? else {
         return Ok(None);
     };
-    Ok((campaign.ad_address != today).then(|| Drift {
+    // The country the shop is home to is not named in its address: an ad
+    // that names it still leads to the very same page.
+    let same = campaign.ad_address == today
+        || campaign.ad_address == format!("{today}?country={country}")
+        || campaign.ad_address_instead_of == today;
+    Ok((!same).then(|| Drift {
         held: campaign.ad_address.clone(),
         today,
     }))
@@ -117,8 +140,13 @@ pub async fn subject(
 pub enum NotPrepared {
     /// The shop has no such campaign, or it has no ad of its own.
     NoCampaign,
-    /// The ad leads where the shop would send it today.
+    /// The ad leads where the shop would send it today, or where a member
+    /// chose over that.
     Same,
+    /// The shop has not said where shoppers find it: nowhere to send an ad.
+    NoAddress,
+    /// The campaign shows in several countries, each with its address.
+    SeveralCountries,
 }
 
 impl NotPrepared {
@@ -126,6 +154,8 @@ impl NotPrepared {
         match self {
             Self::NoCampaign => "google_invalid_campaign",
             Self::Same => "ad_address_same",
+            Self::NoAddress => "ad_address_none",
+            Self::SeveralCountries => "ad_address_several_countries",
         }
     }
 }
@@ -142,10 +172,22 @@ pub async fn draft(
         return Ok(Err(NotPrepared::NoCampaign));
     };
     let Some(drift) = drift(store, tenant_id, &campaign, country).await? else {
-        return Ok(Err(if has_address(kind) {
-            NotPrepared::Same
-        } else {
+        return Ok(Err(if !has_address(kind) {
             NotPrepared::NoCampaign
+        } else if campaign.countries().len() > 1 {
+            NotPrepared::SeveralCountries
+        } else if address_today(
+            store,
+            tenant_id,
+            campaign.setting(CAMPAIGN_LANGUAGE),
+            country,
+        )
+        .await?
+        .is_none()
+        {
+            NotPrepared::NoAddress
+        } else {
+            NotPrepared::Same
         }));
     };
     let mut facts = vec![("Campaign".to_owned(), campaign.name.clone())];
@@ -178,6 +220,33 @@ pub async fn draft(
         facts,
         ..Draft::default()
     }))
+}
+
+/// The proposal that waits to lead the ad of the campaign `subject_id` to
+/// `today`, and may still be approved at `now` (unix seconds): one prepared
+/// for another address, or past its date, leads it nowhere.
+pub async fn waits(
+    db: &Db,
+    tenant_id: &str,
+    subject_id: &str,
+    today: &str,
+    now: u64,
+) -> anyhow::Result<Option<String>> {
+    Ok(
+        waiting_about_subject(db, tenant_id, subject_id, WAITING_READ)
+            .await?
+            .into_iter()
+            .find(|row| {
+                row.kind == KIND_ADS_ADDRESS
+                    && !row.is_expired(now)
+                    && row
+                        .changes
+                        .0
+                        .iter()
+                        .any(|change| change.field == FINAL_URL && change.after == today)
+            })
+            .map(|row| row.id),
+    )
 }
 
 /// Whether `address` is one of the shop at `shop`: its own address, or a
@@ -319,10 +388,23 @@ pub async fn apply(
             return refused(said(&fault));
         }
     }
-    match connections
-        .record_ad_address(&proposal.answered_by, &campaign.id, after, &proposal.id)
-        .await
-    {
+    // An address the member typed in place of the shop's is their choice,
+    // and kept as one: the page does not offer the shop's again.
+    let language = campaign.setting(CAMPAIGN_LANGUAGE);
+    let today = address_today(store, tenant_id, language, country)
+        .await?
+        .unwrap_or_default();
+    let (by, id) = (proposal.answered_by.as_str(), campaign.id.as_str());
+    let recorded = if proposal.edited && after != today {
+        connections
+            .record_chosen_ad_address(by, id, after, &today, &proposal.id)
+            .await
+    } else {
+        connections
+            .record_ad_address(by, id, after, &proposal.id)
+            .await
+    };
+    match recorded {
         Ok(_) => {
             tracing::info!(tenant = %tenant_id, %kind, %country, campaign = %campaign_id, changed = led.len(), by_hand = by_hand.len(), "a campaign's ad leads to another address");
             Ok(Made::Done)

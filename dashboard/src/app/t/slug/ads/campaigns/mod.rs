@@ -37,7 +37,7 @@ use timada_google::{
     CAMPAIGN_TABLET, CAMPAIGN_WINNERS, MAX_CAMPAIGN_AD_GROUPS, SETTLE_DAYS, START_LIVE,
     START_PAUSED, campaign_subject,
 };
-use timada_proposals::{KIND_ADS_ADDRESS, KIND_ADS_CAMPAIGN, waiting_about};
+use timada_proposals::{KIND_ADS_CAMPAIGN, waiting_about};
 use timada_tenancy::{PERMISSION_ADS_MANAGE, PERMISSION_ORDERS_READ};
 use topcoat::{
     Result,
@@ -125,7 +125,10 @@ struct Elsewhere {
     /// Where it leads, as kept; empty for a campaign made before it was.
     held: String,
     today: String,
-    /// The proposal that waits to change it, once one was prepared.
+    /// Whether `today` is pages worded for the country.
+    own_pages: bool,
+    /// The proposal that waits to lead it to `today`, once one was
+    /// prepared.
     waiting: Option<String>,
 }
 
@@ -325,14 +328,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                     .map_err(failed)?
                 {
                     Some(drift) => Some(Elsewhere {
-                        waiting: waiting_about(
+                        waiting: crate::campaigns::address::waits(
                             db,
                             access.tenant_id(),
-                            KIND_ADS_ADDRESS,
                             &campaign_subject(kind, &country),
+                            &drift.today,
+                            now,
                         )
                         .await
                         .map_err(failed)?,
+                        own_pages: drift.to_own_pages(held.setting(CAMPAIGN_LANGUAGE), &country),
                         held: drift.held,
                         today: drift.today,
                     }),
@@ -513,7 +518,7 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                 fact(term: "Language", attrs: attributes! { data-campaign-language="" }, (&created.language))
                             }
                             if !created.ad_address.is_empty() {
-                                fact(term: "Ad leads to", attrs: attributes! { data-campaign-address="" }, (&created.ad_address))
+                                fact(term: "Ad led to, by timada", attrs: attributes! { data-campaign-address="" }, (&created.ad_address))
                             }
                             fact(
                                 term: "Status",
@@ -573,7 +578,11 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                                     } else {
                                         "Its ad leads to " (&elsewhere.held) ", the address the shop had for " (&country) " when the campaign was made. Today the shop would send it to "
                                         <span class="font-medium" data-campaign-address-today="">(&elsewhere.today)</span>
-                                        ": the pages worded for the country, and the ones its feed lists."
+                                        (if elsewhere.own_pages {
+                                            ", the pages worded for the country. The storefront sends visitors on there already: led there itself, the ad spares them the detour, and Google reads the page it advertises."
+                                        } else {
+                                            "."
+                                        })
                                     }
                                     " Google looks at an ad again once where it leads changed."
                                     if let Some(waiting) = &elsewhere.waiting {
