@@ -74,6 +74,17 @@ pub const KIND_MARKET: &str = "market";
 /// fields `price`, or `price:{variant id}` for each variant; an empty
 /// value leaves the thing to the country's rule.
 pub const KIND_COUNTRY_PRICE: &str = "country_price";
+/// What a sale to a country costs the shop where that is not its usual:
+/// its subject is the country's two letters, its fields the costs the
+/// Costs page asks of a country, each empty for the shop's usual.
+pub const KIND_COUNTRY_COSTS: &str = "country_costs";
+/// What the shop tells the crawlers that gather pages to train AI models:
+/// its subject is [`SUBJECT_SHOP`], its one field the choice.
+pub const KIND_CRAWLERS: &str = "crawlers";
+/// One more language the storefront is read in, or one worded for a
+/// country (`en-gb`): its subject is the language's code, its one field
+/// whether the shop is read in it.
+pub const KIND_LANGUAGE: &str = "language";
 
 /// What a product says in one of the shop's other languages: its subject
 /// is the product and the language ([`translation_subject`]), its fields
@@ -150,7 +161,7 @@ pub fn translated(subject_id: &str) -> Option<(&str, &str)> {
 }
 
 /// Every kind a proposal can be of.
-pub const KINDS: [&str; 28] = [
+pub const KINDS: [&str; 31] = [
     KIND_PRODUCT,
     KIND_CATEGORY,
     KIND_NEW_CATEGORY,
@@ -172,6 +183,9 @@ pub const KINDS: [&str; 28] = [
     KIND_PRICING_RULE,
     KIND_MARKET,
     KIND_COUNTRY_PRICE,
+    KIND_COUNTRY_COSTS,
+    KIND_CRAWLERS,
+    KIND_LANGUAGE,
     KIND_PRODUCT_TRANSLATION,
     KIND_CATEGORY_TRANSLATION,
     KIND_PAGE_TRANSLATION,
@@ -193,6 +207,12 @@ pub const FIELD_PRICE: &str = "price";
 /// What the field of one variant's price starts with; the variant's id
 /// follows ([`variant_price_field`]).
 pub const VARIANT_PRICE_PREFIX: &str = "price:";
+/// The price a reduction on a product sold as is is shown against, struck
+/// through beside its price (`24.90`); empty for none.
+pub const FIELD_COMPARE_AT: &str = "compare_at";
+/// What the field of the same for one variant starts with; the variant's
+/// id follows ([`variant_compare_at_field`]).
+pub const VARIANT_COMPARE_AT_PREFIX: &str = "compare_at:";
 
 /// The categories a product is filed under, by id, in the ids' order, a
 /// comma and a space apart; empty for none.
@@ -280,6 +300,25 @@ pub fn priced_variant(field: &str) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+/// The field of the price a reduction on the variant `variant_id` is shown
+/// against.
+pub fn variant_compare_at_field(variant_id: &str) -> String {
+    format!("{VARIANT_COMPARE_AT_PREFIX}{variant_id}")
+}
+
+/// The variant whose crossed-out price a field holds, when it is one's.
+pub fn compared_variant(field: &str) -> Option<&str> {
+    field
+        .strip_prefix(VARIANT_COMPARE_AT_PREFIX)
+        .filter(|id| !id.is_empty())
+}
+
+/// Whether a field holds a price a reduction is shown against: a
+/// product's own, or a variant's.
+pub fn is_compare_at(field: &str) -> bool {
+    field == FIELD_COMPARE_AT || compared_variant(field).is_some()
+}
+
 /// The field of the place of the variant `variant_id` in its product.
 pub fn variant_field(variant_id: &str) -> String {
     format!("{VARIANT_PREFIX}{variant_id}")
@@ -323,6 +362,7 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
             PRODUCT_FIELDS.contains(&field)
                 || PRODUCT_STRUCTURE_FIELDS.contains(&field)
                 || priced_variant(field).is_some()
+                || is_compare_at(field)
                 || placed_variant(field).is_some()
                 || described_picture(field).is_some()
                 || attributed(field).is_some_and(|name| name.chars().count() <= MAX_FIELD_LEN)
@@ -331,7 +371,9 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
             CATEGORY_FIELDS.contains(&field) || CATEGORY_STRUCTURE_FIELDS.contains(&field)
         }
         KIND_NEW_CATEGORY => NEW_CATEGORY_FIELDS.contains(&field),
-        KIND_COUNTRY_PRICE => field == FIELD_PRICE || priced_variant(field).is_some(),
+        KIND_COUNTRY_PRICE => {
+            field == FIELD_PRICE || priced_variant(field).is_some() || is_compare_at(field)
+        }
         KIND_STUDY_LINK => field == FIELD_LINK,
         KIND_WORDS => worded(field).is_some_and(|term| term.chars().count() <= MAX_WORD_LEN),
         KIND_SHIPPING_NAMES => named_method(field).is_some_and(|id| id.len() <= MAX_FIELD_LEN),
@@ -359,6 +401,9 @@ pub fn is_field_of(kind: &str, field: &str) -> bool {
         | KIND_PAGE
         | KIND_PRICING_RULE
         | KIND_MARKET
+        | KIND_COUNTRY_COSTS
+        | KIND_CRAWLERS
+        | KIND_LANGUAGE
         | KIND_PRODUCT_TRANSLATION
         | KIND_CATEGORY_TRANSLATION
         | KIND_PAGE_TRANSLATION

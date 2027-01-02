@@ -12,7 +12,7 @@ use crate::market::{
     MIN_MARKET_MULTIPLIER_BPS, Market, PriceBasis, PriceEnding, WorkedPrices, country_price_id,
     markets_id,
 };
-use crate::value_object::{MAX_AMOUNT_CENTS, normalize_currency};
+use crate::value_object::{MAX_AMOUNT_CENTS, PriceTrail, normalize_currency};
 
 use super::Command;
 
@@ -127,6 +127,10 @@ pub struct CountryPriceState {
     /// Whether the prices worked out came from the supplier's cost for the
     /// country (`WorkedFromCost`), not from the shop's own prices.
     pub from_cost: bool,
+    /// What each thing cost in the country, change after change: what a
+    /// reduction there is measured from
+    /// ([`compare_at_ceiling`](Self::compare_at_ceiling)).
+    pub trails: Vec<(Option<String>, PriceTrail)>,
 }
 
 impl CountryPriceState {
@@ -163,13 +167,38 @@ impl CountryPriceState {
         amounts
     }
 
-    /// The most a reduced price of the thing may be said to come down
-    /// from in the country: the price it was shown crossed out while a
-    /// reduction was already on, else the price it was shown. `None` for a
-    /// thing the country was never shown a price for.
-    pub fn shown_before(&self, variant_id: Option<&str>) -> Option<u64> {
-        self.amount_of(variant_id)
-            .map(|shown| shown.compare_at_cents.unwrap_or(shown.amount_cents))
+    /// The most a reduction on the thing may be measured from in the
+    /// country, once it costs `amount_cents` there from `at` (unix seconds)
+    /// on. While a reduction is on there, the price it is measured from;
+    /// else the lowest the country was shown over the thirty days before
+    /// that price began, as the shop's own price is held to
+    /// ([`PriceTrail`]). The price it has already is no new one, so a
+    /// reduction may be announced after the price was lowered.
+    ///
+    /// Only what shoppers could pay counts: nothing before `on_sale_since`,
+    /// when the product was first on sale
+    /// ([`ProductState::on_sale_since`](super::ProductState::on_sale_since);
+    /// `None` for one that never was), though a draft has its prices in
+    /// each country from the day it is priced. `amount_cents` itself when
+    /// the country was shown nothing else: there is no reduction to
+    /// announce. `None` for a thing the country holds no price for.
+    pub fn compare_at_ceiling(
+        &self,
+        variant_id: Option<&str>,
+        amount_cents: u64,
+        at: u64,
+        on_sale_since: Option<u64>,
+    ) -> Option<u64> {
+        if let Some(measured_from) = self.amount_of(variant_id)?.compare_at_cents {
+            return Some(measured_from);
+        }
+        let lowest = self
+            .trails
+            .iter()
+            .find(|(thing, _)| thing.as_deref() == variant_id)
+            .zip(on_sale_since)
+            .and_then(|((_, trail), since)| trail.since(since).lowest_before(amount_cents, at));
+        Some(lowest.unwrap_or(amount_cents))
     }
 
     /// Whether a person typed the thing's price.
@@ -187,7 +216,28 @@ impl CountryPriceState {
             self.by_hand.clear();
             self.basis = None;
             self.from_cost = false;
+            self.trails.clear();
             self.currency = currency.to_owned();
+        }
+    }
+
+    /// Notes what each thing costs in the country from `at` on.
+    fn note(&mut self, at: u64) {
+        let amounts = self.amounts();
+        for (thing, trail) in &mut self.trails {
+            let amount = amounts.iter().find(|amount| amount.variant_id == *thing);
+            trail.record(at, amount.map(|amount| amount.amount_cents));
+        }
+        for amount in amounts {
+            if !self
+                .trails
+                .iter()
+                .any(|(thing, _)| *thing == amount.variant_id)
+            {
+                let mut trail = PriceTrail::default();
+                trail.record(at, Some(amount.amount_cents));
+                self.trails.push((amount.variant_id, trail));
+            }
         }
     }
 }
@@ -218,6 +268,7 @@ async fn on_worked_from_cost(
     state.worked = event.data.amounts.to_vec();
     state.basis = Some(event.data.basis.clone());
     state.from_cost = true;
+    state.note(event.timestamp);
     Ok(())
 }
 
@@ -233,6 +284,7 @@ async fn on_worked_out(
     state.worked = event.data.amounts.to_vec();
     state.basis = Some(event.data.basis.clone());
     state.from_cost = false;
+    state.note(event.timestamp);
     Ok(())
 }
 
@@ -246,6 +298,7 @@ async fn on_set_by_hand(
     state.country = event.data.country.to_owned();
     state.turn_to(&event.data.currency);
     state.by_hand = typed(&state.by_hand, &event.data.prices);
+    state.note(event.timestamp);
     Ok(())
 }
 

@@ -15,7 +15,6 @@
 
 use std::collections::BTreeMap;
 
-use timada_core::languages::language_name;
 use timada_proposals::aggregator::Change;
 use timada_proposals::{
     KIND_SHIPPING_NAMES, KIND_WORDS, ProposalState, method_field, named_method, word_field, worded,
@@ -28,7 +27,7 @@ use crate::campaigns::{Made, refused};
 use crate::cluster::Executor;
 use crate::proposals::Subject;
 use crate::shop_setup::NotTaken;
-use crate::translating::is_other_language;
+use crate::translating::is_worded_language;
 
 /// Whether `kind` is one this module reads and applies.
 pub fn is_kind(kind: &str) -> bool {
@@ -82,7 +81,10 @@ pub fn normalized(kind: &str, value: &str) -> Result<String, NotTaken> {
 
 /// What the list calls a proposal of `what` for `language`.
 fn named(what: &str, language: &str) -> String {
-    format!("{what} ({})", language_name(language).unwrap_or(language))
+    format!(
+        "{what} ({})",
+        timada_core::languages::wording_name(language)
+    )
 }
 
 /// What `language` reads for each of `terms`, as the subject of a proposal
@@ -94,7 +96,7 @@ pub async fn words_subject(
     language: &str,
     terms: &[String],
 ) -> anyhow::Result<Option<Subject>> {
-    if !is_other_language(store, tenant_id, language).await? {
+    if !is_worded_language(store, tenant_id, language).await? {
         return Ok(None);
     }
     let held = timada_catalog::Command::new(store.clone(), tenant_id)
@@ -146,7 +148,7 @@ pub async fn subject(
         };
         return words_subject(store, tenant_id, language, &terms).await;
     }
-    if kind != KIND_SHIPPING_NAMES || !is_other_language(store, tenant_id, language).await? {
+    if kind != KIND_SHIPPING_NAMES || !is_worded_language(store, tenant_id, language).await? {
         return Ok(None);
     }
     let orders = timada_orders::Command::new(store.clone(), tenant_id);

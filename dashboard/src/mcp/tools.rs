@@ -102,6 +102,12 @@ impl Tool {
                         "The new price, as 19.90, in the product's currency.",
                     ),
                     (
+                        "compare_at",
+                        "string",
+                        false,
+                        "The price a reduction is shown against, as 24.90; empty announces none. Refused when not above the price, or above the lowest the thing was on sale at in the thirty days before its current price.",
+                    ),
+                    (
                         "meta_title",
                         "string",
                         false,
@@ -183,19 +189,19 @@ impl Tool {
                         "name",
                         "string",
                         false,
-                        "A product's or a category's name in the language. Needed the first time a thing is worded there.",
+                        "A product's or a category's name in the language. Needed the first time a thing is worded there, but for a country's wording (en-gb), which reads its language's where it says none.",
                     ),
                     (
                         "title",
                         "string",
                         false,
-                        "A page's or an article's title in the language. Needed the first time it is worded there.",
+                        "A page's or an article's title in the language. Needed the first time it is worded there, but for a country's wording (en-gb), which reads its language's where it says none.",
                     ),
                     (
                         "slug",
                         "string",
                         false,
-                        "What its address goes by in the language, as people there search it: lowercase words joined by hyphens. Left out, the name gives it. A page has none.",
+                        "What its address goes by in the language, as people there search it: lowercase words joined by hyphens. Left out, the name gives it. A page has none, nor has a country's wording (en-gb), which goes by its language's.",
                     ),
                     (
                         "description",
@@ -554,6 +560,20 @@ pub const TOOLS: &[Tool] = &[
         arguments: &[SHOP],
     },
     Tool {
+        name: "country_settings",
+        description: "What a shop holds of its countries: the ones it prices apart, each with its currency, its multiplier, its ending and what its imported products start from (the shop's price, or what the supplier asks delivered there), and what a sale costs the shop beyond the goods, usually and in each country that says otherwise. What propose_pricing_rule with « country » and propose_country_costs prepare a change of.",
+        permissions: &[PERMISSION_PRODUCTS_READ],
+        writes: false,
+        arguments: &[SHOP],
+    },
+    Tool {
+        name: "storefront_settings",
+        description: "The languages a shop's storefront is read in (the main one, the others, and the ones worded for a country, as en-gb), and what its robots.txt tells the crawlers of AI companies. What propose_language and propose_crawlers prepare a change of.",
+        permissions: &[PERMISSION_PAGES_READ],
+        writes: false,
+        arguments: &[SHOP],
+    },
+    Tool {
         name: "list_studies",
         description: "The niche studies of the key's user, the latest first: name, country, verdict, keywords kept, search volume and break-even return.",
         permissions: &[],
@@ -762,7 +782,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_product_change",
-        description: "Prepares a change to a product for a person to approve: any of its name, description, search engines' title and description, price, the category it is filed under, the facts of its table (attributes) and what its pictures are said to show; or, with « country », what it costs in a country the shop prices apart. Nothing changes until it is approved. Give only the fields to change. A name or a description written through this tool is declared as written by a machine once approved, as Merchant Center asks; the merchant can take the mark off on the product's page.",
+        description: "Prepares a change to a product for a person to approve: any of its name, description, search engines' title and description, price, the price a reduction is shown against, the category it is filed under, the facts of its table (attributes) and what its pictures are said to show; or, with « country », what it costs in a country the shop prices apart, and the price a reduction is shown against there. Nothing changes until it is approved. Give only the fields to change. A name or a description written through this tool is declared as written by a machine once approved, as Merchant Center asks; the merchant can take the mark off on the product's page.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[
@@ -789,10 +809,16 @@ pub const TOOLS: &[Tool] = &[
                 "Its new price, as 19.90, in the product's currency. Only for a product sold as is. With « country »: what it costs there, in that country's currency, or empty to leave it to the country's rule again.",
             ),
             (
+                "compare_at",
+                "string",
+                false,
+                "The price a reduction is shown against, struck through beside the price, as 24.90; empty announces none. Only for a product sold as is (propose_product_changes takes a variant's). The shop refuses one that is not above the price, or above the lowest the product was on sale at in the thirty days before its current price: a reduction is measured from a price shoppers really had. With « country »: the same for the price typed there, above it and at most the lowest that country was shown over the thirty days before that price.",
+            ),
+            (
                 "country",
                 "string",
                 false,
-                "A country the shop prices apart, by its two letters, as GB: the change is the price typed for that country alone, which stands before the one its rule gives. Give « price » with it, and nothing else of the product.",
+                "A country the shop prices apart, by its two letters, as GB: the change is the price typed for that country alone, which stands before the one its rule gives. Give « price », « compare_at » or both with it, and nothing else of the product.",
             ),
             (
                 "variant_id",
@@ -823,7 +849,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_product_changes",
-        description: "Prepares the same kind of change for many products in one call, a hundred at most: prices (a product's, or each variant's), what search engines show, the category a product moves to, and the facts of its table. One proposal a product, all in one batch a person reads and answers together, with the reason said once. A product the shop would refuse is named under left_out and the others are prepared. A price that would sell below break-even, where the product's cost is known, is prepared but marked.",
+        description: "Prepares the same kind of change for many products in one call, a hundred at most: prices (a product's, or each variant's), the price a reduction is shown against, what search engines show, the category a product moves to, and the facts of its table. With « country »: the prices typed for that country alone, for many products at once. One proposal a product, all in one batch a person reads and answers together, with the reason said once. A product the shop would refuse is named under left_out and the others are prepared. A price that would sell below break-even, where the product's cost is known, is prepared but marked.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[
@@ -833,6 +859,12 @@ pub const TOOLS: &[Tool] = &[
                 "array",
                 true,
                 "One entry a product; one more a variant whose price changes.",
+            ),
+            (
+                "country",
+                "string",
+                false,
+                "A country the shop prices apart, by its two letters, as GB: every entry is then a price typed for that country (« price », « compare_at », « variant_id »), in its currency, and nothing else of the product. An empty price leaves the thing to the country's rule again.",
             ),
             REASON,
         ],
@@ -1344,7 +1376,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_pricing_rule",
-        description: "Two rules, by whether « country » is given. With « country » (the key needs products:read): prepares pricing that country apart, or changing how, for a person who may manage products to approve: its shoppers pay in « currency », and a price nobody typed is the shop's price in that currency × « multiplier », moved up to « ending »; once approved every product's price there is worked out again by it, the typed ones aside, and what is left out stays as it is (for a country not priced apart yet: its own currency, × 1.00, to the cent). Without « country » (the key needs aliexpress:manage): prepares how the shop prices what it imports, for a person who may manage its AliExpress settings to approve: the whole rule, replacing the one supplier_settings answers. price = cost × multiplier + plus, then rounded; a band prices the costs up to its « up_to_cost » that no lower band takes, « above » the costs past the last band (or every cost when there is no band). Once approved, what the shop imports next is priced by it, and each read of the supplier brings a linked product's price to the rule's when it sits further from it than the shop's price tolerance: say in the reason what it does to the prices already there.",
+        description: "Two rules, by whether « country » is given. With « country » (the key needs products:read): prepares pricing that country apart, or changing how, for a person who may manage products to approve: its shoppers pay in « currency », and a price nobody typed is the shop's price in that currency × « multiplier », moved up to « ending »; once approved every product's price there is worked out again by it, the typed ones aside, and what is left out stays as it is (for a country not priced apart yet: its own currency, × 1.00, to the cent). « basis » says what the products linked to a supplier's item start from there; « close » alone prepares closing the country, whose shoppers then pay the shop's own price again. country_settings gives the countries priced apart. Without « country » (the key needs aliexpress:manage): prepares how the shop prices what it imports, for a person who may manage its AliExpress settings to approve: the whole rule, replacing the one supplier_settings answers. price = cost × multiplier + plus, then rounded; a band prices the costs up to its « up_to_cost » that no lower band takes, « above » the costs past the last band (or every cost when there is no band). Once approved, what the shop imports next is priced by it, and each read of the supplier brings a linked product's price to the rule's when it sits further from it than the shop's price tolerance: say in the reason what it does to the prices already there.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE],
         writes: true,
         arguments: &[
@@ -1374,6 +1406,18 @@ pub const TOOLS: &[Tool] = &[
                 "With « country »: what a price worked out is moved up to: cent (as it falls), 90, 99, whole (a whole unit) or 9 (a whole unit ending in 9).",
             ),
             (
+                "basis",
+                "string",
+                false,
+                "With « country »: what the products linked to an item of the supplier's start from there: price (the shop's price, as every other product) or cost (what the supplier asks for the item delivered there, priced by the import rule, from each product's next read on). Left as it is when not given.",
+            ),
+            (
+                "close",
+                "boolean",
+                false,
+                "With « country », and nothing else of the rule: true prepares closing the country. Its shoppers pay the shop's own price again, in the shop's currency.",
+            ),
+            (
                 "above",
                 "object",
                 false,
@@ -1384,6 +1428,85 @@ pub const TOOLS: &[Tool] = &[
                 "array",
                 false,
                 "Up to 10 cost bands, each with « up_to_cost » (as 10.00) and its rule: « multiplier », « plus », « rounding ». None for one rule whatever the cost.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_country_costs",
+        description: "Prepares what a sale to one country costs the shop where that is not its usual, for a person who may manage products to approve: sending a parcel there, its border (an amount for one kind of item in a parcel, a share of the goods' worth, or both: a country that says one of the two says the whole of its border, and the shop's usual for the other no longer counts there), the payment fee there, and what turning the amount into the shop's currency costs. Amounts are in the currency of the shop's usual costs, which country_settings gives with what each country says already. Give only what changes: what is left out stays, and an empty value is the shop's usual again. Once approved, margins, break-evens and what the ads of that country are judged on count it.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "country",
+                "string",
+                true,
+                "The country's two letters, as GB.",
+            ),
+            (
+                "shipping",
+                "string",
+                false,
+                "What sending a parcel there costs, as 6.50.",
+            ),
+            (
+                "import",
+                "string",
+                false,
+                "What its border charges for one kind of item in a parcel, whatever it is worth, as 2.00. Given without « import_share », where the country has none either, its border takes no share.",
+            ),
+            (
+                "import_share",
+                "string",
+                false,
+                "What its border charges as a percentage of what the goods are worth, as 12. Given without « import », where the country has none either, its border takes no amount beside it.",
+            ),
+            (
+                "fee_percent",
+                "string",
+                false,
+                "The percentage the payment provider keeps of an amount paid from there, as 2.9.",
+            ),
+            (
+                "fee_fixed",
+                "string",
+                false,
+                "What it keeps of each payment whatever its amount, as 0.30.",
+            ),
+            (
+                "conversion",
+                "string",
+                false,
+                "The percentage turning the amount paid there into the shop's currency costs, as 2; empty where the country pays in the shop's currency.",
+            ),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_crawlers",
+        description: "Prepares what the storefront's robots.txt tells the crawlers that gather pages to train AI models, for a person who may manage the pages to approve: welcome, or kept out of the whole shop. It changes nothing for search engines nor for the crawlers an AI assistant sends to answer its user, which stay welcome: those are what bring visitors. storefront_settings gives the choice as it stands.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PAGES_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            ("training", "string", true, "« welcome » or « kept out »."),
+            REASON,
+        ],
+    },
+    Tool {
+        name: "propose_language",
+        description: "Prepares one more language the storefront is read in, for a person who may manage the pages to approve: a language (de), or one worded for a country (en-gb), which is one more set of addresses (/en-gb/…) search engines are told is that country's, and says only what the country says differently. Once approved the storefront shows it at once, whatever is left to write in it: its texts are then prepared with propose_translations, propose_words and propose_shipping_names, which take a country's wording as a language. Taking a language off stays a person's. storefront_settings gives the languages as they stand.",
+        permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PAGES_READ],
+        writes: true,
+        arguments: &[
+            SHOP,
+            (
+                "language",
+                "string",
+                true,
+                "The language's two letters, as de, or a language and a country, as en-gb.",
             ),
             REASON,
         ],
@@ -2609,7 +2732,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "list_proposals" => super::proposals::list(caller, tenant_id, arguments).await?,
         "withdraw_proposal" => super::proposals::withdraw(caller, tenant_id, arguments).await?,
         "propose_product_change" if is_given(arguments, "country") => {
-            let draft = super::markets::price_draft(caller, tenant_id, arguments).await?;
+            let draft = Box::pin(super::markets::price_draft(caller, tenant_id, arguments)).await?;
             proposed(caller, tenant_id, draft).await?
         }
         "propose_product_change" | "propose_category_change" => {
@@ -2624,6 +2747,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
                         FIELD_META_TITLE,
                         FIELD_META_DESCRIPTION,
                         FIELD_PRICE,
+                        timada_proposals::FIELD_COMPARE_AT,
                     ],
                 )
             } else {
@@ -2694,6 +2818,21 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
         "list_pages" => super::shop::pages(caller, tenant_id).await?,
         "get_page" => super::shop::page(caller, tenant_id, arguments).await?,
         "list_shipping" => super::shop::shipping(caller, tenant_id).await?,
+        // Each on the heap: the tools' own function is close to what a
+        // thread's stack holds.
+        "country_settings" => Box::pin(super::markets::settings(caller, tenant_id)).await?,
+        "storefront_settings" => Box::pin(super::shop::storefront(caller, tenant_id)).await?,
+        "propose_country_costs" => {
+            let draft = Box::pin(super::markets::costs_draft(caller, tenant_id, arguments)).await?;
+            proposed(caller, tenant_id, draft).await?
+        }
+        "propose_crawlers" => {
+            proposed(caller, tenant_id, super::shop::crawlers_draft(arguments)?).await?
+        }
+        "propose_language" => {
+            let draft = Box::pin(super::shop::language_draft(caller, tenant_id, arguments)).await?;
+            proposed(caller, tenant_id, draft).await?
+        }
         "propose_page" => proposed(caller, tenant_id, super::shop::page_draft(arguments)?).await?,
         "propose_shipping_method" => {
             let draft = super::shop::shipping_method_draft(arguments)?;
@@ -2736,7 +2875,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             let shop = shop.as_ref().expect("a tool that takes a shop");
             let draft = if is_given(arguments, "country") {
                 caller.holds(shop, PERMISSION_PRODUCTS_READ)?;
-                super::markets::rule_draft(caller, tenant_id, arguments).await?
+                Box::pin(super::markets::rule_draft(caller, tenant_id, arguments)).await?
             } else {
                 caller.holds(shop, PERMISSION_ALIEXPRESS_MANAGE)?;
                 super::shop::pricing_rule_draft(arguments)?
@@ -2792,7 +2931,7 @@ pub async fn call(caller: &Caller<'_>, name: &str, arguments: &Value) -> Result<
             super::translations::propose(caller, shop, arguments).await?
         }
         "propose_product_changes" => {
-            super::bulk::product_changes(caller, tenant_id, arguments).await?
+            Box::pin(super::bulk::product_changes(caller, tenant_id, arguments)).await?
         }
         "propose_category" => {
             let mut values = vec![(FIELD_NAME.to_owned(), needed(arguments, "name")?.to_owned())];

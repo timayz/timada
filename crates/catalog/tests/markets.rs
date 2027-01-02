@@ -290,6 +290,68 @@ async fn a_price_typed_for_a_country_stands_before_the_one_worked_out() {
     assert!(matches!(err, CatalogError::VariantNotFound));
 }
 
+/// A reduction in a country is measured from what its shoppers were asked
+/// over the thirty days before its price there began, as the shop's own
+/// is: also one announced after the price was lowered, and never from what
+/// a draft would have cost.
+#[tokio::test]
+async fn a_reduction_in_a_country_is_measured_from_what_it_was_shown() {
+    let cmd = command().await;
+    let mug = create_product(&cmd, "Blue Mug").await;
+    let id = mug.id.as_str();
+    cmd.price_product(ALICE, id, 4990, "EUR").await.unwrap();
+    cmd.open_market(ALICE, pounds()).await.unwrap();
+    // The most a reduction there is measured from, at a price of `cents`.
+    let most = async |cents: u64| {
+        let product = cmd.load_product(id).await.unwrap().unwrap();
+        let held = cmd.load_country_price(id, "GB").await.unwrap().unwrap();
+        held.compare_at_ceiling(None, cents, product.updated_at, product.on_sale_since(None))
+    };
+    let typed_at = async |cents: u64, compare_at_cents: Option<u64>| {
+        let price = HandPrice {
+            compare_at_cents,
+            ..typed(None, Some(cents))
+        };
+        cmd.set_country_prices(ALICE, id, "GB", &[price])
+            .await
+            .unwrap();
+    };
+
+    // A draft costs 43.90 £ there from the day it is priced, then 39.99 £:
+    // nobody was asked either.
+    assert!(work_out(&cmd, id, &pounds()).await);
+    typed_at(3999, None).await;
+    assert_eq!(most(2999).await, Some(2999));
+    // On sale: shoppers there pay 39.99 £, and never paid 43.90 £.
+    cmd.publish_product(ALICE, id).await.unwrap();
+    assert_eq!(most(2999).await, Some(3999));
+    // A price counts once it stood a second past the one it went on sale
+    // in: what the store's clock tells apart.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    // The price it has is no reduction of itself.
+    assert_eq!(most(3999).await, Some(3999));
+
+    // Lowered: a reduction said after is measured from 39.99 £ still, and
+    // a further one from the 29.99 £ asked since.
+    typed_at(2999, None).await;
+    assert_eq!(most(2999).await, Some(3999));
+    assert_eq!(most(2499).await, Some(2999));
+    // While one is on, it goes on from what it was measured from.
+    typed_at(2999, Some(3999)).await;
+    assert_eq!(most(2499).await, Some(3999));
+
+    let held = cmd.load_country_price(id, "GB").await.unwrap().unwrap();
+    assert_eq!(held.compare_at_ceiling(Some("nope"), 100, 0, Some(0)), None);
+    // In another currency since: nothing there was ever asked in it.
+    let euros = Market {
+        currency: "EUR".into(),
+        ..pounds()
+    };
+    cmd.open_market(ALICE, euros).await.unwrap();
+    typed_at(3499, None).await;
+    assert_eq!(most(2999).await, Some(3499));
+}
+
 #[tokio::test]
 async fn a_market_that_changes_currency_forgets_its_prices() {
     let cmd = command().await;

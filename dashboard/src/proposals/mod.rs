@@ -128,6 +128,12 @@ pub fn field_label(field: &str) -> String {
         FIELD_META_TITLE => "Search engines' title".to_owned(),
         FIELD_META_DESCRIPTION => "Search engines' description".to_owned(),
         FIELD_PRICE => "Price".to_owned(),
+        timada_proposals::FIELD_COMPARE_AT => {
+            "Price a reduction is shown against (empty: none)".to_owned()
+        }
+        _ if timada_proposals::compared_variant(field).is_some() => {
+            "Variant price a reduction is shown against (empty: none)".to_owned()
+        }
         timada_proposals::FIELD_LINK => "Niche study of the shop".to_owned(),
         FIELD_CATEGORIES => "Categories it is filed under (their ids)".to_owned(),
         FIELD_PARENT => "Category above it (its id)".to_owned(),
@@ -272,7 +278,7 @@ pub fn normalized(
             .map_err(|why| Refusal::Setup(why.0));
     }
     if crate::translating::is_kind(kind) {
-        return crate::translating::normalized(kind, field, value)
+        return crate::translating::normalized(kind, subject_id, field, value)
             .map_err(|why| Refusal::Setup(why.0));
     }
     if crate::wording::is_kind(kind) {
@@ -370,6 +376,11 @@ fn normalized_text(kind: &str, field: &str, value: &str) -> Result<String, Catal
         _ if field == FIELD_PRICE || priced_variant(field).is_some() => {
             Ok(format_amount(parse_amount(value)?))
         }
+        // Empty announces no reduction.
+        _ if product && timada_proposals::is_compare_at(field) => match value.trim() {
+            "" => Ok(String::new()),
+            typed => Ok(format_amount(parse_amount(typed)?)),
+        },
         _ => Ok(value.trim().to_owned()),
     }
 }
@@ -416,10 +427,19 @@ impl Subject {
                     .unwrap_or_default(),
             ),
         ]);
+        let compared = |cents: Option<u64>| cents.map(format_amount).unwrap_or_default();
+        values.insert(
+            timada_proposals::FIELD_COMPARE_AT.to_owned(),
+            compared(product.compare_at_cents),
+        );
         for variant in &product.variants {
             values.insert(
                 variant_price_field(&variant.id),
                 format_amount(variant.price.amount_cents),
+            );
+            values.insert(
+                timada_proposals::variant_compare_at_field(&variant.id),
+                compared(variant.compare_at_cents),
             );
             values.insert(variant_field(&variant.id), VARIANT_KEPT.to_owned());
         }
@@ -490,30 +510,65 @@ pub async fn subject(
     proposal_id: Option<&str>,
 ) -> anyhow::Result<Option<Subject>> {
     let catalog = &Catalog::new(store.clone(), tenant_id);
+    // Each kind's reading on the heap: preparing, approving and applying
+    // all hold this future, and a thread's stack holds theirs.
     match kind {
         KIND_ADS_BID | KIND_ADS_EXCLUSION | KIND_ADS_NEGATIVE_TERM => {
             crate::tuning::subject(store, tenant_id, kind, subject_id).await
         }
         kind if crate::promotions::is_kind(kind) => {
-            crate::promotions::subject(store, tenant_id, kind, subject_id, proposal_id).await
+            Box::pin(crate::promotions::subject(
+                store,
+                tenant_id,
+                kind,
+                subject_id,
+                proposal_id,
+            ))
+            .await
         }
         kind if crate::aliexpress::proposed::is_kind(kind) => {
-            crate::aliexpress::proposed::subject(store, tenant_id, subject_id).await
+            Box::pin(crate::aliexpress::proposed::subject(
+                store, tenant_id, subject_id,
+            ))
+            .await
         }
         kind if crate::replacements::proposed::is_kind(kind) => {
-            crate::replacements::proposed::subject(store, tenant_id, subject_id).await
+            Box::pin(crate::replacements::proposed::subject(
+                store, tenant_id, subject_id,
+            ))
+            .await
         }
         kind if crate::shop_setup::is_kind(kind) => {
-            crate::shop_setup::subject(store, tenant_id, kind, subject_id, proposal_id).await
+            Box::pin(crate::shop_setup::subject(
+                store,
+                tenant_id,
+                kind,
+                subject_id,
+                proposal_id,
+            ))
+            .await
         }
         kind if crate::market_proposals::is_kind(kind) => {
-            crate::market_proposals::subject(store, tenant_id, kind, subject_id).await
+            Box::pin(crate::market_proposals::subject(
+                store, tenant_id, kind, subject_id,
+            ))
+            .await
         }
         kind if crate::translating::is_kind(kind) => {
-            crate::translating::subject(store, tenant_id, kind, subject_id).await
+            Box::pin(crate::translating::subject(
+                store, tenant_id, kind, subject_id,
+            ))
+            .await
         }
         kind if crate::wording::is_kind(kind) => {
-            crate::wording::subject(store, tenant_id, kind, subject_id, proposal_id).await
+            Box::pin(crate::wording::subject(
+                store,
+                tenant_id,
+                kind,
+                subject_id,
+                proposal_id,
+            ))
+            .await
         }
         KIND_ADS_CAMPAIGN => {
             // One prepared before each country had its own names none:
@@ -858,6 +913,65 @@ async fn placed(
     Ok(())
 }
 
+/// Whether the shop would take the prices `changes` show a reduction of
+/// the product `product_id` against, as the command that writes one would
+/// (`set_compare_at`): above the price, and at most the lowest the thing
+/// was on sale at in the thirty days before its current price. Where the
+/// same proposal changes that price too, both are read as they will stand
+/// once it is written: a reduction the shop refuses is found before
+/// anything is, and the new price never goes on sale without it. Asked
+/// when a proposal is prepared, when it is approved with what the member
+/// typed, and once more before it is applied.
+async fn compared(
+    catalog: &Catalog,
+    product_id: &str,
+    changes: &[Change],
+) -> Result<(), CatalogError> {
+    // The one shown already stays, as the command that writes it says.
+    let asked: Vec<&Change> = changes
+        .iter()
+        .filter(|change| timada_proposals::is_compare_at(&change.field) && !change.after.is_empty())
+        .filter(|change| change.after != change.before)
+        .collect();
+    if asked.is_empty() {
+        return Ok(());
+    }
+    let Some(product) = catalog.load_product(product_id).await? else {
+        return Err(CatalogError::NotFound);
+    };
+    for change in asked {
+        let variant_id = timada_proposals::compared_variant(&change.field);
+        let compare_at = parse_amount(&change.after)?;
+        let price_field = match variant_id {
+            Some(variant_id) => variant_price_field(variant_id),
+            None => FIELD_PRICE.to_owned(),
+        };
+        let repriced = changes
+            .iter()
+            .find(|change| change.field == price_field)
+            .map(|change| parse_amount(&change.after))
+            .transpose()?;
+        let price = match repriced {
+            Some(price) => price,
+            None => product
+                .amount_of(variant_id)
+                .ok_or(CatalogError::NotPriced)?,
+        };
+        if compare_at <= price {
+            return Err(CatalogError::CompareAtNotAbove);
+        }
+        // The price it has already is no new one: restating it changes
+        // nothing of what a reduction is measured from.
+        let ceiling = product
+            .compare_at_ceiling_once(variant_id, price, crate::auth::now())
+            .ok_or(CatalogError::NoEarlierPrice)?;
+        if compare_at > ceiling {
+            return Err(CatalogError::CompareAtAboveEarlier);
+        }
+    }
+    Ok(())
+}
+
 /// What the shop said a product costs, with what a margin needs beside it:
 /// the VAT in a price, worked out for where the shop sells
 /// ([`crate::margins`]), and what a sale costs the shop beyond the goods.
@@ -1060,12 +1174,27 @@ pub async fn prepare_marked(
     if crate::market_proposals::is_kind(&draft.kind) {
         crate::market_proposals::whole(&draft.kind, &held, &changes)
             .map_err(|why| Refusal::Setup(why.0))?;
+        // Off the stack, which every kind's checks share.
+        Box::pin(crate::market_proposals::check(
+            store,
+            tenant_id,
+            &draft.kind,
+            &draft.subject_id,
+            &held,
+            &changes,
+        ))
+        .await?
+        .map_err(|why| Refusal::Setup(why.0))?;
     }
     if crate::translating::is_kind(&draft.kind) {
-        crate::translating::whole(&draft.kind, &held, &changes)
+        crate::translating::whole(&draft.kind, &draft.subject_id, &held, &changes)
             .map_err(|why| Refusal::Setup(why.0))?;
     }
     placed(store, tenant_id, &draft.kind, &draft.subject_id, &changes).await?;
+    if draft.kind == KIND_PRODUCT {
+        let catalog = Catalog::new(store.clone(), tenant_id);
+        Box::pin(compared(&catalog, &draft.subject_id, &changes)).await?;
+    }
     if crate::promotions::is_kind(&draft.kind) {
         crate::promotions::check(
             store,
@@ -1099,6 +1228,18 @@ pub async fn prepare_marked(
         let says = priced(store, tenant_id, &draft.subject_id, &changes).await?;
         warnings.extend(says.warnings);
         facts.extend(says.facts);
+    }
+    if crate::market_proposals::is_kind(&draft.kind) {
+        warnings.extend(
+            Box::pin(crate::market_proposals::marks(
+                store,
+                tenant_id,
+                &draft.kind,
+                &held,
+                &changes,
+            ))
+            .await?,
+        );
     }
     let id = Proposals::new(store.clone(), tenant_id)
         .prepare(
@@ -1184,6 +1325,10 @@ pub async fn approve(
             .await?;
         return Err(Refusal::OutOfDate);
     }
+    if proposal.kind == KIND_PRODUCT {
+        let catalog = Catalog::new(store.clone(), tenant_id);
+        Box::pin(compared(&catalog, &proposal.subject_id, &changes)).await?;
+    }
     if let Some(held) = held
         .as_ref()
         .filter(|_| crate::shop_setup::is_kind(&proposal.kind))
@@ -1197,12 +1342,22 @@ pub async fn approve(
     {
         crate::market_proposals::whole(&proposal.kind, held, &changes)
             .map_err(|why| Refusal::Setup(why.0))?;
+        Box::pin(crate::market_proposals::check(
+            store,
+            tenant_id,
+            &proposal.kind,
+            &proposal.subject_id,
+            held,
+            &changes,
+        ))
+        .await?
+        .map_err(|why| Refusal::Setup(why.0))?;
     }
     if let Some(held) = held
         .as_ref()
         .filter(|_| crate::translating::is_kind(&proposal.kind))
     {
-        crate::translating::whole(&proposal.kind, held, &changes)
+        crate::translating::whole(&proposal.kind, &proposal.subject_id, held, &changes)
             .map_err(|why| Refusal::Setup(why.0))?;
     }
     if crate::aliexpress::proposed::is_kind(&proposal.kind) {

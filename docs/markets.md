@@ -71,20 +71,23 @@ A typed price stands before the one worked out
 is shown against; worked out, it is the shop's by the same rule, kept while
 it stays above the price.
 
-**What is crossed out is never above what the country was shown until
-then** (`Market::work_out_after`, `CountryPriceState::shown_before`,
+**What is crossed out is never above what the country was shown
+before** (`Market::work_out_after`, `CountryPriceState::compare_at_ceiling`,
 #1106). The price and the one it is reduced from are both worked out at
 the day's rate and by today's rule, so a rate or a multiplier that moved
 since the country's prices were last worked out would cross out a price
 nobody there was ever asked: sold 548.90 kr at 11.00 kr a euro, a product
 reduced from 49.90 € to 39.90 € on a day at 11.50 would show 573.90 kr
 crossed out. It shows 548.90 kr: the lower of what the rule gives and what
-the country was shown, which is the price crossed out there while a
-reduction was already on, else the price itself. A reduction in the
-European Union is told against the lowest price of the thirty days before
-(directive 98/6/EC, art. 6a); the shop's own price is held to that by its
-`PriceTrail`, and this keeps a worked-out one from saying more than the
-shop's does. A country shown nothing yet (a market that opens, a new
+the country was shown. A reduction in the European Union is told against
+the lowest price of the thirty days before (directive 98/6/EC, art. 6a).
+The shop's own price is held to that by its `PriceTrail`, and each thing
+has one in each country: what the country was shown is the lowest it cost
+there over the thirty days before its price there began, or the price
+crossed out there while a reduction is on. So a reduction the shop says a
+day after it lowered its price shows in the country too. Only the time the
+product was on sale counts: a draft has its prices in each country from
+the day it is priced, and nobody was asked them. A country shown nothing yet (a market that opens, a new
 product) starts from what the rule gives. A price typed by hand is the
 merchant's to answer for.
 
@@ -371,13 +374,14 @@ other country gets the offer as the shop made it.
 
 ## Proposed
 
-Two kinds of [proposal](proposals.md) are about markets, read and applied
+Three kinds of [proposal](proposals.md) are about markets, read and applied
 by `dashboard/src/market_proposals.rs`:
 
 | Kind | About | Once approved |
 |---|---|---|
-| `market` | a country, by its two letters | it is priced apart by the rule proposed, or changes how (`open_market`): every price there nobody typed is worked out again |
-| `country_price` | a product in a market | the price is typed for the country (`set_country_prices`), or left to the rule again |
+| `market` | a country, by its two letters | it is priced apart by the rule proposed, or changes how (`open_market`): every price there nobody typed is worked out again. With `market_basis`, what its imported products start from is set too (`set_market_cost_basis`). Its three values empty, the market is closed (`close_market`) |
+| `country_price` | a product in a market | the price is typed for the country (`set_country_prices`), or left to the rule again; with `compare_at`, the price a reduction is shown against there |
+| `country_costs` | a country, by its two letters | what a sale there costs the shop where that is not its usual (`set_country_costs`): what the proposal leaves out stays, an empty value is the shop's usual again |
 
 An agent prepares the first with `propose_pricing_rule` and a `country`
 (what is left out stays as the market has it; a country not priced apart
@@ -392,8 +396,32 @@ answers, as a price proposed for the shop does (#1114). A price proposed for a
 country that is no market is refused: its rule comes first. Typing a price
 keeps the one a reduction is shown against while it is still above the new
 price. Preparing asks `products:read`, approving `products:manage`, as the
-Markets page and the "Prices by country" tab do. Closing a market stays a
-person's.
+Markets page and the "Prices by country" tab do.
+
+The same tool says what the country's imported products start from
+(`basis`: `price` or `cost`, [from the supplier's
+cost](#from-the-suppliers-cost)) and closes a market (`close`): a closing
+empties the market's values, is marked so a person answers it by itself,
+and the country then pays the shop's own price again.
+`propose_product_changes` with a `country` types the prices of many
+products there in one batch, each marked when it would lose money.
+
+A price a reduction is shown against in a country (`compare_at`) goes
+with a price typed there, above it, and a proposal is refused one above
+the lowest the country was shown for the thing over the thirty days before
+that price (`CountryPriceState::compare_at_ceiling`, the same reading as
+above), or while the product is not on sale. It may come with a lower
+price, or alone once the price was lowered. The tab lets a member type any
+price above; a proposal may only measure a reduction from a price the
+country's shoppers had.
+
+`propose_country_costs` prepares a country's costs (the Costs page's
+second card, [what a sale costs in a
+country](#what-a-sale-costs-and-leaves-in-a-country-970)); the shop's
+usual costs come first and stay a person's to say. A country that says one
+part of its border, an amount or a share, says the whole of it: a proposal
+that leaves the other part empty is marked when the shop's usual has one,
+which no longer counts there.
 
 ## A country's feed
 

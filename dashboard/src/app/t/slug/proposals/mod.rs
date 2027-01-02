@@ -264,6 +264,15 @@ pub fn subject_url(cx: &Cx, slug: &str, kind: &str, subject_id: &str) -> Option<
         timada_proposals::KIND_MARKET => {
             Some(href!(super::markets::index, slug: slug.to_owned()).resolve(cx))
         }
+        timada_proposals::KIND_COUNTRY_COSTS => {
+            Some(href!(super::costs::index, slug: slug.to_owned()).resolve(cx))
+        }
+        timada_proposals::KIND_CRAWLERS => {
+            Some(href!(super::crawlers::index, slug: slug.to_owned()).resolve(cx))
+        }
+        timada_proposals::KIND_LANGUAGE => {
+            Some(href!(super::languages::index, slug: slug.to_owned()).resolve(cx))
+        }
         timada_proposals::KIND_COUNTRY_PRICE => {
             let (product, _) = crate::market_proposals::priced_in(subject_id)?;
             Some(format!(

@@ -375,6 +375,30 @@ impl PriceTrail {
             .filter_map(|at| self.points[at].amount_cents)
             .min()
     }
+
+    /// [`lowest_before_current`](Self::lowest_before_current) once the thing
+    /// is on sale at `amount_cents` from `at` (unix seconds) on: what a
+    /// reduction that comes with a new price is measured from, asked before
+    /// that price is written. The price it has already is no new one.
+    pub fn lowest_before(&self, amount_cents: u64, at: u64) -> Option<u64> {
+        let mut trail = self.clone();
+        let at = trail.points.last().map_or(at, |last| at.max(last.at));
+        trail.record(at, Some(amount_cents));
+        trail.lowest_before_current()
+    }
+
+    /// The trail from `since` (unix seconds) on: what was over by then is
+    /// left out, what still stood counts from then.
+    pub fn since(&self, since: u64) -> Self {
+        let mut trail = Self::default();
+        for (at, point) in self.points.iter().enumerate() {
+            let over = self.points.get(at + 1).is_some_and(|next| next.at <= since);
+            if !over {
+                trail.record(point.at.max(since), point.amount_cents);
+            }
+        }
+        trail
+    }
 }
 
 /// The stream of the shop's shopping feed: one per tenant store.
@@ -1073,6 +1097,36 @@ mod tests {
         let mut draft = PriceTrail::default();
         draft.record(5, None);
         assert!(draft.points().is_empty());
+    }
+
+    #[test]
+    fn a_reduction_is_measured_before_the_price_it_comes_with_is_written() {
+        // 20 € for months, and 15 € to come.
+        let steady = trail(&[(100, Some(2000))]);
+        assert_eq!(steady.lowest_before(1500, 200 * DAY), Some(2000));
+        assert_eq!(steady.points().len(), 1, "nothing is noted");
+        // What it costs already is no new price.
+        assert_eq!(steady.lowest_before(2000, 200 * DAY), None);
+        let lowered = trail(&[(100, Some(2000)), (200, Some(1500))]);
+        assert_eq!(lowered.lowest_before(1500, 290 * DAY), Some(2000));
+        // A further one is measured from the days before it.
+        assert_eq!(lowered.lowest_before(1200, 210 * DAY), Some(1500));
+        // By a clock a little behind the last change, too.
+        assert_eq!(lowered.lowest_before(1200, 199 * DAY), Some(1500));
+        // Never on sale: nothing to compare with.
+        assert_eq!(trail(&[]).lowest_before(1500, 200 * DAY), None);
+    }
+
+    #[test]
+    fn a_trail_from_a_day_on_leaves_out_what_was_over_by_then() {
+        let all = trail(&[(100, Some(2000)), (150, Some(1800)), (200, Some(1500))]);
+        // From the 160th day: 20 € was over, 18 € still stood.
+        let later = all.since(160 * DAY);
+        assert_eq!(later, trail(&[(160, Some(1800)), (200, Some(1500))]));
+        assert_eq!(later.lowest_before_current(), Some(1800));
+        // From the day of the last price on, it is the only one.
+        assert_eq!(all.since(200 * DAY), trail(&[(200, Some(1500))]));
+        assert_eq!(all.since(0), all);
     }
 
     #[test]

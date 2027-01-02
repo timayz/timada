@@ -13,7 +13,7 @@ proposal means, and how it is applied, in `dashboard/src/proposals/`.
 
 | Field | What it says |
 |---|---|
-| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule`, `market` and `country_price` for [what a country priced apart pays](markets.md#proposed), and for [what a thing says in another language](#translations) `product_translation`, `category_translation`, `page_translation`, `article_translation`, `words` and `shipping_names`, and `order_replacement` for [what replaces goods of an order](#replacements-for-an-orders-goods) |
+| kind | What it is about: `product`, `category`, `new_category`, `ads_campaign`, `ads_bid`, `ads_exclusion`, `ads_negative_term`, and for [offers and discounts](#offers-and-discounts) `new_offer`, `new_discount`, `offer`, `discount`, `import` for [an item of the supplier's](#imports), `study_link` for a niche study the shop goes by, and for what the shop says of itself `shop_name`, `returns`, `new_shipping_method`, `new_page`, `page` and `pricing_rule`, `market`, `country_price` and `country_costs` for [what a country priced apart pays and costs](markets.md#proposed), `crawlers` and `language` for two choices of the storefront, and for [what a thing says in another language](#translations) `product_translation`, `category_translation`, `page_translation`, `article_translation`, `words` and `shipping_names`, and `order_replacement` for [what replaces goods of an order](#replacements-for-an-orders-goods) |
 | subject | The product's or the category's id; for a category to create, the category above it (empty for the top level) |
 | changes | The fields it changes (a product's texts and each variant's price at most), each with the value it held when the proposal was prepared (`before`) and the value it would take (`after`) |
 | reason | Why: the rule and the numbers it read, or the note of whoever prepared it |
@@ -25,7 +25,7 @@ The fields a kind may change:
 
 | Kind | Fields |
 |---|---|
-| `product` | `name`, `description`, `meta_title`, `meta_description`, `price`, and `price:{variant id}` for one variant. Where it sits and whether it stays: `categories` (the ids of the categories it is filed under, a comma apart), `variant:{variant id}` (`kept` to `(removed)`), `removed` (`no` to `yes`: archived for good). What it says of itself: `attribute:{name}` (a fact of its table, empty for none) and `alt:{picture id}` |
+| `product` | `name`, `description`, `meta_title`, `meta_description`, `price`, and `price:{variant id}` for one variant; `compare_at`, and `compare_at:{variant id}`, the price a reduction is shown against (empty for none), refused as the product's page refuses it: not above the price, or above the lowest the thing was on sale at in the thirty days before its current price. Where it sits and whether it stays: `categories` (the ids of the categories it is filed under, a comma apart), `variant:{variant id}` (`kept` to `(removed)`), `removed` (`no` to `yes`: archived for good). What it says of itself: `attribute:{name}` (a fact of its table, empty for none) and `alt:{picture id}` |
 | `category` | `name`, `description`, `body`, `meta_title`, `meta_description`. Where it sits and whether it stays: `parent` (the id of the category above it, empty for the top level), `ads` (`shown` or `kept out`), `questions` (blocks an empty line apart, a question then its answer, as its own form takes them), `removed` (`no` to `yes`: archived for good) |
 | `new_category` | `name`, `meta_title` |
 | `ads_campaign` | the campaign's settings (`name`, `daily_budget`, `bid`, `country`, `feed_label`, `language`, …); the subject is the kind of campaign (`shopping`, `brand`, `demand`) and its country. See [the first campaign](google.md#the-first-campaign-691) |
@@ -42,8 +42,11 @@ The fields a kind may change:
 | `new_page` | `page_title`, `page_body` (Markdown), `page_slug` (empty: from the title). No subject; the page is written as a draft |
 | `page` | `page_title`, `page_body`, `meta_title`, `meta_description`. The subject is the page's id |
 | `pricing_rule` | `pricing_rule`: how the shop prices what it imports, a line a cost band (`up to 10.00: x3.00 +0.00 round 90`), then `above: x1.30 +0.00 round 90` for the costs past them; `round` is `cent`, `90`, `99` or `whole`; empty for a shop that prices by hand. The subject is `shop`; approving asks `aliexpress:manage` |
-| `market` | `market_currency`, `market_multiplier` (as `1.10`), `market_ending` (`cent`, `90`, `99`, `whole` or `9`), all three once approved. The subject is the country's two letters; one that is no market yet is opened |
-| `country_price` | `price`, or `price:{variant id}` for a variant: what it costs in the country, typed, in the market's currency; empty leaves it to the country's rule. The subject is the product and the country, `{product id}:{country}` |
+| `market` | `market_currency`, `market_multiplier` (as `1.10`), `market_ending` (`cent`, `90`, `99`, `whole` or `9`), all three once approved, and `market_basis` (`price` or `cost`: what its imported products start from). The subject is the country's two letters; one that is no market yet is opened, and the three values empty close the market |
+| `country_price` | `price`, or `price:{variant id}` for a variant: what it costs in the country, typed, in the market's currency; empty leaves it to the country's rule. `compare_at`, or `compare_at:{variant id}`: the price a reduction is shown against there, above the price typed and at most the lowest the country was shown over the thirty days before it. The subject is the product and the country, `{product id}:{country}` |
+| `country_costs` | `cost_shipping`, `cost_import`, `cost_import_share` (a percentage), `cost_fee_percent`, `cost_fee_fixed`, `cost_conversion` (a percentage): what a sale to the country costs where that is not the shop's usual, each empty for the usual; but `cost_import` and `cost_import_share` are the two parts of one border, and one empty beside the other is nothing. The subject is the country's two letters |
+| `crawlers` | `training_crawlers`: `welcome` or `kept out`, what the storefront's `robots.txt` tells the crawlers that train AI models. The subject is `shop` |
+| `language` | `language_shown`: `yes`, one more language the storefront is read in. The subject is the language's code (`de`), or one worded for a country (`en-gb`). A proposal opens a language; taking one off stays a person's |
 | `product_translation`, `category_translation`, `page_translation`, `article_translation` | What the thing says in one of the shop's other languages: see [Translations](#translations). The subject is the thing's id and the language, `{id}:{language}` |
 | `order_replacement` | `choice_1`, `choice_2`, `choice_3`: the products the shopper is offered, in the order they read them, each as `{product id}` or `{product id}:{variant id}`, empty for none at that place. The subject is the order and the goods its supplier cannot fill, `{order id}:{product id}` or `{order id}:{product id}:{variant id}`; approving asks `orders:manage` |
 | `study_link` | `link`: `not linked` to `linked`. The subject is a niche study of whoever prepared it; applied, the shop's launch path reads that study |
@@ -206,7 +209,9 @@ Preparing asks `orders:read`, approving `orders:manage`.
 A product, a category, a page or an article holds a translation a
 language, with its own address. A proposal words one of them in one of the
 shop's **other** languages (the main language's texts are the thing's own,
-proposed as `product`, `category` or `page`):
+proposed as `product`, `category` or `page`), or in a wording the shop has
+for one country (`en-gb`), which says only what that country says
+differently:
 
 | kind | fields |
 |---|---|
@@ -221,7 +226,9 @@ field, so the first proposal for it has to give its `name` (`title`). A
 refused when the proposal is applied. Only the fields a proposal changes
 are compared with what the translation holds when it is approved, so two
 proposals about different fields of one translation do not put each other
-out of date.
+out of date. A country's wording (`en-gb`) is asked for neither: it may
+leave its name to its language's, and a `slug` given for it is refused, as
+it goes by its language's address.
 
 Applied, the translation is written whole through the command the
 translations pages use: what the proposal changes, over what the
@@ -276,7 +283,9 @@ price that leaves something says how much ("What a sale of it leaves at
 | `proposals:approve` | Approve, edit or refuse what waits |
 
 Approving also asks for the permission the change itself needs
-(`products:manage` for the three catalog kinds, `ads:manage` for a
+(`products:manage` for the three catalog kinds, for a market, a country's
+prices and a country's costs, `pages:manage` for the AI crawlers and a
+language to open, `ads:manage` for a
 campaign and for what a [tuning round](google.md#tuning-rounds-692)
 prepares, `discounts:manage` for an offer or a discount, `products:manage` or `pages:manage` for a translation, `orders:manage` for what replaces goods of an order): a proposal is not a way around it. A member who holds `proposals:approve` alone can read and
 refuse. Owners hold everything.

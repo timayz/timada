@@ -13,6 +13,12 @@
 //! How the shop prices what it imports is one more, by `aliexpress:manage`:
 //! the rule by cost band, written a line a band ([`pricing_text`]) so a
 //! person reads and corrects it in the form that answers it.
+//!
+//! Two choices of the storefront are here too, each by `pages:manage` as
+//! on its page: what the shop tells the crawlers that train AI models
+//! ([`KIND_CRAWLERS`]), and one more language the storefront is read in,
+//! or one worded for a country ([`KIND_LANGUAGE`]). A proposal opens a
+//! language; taking one off stays a person's.
 
 use std::collections::BTreeMap;
 
@@ -22,9 +28,10 @@ use timada_orders::{MAX_RETURN_DAYS, NewShippingMethod, ReturnTerms};
 use timada_pages::CreatePage;
 use timada_proposals::aggregator::Change;
 use timada_proposals::{
-    FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_NAME, KIND_NEW_PAGE, KIND_NEW_SHIPPING_METHOD,
-    KIND_PAGE, KIND_PRICING_RULE, KIND_RETURNS, KIND_SHOP_NAME, ProposalState, SUBJECT_SHOP,
-    proposed_page_id, proposed_shipping_method_id,
+    FIELD_META_DESCRIPTION, FIELD_META_TITLE, FIELD_NAME, KIND_CRAWLERS, KIND_LANGUAGE,
+    KIND_NEW_PAGE, KIND_NEW_SHIPPING_METHOD, KIND_PAGE, KIND_PRICING_RULE, KIND_RETURNS,
+    KIND_SHOP_NAME, NO, ProposalState, SUBJECT_SHOP, YES, proposed_page_id,
+    proposed_shipping_method_id,
 };
 use timada_tenancy::{
     PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_PAGES_MANAGE, PERMISSION_PAGES_READ,
@@ -57,6 +64,15 @@ pub const PAGE_TITLE: &str = "page_title";
 pub const PAGE_BODY: &str = "page_body";
 /// The page's address; empty derives it from the title.
 pub const PAGE_SLUG: &str = "page_slug";
+
+/// What the shop tells the crawlers that gather pages to train AI models:
+/// [`CRAWLERS_WELCOME`] or [`CRAWLERS_KEPT_OUT`].
+pub const CRAWLERS_TRAINING: &str = "training_crawlers";
+pub const CRAWLERS_WELCOME: &str = "welcome";
+pub const CRAWLERS_KEPT_OUT: &str = "kept out";
+
+/// Whether the storefront is read in a language: `yes` or `no`.
+pub const LANGUAGE_SHOWN: &str = "language_shown";
 
 /// How the shop prices what it imports, a line a cost band, lowest first,
 /// then the line for every cost past them:
@@ -210,6 +226,8 @@ pub fn is_kind(kind: &str) -> bool {
             | KIND_NEW_PAGE
             | KIND_PAGE
             | KIND_PRICING_RULE
+            | KIND_CRAWLERS
+            | KIND_LANGUAGE
     )
 }
 
@@ -221,7 +239,9 @@ pub fn permissions(kind: &str) -> Option<(&'static str, &'static str)> {
         KIND_RETURNS | KIND_NEW_SHIPPING_METHOD => {
             (PERMISSION_SHIPPING_MANAGE, PERMISSION_SHIPPING_MANAGE)
         }
-        KIND_NEW_PAGE | KIND_PAGE => (PERMISSION_PAGES_READ, PERMISSION_PAGES_MANAGE),
+        KIND_NEW_PAGE | KIND_PAGE | KIND_CRAWLERS | KIND_LANGUAGE => {
+            (PERMISSION_PAGES_READ, PERMISSION_PAGES_MANAGE)
+        }
         // What the page that shows and sets the rule asks.
         KIND_PRICING_RULE => (PERMISSION_ALIEXPRESS_MANAGE, PERMISSION_ALIEXPRESS_MANAGE),
         _ => return None,
@@ -236,6 +256,8 @@ pub fn kind_label(kind: &str) -> Option<&'static str> {
         KIND_NEW_PAGE => "New page",
         KIND_PAGE => "Page",
         KIND_PRICING_RULE => "Price rule",
+        KIND_CRAWLERS => "AI crawlers",
+        KIND_LANGUAGE => "Language",
         _ => return None,
     })
 }
@@ -252,6 +274,8 @@ pub fn field_label(field: &str) -> Option<&'static str> {
         PAGE_TITLE => "Title",
         PAGE_BODY => "Text (Markdown)",
         PAGE_SLUG => "Address (empty: from the title)",
+        CRAWLERS_TRAINING => "Crawlers that train AI models (welcome or kept out)",
+        LANGUAGE_SHOWN => "The storefront is read in it (yes)",
         PRICING_RULE => {
             "Price of a cost, a line a cost band: « up to 10.00: x3.00 +0.00 round 90 », then « above: x1.30 » (round: cent, 90, 99 or whole; empty: priced by hand)"
         }
@@ -321,6 +345,18 @@ pub fn normalized(kind: &str, field: &str, value: &str) -> Result<String, NotTak
             Ok(countries.join(", "))
         }
         (_, PRICING_RULE) => Ok(pricing_text(pricing_of_text(value)?.as_ref())),
+        (KIND_CRAWLERS, CRAWLERS_TRAINING) => [CRAWLERS_WELCOME, CRAWLERS_KEPT_OUT]
+            .into_iter()
+            .find(|word| word.eq_ignore_ascii_case(value))
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                NotTaken("the crawlers that train AI models are welcome or kept out".to_owned())
+            }),
+        (KIND_LANGUAGE, LANGUAGE_SHOWN) if value.eq_ignore_ascii_case(YES) => Ok(YES.to_owned()),
+        (KIND_LANGUAGE, LANGUAGE_SHOWN) => Err(NotTaken(
+            "a proposal opens a language (yes): taking one off stays a person's, under Languages"
+                .to_owned(),
+        )),
         (_, PAGE_TITLE) => timada_pages::normalize_title(value).map_err(not_taken),
         (_, PAGE_BODY) => timada_pages::normalize_body(value).map_err(not_taken),
         (_, PAGE_SLUG) => match value {
@@ -455,6 +491,49 @@ pub async fn subject(
                 currency: None,
             })
         }
+        KIND_CRAWLERS if subject_id == SUBJECT_SHOP => {
+            let settings = pages.crawlers().await?;
+            Some(Subject {
+                name: "What the shop tells AI crawlers".to_owned(),
+                values: values([(
+                    CRAWLERS_TRAINING,
+                    if settings.training_refused {
+                        CRAWLERS_KEPT_OUT
+                    } else {
+                        CRAWLERS_WELCOME
+                    }
+                    .to_owned(),
+                )]),
+                currency: None,
+            })
+        }
+        // A language the shop may be read in beside its main one: one of
+        // the list, or one as a country reads it. A shop that said no
+        // language yet has no main one to open another beside.
+        KIND_LANGUAGE
+            if timada_pages::normalize_wording(subject_id).is_ok_and(|code| code == subject_id) =>
+        {
+            pages
+                .languages()
+                .await?
+                .filter(|languages| languages.main != subject_id)
+                .map(|languages| Subject {
+                    name: format!(
+                        "The storefront in {}",
+                        timada_core::languages::wording_name(subject_id)
+                    ),
+                    values: values([(
+                        LANGUAGE_SHOWN,
+                        if languages.addressed().iter().any(|code| code == subject_id) {
+                            YES
+                        } else {
+                            NO
+                        }
+                        .to_owned(),
+                    )]),
+                    currency: None,
+                })
+        }
         KIND_PAGE => pages.load_page(subject_id).await?.map(|page| Subject {
             name: page.title.clone(),
             values: values([
@@ -540,6 +619,29 @@ pub async fn apply(
                 .set_aliexpress_pricing(actor, tenant_id, pricing)
                 .await;
             match set {
+                Ok(()) => Ok(Made::Done),
+                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) => said(&err),
+            }
+        }
+        KIND_CRAWLERS => {
+            let settings = timada_pages::CrawlerSettings {
+                training_refused: ends(CRAWLERS_TRAINING) == CRAWLERS_KEPT_OUT,
+            };
+            match pages.set_crawlers(actor, settings).await {
+                Ok(()) => Ok(Made::Done),
+                Err(err) if !err.is_user_facing() => Err(err.into()),
+                Err(err) => said(&err),
+            }
+        }
+        KIND_LANGUAGE => {
+            let Some(languages) = pages.languages().await? else {
+                return said(&"the shop has not said its languages yet");
+            };
+            // The ones it is read in already, and this one more.
+            let mut others = languages.addressed();
+            others.push(proposal.subject_id.clone());
+            match pages.set_languages(actor, &languages.main, &others).await {
                 Ok(()) => Ok(Made::Done),
                 Err(err) if !err.is_user_facing() => Err(err.into()),
                 Err(err) => said(&err),

@@ -20,7 +20,6 @@
 use std::collections::BTreeMap;
 
 use timada_catalog::{ImageAlt, MachineWritten, TranslationKind, TranslationText};
-use timada_core::languages::language_name;
 use timada_pages::{TextKind, TextTranslation};
 use timada_proposals::aggregator::Change;
 use timada_proposals::{
@@ -93,7 +92,7 @@ pub fn fields(kind: &str) -> &'static [&'static str] {
 }
 
 /// The field that names a translation of `kind`: the one it cannot do
-/// without.
+/// without, but for a country's wording ([`is_for_a_country`]).
 pub fn naming_field(kind: &str) -> &'static str {
     match kind {
         KIND_PAGE_TRANSLATION | KIND_ARTICLE_TRANSLATION => FIELD_TITLE,
@@ -145,12 +144,29 @@ fn not_taken(err: impl std::fmt::Display) -> NotTaken {
     NotTaken(err.to_string())
 }
 
-/// `value` as a translation of `kind` keeps it in `field`: as the command
-/// that writes it would keep it.
-pub fn normalized(kind: &str, field: &str, value: &str) -> Result<String, NotTaken> {
+/// Whether the translation `subject_id` names is one of a country's wording
+/// (`en-gb`): it says only what the country says differently, so its name
+/// may be left to its language's, and it goes by its language's address.
+pub fn is_for_a_country(subject_id: &str) -> bool {
+    translated(subject_id)
+        .is_some_and(|(_, language)| timada_core::languages::is_country_language(language))
+}
+
+/// `value` as the translation `subject_id`, of `kind`, keeps it in `field`:
+/// as the command that writes it would keep it.
+pub fn normalized(
+    kind: &str,
+    subject_id: &str,
+    field: &str,
+    value: &str,
+) -> Result<String, NotTaken> {
     let catalog = matches!(kind, KIND_PRODUCT_TRANSLATION | KIND_CATEGORY_TRANSLATION);
     let product = kind == KIND_PRODUCT_TRANSLATION;
     match field {
+        // Left to the language's own.
+        FIELD_NAME | FIELD_TITLE if value.trim().is_empty() && is_for_a_country(subject_id) => {
+            Ok(String::new())
+        }
         FIELD_NAME if product => timada_catalog::normalize_name(value).map_err(not_taken),
         FIELD_NAME => timada_catalog::normalize_category_name(value).map_err(not_taken),
         FIELD_DESCRIPTION if product => {
@@ -190,7 +206,10 @@ pub fn normalized(kind: &str, field: &str, value: &str) -> Result<String, NotTak
 
 /// What the list calls a thing in a language: « Gants (English) ».
 pub fn named_in(name: &str, language: &str) -> String {
-    format!("{name} ({})", language_name(language).unwrap_or(language))
+    format!(
+        "{name} ({})",
+        timada_core::languages::wording_name(language)
+    )
 }
 
 /// Whether the shop's storefront is read in `language` besides its main
@@ -206,6 +225,20 @@ pub async fn is_other_language(
         .is_some_and(|languages| languages.spoken().iter().any(|other| other == language)))
 }
 
+/// [`is_other_language`], or one of the wordings the shop has for a
+/// country (`en-gb`): what a text may be proposed in. A country's wording
+/// says only what the country says differently.
+pub async fn is_worded_language(
+    store: &Executor,
+    tenant_id: &str,
+    language: &str,
+) -> anyhow::Result<bool> {
+    Ok(timada_pages::Command::new(store.clone(), tenant_id)
+        .languages()
+        .await?
+        .is_some_and(|languages| languages.worded().iter().any(|other| other == language)))
+}
+
 /// What a translation's proposal is about, as the shop holds it now: the
 /// thing's translation in the language, every field empty while it has
 /// none. `None` when the thing is gone or retired, or the shop's
@@ -219,7 +252,7 @@ pub async fn subject(
     let Some((thing_id, language)) = translated(subject_id) else {
         return Ok(None);
     };
-    if !is_other_language(store, tenant_id, language).await? {
+    if !is_worded_language(store, tenant_id, language).await? {
         return Ok(None);
     }
     let catalog = timada_catalog::Command::new(store.clone(), tenant_id);
@@ -332,8 +365,28 @@ fn ends_at<'a>(held: &'a Subject, changes: &'a [Change], field: &str) -> &'a str
 }
 
 /// What the values of a proposal must say together: a translation has a
-/// name, which the first proposal for a language gives.
-pub fn whole(kind: &str, held: &Subject, changes: &[Change]) -> Result<(), NotTaken> {
+/// name, which the first proposal for a language gives. A country's wording
+/// (`en-gb`) needs none, and takes no address: the shop would leave one out
+/// without a word, and the proposal would read as applied.
+pub fn whole(
+    kind: &str,
+    subject_id: &str,
+    held: &Subject,
+    changes: &[Change],
+) -> Result<(), NotTaken> {
+    if is_for_a_country(subject_id) {
+        let addressed = changes
+            .iter()
+            .any(|change| change.field == FIELD_SLUG && !change.after.is_empty());
+        return if addressed {
+            Err(NotTaken(
+                "a wording for one country goes by its language's address: leave the slug out"
+                    .to_owned(),
+            ))
+        } else {
+            Ok(())
+        };
+    }
     let naming = naming_field(kind);
     if ends_at(held, changes, naming).is_empty() {
         return Err(NotTaken(format!(

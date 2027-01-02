@@ -52,10 +52,43 @@ pub(super) async fn other_language(
     tenant_id: &str,
     arguments: &Value,
 ) -> Result<String, Refused> {
+    language_of_call(caller, tenant_id, arguments, false).await
+}
+
+/// [`other_language`], or one of the wordings the shop has for a country
+/// (`en-gb`): what a text is proposed in. A country's wording says only
+/// what the country says differently, so nothing lists what it leaves
+/// out: it reads its language for that.
+pub(super) async fn worded_language(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+) -> Result<String, Refused> {
+    language_of_call(caller, tenant_id, arguments, true).await
+}
+
+async fn language_of_call(
+    caller: &Caller<'_>,
+    tenant_id: &str,
+    arguments: &Value,
+    wordings: bool,
+) -> Result<String, Refused> {
     let language = needed(arguments, "language")?.to_ascii_lowercase();
     let languages = timada_pages::Command::new(caller.store.clone(), tenant_id)
         .languages()
         .await?;
+    if let Some(languages) = languages
+        .as_ref()
+        .filter(|languages| languages.countries.contains(&language))
+    {
+        if wordings {
+            return Ok(language);
+        }
+        let read = timada_core::languages::fallback_of(&language).unwrap_or(&languages.main);
+        return Err(Refused::Tool(format!(
+            "« {language} » is worded for one country: it says only what that country says differently, and reads « {read} » for the rest, so nothing is left to translate in it. propose_translations, propose_words and propose_shipping_names take it for the texts that differ."
+        )));
+    }
     // A language the shop words for a country only (`en-gb` without `en`)
     // is translated into as well: its countries read what it says.
     let spoken = languages
@@ -423,7 +456,7 @@ async fn worded_proposal(
     if let Some((reads, _)) = crate::wording::permissions(kind) {
         caller.holds(shop, reads)?;
     }
-    let language = other_language(caller, &shop.id, arguments).await?;
+    let language = worded_language(caller, &shop.id, arguments).await?;
     let mut fields = std::collections::BTreeSet::new();
     if !values
         .iter()
@@ -628,7 +661,7 @@ pub async fn propose(
             caller.holds(shop, reads)?;
         }
     }
-    let language = other_language(caller, tenant_id, arguments).await?;
+    let language = worded_language(caller, tenant_id, arguments).await?;
     let batch_id = new_batch_id();
     let source = caller.source();
     let mut prepared = Vec::new();
