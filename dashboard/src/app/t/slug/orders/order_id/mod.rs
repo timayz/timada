@@ -13,11 +13,13 @@
 
 pub mod aliexpress;
 pub mod another_refund;
+pub mod bought_by_hand;
 pub mod cancel;
 pub mod capture;
 pub mod costs;
 pub mod fulfil;
 pub mod invoice;
+pub mod not_bought_by_hand;
 pub mod not_on_aliexpress;
 pub mod paid_back;
 pub mod parcels;
@@ -122,10 +124,27 @@ where
         &str,
     ) -> std::result::Result<(), OrderError>,
 {
+    act_with(cx, PERMISSION_ORDERS_MANAGE, message, run).await
+}
+
+/// [`act`] for an action that asks another permission than managing the
+/// orders: what is said of the order at AliExpress is for who manages
+/// AliExpress.
+pub(crate) async fn act_with<F>(
+    cx: &Cx,
+    permission: &str,
+    message: &'static str,
+    run: F,
+) -> Result<SeeOther>
+where
+    F: AsyncFnOnce(
+        &timada_orders::Command<crate::cluster::Executor>,
+        &str,
+        &str,
+    ) -> std::result::Result<(), OrderError>,
+{
     let access = require_tenant(cx).await?;
-    access
-        .require_permission(cx, PERMISSION_ORDERS_MANAGE)
-        .await?;
+    access.require_permission(cx, permission).await?;
     let order_id = order_id(cx).to_owned();
     let slug = access.tenant.slug.clone();
     let gateway = orders(&access)?;
@@ -337,15 +356,46 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .map_err(topcoat::Error::from_anyhow)?
         .items
         .is_empty();
-    let from_aliexpress = connected && supplied;
     let manages_aliexpress = access.can(cx, PERMISSION_ALIEXPRESS_MANAGE).await?;
     let open = matches!(order.status, OrderStatus::Authorized | OrderStatus::Paid);
     let can_forward =
         connected && open && order.pending_cancellation.is_none() && manages_aliexpress;
-    let mut ae = (from_aliexpress || forward.is_some())
+    // Shown for an order AliExpress sells goods of, connected or not: a
+    // member who bought them there by hand says so here (#1249).
+    let mut ae = (supplied || forward.is_some() || order.bought_by_hand.is_some())
         .then(|| AliexpressCard::of(forward.as_ref(), &order, can_forward, crate::auth::now()));
     if let (Some(ae), Some(forward)) = (ae.as_mut(), forward.as_ref()) {
         ae.against = bill_against(forward, &order);
+    }
+    // Goods a member bought on AliExpress themselves: who said so, and
+    // whether it may be said, or taken back, now.
+    let by_hand = match &order.bought_by_hand {
+        Some(said) => {
+            let names = crate::auth::user_labels(cx, std::slice::from_ref(&said.by)).await?;
+            Some((
+                names.get(&said.by).cloned(),
+                said.at,
+                said.supplier_order_id.clone(),
+                said.note.clone(),
+            ))
+        }
+        None => None,
+    };
+    let placing = forward
+        .as_ref()
+        .is_some_and(|forward| !matches!(forward.status, ForwardStatus::Failed));
+    let may_say_by_hand = manages_aliexpress
+        && by_hand.is_none()
+        && !placing
+        && order.may_say_bought_by_hand().is_ok();
+    let may_take_back_by_hand = manages_aliexpress && by_hand.is_some() && open;
+    if let (Some(ae), true) = (ae.as_mut(), by_hand.is_some()) {
+        // Nothing is placed from here over it: it would be bought twice.
+        ae.status = "by_hand";
+        ae.summary = "Bought on AliExpress by hand: it was not placed from here, and nothing here follows it. Mark the order as fulfilled once it left.";
+        ae.error = None;
+        ae.notes.clear();
+        ae.action = None;
     }
     // An attempt never said how it went, and nothing is being placed: the
     // merchant who looked on AliExpress says it is not there, once its list
@@ -597,8 +647,8 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                         alert_description(
                             (match what {
                                 Unsent::Goods => "The shopper paid, and AliExpress will not send some of the goods. Offer other products in their place under Replacements, or take them out of the order: if nothing is offered by ",
-                                Unsent::Order if connected => "The shopper paid, and AliExpress has no order for it. Place it below: if it is still not placed on ",
-                                Unsent::Order => "The shopper paid, and AliExpress has no order for it. The shop is not connected to AliExpress: connect it again, then place the order here. If it is still not placed on ",
+                                Unsent::Order if connected => "The shopper paid, and AliExpress has no order for it. Place it below, or say there that you bought its goods on AliExpress by hand: if it is still not placed on ",
+                                Unsent::Order => "The shopper paid, and AliExpress has no order for it. The shop is not connected to AliExpress: connect it again, then place the order here, or say below that you bought its goods on AliExpress by hand. If it is still not placed on ",
                             })
                             <time datetime=(ends_at)>(format_time(ends_at))</time>
                             (match what {
@@ -967,12 +1017,50 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                             <a class=(LINK) data-order-aliexpress-parcels="" href=(href!(parcels::index, slug: slug.clone(), order_id: order_id.clone()))>"Ask AliExpress where the parcels are"</a>
                         </p>
                     }
+                    if let Some((who, at, number, note)) = &by_hand {
+                        <p class="mb-3 text-sm" data-order-aliexpress-by-hand=(number.as_deref().unwrap_or_default())>
+                            "Said"
+                            if let Some(who) = who {
+                                " by " (who)
+                            }
+                            " on " <time datetime=(*at)>(format_time(*at))</time>
+                            if let Some(number) = number {
+                                ", as the AliExpress order " <code>(number)</code>
+                            }
+                            "."
+                        </p>
+                        if !note.is_empty() {
+                            <p class="mb-3 whitespace-pre-line text-sm text-muted-foreground" data-order-aliexpress-by-hand-note="">(note)</p>
+                        }
+                    }
+                    if may_take_back_by_hand {
+                        <form method="post" data-order-aliexpress-not-by-hand="" action=(href!(not_bought_by_hand::not_bought_by_hand, slug: slug.clone(), order_id: order_id.clone()))>
+                            <p class="mb-3 text-sm text-muted-foreground">"Said by mistake? Taken back, the order waits to be placed again, the shop's days counted from now, and it may be placed from here."</p>
+                            button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" }, "Not bought by hand after all")
+                        </form>
+                    }
                     if let Some((label, again)) = ae.action {
                         <form method="post" action=(href!(aliexpress::forward, slug: slug.clone(), order_id: order_id.clone()))>
                             if again {
                                 <input type="hidden" name="again" value="on">
                             }
                             button(size: ButtonSize::Sm, attrs: attributes! { type="submit" }, (label))
+                        </form>
+                    }
+                    if may_say_by_hand {
+                        <form method="post" class="mt-6 flex max-w-xl flex-col gap-4 border-t pt-4" data-order-aliexpress-say-by-hand="" action=(href!(bought_by_hand::bought_by_hand, slug: slug.clone(), order_id: order_id.clone()))>
+                            <p class="text-sm text-muted-foreground" id="order-by-hand-hint">"Bought its AliExpress goods yourself, on AliExpress's own site? Say so once every one of them is bought: the order then waits for nothing, is not cancelled and refunded on its own, and is not placed from here, which would buy it twice."</p>
+                            field(
+                                field_label(attrs: attributes! { for="order-by-hand-number" }, "AliExpress order number (optional)")
+                                input(attrs: attributes! { id="order-by-hand-number" name="supplier_order_id" type="text" inputmode="numeric" autocomplete="off" maxlength=(MAX_TRACKING_LEN) })
+                            )
+                            field(
+                                field_label(attrs: attributes! { for="order-by-hand-note" }, "Note (optional)")
+                                input(attrs: attributes! { id="order-by-hand-note" name="note" type="text" maxlength=(MAX_REASON_LEN) })
+                            )
+                            <div>
+                                button(size: ButtonSize::Sm, variant: ButtonVariant::Outline, attrs: attributes! { type="submit" aria-describedby="order-by-hand-hint" }, "Bought on AliExpress by hand")
+                            </div>
                         </form>
                     }
                     if ae.rule_out == Some(false) {
@@ -1357,6 +1445,15 @@ fn ae_status_label(status: &str) -> &str {
 
 #[derive(serde::Deserialize)]
 pub struct SettleOutsideForm {
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(serde::Deserialize)]
+pub struct BoughtByHandForm {
+    /// AliExpress's number for the order the member placed there.
+    #[serde(default)]
+    pub supplier_order_id: String,
     #[serde(default)]
     pub note: String,
 }

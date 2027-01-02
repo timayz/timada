@@ -1560,6 +1560,9 @@ fn not_placeable(err: OrderError) -> Result<Refusal, OrderError> {
                 "The hold on the shopper's payment ends too soon to buy the goods: take the payment first, then place it again."
             }
             OrderError::OrderNotFound => "The order does not exist.",
+            OrderError::BoughtByHand => {
+                "A member said the goods were bought on AliExpress by hand: placed from here too, they would be bought twice. Take that back on the order's page to place it from here."
+            }
             OrderError::ReplacementPending => {
                 "The shopper is choosing a replacement for goods AliExpress no longer has: it is placed once they answered, or once the offer is taken back."
             }
@@ -1735,6 +1738,11 @@ async fn request_if_wanted(
         return Ok(());
     };
     if !order.replacement_offers.is_empty() {
+        return Ok(());
+    }
+    // A member bought its goods on AliExpress by hand: asked for from
+    // here too, they would be bought twice (#1249).
+    if order.bought_by_hand.is_some() {
         return Ok(());
     }
     // Placed already, its money taken: only what the shopper took in

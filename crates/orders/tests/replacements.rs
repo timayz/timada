@@ -1,16 +1,17 @@
 mod common;
 
 use common::*;
+use evento::ProjectionAggregate;
 use timada_core::db::Db;
 use timada_core::page::PageFrom;
 use timada_discounts::{CreateDiscount, DiscountValue};
 use timada_orders::{
     CancelPath, Checkout, Declined, HOLD_USUAL_SECS, ORDERS_NOT_PLACED,
     ORDERS_WANTING_REPLACEMENTS, OrderError, OrderFilter, OrderStatus,
-    REPLACEMENT_ANSWER_MARGIN_SECS, REPLACEMENT_REFUND_REASON, ReplacementChoice, UNSENT_COUNT,
-    UNSENT_NOTICES_DUE, UNSENT_SINCE, Unsent, count_orders, order_by_id, orders_of_tenant,
-    orders_wanting_replacements, read_model_subscription, replacements_due, unsent_count,
-    unsent_notices_due, unsent_since,
+    REPLACEMENT_ANSWER_MARGIN_SECS, REPLACEMENT_REFUND_REASON, ReplacementChoice, SupplierOrder,
+    UNSENT_COUNT, UNSENT_NOTICES_DUE, UNSENT_SINCE, Unsent, count_orders, order_by_id,
+    orders_of_tenant, orders_wanting_replacements, read_model_subscription, replacements_due,
+    unsent_count, unsent_notices_due, unsent_since,
 };
 
 /// The time a shop gives to answer once the money is taken.
@@ -1779,6 +1780,179 @@ async fn goods_nobody_sends_are_refunded_once_the_shop_s_time_is_over() {
         .await
         .unwrap();
     assert_eq!(not_so, None);
+}
+
+/// Goods a member bought on the supplier's own site are known here once
+/// they say so (#1249): the order then waits for nothing, where it was
+/// told as not placed and cancelled and refunded once the shop's time was
+/// over, its goods on their way. Said by mistake, it is taken back, and
+/// the shop's time counts again.
+#[tokio::test]
+async fn a_paid_order_bought_by_hand_waits_for_nothing() {
+    let (orders, catalog) = store().await;
+    let (order_id, _) = taken_at_once(&orders, &catalog).await;
+    let load = async || orders.load_order(&order_id).await.unwrap().unwrap();
+    let paid_at = load().await.paid_at.unwrap();
+    assert_eq!(load().await.unsent(), Some((Unsent::Order, paid_at)));
+
+    orders
+        .record_bought_by_hand(
+            ALICE,
+            &order_id,
+            "aliexpress",
+            " 8201234567890123 ",
+            "The shop was not connected that day.",
+        )
+        .await
+        .unwrap();
+    let order = load().await;
+    assert_eq!(order.supplier_order, SupplierOrder::Started);
+    assert!(!order.supplier_attempt_open);
+    let said = order.bought_by_hand.clone().unwrap();
+    assert_eq!(said.by, ALICE);
+    assert_eq!(said.supplier_order_id.as_deref(), Some("8201234567890123"));
+    assert_eq!(said.note, "The shop was not connected that day.");
+    // Nobody is told, nothing ends it, and the shopper no longer cancels.
+    assert_eq!(order.unsent(), None);
+    assert_eq!(order.unsent_notice_due_at(), None);
+    assert!(!order.cancellable_by_shopper());
+    let swept = orders
+        .expire_unordered(DASHBOARD, &order_id, u64::MAX, 0)
+        .await
+        .unwrap();
+    assert_eq!(swept, None);
+    assert_eq!(load().await.status, OrderStatus::Paid);
+
+    // Said again the same writes nothing; a corrected number does.
+    let version = order.aggregate_version().unwrap();
+    orders
+        .record_bought_by_hand(
+            ALICE,
+            &order_id,
+            "aliexpress",
+            "8201234567890123",
+            "The shop was not connected that day.",
+        )
+        .await
+        .unwrap();
+    assert_eq!(load().await.aggregate_version().unwrap(), version);
+    orders
+        .record_bought_by_hand(ALICE, &order_id, "aliexpress", "", "")
+        .await
+        .unwrap();
+    let order = load().await;
+    assert!(order.aggregate_version().unwrap() > version);
+    assert_eq!(
+        order.bought_by_hand.as_ref().unwrap().supplier_order_id,
+        None
+    );
+
+    // Taken back: as before it was said, the time counted from now.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    orders
+        .take_back_bought_by_hand(ALICE, &order_id, "aliexpress")
+        .await
+        .unwrap();
+    let order = load().await;
+    assert_eq!(order.bought_by_hand, None);
+    assert_eq!(order.supplier_order, SupplierOrder::None);
+    let taken_back_at = order.supplier_none_at.unwrap();
+    assert!(taken_back_at > paid_at);
+    assert_eq!(order.unsent(), Some((Unsent::Order, taken_back_at)));
+    assert!(order.cancellable_by_shopper());
+    let version = order.aggregate_version().unwrap();
+    orders
+        .take_back_bought_by_hand(ALICE, &order_id, "aliexpress")
+        .await
+        .unwrap();
+    assert_eq!(load().await.aggregate_version().unwrap(), version);
+
+    // While the supplier is asked from here, or may have what it was
+    // asked for, it is the supplier's to tell.
+    orders
+        .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", 0)
+        .await
+        .unwrap();
+    let asking = orders
+        .record_bought_by_hand(ALICE, &order_id, "aliexpress", "", "")
+        .await;
+    assert!(
+        matches!(asking, Err(OrderError::PlacedFromHere)),
+        "{asking:?}"
+    );
+    orders
+        .record_supplier_uncertainty(DASHBOARD, &order_id, "aliexpress", "No answer")
+        .await
+        .unwrap();
+    let there = orders
+        .record_bought_by_hand(ALICE, &order_id, "aliexpress", "", "")
+        .await;
+    assert!(
+        matches!(there, Err(OrderError::PlacedFromHere)),
+        "{there:?}"
+    );
+    // Ruled out, it may be said again; and an order bought by hand is not
+    // placed from here too, which would buy it twice, until that is taken
+    // back.
+    orders
+        .rule_out_supplier_order(ALICE, &order_id, "aliexpress")
+        .await
+        .unwrap();
+    orders
+        .record_bought_by_hand(ALICE, &order_id, "aliexpress", "82", "")
+        .await
+        .unwrap();
+    assert_eq!(load().await.unsent(), None);
+    let twice = orders
+        .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", 0)
+        .await;
+    assert!(matches!(twice, Err(OrderError::BoughtByHand)), "{twice:?}");
+    assert!(load().await.bought_by_hand.is_some());
+    orders
+        .take_back_bought_by_hand(ALICE, &order_id, "aliexpress")
+        .await
+        .unwrap();
+    orders
+        .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", 0)
+        .await
+        .unwrap();
+}
+
+/// Goods a supplier could not fill are no longer missing once a member
+/// bought the order by hand, and an offer that waits for the shopper is
+/// answered first: what they take is not what was bought.
+#[tokio::test]
+async fn goods_bought_by_hand_are_no_longer_missing() {
+    let (orders, catalog) = store().await;
+    let (order_id, mug) = taken_at_once(&orders, &catalog).await;
+    let load = async || orders.load_order(&order_id).await.unwrap().unwrap();
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Gone.")
+        .await
+        .unwrap();
+    assert!(matches!(load().await.unsent(), Some((Unsent::Goods, _))));
+    orders
+        .record_bought_by_hand(
+            ALICE,
+            &order_id,
+            "aliexpress",
+            "",
+            "Found at another seller.",
+        )
+        .await
+        .unwrap();
+    let order = load().await;
+    assert!(order.unfilled.is_empty());
+    assert_eq!(order.unsent(), None);
+    // An order that left is no longer anybody's to say.
+    orders
+        .fulfil_order(ALICE, &order_id, None, None)
+        .await
+        .unwrap();
+    let left = orders
+        .record_bought_by_hand(ALICE, &order_id, "aliexpress", "1", "")
+        .await;
+    assert!(matches!(left, Err(OrderError::OrderFulfilled)), "{left:?}");
 }
 
 /// An order whose money was taken at checkout and whose supplier was never

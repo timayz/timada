@@ -4428,6 +4428,47 @@ async fn goods_aliexpress_closed_after_taking_the_order_are_replaced() {
     );
 }
 
+/// An order whose goods a member bought on AliExpress by hand is not
+/// placed from here too, which would buy them twice (#1249): a forward
+/// asked for before they said so fails with the reason and is not tried
+/// again, AliExpress is asked nothing, and what the member said stands.
+/// Taken back, it is placed.
+#[tokio::test]
+async fn an_order_bought_by_hand_is_not_placed_from_here() {
+    let shop = Shop::new().await;
+    let forward_id = shop.order_to_place().await;
+    shop.orders()
+        .record_bought_by_hand(ALICE, "an-order", "aliexpress", "8201234567890123", "")
+        .await
+        .unwrap();
+    let failed = shop.forward_on(&shop.store, &forward_id).await;
+    let super::forward::ForwardResult::Failed(reason) = failed else {
+        panic!("{failed:?}");
+    };
+    assert!(reason.contains("bought on AliExpress by hand"), "{reason}");
+    assert_eq!(shop.placed(), 0);
+    assert_eq!(shop.forward(&forward_id).await.retry_at(), None);
+    let order = shop.order().await;
+    assert!(order.bought_by_hand.is_some());
+    assert_eq!(order.unsent(), None);
+
+    shop.orders()
+        .take_back_bought_by_hand(ALICE, "an-order", "aliexpress")
+        .await
+        .unwrap();
+    let again = shop
+        .links()
+        .request_forward(ALICE, "an-order", false)
+        .await
+        .unwrap();
+    let placed = shop.forward_on(&shop.store, &again).await;
+    assert!(
+        matches!(placed, super::forward::ForwardResult::Placed(_)),
+        "{placed:?}"
+    );
+    assert_eq!(shop.placed(), 1);
+}
+
 /// An order forged in the shop's store names no payment
 /// the provider knows as the shop's: nothing is bought for it on the
 /// company's account (timada #431). The provider not answering refuses the

@@ -86,6 +86,14 @@ pub enum OrderError {
     SupplierOrdered,
     #[error("the order is being placed with the supplier, or it took it: nothing to rule out")]
     SupplierAsking,
+    #[error(
+        "the order is being placed with the supplier from here, or it may have it: nothing to say bought by hand"
+    )]
+    PlacedFromHere,
+    #[error(
+        "a member bought the goods from the supplier by hand: take that back before placing the order from here"
+    )]
+    BoughtByHand,
     #[error("the shop is preparing this order: it can no longer be cancelled")]
     OrderInPreparation,
     #[error(
@@ -244,6 +252,8 @@ impl OrderError {
             Self::HoldExpiring => "hold_expiring",
             Self::SupplierOrdered => "supplier_ordered",
             Self::SupplierAsking => "supplier_asking",
+            Self::PlacedFromHere => "placed_from_here",
+            Self::BoughtByHand => "bought_by_hand",
             Self::OrderInPreparation => "order_in_preparation",
             Self::NotKeptOpen => "not_kept_open",
             Self::NotReplaceable => "not_replaceable",

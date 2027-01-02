@@ -421,6 +421,25 @@ pub enum Order {
         supplier: String,
         ruled_out_by: String,
     },
+    /// A member bought the goods from `supplier` themselves, on its own
+    /// site, and says so (#1249): nothing here asked it, and it has the
+    /// order. From then on the order waits for nothing: it is neither told
+    /// as one nobody sends, nor cancelled and refunded on its own, and the
+    /// shopper no longer cancels it. `supplier_order_id` is the supplier's
+    /// number for it, when the member gave one.
+    SupplierOrderBoughtByHand {
+        supplier: String,
+        supplier_order_id: Option<String>,
+        note: String,
+        said_by: String,
+    },
+    /// The member who said the goods were bought by hand was mistaken: the
+    /// supplier has no order for it after all, and the order stands as it
+    /// did before they said so, its time counted again from now.
+    SupplierOrderByHandTakenBack {
+        supplier: String,
+        taken_back_by: String,
+    },
     /// The goods left; `tracking` is the parcel number (several, joined
     /// with `, `), if any, and `tracking_url` the carrier's page for it,
     /// only when the merchant gave one: the shop links to no other site.

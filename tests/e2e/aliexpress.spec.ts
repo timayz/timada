@@ -1051,6 +1051,33 @@ test("a shop places its paid orders on AliExpress and fulfils them with the trac
     );
     expect(aliexpress.orders).toHaveLength(0);
 
+    // The merchant buys it on AliExpress's own site instead and says so
+    // (#1249): the order has its supplier's order, and nothing places it
+    // from here, which would buy it twice. Said by mistake, it is taken
+    // back, and the order is to place again.
+    const aliexpressCard = page.locator("[data-order-aliexpress]");
+    const byHand = aliexpressCard.locator("[data-order-aliexpress-say-by-hand]");
+    const noted = page.getByRole("status").filter({ hasText: "Noted" });
+    await byHand.getByLabel("AliExpress order number (optional)").fill("8201234567890123");
+    await byHand.getByLabel("Note (optional)").fill("No tracked delivery from here.");
+    await byHand.getByRole("button", { name: "Bought on AliExpress by hand" }).click();
+    await expect(noted).toContainText("the goods were bought on AliExpress by hand");
+    await expect(aliexpressCard).toHaveAttribute("data-order-aliexpress", "by_hand");
+    await expect(aliexpressCard.locator("[data-order-aliexpress-summary]")).toContainText("Bought on AliExpress by hand");
+    await expect(aliexpressCard.locator("[data-order-aliexpress-by-hand]")).toHaveAttribute(
+      "data-order-aliexpress-by-hand",
+      "8201234567890123",
+    );
+    await expect(aliexpressCard.locator("[data-order-aliexpress-by-hand-note]")).toHaveText("No tracked delivery from here.");
+    await expect(aliexpressCard.locator("[data-order-aliexpress-error]")).toHaveCount(0);
+    await expect(aliexpressCard.getByRole("button", { name: /^Place/ })).toHaveCount(0);
+    await expect(byHand).toHaveCount(0);
+    await aliexpressCard.getByRole("button", { name: "Not bought by hand after all" }).click();
+    await expect(noted).toContainText("the goods were not bought by hand");
+    await expect(aliexpressCard).toHaveAttribute("data-order-aliexpress", "failed");
+    await expect(byHand).toHaveCount(1);
+    expect(aliexpress.orders).toHaveLength(0);
+
     // Shipped by AliExpress again: placed, for the merchant to pay in
     // AliExpress.
     aliexpress.freight = [

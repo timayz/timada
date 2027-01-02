@@ -732,6 +732,12 @@ pub fn describe_error(code: &str) -> &'static str {
         "supplier_ordered" => {
             "AliExpress may already have this order: tick that you cancel it there too."
         }
+        "placed_from_here" => {
+            "The order is being placed on AliExpress from here, or AliExpress may have it: there is nothing to say bought by hand."
+        }
+        "bought_by_hand" => {
+            "A member said the goods were bought on AliExpress by hand: take that back before placing the order from here."
+        }
         "supplier_asking" => {
             "The order is being placed on AliExpress, or AliExpress took it: there is nothing to rule out."
         }

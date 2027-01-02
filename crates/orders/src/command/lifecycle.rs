@@ -4,8 +4,9 @@ use crate::aggregator::{
     CancellationRequested, Cancelled, CaptureFailed, CaptureRequested, CostsKept, Fulfilled,
     HoldLapseReminded, InvoicingFailed, InvoicingRequested, Paid, PaymentReleased, RefundAwaited,
     RefundConfirmed, RefundFailed, RefundFailureTold, RefundMadeGood, RefundPaidBack,
-    RefundRequested, RefundToldApart, Refunded, SettledOutside, SupplierOrderRefused,
-    SupplierOrderRuledOut, SupplierOrderStarted, SupplierOrderUncertain, UnsentGoodsTold,
+    RefundRequested, RefundToldApart, Refunded, SettledOutside, SupplierOrderBoughtByHand,
+    SupplierOrderByHandTakenBack, SupplierOrderRefused, SupplierOrderRuledOut,
+    SupplierOrderStarted, SupplierOrderUncertain, UnsentGoodsTold,
 };
 use crate::error::OrderError;
 use crate::value_object::{
@@ -532,6 +533,103 @@ impl<E: Executor> super::Command<E> {
                 .event(&SupplierOrderRuledOut {
                     supplier: supplier.to_owned(),
                     ruled_out_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(()),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// A member bought the goods from `supplier` themselves, on its own
+    /// site, and says so (#1249): the supplier has the order, so it waits
+    /// for nothing here, neither a notice nor the sweep that cancels and
+    /// refunds a paid order nobody placed. `supplier_order_id` is the
+    /// supplier's number for it, `note` what the member adds; both may be
+    /// empty, and are cut to what a tracking number and a reason may hold.
+    /// Refused as
+    /// [`may_say_bought_by_hand`](OrderState::may_say_bought_by_hand)
+    /// says. Said again with the same number and note is a no-op.
+    pub async fn record_bought_by_hand(
+        &self,
+        actor: &str,
+        order_id: &str,
+        supplier: &str,
+        supplier_order_id: &str,
+        note: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), OrderError> {
+        let number: String = supplier_order_id
+            .trim()
+            .chars()
+            .take(crate::MAX_TRACKING_LEN)
+            .collect();
+        let number = (!number.is_empty()).then_some(number);
+        let note: String = note.trim().chars().take(MAX_REASON_LEN).collect();
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            order.may_say_bought_by_hand()?;
+            if order
+                .bought_by_hand
+                .as_ref()
+                .is_some_and(|said| said.supplier_order_id == number && said.note == note)
+            {
+                return Ok(());
+            }
+            let written = order
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&SupplierOrderBoughtByHand {
+                    supplier: supplier.to_owned(),
+                    supplier_order_id: number.clone(),
+                    note: note.clone(),
+                    said_by: actor.to_owned(),
+                })
+                .tenant(&self.tenant)
+                .commit(&self.executor)
+                .await;
+            match written {
+                Ok(_) => return Ok(()),
+                Err(WriteError::InvalidOriginalVersion) if attempt < ORDER_WRITE_ATTEMPTS => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(OrderError::Write(WriteError::InvalidOriginalVersion))
+    }
+
+    /// The member who said the goods were bought by hand was mistaken: the
+    /// supplier has no order for it, and the order stands as it did before,
+    /// its time to be placed counted again from now, and it may be placed
+    /// from here. A no-op when nothing was said bought by hand. Refused for
+    /// an order that left or was cancelled.
+    pub async fn take_back_bought_by_hand(
+        &self,
+        actor: &str,
+        order_id: &str,
+        supplier: &str,
+        routing_key: Option<String>,
+    ) -> Result<(), OrderError> {
+        for attempt in 1..=ORDER_WRITE_ATTEMPTS {
+            let order = self.require_order(order_id).await?;
+            if order.bought_by_hand.is_none() {
+                return Ok(());
+            }
+            match order.status {
+                OrderStatus::Cancelled => return Err(OrderError::OrderCancelled),
+                OrderStatus::Fulfilled => return Err(OrderError::OrderFulfilled),
+                OrderStatus::Authorized | OrderStatus::Paid => {}
+            }
+            let written = order
+                .write()?
+                .routing_key_opt(routing_key.clone())
+                .event(&SupplierOrderByHandTakenBack {
+                    supplier: supplier.to_owned(),
+                    taken_back_by: actor.to_owned(),
                 })
                 .tenant(&self.tenant)
                 .commit(&self.executor)

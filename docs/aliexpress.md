@@ -794,6 +794,29 @@ it. Placing it ends the wait. An order of which AliExpress buys nothing any more
 (its AliExpress goods were taken out, or its products unlinked) is the shop's to send,
 and left alone: its page and the mail say so, with no day.
 
+**Goods bought on AliExpress by hand** (#1249). A member who bought an order's goods
+on AliExpress themselves, on its own site (the shop was not connected that day, the
+forward was refused for a reason they worked around, or they chose to), says so on the
+order's AliExpress card: *Bought on AliExpress by hand*, with the AliExpress order
+number and a note, both optional. It asks `aliexpress:manage`. The order then has its
+supplier's order as one placed from here has (`Order::SupplierOrderBoughtByHand`,
+`OrderState::bought_by_hand`): it waits for nothing, is neither told as *Not placed*
+nor mailed about, the sweep does not cancel and refund it, the shopper no longer
+cancels it, and `list_unfilled_orders` no longer names it. Goods AliExpress had told
+missing are no longer missing: the member bought the order as it stands. It is refused
+while an offer of replacements waits for the shopper, and for an order placed from
+here, or being so.
+
+Nothing places from here an order bought by hand, which would buy it twice
+(`OrderError::BoughtByHand`): the card offers no *Place on AliExpress*, the shop that
+places its orders as they come leaves it alone, and a forward asked for before fails
+with the reason. Said by mistake, it is taken back (*Not bought by hand after all*,
+`Order::SupplierOrderByHandTakenBack`): the order stands as before, the shop's days
+counted again from then, and may be placed from here. Nothing follows at AliExpress
+an order bought by hand, even with its number: no status, no parcel, no bill is read,
+and the member marks the shop's order as fulfilled once it left. What a shopper takes
+in place of goods of such an order is the member's to buy too.
+
 An order whose money the merchant collected outside timada has nothing to refund
 through Stripe: its goods are not replaced here. One whose every AliExpress order
 closed with none of it told from the order's lines is still cancelled and refunded
