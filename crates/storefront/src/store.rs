@@ -56,6 +56,9 @@ struct Inner {
     /// The sample shop and what stands in for its dashboard, when this is
     /// a preview ([`Store::preview`]).
     preview: Option<(crate::preview::Sample, crate::preview::Desk)>,
+    /// The shop saying to the dashboard which build it runs, until the last
+    /// handle to the store goes.
+    _stating: Option<crate::build::Stating>,
 }
 
 /// What the status endpoint reports.
@@ -130,11 +133,19 @@ impl Store {
         let db = db.into();
         crate::migrate(db.db()).await?;
         crate::markets::list_where_never_listed(db.db()).await?;
+        // Which build this is, stated with every call to the dashboard.
+        let build = match &config.api_url {
+            Some(_) => {
+                crate::build::of_the_shop(config.build.as_deref(), cfg!(debug_assertions)).await?
+            }
+            None => None,
+        };
         let api = match &config.api_url {
             Some(url) => Some(crate::reviews::Api::new(
                 url,
                 &config.token,
                 config.request_timeout,
+                build.as_deref(),
             )?),
             None => None,
         };
@@ -169,6 +180,12 @@ impl Store {
             .start(&executor)
             .await
             .context("cannot start following the catalog")?;
+        // Said from now on, by a shop that has its store: one whose key is
+        // refused never gets here.
+        let stating = api
+            .as_ref()
+            .filter(|_| build.is_some())
+            .map(|api| crate::build::keep_stating(api.client.clone(), &api.url, &api.token));
         Ok(Store {
             inner: Arc::new(Inner {
                 config,
@@ -180,6 +197,7 @@ impl Store {
                 subscription,
                 held,
                 preview: None,
+                _stating: stating,
             }),
         })
     }
@@ -205,6 +223,7 @@ impl Store {
                 subscription,
                 held: Held::default(),
                 preview: Some((sample, desk)),
+                _stating: None,
             }),
         }
     }

@@ -516,7 +516,8 @@ by construction.
    accounts*), `/store/contact` (a storefront handing in a message from its contact
    form, see *Support messages*), `/store/newsletter/*` (sign-ups and their links, see
    *Newsletter*), `/store/automations/opt-out` (a customer declining a shop's
-   automated mails), `/invitations/{token}` (joining a shop), `/auth/invitation/{token}`
+   automated mails), `/store/build` (a storefront saying which build it runs, when it
+   starts and every few minutes after: `docs/launch.md`, *When a new storefront is deployed*), `/invitations/{token}` (joining a shop), `/auth/invitation/{token}`
    (creating an account root invited),
    `/admin/*` (users and root's invitations, tenants, companies, this node's cluster
    view). `ui/` holds the

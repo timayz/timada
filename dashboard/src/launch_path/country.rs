@@ -850,8 +850,13 @@ pub async fn country_path(
     let found = |all: bool| {
         market.map_or_else(String::new, |market| {
             format!(
-                "Checked on {}. {}",
+                "Checked on {}{}. {}",
                 timada_core::civil::format_date(market.checked_at),
+                if market.after_release() {
+                    ", after a new storefront was deployed"
+                } else {
+                    ""
+                },
                 market
                     .lines
                     .iter()

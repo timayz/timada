@@ -103,6 +103,12 @@ pub struct StoreConfig {
     /// What the shop's tags do before a visitor answers the cookie banner:
     /// nothing at all unless the host says otherwise.
     pub consent_mode: ConsentMode,
+    /// The build the shop states to the dashboard, when the host names
+    /// its builds itself ([`build`](Self::build)); without it, the one
+    /// read from the program that runs
+    /// ([`build_of_this_program`](crate::build_of_this_program)), and
+    /// nothing from a debug build.
+    pub build: Option<String>,
 }
 
 impl StoreConfig {
@@ -118,7 +124,20 @@ impl StoreConfig {
             public_url: None,
             money: MoneyFormat::default(),
             consent_mode: ConsentMode::default(),
+            build: None,
         }
+    }
+
+    /// The build the shop states to the dashboard with its calls, which
+    /// checks the shop's markets again when it changes: a tag or a commit
+    /// of the host's own, in printable characters without spaces, eighty
+    /// at most (anything else is left out, and the program's own stands).
+    /// Every replica of one deployment has to state the same. Stated from a
+    /// debug build too, which states nothing otherwise: name one there only
+    /// for a shop that is not the live one.
+    pub fn build(mut self, build: impl Into<String>) -> Self {
+        self.build = crate::build::stated(&build.into());
+        self
     }
 
     /// What the shop's Google tag does before a visitor answers the cookie
@@ -202,6 +221,7 @@ impl fmt::Debug for StoreConfig {
             .field("prefix", &self.prefix)
             .field("money", &self.money)
             .field("consent_mode", &self.consent_mode)
+            .field("build", &self.build)
             .finish()
     }
 }

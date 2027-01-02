@@ -626,3 +626,398 @@ async fn a_country_priced_apart_is_checked_at_its_own_prices() {
             .contains(&"GET /de/katzen/kratzbaum?country=DE HTTP/1.1".to_owned())
     );
 }
+
+#[test]
+fn a_page_says_what_it_offers_and_the_language_it_is_worded_in() {
+    let page = r#"<!DOCTYPE html>
+<html class="no-js" xml:lang="x" lang="en-GB" data-theme="light"><head>
+<script type="application/ld+json">{"@type":"Product","offers":[
+{"priceCurrency":"GBP","availability":"https://schema.org/OutOfStock"},
+{"priceCurrency":"GBP","availability" : "https:\/\/schema.org\/InStock"}]}</script>"#;
+    assert_eq!(
+        said(page),
+        Said {
+            currency: Some("GBP".to_owned()),
+            in_stock: Some(true),
+            language: Some("en-GB".to_owned()),
+        }
+    );
+    // Every offer sold out: not offered. A pre-order is.
+    assert_eq!(
+        in_stock(r#"{"availability":"https://schema.org/OutOfStock"},{"availability":"SoldOut"}"#),
+        Some(false)
+    );
+    assert_eq!(
+        in_stock(r#"{"availability":"http://schema.org/PreOrder"}"#),
+        Some(true)
+    );
+    assert_eq!(in_stock("<p>In stock</p>"), None);
+    assert_eq!(page_language("<HTML LANG=de>").as_deref(), Some("de"));
+    assert_eq!(page_language("<html lang='fr'>").as_deref(), Some("fr"));
+    assert_eq!(page_language(r#"<html xml:lang="de">"#), None);
+    assert_eq!(page_language(r#"<html><body lang="de">"#), None);
+    assert_eq!(page_language("<h1>Da</h1>"), None);
+    assert_eq!(said("<h1>Da</h1>"), Said::default());
+}
+
+/// What the product's page says, as the stand-in answers it.
+fn product_page(language: &str, availability: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html><html lang="{language}"><head><script type="application/ld+json">{{"offers":{{"priceCurrency":"EUR","availability":"https://schema.org/{availability}"}}}}</script></head></html>"#
+    )
+}
+
+/// The check holds the product pages against the feed: what it says is in
+/// stock is offered, what it says is sold out is not, and the page is
+/// worded in the feed's language (#1222).
+#[tokio::test]
+async fn a_pages_stock_and_language_are_held_against_the_feeds() {
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso.clone());
+    // What the product's page says: its language, and its availability.
+    let page = std::sync::Arc::new(std::sync::Mutex::new(("de", "InStock")));
+    let storefront = StandIn::start({
+        let page = page.clone();
+        move |request| match request.line.as_str() {
+            "GET /de/katzen HTTP/1.1" => (200, "<h1>Katzen</h1>".to_owned()),
+            "GET /de/katzen/kratzbaum?country=DE HTTP/1.1" => {
+                let (language, availability) = *page.lock().unwrap();
+                (200, product_page(language, availability))
+            }
+            _ => (404, "Not found".to_owned()),
+        }
+    })
+    .await;
+    let tenant = shop(&turso, &storefront.url).await;
+    let checker = Checker::new(true).unwrap();
+
+    let lines = check(&store, &db, &checker, &tenant, "DE").await.unwrap();
+    assert_eq!(
+        found(&lines, MARKET_STOCK),
+        (
+            true,
+            "The product pages offer what the feed says is in stock, and nothing it says is sold out."
+        )
+    );
+    assert_eq!(
+        found(&lines, MARKET_LANGUAGE),
+        (true, "The product pages are worded in de, as the feed is.")
+    );
+
+    // A storefront that answers the German address in French, and shows
+    // the product as sold out: both are said, with the address.
+    *page.lock().unwrap() = ("fr", "OutOfStock");
+    let lines = check(&store, &db, &checker, &tenant, "DE").await.unwrap();
+    assert_eq!(
+        found(&lines, MARKET_STOCK),
+        (
+            false,
+            "1 of 1 product pages do not say what the feed says of their stock: /de/katzen/kratzbaum?country=DE (in stock in the feed, sold out on the page)."
+        )
+    );
+    assert_eq!(
+        found(&lines, MARKET_LANGUAGE),
+        (
+            false,
+            "1 product pages are not worded in de, as the feed is: /de/katzen/kratzbaum?country=DE (fr)."
+        )
+    );
+    // The addresses and the prices still hold: the page answers, in euros.
+    assert!(found(&lines, MARKET_ADDRESSES).0);
+    assert!(found(&lines, MARKET_PRICES).0);
+
+    // The shop counts the product and has none left: the feed says sold
+    // out, and a page that says the same holds; one that offers it does
+    // not.
+    let tree = timada_catalog::product_ids_after(&db, &tenant.id, "", 10)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    timada_catalog::Command::new(store.clone(), &tenant.id)
+        .set_stock(ALICE, &tree, None, 0)
+        .await
+        .unwrap();
+    timada_catalog::read_model_subscription::<evento::Turso>(Db::from(turso.clone()))
+        .run_once(&turso)
+        .await
+        .unwrap();
+    *page.lock().unwrap() = ("DE", "OutOfStock");
+    let lines = check(&store, &db, &checker, &tenant, "DE").await.unwrap();
+    assert!(found(&lines, MARKET_STOCK).0, "{lines:?}");
+    assert!(found(&lines, MARKET_LANGUAGE).0, "{lines:?}");
+    *page.lock().unwrap() = ("de", "InStock");
+    let lines = check(&store, &db, &checker, &tenant, "DE").await.unwrap();
+    assert_eq!(
+        found(&lines, MARKET_STOCK),
+        (
+            false,
+            "1 of 1 product pages do not say what the feed says of their stock: /de/katzen/kratzbaum?country=DE (sold out in the feed, offered on the page)."
+        )
+    );
+}
+
+/// A shop whose owner has an address to be mailed at.
+async fn with_owner_mail(turso: &evento::Turso, db: &Db) {
+    let store = Evento::new(turso.clone());
+    evento::append(ALICE)
+        .original_version(0)
+        .event(&timada_identity::aggregator::EmailRegistered {
+            email: "alice@example.org".to_owned(),
+            label: "alice@example.org".to_owned(),
+            password_hash: String::new(),
+        })
+        .commit(&store)
+        .await
+        .unwrap();
+    timada_identity::read_model_subscription::<Evento>(db.clone())
+        .run_once(&store)
+        .await
+        .unwrap();
+}
+
+/// A country the shop words its language for (`en-gb` for the United
+/// Kingdom) has pages that say so, `en-GB`: that is the feed's English. So
+/// is a page that names a country of its own accord (#1222).
+#[tokio::test]
+async fn a_countrys_own_wording_is_in_the_feeds_language() {
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso.clone());
+    let page = std::sync::Arc::new(std::sync::Mutex::new(timada_core::languages::hreflang(
+        "en-gb",
+    )));
+    let storefront = StandIn::start({
+        let page = page.clone();
+        move |request| {
+            if request.line.starts_with("GET /en-gb/") {
+                (200, product_page(&page.lock().unwrap(), "InStock"))
+            } else {
+                (404, "Not found".to_owned())
+            }
+        }
+    })
+    .await;
+    let tenant = shop(&turso, &storefront.url).await;
+    timada_pages::Command::new(store.clone(), &tenant.id)
+        .set_languages(ALICE, "fr", &["en-gb".to_owned()])
+        .await
+        .unwrap();
+    timada_orders::Command::new(store.clone(), &tenant.id)
+        .add_shipping_method(
+            ALICE,
+            NewShippingMethod {
+                name: "Royal Mail".to_owned(),
+                price_cents: 690,
+                currency: "EUR".to_owned(),
+                countries: vec!["GB".to_owned()],
+                free_above_cents: None,
+            },
+        )
+        .await
+        .unwrap();
+    let checker = Checker::new(true).unwrap();
+    let wording = async || {
+        let lines = check(&store, &db, &checker, &tenant, "GB").await.unwrap();
+        assert!(found(&lines, MARKET_ADDRESSES).0, "{lines:?}");
+        let (holds, said) = found(&lines, MARKET_LANGUAGE);
+        (holds, said.to_owned())
+    };
+    let holds = (
+        true,
+        "The product pages are worded in en, as the feed is.".to_owned(),
+    );
+    assert_eq!(wording().await, holds);
+    for same in ["en", "EN", "en-US"] {
+        *page.lock().unwrap() = same.to_owned();
+        assert_eq!(wording().await, holds, "{same}");
+    }
+    // Another language is said as the page writes it.
+    *page.lock().unwrap() = "fr-FR".to_owned();
+    let (holds, said) = wording().await;
+    assert!(!holds);
+    assert!(
+        said.starts_with("1 product pages are not worded in en, as the feed is: /en-gb/")
+            && said.ends_with(" (fr-FR)."),
+        "{said}"
+    );
+}
+
+/// A storefront that states a new build has its markets checked again once
+/// its deployment had the time to roll: on the new storefront's pages, once
+/// however many nodes hear it, and the members who may answer are mailed
+/// what failed, once. While it rolls nothing is read: the instances it
+/// takes the place of still answer. The first build a shop states, a
+/// country never checked, and a check a member asked for, are told to
+/// nobody (#1222).
+#[tokio::test]
+async fn a_new_storefront_has_its_markets_checked_again_and_a_failure_is_mailed_once() {
+    use timada_launch::{BUILD_ROLL_SECS, BuildHeard};
+
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso.clone());
+    // The storefront that answers: the pages of the second build answer the
+    // German address in French.
+    let page = std::sync::Arc::new(std::sync::Mutex::new("de"));
+    let storefront = StandIn::start({
+        let page = page.clone();
+        move |request| match request.line.as_str() {
+            "GET /de/katzen HTTP/1.1" => (200, "<h1>Katzen</h1>".to_owned()),
+            "GET /de/katzen/kratzbaum?country=DE HTTP/1.1" => {
+                (200, product_page(*page.lock().unwrap(), "InStock"))
+            }
+            _ => (404, "Not found".to_owned()),
+        }
+    })
+    .await;
+    with_owner_mail(&turso, &db).await;
+    let tenant = shop(&turso, &storefront.url).await;
+    // Austria has a path too, and was never checked.
+    timada_orders::Command::new(store.clone(), &tenant.id)
+        .add_shipping_method(
+            ALICE,
+            NewShippingMethod {
+                name: "Post".to_owned(),
+                price_cents: 790,
+                currency: "EUR".to_owned(),
+                countries: vec!["AT".to_owned()],
+                free_above_cents: None,
+            },
+        )
+        .await
+        .unwrap();
+    let checker = std::sync::Arc::new(Checker::new(true).unwrap());
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let run_as = async |node: &str| {
+        subscription::<evento::Turso>(store.clone(), db.clone(), checker.clone(), node.to_owned())
+            .ephemeral()
+            .no_retry()
+            .run_once(&turso)
+            .await
+            .unwrap();
+        notices::tests::node(node, &db, &store, &sent)
+            .run_once(&store)
+            .await
+            .unwrap();
+    };
+    let launches = timada_launch::Command::new(store.clone(), &tenant.id);
+    let germany = async || launches.load_country_launch("DE").await.unwrap().unwrap();
+    // The storefront states `build`, so many seconds after the one that
+    // stands was first stated.
+    let states = async |build: &str, after: u64| {
+        let since = launches
+            .load_storefront()
+            .await
+            .unwrap()
+            .map_or_else(crate::auth::now, |standing| standing.stated_at);
+        launches
+            .state_storefront_build(build, since + after)
+            .await
+            .unwrap()
+            .what
+    };
+
+    // A member's check, which fails on the payments the shop does not
+    // take: theirs to read, mailed to nobody.
+    ask(&store, &tenant.id, ALICE, "DE", crate::auth::now())
+        .await
+        .unwrap();
+    run_as("node-0").await;
+    let first = germany().await.market.unwrap();
+    assert!(!first.passed() && !first.after_release());
+    assert!(sent.lock().unwrap().is_empty());
+
+    // The storefront states its build for the first time: the dashboard
+    // learns which one runs, nothing was deployed.
+    assert_eq!(states("0.4.0+aaaa", 0).await, BuildHeard::Kept);
+    assert_eq!(
+        states("0.4.0+aaaa", BUILD_ROLL_SECS).await,
+        BuildHeard::Settled
+    );
+    let fetched = storefront.lines().len();
+    tokio::join!(run_as("node-0"), run_as("node-1"));
+    assert_eq!(storefront.lines().len(), fetched);
+    assert_eq!(germany().await.market.unwrap(), first);
+
+    // A new one is deployed. Its first instance says so before it answers
+    // anybody: read now, the market would be read on the old pages.
+    assert_eq!(
+        states("0.4.0+bbbb", BUILD_ROLL_SECS).await,
+        BuildHeard::Kept
+    );
+    run_as("node-0").await;
+    assert_eq!(states("0.4.0+aaaa", 60).await, BuildHeard::Known);
+    run_as("node-0").await;
+    assert_eq!(storefront.lines().len(), fetched);
+    assert_eq!(germany().await.market.unwrap(), first);
+
+    // It took the place of the other, and is still stated: its pages are
+    // the ones read, and they are in French.
+    *page.lock().unwrap() = "fr";
+    assert_eq!(
+        states("0.4.0+bbbb", BUILD_ROLL_SECS).await,
+        BuildHeard::Settled
+    );
+    // A node hears it and asks: the one that made the check before, whose
+    // claim still stands. Then every node hears both.
+    run_as("node-0").await;
+    tokio::join!(run_as("node-0"), run_as("node-1"), run_as("node-2"));
+    // Read once: the two addresses of Germany, nothing of Austria.
+    assert_eq!(storefront.lines().len(), fetched + 2);
+    assert!(launches.load_country_launch("AT").await.unwrap().is_none());
+    let again = germany().await.market.unwrap();
+    assert!(again.after_release());
+    assert!(again.failure_told_at.is_some());
+    let failed: Vec<&str> = again
+        .lines
+        .iter()
+        .filter(|(_, holds, _)| !holds)
+        .map(|(key, ..)| key.as_str())
+        .collect();
+    assert_eq!(failed, vec![MARKET_PAYMENTS, MARKET_LANGUAGE]);
+    assert_eq!(
+        sent.lock().unwrap().clone(),
+        vec![notices::tests::Sent {
+            country: "DE".to_owned(),
+            found: vec![
+                "The shop takes no payments: a shopper cannot pay.".to_owned(),
+                "1 product pages are not worded in de, as the feed is: /de/katzen/kratzbaum?country=DE (fr)."
+                    .to_owned(),
+            ],
+            recipients: vec!["alice@example.org".to_owned()],
+            link: format!(
+                "https://dashboard.example/t/{}/launch?country=DE",
+                tenant.slug
+            ),
+        }]
+    );
+    // The country's path says what the check was made for.
+    let step = crate::launch_path::country::country_path(&store, (&db, &NO_RATES), &tenant, "DE")
+        .await
+        .unwrap()
+        .steps
+        .into_iter()
+        .find(|step| step.key == crate::launch_path::country::STEP_MARKET_CHECK)
+        .unwrap();
+    assert!(
+        step.detail
+            .contains(", after a new storefront was deployed. "),
+        "{}",
+        step.detail
+    );
+
+    // Heard again from the start, and stated on, nothing more is read or
+    // mailed.
+    assert_eq!(
+        states("0.4.0+bbbb", 2 * BUILD_ROLL_SECS).await,
+        BuildHeard::Known
+    );
+    tokio::join!(run_as("node-3"), run_as("node-0"));
+    assert_eq!(storefront.lines().len(), fetched + 2);
+    assert_eq!(sent.lock().unwrap().len(), 1);
+}
