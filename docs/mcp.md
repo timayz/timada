@@ -117,7 +117,7 @@ slugs. It needs its permissions both of the key and of the key's user.
 | `search_supplier` | What AliExpress finds for a keyword, twenty results a page, each with whether the shop sells it already | `aliexpress:manage` |
 | `get_supplier_item` | One AliExpress item by its number or address: what it is, each combination with its values, costs and the price the shop's rule gives, its delivery, and whether the shop sells it | `aliexpress:manage` |
 | `list_imports` | The items a shop asked to import, where each stands, and why a failed one made no product | `aliexpress:manage` |
-| `list_unfilled_orders` | The orders that hold goods their supplier can no longer fill, nothing offered for them yet: the goods, and the shop's products that could go in their place | `orders:read` |
+| `list_unfilled_orders` | The orders that hold goods their supplier can no longer fill, nothing offered for them yet: the goods, the shop's products that could go in their place, and the time each of a paid order's goods is refunded on its own; then the paid orders nobody placed with their supplier (`not_placed`), each with the time it is cancelled and refunded | `orders:read` |
 
 Amounts are text with two decimals (`19.90`), beside their currency.
 
@@ -582,6 +582,22 @@ told.
   candidate is priced as that country buys it, and what has no price
   there is not one. It asks `orders:read` and says nothing of the
   shopper;
+- a `paid` order does not wait for ever all the same: each of its goods
+  missing says the time it is refunded on its own, and the shopper told,
+  when nothing is offered for it (`refund_after`: the shop's days,
+  `days_before_a_refund`, counted for each from when it was found missing
+  or its offer taken back; *An order AliExpress closes after taking it* in
+  [AliExpress](aliexpress.md)). Goods that are all the order holds have it
+  cancelled then;
+- the same answer names, under `not_placed`, the paid orders their
+  supplier holds no order for: never asked (`not asked`) or `refused`.
+  No offer is made for those: a member places them again on the order's
+  page. Each says what was charged and what went back already (`total`,
+  `refunded`), since when it waits and the time it is cancelled on its own
+  and the rest refunded (`cancelled_after`; none for an order no supplier
+  buys anything of, which the shop sends itself);
+- an order whose money all went back, refunded by hand in Stripe say, is
+  in neither list: goods sent for it would be given away;
 - `propose_order_replacement` takes the order, the goods (`product_id`,
   and `variant_id` for one combination) and one to three `choices`, the
   first the shopper reads first. A choice that is not a published product
@@ -592,6 +608,9 @@ told.
   that price to the person who approves;
 - the proposal names every place of the offer, so a second call about the
   same goods stands in place of the first, which is withdrawn;
+- for a paid order the offer has a deadline: a proposal nobody approved
+  by `refund_after` ends in the goods being refunded, and the proposal
+  then fails as one that can no longer be made;
 - approving asks `orders:manage` of a person. Once approved, each choice
   is checked where it is sold and where it is bought, the offer is made
   and the shopper is mailed it. Nothing is sent to the shopper before;
@@ -643,6 +662,8 @@ page prepare, of the same kind about the same subject. So:
   Costs page's first card) with the shares its margins are graded by: a
   person's. A country's own costs, a market and a language to open are
   proposed ([the countries](#the-countries)).
+- Placing again a paid order its supplier holds no order for:
+  `list_unfilled_orders` names it, a member places it.
 - Taking an offer of replacements back, and recording the answer a
   shopper gave: each stays a person's click on the order's page.
 - The supplier's own title of a product once it was renamed: it is not

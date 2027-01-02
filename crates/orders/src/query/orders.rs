@@ -579,6 +579,25 @@ pub const UNSENT_COUNT: &str = "SELECT count(*)
      FROM orders_orders INDEXED BY orders_orders_unsent
      WHERE tenant_id = ?1 AND unsent_since IS NOT NULL";
 
+/// The paid orders of a tenant nobody gave their supplier, or that it
+/// refused ([`Unsent::Order`]): their ids, the oldest placed first, `limit`
+/// at most. The write model decides.
+pub async fn orders_not_placed(
+    db: &Db,
+    tenant_id: &str,
+    limit: i64,
+) -> anyhow::Result<Vec<String>> {
+    let rows: Vec<(String,)> = db.fetch_all(ORDERS_NOT_PLACED, (tenant_id, limit)).await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+/// See [`orders_not_placed`]. The partial index is read only when named,
+/// its condition repeated.
+pub const ORDERS_NOT_PLACED: &str = "SELECT id
+     FROM orders_orders INDEXED BY orders_orders_unsent
+     WHERE tenant_id = ?1 AND unsent_since IS NOT NULL AND unsent = 'order'
+     ORDER BY placed_at, id LIMIT ?2";
+
 /// An order whose shopper's answer to an offer of replacements is overdue.
 #[derive(Debug, Clone, FromRow, PartialEq, Eq)]
 pub struct ReplacementDue {
