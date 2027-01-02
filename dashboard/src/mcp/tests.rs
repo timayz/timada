@@ -6727,6 +6727,22 @@ async fn an_agent_reads_when_a_paid_order_nobody_sends_is_refunded() {
         json!(timada_core::civil::format_time(refused_at + wait_secs))
     );
 
+    // Its goods bought on AliExpress by hand, as a member says on its page
+    // (#1249): it waits for nothing and is no longer named. Said by
+    // mistake and taken back, it is named again.
+    orders
+        .record_bought_by_hand(ALICE, &waiting_id, "aliexpress", "8201234567890123", "")
+        .await
+        .unwrap();
+    let listed = list().await;
+    assert_eq!(listed["not_placed"], json!([]), "{listed}");
+    orders
+        .take_back_bought_by_hand(ALICE, &waiting_id, "aliexpress")
+        .await
+        .unwrap();
+    let listed = list().await;
+    assert_eq!(listed["not_placed"][0]["order_id"], waiting_id, "{listed}");
+
     // Given back in part by hand, the row says what is left; given back
     // whole, nobody is told to place it again.
     orders

@@ -436,6 +436,8 @@ event timada-orders/Order::ReplacementWithdrawn { product_id: String, variant_id
 event timada-orders/Order::SettledOutside { note: Option<String>, settled_by: String }
 event timada-orders/Order::ShippingCharged { method_id: String, name: String, amount_cents: u64, charged_by: String }
 event timada-orders/Order::SourceSet { source: OrderSource, set_by: String }
+event timada-orders/Order::SupplierOrderBoughtByHand { supplier: String, supplier_order_id: Option<String>, note: String, said_by: String }
+event timada-orders/Order::SupplierOrderByHandTakenBack { supplier: String, taken_back_by: String }
 event timada-orders/Order::SupplierOrderRefused { supplier: String, reason: String, refused_by: String }
 event timada-orders/Order::SupplierOrderRuledOut { supplier: String, ruled_out_by: String }
 event timada-orders/Order::SupplierOrderStarted { supplier: String, started_by: String }

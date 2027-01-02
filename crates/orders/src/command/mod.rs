@@ -51,7 +51,8 @@ use crate::aggregator::{
     RefundPaidBack, RefundRequested, RefundToldApart, Refunded, Released as ReferenceReleased,
     ReplacementAccepted, ReplacementDeclined, ReplacementOffered, ReplacementWithdrawn,
     SettledOutside, ShippingCharged, ShippingGranted, ShippingMethodChosen, SourceGiven, SourceSet,
-    StorefrontAddressCleared, StorefrontAddressSet, SupplierOrderRefused, SupplierOrderRuledOut,
+    StorefrontAddressCleared, StorefrontAddressSet, SupplierOrderBoughtByHand,
+    SupplierOrderByHandTakenBack, SupplierOrderRefused, SupplierOrderRuledOut,
     SupplierOrderStarted, SupplierOrderUncertain, TimeZoneGiven, TimeZoneSet, UnsentGoodsTold,
 };
 use crate::value_object::{
@@ -1275,11 +1276,18 @@ pub struct OrderState {
     #[serde(skip)]
     pub supplier_order_version: Option<u16>,
     /// Unix seconds the supplier was last known to hold no order for it: it
-    /// surely refused the one it was asked for, or the merchant ruled out
-    /// one that never said how it went. `None` when neither happened. The
-    /// shop's business, not a storefront's.
+    /// surely refused the one it was asked for, the merchant ruled out one
+    /// that never said how it went, or took back that the goods were
+    /// bought by hand. `None` when none of these happened. The shop's
+    /// business, not a storefront's.
     #[serde(skip)]
     pub supplier_none_at: Option<u64>,
+    /// A member bought the goods from the supplier themselves and said so
+    /// (#1249): the supplier has the order, which nothing here placed.
+    /// `None` once taken back, or once the supplier is asked from here.
+    /// The shop's business, not a storefront's.
+    #[serde(skip)]
+    pub bought_by_hand: Option<BoughtByHand>,
     /// Unix seconds the supplier surely refused the order begun last;
     /// `None` once it is asked again. The shop's business.
     #[serde(skip)]
@@ -1647,6 +1655,21 @@ pub struct PendingRefund {
     /// was written at; `None` when nothing of the kind did.
     #[serde(default)]
     pub answer: Option<u16>,
+}
+
+/// Goods a member bought from the supplier themselves, as they said it
+/// ([`OrderState::bought_by_hand`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoughtByHand {
+    /// Who said so, and when (unix seconds).
+    pub by: String,
+    pub at: u64,
+    /// The supplier's number for the order, when the member gave one.
+    pub supplier_order_id: Option<String>,
+    pub note: String,
+    /// Where the order to the supplier stood before: what taking it back
+    /// returns to.
+    pub before: (SupplierOrder, Option<u16>),
 }
 
 /// Where ordering an order's goods from its supplier stands.
@@ -2326,8 +2349,9 @@ impl OrderState {
 
     /// Whether its goods may be ordered from the supplier at `now` (unix
     /// seconds): the order neither left, nor is cancelled or being so, no
-    /// offer of replacements waits for the shopper, and a payment only held
-    /// still holds for long enough
+    /// offer of replacements waits for the shopper, no member said they
+    /// bought the goods by hand (placed from here too, they are bought
+    /// twice), and a payment only held still holds for long enough
     /// ([`HOLD_MARGIN_SECS`](crate::HOLD_MARGIN_SECS)) to be taken after.
     pub fn may_order_from_supplier(&self, now: u64) -> Result<(), crate::OrderError> {
         use crate::OrderError;
@@ -2345,12 +2369,47 @@ impl OrderState {
         if !self.replacement_offers.is_empty() {
             return Err(OrderError::ReplacementPending);
         }
+        if self.bought_by_hand.is_some() {
+            return Err(OrderError::BoughtByHand);
+        }
         let lapsing = self
             .payment
             .capture_before
             .is_some_and(|before| now.saturating_add(crate::HOLD_MARGIN_SECS) >= before);
         if !self.is_paid() && lapsing {
             return Err(OrderError::HoldExpiring);
+        }
+        Ok(())
+    }
+
+    /// Whether a member may say its goods were bought from the supplier by
+    /// hand: the order neither left, nor is cancelled or being so, no offer
+    /// of replacements waits for the shopper (what they take is not what
+    /// was bought), and nothing here placed it or is placing it: an order
+    /// the supplier was asked for from here is the supplier's to tell.
+    /// Said again over the same purchase, to correct its number or its
+    /// note, is allowed. A hold about to lapse refuses nothing: the goods
+    /// are bought already.
+    pub fn may_say_bought_by_hand(&self) -> Result<(), crate::OrderError> {
+        use crate::OrderError;
+        match self.status {
+            OrderStatus::Cancelled => return Err(OrderError::OrderCancelled),
+            OrderStatus::Fulfilled => return Err(OrderError::OrderFulfilled),
+            OrderStatus::Authorized | OrderStatus::Paid => {}
+        }
+        if self.released_at.is_some() {
+            return Err(OrderError::OrderCancelled);
+        }
+        if self.pending_cancellation.is_some() {
+            return Err(OrderError::CancellationPending);
+        }
+        if !self.replacement_offers.is_empty() {
+            return Err(OrderError::ReplacementPending);
+        }
+        if self.supplier_attempt_open
+            || (self.supplier_order == SupplierOrder::Started && self.bought_by_hand.is_none())
+        {
+            return Err(OrderError::PlacedFromHere);
         }
         Ok(())
     }
@@ -2402,6 +2461,8 @@ pub fn order_projection<E: Executor>() -> Projection<E, OrderState> {
         .handler(on_supplier_order_refused())
         .handler(on_supplier_order_uncertain())
         .handler(on_supplier_order_ruled_out())
+        .handler(on_supplier_order_bought_by_hand())
+        .handler(on_supplier_order_by_hand_taken_back())
         .handler(on_fulfilled())
         .handler(on_cancelled())
         .handler(on_refund_requested())
@@ -2536,6 +2597,9 @@ async fn on_supplier_order_started(
     order.supplier_attempt_open = true;
     order.supplier_order_version = Some(event.version);
     order.supplier_refused_at = None;
+    // Asked from here all the same (the command refuses it): what a
+    // member bought by hand is no longer all the supplier holds for it.
+    order.bought_by_hand = None;
     order.updated_at = event.timestamp;
     Ok(())
 }
@@ -2578,6 +2642,48 @@ async fn on_supplier_order_ruled_out(
     order.supplier_none_at = Some(event.timestamp);
     order.supplier_uncertain = false;
     order.supplier_uncertain_at = None;
+    order.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_supplier_order_bought_by_hand(
+    event: Event<SupplierOrderBoughtByHand>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    // Said again over the same purchase: where it stood before stays.
+    let before = match order.bought_by_hand.take() {
+        Some(said) => said.before,
+        None => (order.supplier_order, order.supplier_order_version),
+    };
+    // As an order begun from here: what the supplier could not fill before
+    // is for the member to say again, who bought the order as it stands.
+    order.unfilled.clear();
+    order.supplier_order = SupplierOrder::Started;
+    order.supplier_attempt_open = false;
+    order.supplier_order_version = Some(event.version);
+    order.supplier_refused_at = None;
+    order.bought_by_hand = Some(BoughtByHand {
+        by: event.data.said_by.clone(),
+        at: event.timestamp,
+        supplier_order_id: event.data.supplier_order_id.clone(),
+        note: event.data.note.clone(),
+        before,
+    });
+    order.updated_at = event.timestamp;
+    Ok(())
+}
+
+#[evento::handler]
+async fn on_supplier_order_by_hand_taken_back(
+    event: Event<SupplierOrderByHandTakenBack>,
+    order: &mut OrderState,
+) -> anyhow::Result<()> {
+    if let Some(said) = order.bought_by_hand.take() {
+        (order.supplier_order, order.supplier_order_version) = said.before;
+        // The shop's time to place it counts again from now.
+        order.supplier_none_at = Some(event.timestamp);
+    }
     order.updated_at = event.timestamp;
     Ok(())
 }
