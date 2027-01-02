@@ -51,6 +51,12 @@ export class FakeStripe {
   /// The endpoints the merchant added in Stripe's dashboard: where its
   /// webhooks go, and the events each is sent.
   endpoints: { url: string; enabled_events: string[]; status?: string }[] = [];
+  /// The payment methods the merchant turned on in Stripe's dashboard, as
+  /// Stripe names them: what the account's default configuration offers.
+  methods: string[] = ["card"];
+  /// Whether the key may not read them, as a restricted key without the
+  /// permission: Stripe then refuses the list.
+  methodsRefused = false;
   private server?: http.Server;
 
   async start() {
@@ -136,6 +142,31 @@ export class FakeStripe {
         status: "enabled",
         ...endpoint,
       }));
+      return { status: 200, json: { object: "list", url: path, has_more: false, data } };
+    }
+    // stripe-mock answers one configuration of its own making: the methods
+    // turned on are kept here. One turned off is listed too, as at Stripe.
+    if (req.method === "GET" && path === "/v1/payment_method_configurations") {
+      if (this.methodsRefused) {
+        const message = "The provided key does not have the required permissions for this endpoint.";
+        return { status: 403, json: { error: { type: "invalid_request_error", message } } };
+      }
+      const on = { available: true, display_preference: { overridable: null, preference: "on", value: "on" } };
+      const off = { available: false, display_preference: { overridable: null, preference: "off", value: "off" } };
+      const data = [
+        {
+          id: "pmc_e2e",
+          object: "payment_method_configuration",
+          active: true,
+          application: null,
+          is_default: true,
+          livemode: false,
+          name: "Default",
+          parent: null,
+          ...Object.fromEntries(["card", "ideal", "bancontact", "klarna", "paypal"].map((method) => [method, off])),
+          ...Object.fromEntries(this.methods.map((method) => [method, on])),
+        },
+      ];
       return { status: 200, json: { object: "list", url: path, has_more: false, data } };
     }
     // A refund asked again under a key already seen is the same refund, as

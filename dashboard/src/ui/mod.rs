@@ -732,6 +732,9 @@ pub fn describe_error(code: &str) -> &'static str {
         "supplier_ordered" => {
             "AliExpress may already have this order: tick that you cancel it there too."
         }
+        "stripe_methods_unread" => {
+            "Stripe did not say which payment methods the account has turned on: it did not answer, or the secret key is a restricted one that may not read payment method configurations. What was read before stands."
+        }
         "placed_from_here" => {
             "The order is being placed on AliExpress from here, or AliExpress may have it: there is nothing to say bought by hand."
         }

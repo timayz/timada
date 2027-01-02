@@ -27,6 +27,7 @@ pub mod fake;
 mod gateway;
 mod goods;
 mod lapsed;
+pub mod offer;
 mod pending;
 pub mod settle;
 mod setup;
@@ -215,6 +216,63 @@ impl Payments {
                 None
             }
         }
+    }
+
+    /// The payment methods `account` has turned on at Stripe, asked of
+    /// Stripe now; `None` when it could not say in
+    /// [`ENDPOINT_CHECK_TIMEOUT`] (down, or a restricted key that may not
+    /// read its payment method configurations): nothing is then known of
+    /// what the account offers, which is not the same as offering nothing.
+    pub async fn methods_on(&self, account: &Account, tenant_id: &str) -> Option<Vec<String>> {
+        let asked = self.gateway.payment_methods(&account.secret_key);
+        match tokio::time::timeout(ENDPOINT_CHECK_TIMEOUT, asked).await {
+            Ok(Ok(methods)) => Some(methods),
+            Ok(Err(err)) => {
+                tracing::debug!(tenant = %tenant_id, %err, "the payment methods at Stripe could not be read");
+                None
+            }
+            Err(_) => {
+                tracing::debug!(tenant = %tenant_id, "Stripe did not list its payment methods in time");
+                None
+            }
+        }
+    }
+
+    /// Reads what `tenant`'s account at Stripe offers and records it on
+    /// the shop's stream in `store`, under `actor`'s name (#1113): how many
+    /// methods are turned on, or `None` when the shop has no account or
+    /// Stripe could not say, and nothing was recorded.
+    pub async fn read_offer<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        tenant: &TenantState,
+        actor: &str,
+        now: u64,
+    ) -> anyhow::Result<Option<usize>> {
+        let Some(account) = self.account_of(tenant)? else {
+            return Ok(None);
+        };
+        self.read_offer_of(store, &tenant.id, &account, actor, now)
+            .await
+    }
+
+    /// [`read_offer`](Self::read_offer) for an account just connected,
+    /// which the tenant read a moment ago does not hold yet.
+    pub async fn read_offer_of<E: evento::Executor + Clone>(
+        &self,
+        store: &E,
+        tenant_id: &str,
+        account: &Account,
+        actor: &str,
+        now: u64,
+    ) -> anyhow::Result<Option<usize>> {
+        let Some(methods) = self.methods_on(account, tenant_id).await else {
+            return Ok(None);
+        };
+        timada_orders::Command::new(store.clone(), tenant_id)
+            .record_payment_offer(actor, &methods, now)
+            .await?;
+        Ok(Some(methods.len()))
     }
 
     /// The tenant's Stripe account, opened; `None` when it set up none or

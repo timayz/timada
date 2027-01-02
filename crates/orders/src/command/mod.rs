@@ -3429,6 +3429,44 @@ async fn on_payments_disabled(
 }
 
 // =============================================================================
+// PaymentOffer
+// =============================================================================
+
+/// What the merchant's account at the provider offers, as last read.
+#[evento::projection(id = id, name = "timada-orders/PaymentOfferState")]
+#[evento::snapshot(none)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct PaymentOfferState {
+    pub id: String,
+    /// The methods turned on, as the provider names them, sorted.
+    pub methods: Vec<String>,
+    /// Unix seconds they were read at.
+    pub read_at: u64,
+}
+
+impl PaymentOfferState {
+    /// Whether the account had `method` turned on when it was read.
+    pub fn offers(&self, method: &str) -> bool {
+        self.methods.iter().any(|offered| offered == method)
+    }
+}
+
+pub fn payment_offer_projection<E: Executor>() -> Projection<E, PaymentOfferState> {
+    Projection::new::<crate::aggregator::PaymentOffer>().handler(on_methods_read())
+}
+
+#[evento::handler]
+async fn on_methods_read(
+    event: Event<crate::aggregator::MethodsRead>,
+    state: &mut PaymentOfferState,
+) -> anyhow::Result<()> {
+    state.id = event.aggregate_id.to_owned();
+    state.methods = event.data.methods.clone();
+    state.read_at = event.timestamp;
+    Ok(())
+}
+
+// =============================================================================
 // BusinessBuyers
 // =============================================================================
 
@@ -3752,6 +3790,16 @@ impl<E: Executor> Command<E> {
     pub async fn load_payment_method(&self) -> anyhow::Result<Option<PaymentMethodState>> {
         payment_method_projection()
             .load(crate::value_object::payment_method_id())
+            .tenant(&self.tenant)
+            .execute(&self.executor)
+            .await
+    }
+
+    /// What the merchant's account at the provider offered when it was
+    /// last read; `None` when it never was.
+    pub async fn load_payment_offer(&self) -> anyhow::Result<Option<PaymentOfferState>> {
+        payment_offer_projection()
+            .load(crate::value_object::payment_offer_id())
             .tenant(&self.tenant)
             .execute(&self.executor)
             .await

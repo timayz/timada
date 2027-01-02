@@ -3,9 +3,14 @@
 //! publishable key (public), the secret key (checked against Stripe, then
 //! kept sealed) and the signing secret of the webhook it registers at the
 //! address shown here.
+//!
+//! The page also says which payment methods the account has turned on, as
+//! last read from Stripe, and, for each country the shop delivers to,
+//! which of the methods shoppers there expect is missing (#1113).
 
 pub mod configure;
 pub mod forget;
+pub mod methods;
 pub mod remove;
 
 use std::sync::Arc;
@@ -26,6 +31,9 @@ use crate::components::alert::{AlertVariant, alert, alert_description};
 use crate::components::button::{ButtonSize, ButtonVariant, button};
 use crate::components::field::{field, field_label};
 use crate::components::input::input;
+use crate::components::table::{
+    table, table_body, table_cell, table_head, table_header, table_row,
+};
 use crate::config::Config;
 use crate::db::Db;
 use crate::payments::{EndpointCheck, Payments, WEBHOOK_EVENTS};
@@ -82,6 +90,16 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
         .await?;
     let query = query_params::<PaymentsQuery>(cx)?;
     let nav = TenantNav::of(cx, &access).await?;
+    // What the account had turned on when it was last read, country by
+    // country: none for a suspended shop, which has no store to read.
+    let offered = match (&access.tenant.payments, access.executor()) {
+        (Some(_), Ok(store)) => Some(
+            Offered::read(store, access.tenant_id())
+                .await
+                .map_err(topcoat::Error::from_anyhow)?,
+        ),
+        _ => None,
+    };
     let TenantAccess { tenant, .. } = access;
     let enabled = context::<Arc<Payments>>(cx).enabled();
     let webhook = webhook_url(cx, &tenant.id);
@@ -176,6 +194,64 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
                 }
             )
 
+            if let Some(offered) = &offered {
+                section_card(
+                    title: Some("What shoppers are offered"),
+                    description: Some("The payment methods turned on in the Stripe account, set against what the shoppers of each country the shop delivers to expect. A method turned on is still offered only where its country, its currency and the amount fit. Turning one on or off is done at Stripe, under Settings › Payment methods."),
+                    attrs: attributes! { data-payment-offer=(if offered.read_at.is_some() { "read" } else { "unread" }) },
+                    if let Some(read_at) = offered.read_at {
+                        <div class="mb-4">
+                            facts(
+                                fact(term: "Turned on at Stripe", <span data-payment-methods=(&offered.keys)>(&offered.names)</span>)
+                                fact(term: "Read from Stripe", <time datetime=(read_at)>(format_time(read_at))</time>)
+                            )
+                        </div>
+                        if offered.stale {
+                            alert(
+                                variant: AlertVariant::Warning,
+                                attrs: attributes! { class="mb-4" data-payment-offer-stale="" },
+                                icon(data: icons::WARNING)
+                                alert_description("This was read more than a month ago: the path for opening a country no longer goes by it. Read the account again.")
+                            )
+                        }
+                        table(
+                            attrs: attributes! { class="mb-4" },
+                            table_header(
+                                table_row(
+                                    table_head("Country")
+                                    table_head("Shoppers there expect")
+                                    table_head("Missing")
+                                )
+                            )
+                            table_body(
+                                for country in &offered.countries {
+                                    table_row(
+                                        attrs: attributes! { data-payment-country=(&country.code) data-payment-missing=(&country.missing_keys) },
+                                        table_cell((&country.name))
+                                        table_cell((&country.expected))
+                                        table_cell(
+                                            if country.missing.is_empty() {
+                                                <span class="text-muted-foreground">"Nothing"</span>
+                                            } else {
+                                                status_badge(tone: Tone::Warning, (&country.missing))
+                                            }
+                                            if let Some(cannot) = &country.cannot {
+                                                <p class="mt-1 text-sm text-muted-foreground">(cannot)</p>
+                                            }
+                                        )
+                                    )
+                                }
+                            )
+                        )
+                    } else {
+                        <p class="mb-4 text-sm text-muted-foreground">"The account was not read yet: nothing says here which of the methods a country expects is missing."</p>
+                    }
+                    <form method="post" action=(href!(methods::methods, slug: slug.clone()))>
+                        button(variant: ButtonVariant::Outline, size: ButtonSize::Sm, attrs: attributes! { type="submit" }, (if offered.read_at.is_some() { "Read the account again" } else { "Read the account's payment methods" }))
+                    </form>
+                )
+            }
+
             section_card(
                 title: Some(match &settings {
                     Some(_) if stopped.is_some() => "Take payments again",
@@ -225,6 +301,107 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
             )
         )
     })
+}
+
+/// What the account offers, as the page shows it.
+struct Offered {
+    /// Unix seconds the account was last read; `None` when it never was.
+    read_at: Option<u64>,
+    /// Whether that reading is too old for the path to go by.
+    stale: bool,
+    /// The methods turned on, as Stripe names them, a space apart; and as
+    /// a shopper knows them, for a person.
+    keys: String,
+    names: String,
+    countries: Vec<OfferedIn>,
+}
+
+/// One country the shop delivers to, with what it expects.
+struct OfferedIn {
+    code: String,
+    name: String,
+    expected: String,
+    /// The expected methods the account has turned off, for a person,
+    /// and as Stripe names them, a space apart.
+    missing: String,
+    missing_keys: String,
+    /// What the checkout cannot offer at all, in a sentence.
+    cannot: Option<String>,
+}
+
+impl Offered {
+    async fn read(store: &Executor, tenant_id: &str) -> anyhow::Result<Self> {
+        use crate::payments::offer::{self, Standing};
+
+        let offer = timada_orders::Command::new(store.clone(), tenant_id)
+            .load_payment_offer()
+            .await?;
+        let Some(offer) = offer else {
+            return Ok(Self {
+                read_at: None,
+                stale: false,
+                keys: String::new(),
+                names: String::new(),
+                countries: Vec::new(),
+            });
+        };
+        // The countries its shipping methods name, its home country first;
+        // a shop that names none sells at home.
+        let mut countries = crate::campaigns::countries_of(store, tenant_id).await?;
+        if countries.is_empty() {
+            countries.push(crate::campaigns::home_country(store, tenant_id).await?);
+        }
+        let names: Vec<&str> = offer
+            .methods
+            .iter()
+            .map(|method| method_name(method))
+            .collect();
+        Ok(Self {
+            read_at: Some(offer.read_at),
+            stale: !offer::stands(&offer, crate::auth::now()),
+            keys: offer.methods.join(" "),
+            names: if names.is_empty() {
+                "None".to_owned()
+            } else {
+                names.join(", ")
+            },
+            countries: countries
+                .into_iter()
+                .map(|code| {
+                    let stands = offer::expected_in(&code, &offer);
+                    let off = offer::standing_as(&stands, Standing::Off);
+                    let cannot = offer::standing_as(&stands, Standing::NotOffered);
+                    OfferedIn {
+                        name: crate::sales_report::countries::country_name(&code).to_owned(),
+                        expected: stands
+                            .iter()
+                            .map(|(method, _)| *method)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        missing: off.join(", "),
+                        missing_keys: off
+                            .iter()
+                            .filter_map(|method| offer::stripe_name(method))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        cannot: (!cannot.is_empty())
+                            .then(|| format!("The checkout does not offer {}.", cannot.join(", "))),
+                        code,
+                    }
+                })
+                .collect(),
+        })
+    }
+}
+
+/// A payment method as a shopper knows it, by Stripe's name for it.
+fn method_name(method: &str) -> &str {
+    match method {
+        "card" => "cards",
+        "apple_pay" => "Apple Pay",
+        "google_pay" => "Google Pay",
+        other => timada_invoicing::payment_method_name(other).unwrap_or(other),
+    }
 }
 
 /// What the page warns of when the endpoint at Stripe does not send all the

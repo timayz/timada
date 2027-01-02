@@ -119,6 +119,26 @@ pub async fn configure(cx: &Cx, Form(form): Form<ConfigureForm>) -> Result<SeeOt
     {
         Ok(()) => {
             publish_setup(cx, &access).await;
+            // What the account offers, read while it is at hand (#1113): a
+            // failure only leaves it to the button of the payments page.
+            let account = crate::payments::Account {
+                publishable_key: String::new(),
+                secret_key: secret_key.to_owned(),
+                webhook_secret: String::new(),
+            };
+            if let Ok(store) = access.executor()
+                && let Err(err) = payments
+                    .read_offer_of(
+                        store,
+                        &access.tenant.id,
+                        &account,
+                        &access.user_id,
+                        crate::auth::now(),
+                    )
+                    .await
+            {
+                tracing::warn!(tenant = slug, %err, "cannot keep what the Stripe account offers");
+            }
             Ok(see_other(payments_url(
                 cx,
                 slug,

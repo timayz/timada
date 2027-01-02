@@ -807,3 +807,179 @@ async fn a_name_tied_elsewhere_is_told_and_a_member_may_keep_it() {
             .starts_with("Nothing in « Lulu » or in lulu.com ties the shop")
     );
 }
+
+/// The payments step goes by what the shop's Stripe account had turned on
+/// when it was last read (#1113): it names the expected method that is
+/// missing and waits for a member's word, and holds by itself once
+/// nothing is. Without a reading, or with one too old, it asks for one.
+#[tokio::test]
+async fn the_payments_step_reads_what_the_stripe_account_has_turned_on() {
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso);
+    let tenant = timada_tenancy::Command(store.clone())
+        .create_tenant(CreateTenant {
+            name: "Acme".to_owned(),
+            owner_user_id: ALICE.to_owned(),
+        })
+        .await
+        .unwrap();
+    let orders = timada_orders::Command::new(store.clone(), &tenant.id);
+    let step = async |country: &str| {
+        country_path(&store, (&db, &NO_RATES), &tenant, country)
+            .await
+            .unwrap()
+            .steps
+            .into_iter()
+            .find(|step| step.key == "country_payments")
+            .unwrap()
+    };
+    let read = async |methods: &[&str], at: u64| {
+        let methods: Vec<String> = methods.iter().map(|method| (*method).to_owned()).collect();
+        orders
+            .record_payment_offer(ALICE, &methods, at)
+            .await
+            .unwrap();
+    };
+
+    // A reading says nothing of a shop that takes no payments.
+    read(&["card", "ideal"], crate::auth::now()).await;
+    let dutch = step("NL").await;
+    assert_eq!(dutch.state, State::ToDo);
+    assert_eq!(dutch.detail, "The shop takes no payments yet.");
+    orders
+        .set_payment_method(
+            ALICE,
+            Some(timada_orders::PaymentSetup {
+                provider: "stripe".to_owned(),
+                publishable_key: "pk_test_1".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+
+    // iDEAL is on: the Netherlands hold by themselves, nobody's word asked.
+    let dutch = step("NL").await;
+    assert_eq!(dutch.state, State::Done, "{}", dutch.detail);
+    assert!(!dutch.confirms);
+    assert!(
+        dutch
+            .detail
+            .contains(" expect iDEAL. The shop's Stripe account has them turned on, as read on "),
+        "{}",
+        dutch.detail
+    );
+    assert!(dutch.detail.contains("iDEAL cannot hold a payment"));
+    assert!(dutch.before_ads);
+    // Germany expects Klarna and PayPal, which are not: named, and a
+    // member says whether Germany is worth it without.
+    let german = step("DE").await;
+    assert_eq!(german.state, State::NotChecked);
+    assert!(german.confirms);
+    assert!(
+        german
+            .detail
+            .contains("Klarna, PayPal are not turned on in the shop's Stripe account, as read on "),
+        "{}",
+        german.detail
+    );
+    assert!(
+        german
+            .detail
+            .ends_with("Say it holds only if Germany is worth advertising in without.")
+    );
+    // Italy pays on delivery too, which the checkout never offers.
+    read(&["card", "paypal", "scalapay"], crate::auth::now() + 1).await;
+    let italian = step("IT").await;
+    assert_eq!(italian.state, State::NotChecked);
+    assert!(
+        italian
+            .detail
+            .contains("The shop's Stripe account has the others turned on, as read on ")
+            && italian
+                .detail
+                .contains("but the checkout does not offer cash on delivery."),
+        "{}",
+        italian.detail
+    );
+    // Turned off since: the Netherlands wait for a word again.
+    let dutch = step("NL").await;
+    assert_eq!(dutch.state, State::NotChecked);
+    assert!(
+        dutch
+            .detail
+            .contains("iDEAL is not turned on in the shop's Stripe account, as read on "),
+        "{}",
+        dutch.detail
+    );
+    // A country nothing is known of is the member's to look at, as before.
+    let french = step("FR").await;
+    assert_eq!(french.state, State::NotChecked);
+    assert!(
+        french
+            .detail
+            .starts_with("The checkout offers the methods turned on"),
+        "{}",
+        french.detail
+    );
+}
+
+/// A reading older than a month is not gone by: the step asks for another.
+#[tokio::test]
+async fn a_reading_of_the_stripe_account_stands_for_a_month() {
+    let turso = evento::Turso::in_memory_concurrent().await.unwrap();
+    crate::db::migrate_store_read_models(&turso).await.unwrap();
+    let db = Db::from(turso.clone());
+    let store = Evento::new(turso);
+    let tenant = timada_tenancy::Command(store.clone())
+        .create_tenant(CreateTenant {
+            name: "Acme".to_owned(),
+            owner_user_id: ALICE.to_owned(),
+        })
+        .await
+        .unwrap();
+    let orders = timada_orders::Command::new(store.clone(), &tenant.id);
+    orders
+        .set_payment_method(
+            ALICE,
+            Some(timada_orders::PaymentSetup {
+                provider: "stripe".to_owned(),
+                publishable_key: "pk_test_1".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+    let step = async || {
+        country_path(&store, (&db, &NO_RATES), &tenant, "NL")
+            .await
+            .unwrap()
+            .steps
+            .into_iter()
+            .find(|step| step.key == "country_payments")
+            .unwrap()
+    };
+    // Never read: the member looks, and is told where to have it read.
+    let unread = step().await;
+    assert_eq!(unread.state, State::NotChecked);
+    assert!(
+        unread
+            .detail
+            .ends_with("The shop's Stripe account was not read lately: read it under Payments, and this step says which of them is turned on."),
+        "{}",
+        unread.detail
+    );
+    // Read: what the reading holds is what the pure reckoning goes by.
+    orders
+        .record_payment_offer(ALICE, &["card".to_owned(), "ideal".to_owned()], 0)
+        .await
+        .unwrap();
+    assert_eq!(step().await.state, State::Done);
+    let read = orders.load_payment_offer().await.unwrap().unwrap();
+    let month = crate::payments::offer::OFFER_STANDS_SECS;
+    assert!(crate::payments::offer::stands(&read, read.read_at + month));
+    assert!(!crate::payments::offer::stands(
+        &read,
+        read.read_at + month + 1
+    ));
+}

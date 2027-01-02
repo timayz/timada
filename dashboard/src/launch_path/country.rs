@@ -94,24 +94,8 @@ fn taken_at_once(expected: &[&str]) -> String {
     )
 }
 
-/// What shoppers of `country` expect to pay with, beside a card: what a
-/// shop is told when it opens there. Empty for a country nothing is known
-/// of.
-pub fn expected_payments(country: &str) -> &'static [&'static str] {
-    match country {
-        "NL" => &["iDEAL"],
-        "BE" => &["Bancontact"],
-        "CH" => &["TWINT"],
-        "DE" | "AT" => &["Klarna", "PayPal"],
-        "IT" => &["PayPal", "Scalapay", "cash on delivery"],
-        "ES" => &["Bizum", "PayPal"],
-        "SE" => &["Klarna", "Swish"],
-        "DK" | "FI" => &["Klarna", "MobilePay"],
-        "NO" => &["Klarna", "Vipps"],
-        "GB" | "IE" => &["Apple Pay", "Klarna"],
-        _ => &[],
-    }
-}
+pub use crate::payments::offer::expected_payments;
+use crate::payments::offer::{self, Standing};
 
 /// A language's name for a sentence, its code when it has none.
 fn named(language: &str) -> &str {
@@ -634,30 +618,97 @@ pub async fn country_path(
         .collect();
     let offered = OFFERED.join(", ");
     let at_once = taken_at_once(expected);
+    let not_taking = (!takes).then(|| "The shop takes no payments yet.".to_owned());
+    // What the shop's Stripe account had turned on when it was last read
+    // (#1113), while that reading stands: the step then says which of the
+    // expected methods is missing, and holds by itself when none is.
+    let read = orders
+        .load_payment_offer()
+        .await?
+        .filter(|offer| offer::stands(offer, crate::auth::now()));
+    let payments = match &read {
+        Some(offer) if takes && !expected.is_empty() => {
+            let stands = offer::expected_in(country, offer);
+            let off = offer::standing_as(&stands, Standing::Off);
+            let day = timada_core::civil::format_date(offer.read_at);
+            let expect = expected.join(", ");
+            if off.is_empty() && cannot.is_empty() {
+                checked(
+                    STEP_COUNTRY_PAYMENTS,
+                    "Payments",
+                    "Shoppers there are offered the payment methods they expect",
+                    None,
+                    &format!(
+                        "Shoppers in {name} expect {expect}. The shop's Stripe account has them turned on, as read on {day}.{at_once} A method is offered where its country, its currency and the amount fit: open the checkout with an address in {name} to see it."
+                    ),
+                )
+            } else {
+                let turned_off = match off.as_slice() {
+                    [] => String::new(),
+                    [one] => format!(
+                        " {one} is not turned on in the shop's Stripe account, as read on {day}: turn it on at Stripe, then read the account again under Payments."
+                    ),
+                    several => format!(
+                        " {} are not turned on in the shop's Stripe account, as read on {day}: turn them on at Stripe, then read the account again under Payments.",
+                        several.join(", ")
+                    ),
+                };
+                let not_offered = if cannot.is_empty() {
+                    String::new()
+                } else if off.is_empty() {
+                    format!(
+                        " The shop's Stripe account has the others turned on, as read on {day}, but the checkout does not offer {}.",
+                        cannot.join(", ")
+                    )
+                } else {
+                    format!(" The checkout does not offer {}.", cannot.join(", "))
+                };
+                confirmed(
+                    launch,
+                    STEP_COUNTRY_PAYMENTS,
+                    "Payments",
+                    "Shoppers there are offered the payment methods they expect",
+                    None,
+                    &format!(
+                        "Shoppers in {name} expect {expect}.{turned_off}{not_offered}{at_once} Say it holds only if {name} is worth advertising in without."
+                    ),
+                )
+            }
+        }
+        _ => {
+            // Nothing read of the account, or too long ago to go by.
+            let unread = if takes && !expected.is_empty() {
+                " The shop's Stripe account was not read lately: read it under Payments, and this step says which of them is turned on."
+            } else {
+                ""
+            };
+            confirmed(
+                launch,
+                STEP_COUNTRY_PAYMENTS,
+                "Payments",
+                "Shoppers there are offered the payment methods they expect",
+                not_taking,
+                &match (expected.is_empty(), cannot.is_empty()) {
+                    (true, _) => format!(
+                        "The checkout offers the methods turned on in the shop's Stripe account: {offered} hold the payment until the order is confirmed, the others take it when the shopper pays. Open the checkout with an address in {name} and see what a shopper there is offered."
+                    ),
+                    (false, true) => format!(
+                        "Shoppers in {name} expect {}. The checkout offers them, each once it is turned on in the shop's Stripe account.{at_once} Open the checkout with an address in {name} and see that they are offered.{unread}",
+                        expected.join(", ")
+                    ),
+                    (false, false) => format!(
+                        "Shoppers in {name} expect {}. The checkout offers the methods turned on in the shop's Stripe account, but not {}.{at_once} Say it holds only if {name} is worth advertising in without.{unread}",
+                        expected.join(", "),
+                        cannot.join(", ")
+                    ),
+                },
+            )
+        }
+    };
     steps.push(
-        confirmed(
-            launch,
-            STEP_COUNTRY_PAYMENTS,
-            "Payments",
-            "Shoppers there are offered the payment methods they expect",
-            (!takes).then(|| "The shop takes no payments yet.".to_owned()),
-            &match (expected.is_empty(), cannot.is_empty()) {
-                (true, _) => format!(
-                    "The checkout offers the methods turned on in the shop's Stripe account: {offered} hold the payment until the order is confirmed, the others take it when the shopper pays. Open the checkout with an address in {name} and see what a shopper there is offered."
-                ),
-                (false, true) => format!(
-                    "Shoppers in {name} expect {}. The checkout offers them, each once it is turned on in the shop's Stripe account.{at_once} Open the checkout with an address in {name} and see that they are offered.",
-                    expected.join(", ")
-                ),
-                (false, false) => format!(
-                    "Shoppers in {name} expect {}. The checkout offers the methods turned on in the shop's Stripe account, but not {}.{at_once} Say it holds only if {name} is worth advertising in without.",
-                    expected.join(", "),
-                    cannot.join(", ")
-                ),
-            },
-        )
-        .fix("Payments", Fix::Section("payments"))
-        .before_ads(),
+        payments
+            .fix("Payments", Fix::Section("payments"))
+            .before_ads(),
     );
 
     // VAT.
