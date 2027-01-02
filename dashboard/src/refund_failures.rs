@@ -16,7 +16,8 @@
 //! every node of the work group, and the node that records the telling on
 //! the order first (`Order::RefundFailureTold`: claim, then send, as the
 //! hold reminders do) is the one that mails, so the merchants are told once
-//! per refund. The mail goes to every member whose role lets them manage
+//! each time it fails: again when a second refund made in Stripe had made it
+//! good and fails in turn (#1162). The mail goes to every member whose role lets them manage
 //! orders. A mail the server would not take is not tried again: the order's
 //! page says the same, and stays.
 

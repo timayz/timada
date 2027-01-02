@@ -56,6 +56,12 @@ pub enum OrderError {
     MissingPhone,
     #[error("the note is at most 1000 characters")]
     InvalidNote,
+    #[error("say how the money was paid back")]
+    PaidBackNoteMissing,
+    #[error("only a refund that failed is marked as paid back another way")]
+    RefundNotFailed,
+    #[error("that refund can only be the failed one made good")]
+    RefundNotApart,
     #[error("order not found")]
     OrderNotFound,
     #[error("a cancelled order cannot be fulfilled")]
@@ -224,6 +230,9 @@ impl OrderError {
             Self::InvalidPhone => "invalid_phone",
             Self::MissingPhone => "missing_phone",
             Self::InvalidNote => "invalid_note",
+            Self::PaidBackNoteMissing => "paid_back_note_missing",
+            Self::RefundNotFailed => "refund_not_failed",
+            Self::RefundNotApart => "refund_not_apart",
             Self::OrderNotFound => "order_not_found",
             Self::OrderCancelled => "order_cancelled",
             Self::NotCancellable => "not_cancellable",

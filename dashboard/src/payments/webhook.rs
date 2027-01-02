@@ -53,6 +53,9 @@
 //! `refund.failed`, reconciled like `charge.refunded`: the order's refunds
 //! are brought in step with how Stripe says each stands, and a failed one
 //! is told to the merchants ([`refund_failures`](crate::refund_failures)).
+//! A refund made again in Stripe for the amount of one that failed is that
+//! one made good, recorded so (`Order::RefundMadeGood`) rather than as a
+//! second refund (#1162).
 //! The sweep reads the refunds an order still waits for the same way, were
 //! Stripe's word never to come.
 //!
@@ -657,9 +660,15 @@ pub(super) async fn reconcile_return(
 /// Brings the refunds of the order made from `cart_id` in step with the
 /// ones Stripe holds for `payment_id`: one the order does not know yet is
 /// recorded, made or on its way, and one it knows moves to how Stripe says
-/// it stands now (made, or failed). A failed refund the order never knew
-/// (made by hand in Stripe, where the merchant is told) moved no money and
-/// is left out. A payment that never became the cart's order was given
+/// it stands now (made, or failed). One it does not know, of the money of
+/// refunds of its own that failed and are still owed, makes those good
+/// (#1162: the merchant refunded the payment again in Stripe) and is no
+/// refund of its own: nothing is counted twice and no second credit note
+/// is issued (`OrderState::read_refund`). They are read from the oldest on,
+/// so one that failed is known to have failed before the one made again
+/// after it is read, were both learned at once. A failed refund the order
+/// never knew (made by hand in Stripe, where the merchant is told) moved no
+/// money and is left out. A payment that never became the cart's order was given
 /// back from the cart, if at all: the refund it went back by is brought in
 /// step the same way ([`reconcile_return`]), `currency` being the
 /// payment's; one that was not given back so is nothing to reconcile.
@@ -692,7 +701,7 @@ pub(super) async fn reconcile_refunds(
         .refunds_of(&account.secret_key, payment_id)
         .await?
     {
-        let known = order.refund_ids.contains(&refund.refund_id);
+        let known = order.knows_refund(&refund.refund_id);
         if !known && !refund.stands() {
             continue;
         }
