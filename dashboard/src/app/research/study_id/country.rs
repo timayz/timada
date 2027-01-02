@@ -10,6 +10,11 @@
 //! then goes by one study in each country. A form that is refused (a seed
 //! too many, a name too long) is answered with the page as it was typed:
 //! up to twenty seeds are not typed twice.
+//!
+//! Where the language differs and the platform has a writer, the owner may
+//! have the seeds drafted (`super::seed_drafts`, #1208): one paid call to
+//! the writer for the whole list, whose answer fills the form as a
+//! machine's draft, each to be checked. Nothing is fetched on it.
 
 use timada_research::{
     CountrySeed, CountryStudy, MAX_NAME_LEN, MAX_SEEDS, StudyState, studies_of_family,
@@ -123,6 +128,40 @@ pub struct Typed {
     link: bool,
 }
 
+impl Typed {
+    /// The form as it starts for `study` in `country`, with `seeds` a
+    /// writer drafted in place of the empty inputs: nothing else was typed
+    /// yet, so the name and the link are the ones the page starts with.
+    pub fn drafted(study: &StudyState, country: &str, seeds: Vec<(String, String)>) -> Self {
+        Self {
+            name: starting_name(study, country),
+            seeds,
+            more: String::new(),
+            excluded: None,
+            link: true,
+        }
+    }
+}
+
+/// The name the form proposes for the study of `country`.
+fn starting_name(study: &StudyState, country: &str) -> String {
+    format!("{} · {country}", study.name)
+        .chars()
+        .take(MAX_NAME_LEN)
+        .collect()
+}
+
+/// What the page says of the seeds a writer drafted, or of why it drafted
+/// none, when it is shown in answer to that request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Draft {
+    /// How many were drafted, and what the call cost (millionths of a US
+    /// dollar).
+    Made(usize, u64),
+    /// Why none was.
+    Not(String),
+}
+
 #[page]
 pub async fn index(cx: &Cx) -> Result<impl View> {
     let (study, user_id) = require_owned(cx).await?;
@@ -141,9 +180,10 @@ pub async fn index(cx: &Cx) -> Result<impl View> {
 
 /// The page: the choice of the place, or the seeds of the place picked.
 /// `known` is a place the form's own answer already checked, and `typed`
-/// what that form held, shown again in place of the starting values.
+/// what that form held, shown again in place of the starting values;
+/// `draft` what became of a draft of the seeds just asked of the writer.
 #[component]
-async fn country_page(
+pub(super) async fn country_page(
     cx: &Cx,
     study: &StudyState,
     user_id: &str,
@@ -153,6 +193,7 @@ async fn country_page(
     #[default] known: Option<&(String, String)>,
     #[default] said_error: Option<&str>,
     #[default] typed: Option<&Typed>,
+    #[default] draft: Option<&Draft>,
 ) -> Result<impl View> {
     let keywords = context::<Keywords>(cx);
     let options = place_options(keywords).await;
@@ -229,11 +270,34 @@ async fn country_page(
     let there = format!("{country} · {language}");
     let name: String = match typed {
         Some(typed) => typed.name.clone(),
-        None => format!("{} · {country}", study.name)
-            .chars()
-            .take(MAX_NAME_LEN)
-            .collect(),
+        None => starting_name(study, &country),
     };
+    // The writer drafts the seeds where the language differs: in the same
+    // language each seed starts as this study's.
+    let writer = context::<crate::writer::Writers>(cx);
+    let draft_cost = writer
+        .0
+        .as_ref()
+        .filter(|_| place.is_some() && !same_language && !study.seeds.is_empty())
+        .map(|writer| {
+            format!(
+                "One paid call to the writer for the whole list, {} at the most, counted in the day's budget for text drafts. It fills the inputs below in place of what they hold. What it gives is a machine's draft of what a shopper there would type, not a dictionary's word: check each before you start the study. Nothing is fetched from the keyword source here.",
+                crate::writer::format_usd(writer.most_usd_micros())
+            )
+        });
+    let draft_said = draft.map(|draft| match draft {
+        Draft::Made(count, cost) => (
+            true,
+            format!(
+                "The writer drafted {count} of {} seeds for {} ({}). These are a machine's drafts: check each, correct what that country says otherwise, and empty the ones you would not search. Nothing was fetched.",
+                study.seeds.len(),
+                language_label(&language),
+                crate::writer::format_usd(*cost)
+            ),
+        ),
+        Draft::Not(reason) => (false, format!("No seed was drafted. {reason}")),
+    });
+    let draft_button = format!("Draft the seeds in {}", language_label(&language));
     let said = study.inputs_set_at.is_some();
     let excluded_here = study.inputs.excluded_words.join("\n");
     let excluded_there = match typed.and_then(|typed| typed.excluded.clone()) {
@@ -367,6 +431,24 @@ async fn country_page(
                         )
                     )
                 }
+                if let Some((made, said)) = &draft_said {
+                    alert(
+                        variant: if *made { AlertVariant::Info } else { AlertVariant::Warning },
+                        attrs: attributes! { class="mb-4" role="status" data-country-drafted=(if *made { "yes" } else { "no" }) },
+                        icon(data: if *made { icons::INFO } else { icons::WARNING })
+                        alert_description((said))
+                    )
+                }
+                if let Some(cost) = &draft_cost {
+                    <form method="post" action=(href!(super::seed_drafts::seed_drafts, study_id: id.clone())) class=(topcoat::view::class!(CARD, "mb-4 gap-3 px-6")) data-country-draft="">
+                        <input type="hidden" name="country" value=(&country)>
+                        <input type="hidden" name="language" value=(&language)>
+                        <p id="country-draft-cost" class="text-sm whitespace-normal text-muted-foreground">(cost)</p>
+                        <div>
+                            button(variant: ButtonVariant::Outline, attrs: attributes! { type="submit" aria-describedby="country-draft-cost" }, (&draft_button))
+                        </div>
+                    </form>
+                }
                 <form method="post" action=(href!(start, study_id: id.clone())) class=(topcoat::view::class!(CARD, "gap-4 px-6")) data-country-seeds=(&there)>
                     <input type="hidden" name="country" value=(&country)>
                     <input type="hidden" name="language" value=(&language)>
@@ -422,6 +504,11 @@ async fn country_page(
             }
         )
     })
+}
+
+/// A language's name for a sentence, its code when it has none.
+fn language_label(language: &str) -> &str {
+    timada_core::languages::language_name(language).unwrap_or(language)
 }
 
 /// Starts the study for the country picked, from the seeds typed: each

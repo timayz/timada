@@ -12,6 +12,9 @@
 //! prepares what comes back as a proposal, which waits for a member
 //! ([`crate::proposals`]).
 //!
+//! [`seeds`] drafts what another country searches for the seeds of a
+//! niche study, for its owner to check before anything is fetched.
+//!
 //! Every call costs money, so an answer carries what it cost for a cap to
 //! count, and a failure says which kind it is ([`WriterFault`]): asking
 //! again may do, or it will not.
@@ -20,6 +23,7 @@ pub mod claude;
 pub mod drafts;
 #[cfg(test)]
 pub mod fake;
+pub mod seeds;
 
 use std::sync::Arc;
 
@@ -178,6 +182,29 @@ impl Translated {
     }
 }
 
+/// What a study's seeds are drafted from for another country: what is
+/// searched in one place, and where it is to be searched.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SeedsAsk {
+    /// The country and the language the seeds are searched in, as `FR`
+    /// and `fr`.
+    pub from: (String, String),
+    /// The country and the language to draft them for.
+    pub into: (String, String),
+    pub seeds: Vec<String>,
+}
+
+/// What the model drafted for the seeds of another country, and what the
+/// call cost.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SeedsDrafted {
+    /// Each seed asked about with what that country would type for it;
+    /// one the model left out, or found nothing for, is not there.
+    pub seeds: Vec<(String, String)>,
+    /// In millionths of a US dollar.
+    pub cost_usd_micros: u64,
+}
+
 /// What the model wrote, and what the call cost.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Answer {
@@ -237,6 +264,11 @@ pub trait TextWriter: Send + Sync {
     /// the searches of that language, not rendered word for word. One paid
     /// call.
     async fn translate(&self, ask: &Translate) -> Result<Translated, Failed>;
+
+    /// What the shoppers of another country would type for each of
+    /// `ask`'s seeds: the word they search, not the dictionary's. One paid
+    /// call for the whole list.
+    async fn seeds(&self, ask: &SeedsAsk) -> Result<SeedsDrafted, Failed>;
 
     /// The most one call may cost, in millionths of a US dollar: the room
     /// a cap keeps for a call before it is made. What a call did cost is

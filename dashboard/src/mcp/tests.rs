@@ -7215,3 +7215,142 @@ async fn a_product_is_kept_out_of_one_countrys_ads_where_the_country_has_a_feed(
         "{why}"
     );
 }
+
+/// An agent has the seeds of a study drafted for another country before
+/// it starts the study there (#1208): `fetch_keywords` with `country_of`
+/// and no seed asks the writer for the whole list in one paid call,
+/// counted in the day's spending on text drafts, fetches nothing and
+/// starts no study.
+#[tokio::test]
+async fn an_agent_has_a_countrys_seeds_drafted_before_anything_is_fetched() {
+    use crate::keywords::fake::{FakeKeywords, keyword};
+    use crate::writer::fake::{COST_USD_MICROS, FakeWriter, seed_there};
+
+    let mut rig = Rig::new().await;
+    let source = FakeKeywords::new();
+    source.give("gants moto", vec![keyword("gants moto été", 2_400, 45, 20)]);
+    rig.keywords = Some(crate::keywords::Keywords(Some(source.clone())));
+    let (token, key_id) = rig.spender(&[PERMISSION_PRODUCTS_READ]).await;
+    let (refused, fetched) = Box::pin(rig.call_with(
+        &token,
+        "fetch_keywords",
+        json!({ "name": "Gants moto", "country": "FR", "language": "fr", "seeds": ["gants moto", "bottes moto"] }),
+    ))
+    .await;
+    assert!(!refused, "{fetched}");
+    let study_id = fetched["study_id"].as_str().unwrap().to_owned();
+    let asked = source.asked().len();
+    let german = json!({ "country": "DE", "language": "de", "country_of": study_id });
+    let ask = async |arguments: &Value| {
+        Box::pin(rig.call_with(&token, "fetch_keywords", arguments.clone())).await
+    };
+
+    // Without a writer the seeds are the agent's to give.
+    let (refused, why) = ask(&german).await;
+    assert!(refused, "{why}");
+    assert!(
+        why.as_str()
+            .unwrap()
+            .starts_with(crate::writer::drafts::NO_WRITER),
+        "{why}"
+    );
+    let writer = std::sync::Arc::new(FakeWriter::default());
+    rig.writers = Some(crate::writer::Writers(Some(writer.clone())));
+    let ask = async |arguments: &Value| {
+        Box::pin(rig.call_with(&token, "fetch_keywords", arguments.clone())).await
+    };
+
+    // In the study's own language there is nothing to draft.
+    let (refused, why) =
+        ask(&json!({ "country": "FR", "language": "fr", "country_of": study_id })).await;
+    assert!(refused, "{why}");
+    assert!(
+        why.as_str().unwrap().starts_with("Nothing to draft"),
+        "{why}"
+    );
+    assert!(writer.seeds.lock().unwrap().is_empty());
+
+    // One call for the whole list, and what it cost.
+    let (refused, drafted) = ask(&german).await;
+    assert!(!refused, "{drafted}");
+    {
+        let asked = writer.seeds.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].from, ("FR".to_owned(), "fr".to_owned()));
+        assert_eq!(asked[0].into, ("DE".to_owned(), "de".to_owned()));
+        assert_eq!(asked[0].seeds, ["gants moto", "bottes moto"]);
+    }
+    assert_eq!(
+        drafted["drafted"],
+        json!([
+            { "seed": seed_there("gants moto", "de"), "stands_for": "gants moto" },
+            { "seed": seed_there("bottes moto", "de"), "stands_for": "bottes moto" },
+        ])
+    );
+    assert_eq!(drafted["not_drafted"], json!([]));
+    assert_eq!(drafted["cost_usd"], COST_USD_MICROS as f64 / 1_000_000.0);
+    assert!(
+        drafted["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("A machine's draft"),
+        "{drafted}"
+    );
+    // The call is logged with what it spent, and counted in the day's
+    // spending on text drafts, to the study's owner: it is of no shop.
+    assert_eq!(
+        rig.last_call(&key_id).await.cost_usd_micros,
+        COST_USD_MICROS
+    );
+    let study = timada_research::Command(rig.store.clone())
+        .load_study(&study_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let day = timada_writer::Spend(rig.store.clone())
+        .load_spend_day(&timada_writer::spend_day(rig.now))
+        .await
+        .unwrap();
+    assert_eq!(
+        day.charged_to(&crate::writer::seeds::counted_to(&study))
+            .usd_micros,
+        COST_USD_MICROS
+    );
+    assert_eq!(
+        crate::writer::seeds::counted_to(&study),
+        format!("user:{BOB}")
+    );
+    // Nothing was fetched and no study was started on the draft alone.
+    assert_eq!(source.asked().len(), asked);
+    let studies = timada_research::studies_of_user(&rig.db, BOB, 10)
+        .await
+        .unwrap();
+    assert!(studies.len() <= 1, "{}", studies.len());
+    assert_eq!(
+        timada_research::Command(rig.store.clone())
+            .load_study(&study_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .cost_usd_micros,
+        study.cost_usd_micros
+    );
+
+    // A writer that gives nothing is said so, and a key that may not
+    // spend is not let through.
+    *writer.fault.lock().unwrap() = Some(crate::writer::WriterFault::Refused(
+        "the model declined to write this".to_owned(),
+    ));
+    let (refused, why) = ask(&german).await;
+    assert!(refused, "{why}");
+    assert!(
+        why.as_str().unwrap().starts_with("No seed drafted: "),
+        "{why}"
+    );
+    let (refused, why) = Box::pin(rig.call("fetch_keywords", german.clone())).await;
+    assert!(refused, "{why}");
+    assert!(
+        why.as_str().unwrap().starts_with("This key may not spend."),
+        "{why}"
+    );
+}

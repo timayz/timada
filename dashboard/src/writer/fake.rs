@@ -3,7 +3,10 @@
 
 use std::sync::Mutex;
 
-use super::{Answer, Ask, Failed, TextWriter, Texts, Translate, Translated, WriterFault};
+use super::{
+    Answer, Ask, Failed, SeedsAsk, SeedsDrafted, TextWriter, Texts, Translate, Translated,
+    WriterFault,
+};
 
 /// What one call of the fake costs, and the most it may.
 pub const COST_USD_MICROS: u64 = 21_500;
@@ -19,6 +22,8 @@ pub struct FakeWriter {
     pub texts: Mutex<Option<Texts>>,
     /// Every translation it was asked for, in order.
     pub translations: Mutex<Vec<Translate>>,
+    /// Every list of seeds it was asked to draft for another country.
+    pub seeds: Mutex<Vec<SeedsAsk>>,
 }
 
 impl FakeWriter {
@@ -64,6 +69,11 @@ pub fn translated(piece: &super::Piece, into: &str, keyword: &str) -> String {
     format!("{} [{into}]", piece.text)
 }
 
+/// What the fake says a country of `language` types for `seed`.
+pub fn seed_there(seed: &str, language: &str) -> String {
+    format!("{seed} auf {language}")
+}
+
 #[async_trait::async_trait]
 impl TextWriter for FakeWriter {
     async fn write(&self, ask: &Ask) -> Result<Answer, Failed> {
@@ -103,6 +113,21 @@ impl TextWriter for FakeWriter {
                 .map(|piece| (piece.field.clone(), translated(piece, &ask.into, &keyword)))
                 .collect(),
             keyword,
+            cost_usd_micros: COST_USD_MICROS,
+        })
+    }
+
+    async fn seeds(&self, ask: &SeedsAsk) -> Result<SeedsDrafted, Failed> {
+        self.seeds.lock().unwrap().push(ask.clone());
+        if let Some(fault) = self.fault.lock().unwrap().clone() {
+            return Err(fault.into());
+        }
+        Ok(SeedsDrafted {
+            seeds: ask
+                .seeds
+                .iter()
+                .map(|seed| (seed.clone(), seed_there(seed, &ask.into.1)))
+                .collect(),
             cost_usd_micros: COST_USD_MICROS,
         })
     }
