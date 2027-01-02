@@ -106,7 +106,8 @@ pub struct StoreConfig {
     /// The build the shop states to the dashboard, when the host names
     /// its builds itself ([`build`](Self::build)); without it, the one
     /// read from the program that runs
-    /// ([`build_of_this_program`](crate::build_of_this_program)).
+    /// ([`build_of_this_program`](crate::build_of_this_program)), and
+    /// nothing from a debug build.
     pub build: Option<String>,
 }
 
@@ -131,7 +132,9 @@ impl StoreConfig {
     /// checks the shop's markets again when it changes: a tag or a commit
     /// of the host's own, in printable characters without spaces, eighty
     /// at most (anything else is left out, and the program's own stands).
-    /// Every replica of one deployment has to state the same.
+    /// Every replica of one deployment has to state the same. Stated from a
+    /// debug build too, which states nothing otherwise: name one there only
+    /// for a shop that is not the live one.
     pub fn build(mut self, build: impl Into<String>) -> Self {
         self.build = crate::build::stated(&build.into());
         self

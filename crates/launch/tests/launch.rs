@@ -702,103 +702,98 @@ async fn a_country_says_its_own_thresholds_and_the_shops_stand_for_the_rest() {
 }
 
 /// A storefront states its build with its calls: the first is kept, the
-/// same again is nothing, another is a deployment, and the one before
-/// still calling while the deployment rolls is not one back (#1222).
+/// same again is nothing, and another is a deployment, which has ten minutes
+/// to roll. Until then the builds it takes the place of may still call;
+/// still stated after that, it settles, once (#1222).
 #[tokio::test]
-async fn a_storefronts_build_is_kept_when_it_changes() {
-    use timada_launch::{BUILD_RETURN_SECS, BuildHeard, MAX_BUILDS_A_DAY};
+async fn a_storefronts_build_is_kept_when_it_changes_and_settles_once_it_rolled() {
+    use timada_launch::{BUILD_ROLL_SECS, BuildHeard, Heard, MAX_BUILDS_A_DAY};
     let launches = command().await;
     assert!(launches.load_storefront().await.unwrap().is_none());
+    let states =
+        async |build: &str, now: u64| launches.state_storefront_build(build, now).await.unwrap();
+    let stands = async || launches.load_storefront().await.unwrap().unwrap();
     // No build at all: nothing kept.
     for word in ["", "two words", &"x".repeat(81)] {
-        assert_eq!(
-            launches.state_storefront_build(word, NOW).await.unwrap(),
-            BuildHeard::Known
-        );
+        assert_eq!(states(word, NOW).await.what, BuildHeard::Known);
     }
+    assert_eq!(states(" 0.4.0+aaaa ", NOW).await.what, BuildHeard::Kept);
+    let first = stands().await;
     assert_eq!(
-        launches
-            .state_storefront_build(" 0.4.0+aaaa ", NOW)
-            .await
-            .unwrap(),
-        BuildHeard::Kept
+        (first.build.as_str(), first.previous.as_str()),
+        ("0.4.0+aaaa", "")
     );
-    let first = launches.load_storefront().await.unwrap().unwrap();
-    assert_eq!(first.build, "0.4.0+aaaa");
-    assert_eq!(first.previous, "");
-    // The statement is dated by its event.
+    assert_eq!(first.settled_at, None);
+    // The statement is dated by its event. The same again is nothing until
+    // the deployment is over, and worth hearing then.
     let at = first.stated_at;
     assert_eq!(
-        launches
-            .state_storefront_build("0.4.0+aaaa", at + 1)
-            .await
-            .unwrap(),
+        states("0.4.0+aaaa", at + 1).await,
+        Heard {
+            what: BuildHeard::Known,
+            again_at: at + BUILD_ROLL_SECS,
+        }
+    );
+    assert_eq!(
+        states("0.4.0+aaaa", at + BUILD_ROLL_SECS).await.what,
+        BuildHeard::Settled
+    );
+    assert!(stands().await.settled_at.is_some());
+    assert_eq!(
+        states("0.4.0+aaaa", at + 2 * BUILD_ROLL_SECS).await.what,
         BuildHeard::Known
     );
 
+    // Two deployments, the second before the first is over: neither build
+    // they take the place of is a deployment back while it rolls.
+    assert_eq!(states("0.4.0+bbbb", at).await.what, BuildHeard::Kept);
+    assert_eq!(states("0.4.0+cccc", at).await.what, BuildHeard::Kept);
+    let third = stands().await;
+    assert_eq!(third.previous, "0.4.0+bbbb");
+    let over = third.stated_at + BUILD_ROLL_SECS;
+    for before in ["0.4.0+aaaa", "0.4.0+bbbb"] {
+        assert_eq!(
+            states(before, over - 1).await,
+            Heard {
+                what: BuildHeard::Known,
+                again_at: over,
+            },
+            "{before}"
+        );
+    }
+    assert_eq!(states("0.4.0+cccc", over - 1).await.what, BuildHeard::Known);
+    assert_eq!(stands().await, third);
+
+    // Past that, a build before coming back was deployed again, whether the
+    // one that took its place had settled or not.
+    assert_eq!(states("0.4.0+bbbb", over).await.what, BuildHeard::Kept);
+    let back = stands().await;
     assert_eq!(
-        launches
-            .state_storefront_build("0.4.0+bbbb", at + 60)
-            .await
-            .unwrap(),
-        BuildHeard::Kept
+        (back.build.as_str(), back.previous.as_str()),
+        ("0.4.0+bbbb", "0.4.0+cccc")
     );
-    let second = launches.load_storefront().await.unwrap().unwrap();
-    assert_eq!(second.build, "0.4.0+bbbb");
-    assert_eq!(second.previous, "0.4.0+aaaa");
-    let at = second.stated_at;
-    // The old instances still answer beside the new ones.
-    assert_eq!(
-        launches
-            .state_storefront_build("0.4.0+aaaa", at + BUILD_RETURN_SECS - 1)
-            .await
-            .unwrap(),
-        BuildHeard::Known
-    );
-    // Past that, the build before coming back was deployed again.
-    assert_eq!(
-        launches
-            .state_storefront_build("0.4.0+aaaa", at + BUILD_RETURN_SECS)
-            .await
-            .unwrap(),
-        BuildHeard::Kept
-    );
-    let back = launches.load_storefront().await.unwrap().unwrap();
-    assert_eq!(back.build, "0.4.0+aaaa");
-    assert_eq!(back.previous, "0.4.0+bbbb");
+    let over = back.stated_at + BUILD_ROLL_SECS;
+    assert_eq!(states("0.4.0+bbbb", over).await.what, BuildHeard::Settled);
+    assert_eq!(states("0.4.0+bbbb", over).await.what, BuildHeard::Known);
+    assert_eq!(states("0.4.0+cccc", over).await.what, BuildHeard::Kept);
 
     // Two replicas that state a build each, for good: the day keeps
     // twelve statements, and the next waits for it to pass.
-    let mut at = back.stated_at;
-    for n in 4..=MAX_BUILDS_A_DAY {
+    let mut at = stands().await.stated_at;
+    for n in 6..=MAX_BUILDS_A_DAY {
         assert_eq!(
-            launches
-                .state_storefront_build(&format!("build-{n}"), at)
-                .await
-                .unwrap(),
+            states(&format!("build-{n}"), at).await.what,
             BuildHeard::Kept,
             "{n}"
         );
-        at = launches.load_storefront().await.unwrap().unwrap().stated_at;
+        at = stands().await.stated_at;
     }
     assert_eq!(
-        launches
-            .state_storefront_build("one-more", at + 3_600)
-            .await
-            .unwrap(),
+        states("one-more", at + 3_600).await.what,
         BuildHeard::TooMany
     );
-    assert_eq!(
-        launches.load_storefront().await.unwrap().unwrap().build,
-        format!("build-{MAX_BUILDS_A_DAY}")
-    );
-    assert_eq!(
-        launches
-            .state_storefront_build("one-more", at + 86_400)
-            .await
-            .unwrap(),
-        BuildHeard::Kept
-    );
+    assert_eq!(stands().await.build, format!("build-{MAX_BUILDS_A_DAY}"));
+    assert_eq!(states("one-more", at + 86_400).await.what, BuildHeard::Kept);
 }
 
 /// A new storefront asks for the check of a market that was checked
@@ -847,7 +842,7 @@ async fn a_release_asks_for_a_checked_market_again_and_its_failure_is_told_once(
             .unwrap()
     );
 
-    // A storefront stated after that check was asked for: checked again.
+    // A storefront settled after that check was asked for: checked again.
     let since = germany.market_last_asked_ms.unwrap() + 1;
     assert!(
         launches

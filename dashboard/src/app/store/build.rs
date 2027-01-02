@@ -1,8 +1,9 @@
-//! `POST /store/build`: a storefront says it started. The call carries
-//! nothing but its key and its build (the header
-//! [`HEADER`](crate::storefront_build::HEADER), as every call of a
-//! storefront does): it is there so that a shop nobody visits yet is
-//! heard when a new storefront is deployed, and its markets checked again
+//! `POST /store/build`: a storefront says which build it runs, when it
+//! starts and every few minutes after. The call carries nothing but its key
+//! and its build (the header [`HEADER`](crate::storefront_build::HEADER),
+//! as every call of a storefront does): it is there so that a shop nobody
+//! visits is heard when a new storefront is deployed, and again once its
+//! deployment is over, which has its markets checked again
 //! ([`crate::storefront_build`]).
 //!
 //! 204; 401, 403 and 503 as [`super::storefront`] says.

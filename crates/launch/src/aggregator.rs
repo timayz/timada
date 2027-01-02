@@ -140,8 +140,13 @@ pub enum Launch {
 #[evento::aggregate(name = "timada-launch/Storefront")]
 pub enum Storefront {
     /// The storefront stated `build`, another than `previous` (empty the
-    /// first time one is stated): a new one was deployed.
+    /// first time one is stated): a new one is being deployed.
     BuildStated { build: String, previous: String },
+    /// `build`, stated in place of `previous`, is still stated once its
+    /// deployment had the time to roll
+    /// ([`BUILD_ROLL_SECS`](crate::BUILD_ROLL_SECS)): it is the one that
+    /// answers shoppers, and the shop's markets may be read again.
+    BuildSettled { build: String, previous: String },
 }
 
 /// The notice, to a shop's owners, that a checkpoint's day came. Its id is

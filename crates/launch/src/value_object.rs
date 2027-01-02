@@ -132,11 +132,13 @@ pub const MARKET_CHECKS: [&str; 8] = [
 /// answer are told when it fails (#1222).
 pub const RELEASE_ACTOR: &str = "storefront-release";
 
-/// How long the build a storefront stated before stays expected after a
-/// new one was stated: ten minutes. While a deployment rolls, the
-/// instances of the old build still call beside the new ones; their word
-/// is no deployment back.
-pub const BUILD_RETURN_SECS: u64 = 600;
+/// How long a deployment of a storefront has to roll, from the first word
+/// of its build: ten minutes. Until then the instances of the builds it
+/// takes the place of still answer shoppers, and call, beside the new ones:
+/// their word is no deployment back, and a market read then may be read on
+/// the old pages. A build still stated after that stands alone
+/// (`Storefront::BuildSettled`), and the shop's markets are checked again.
+pub const BUILD_ROLL_SECS: u64 = 600;
 
 /// How many builds of a shop's storefront are kept in a day, each with
 /// its checks and its mails: past it a statement waits for the day to

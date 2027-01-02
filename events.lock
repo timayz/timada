@@ -332,6 +332,7 @@ event timada-launch/Notice::MailSent unit
 event timada-launch/Notice::MailUndeliverable { reason: String }
 event timada-launch/Notice::Owed { checkpoint: u32, expires_at: u64 }
 event timada-launch/Notice::OwedIn { country: String, checkpoint: u32, expires_at: u64 }
+event timada-launch/Storefront::BuildSettled { build: String, previous: String }
 event timada-launch/Storefront::BuildStated { build: String, previous: String }
 event timada-newsletter/Campaign::Drafted { subject: String, html: String, text: Option<String>, language: Option<String>, drafted_by: String }
 event timada-newsletter/Campaign::Edited { subject: String, html: String, text: Option<String>, language: Option<String>, edited_by: String }

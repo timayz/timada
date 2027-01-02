@@ -44,7 +44,7 @@ use evento::{
 };
 use futures_util::StreamExt;
 use timada_core::{CURRENCIES, currency_of_country, format_money};
-use timada_launch::aggregator::{BuildStated, MarketCheckRequested};
+use timada_launch::aggregator::{BuildSettled, MarketCheckRequested};
 use timada_launch::{
     MARKET_ADDRESSES, MARKET_CURRENCY, MARKET_DELIVERY, MARKET_FEED, MARKET_LANGUAGE,
     MARKET_PAYMENTS, MARKET_PRICES, MARKET_STOCK,
@@ -807,20 +807,20 @@ pub fn subscription<E: evento::Executor>(
             node,
         })
         .handler(on_market_check_requested())
-        .handler(on_build_stated())
+        .handler(on_build_settled())
         .retry(5)
 }
 
-/// A shop's storefront stated a new build: one was deployed, and a shop
-/// rebuilt from a later template may answer other addresses, other
-/// currencies, other texts. The check of each country it was made for
-/// before is asked for again (#1222). Every node hears it; a check asked
-/// for since the statement is not asked again
-/// (`timada_launch`'s `request_release_check`).
+/// A new storefront of a shop was deployed and has had the time to take the
+/// place of the one before: it is the one that answers, and a shop rebuilt
+/// from a later template may answer other addresses, other currencies,
+/// other texts. The check of each country it was made for before is asked
+/// for again (#1222). Every node hears it; a check asked for since is not
+/// asked again (`timada_launch`'s `request_release_check`).
 #[evento::subscription]
-async fn on_build_stated<E: evento::Executor>(
+async fn on_build_settled<E: evento::Executor>(
     context: &Context<'_, E>,
-    event: Event<BuildStated>,
+    event: Event<BuildSettled>,
 ) -> anyhow::Result<()> {
     // The first build a shop states is no deployment: the dashboard only
     // learns which one runs.
@@ -828,13 +828,13 @@ async fn on_build_stated<E: evento::Executor>(
         return Ok(());
     }
     let parts: Parts = context.extract();
-    let stated_ms = event.timestamp * 1000 + u64::from(event.timestamp_subsec);
-    check_again(&parts.store, &parts.db, &event.tenant, stated_ms).await
+    let settled_ms = event.timestamp * 1000 + u64::from(event.timestamp_subsec);
+    check_again(&parts.store, &parts.db, &event.tenant, settled_ms).await
 }
 
 /// Asks for the check of each country of the shop `tenant_id` whose
-/// market was checked before, for the storefront stated at `since_ms`
-/// (unix milliseconds).
+/// market was checked before, for the storefront that has been alone to
+/// answer since `since_ms` (unix milliseconds).
 pub(crate) async fn check_again(
     store: &Executor,
     db: &Db,

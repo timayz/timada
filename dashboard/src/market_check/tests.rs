@@ -846,19 +846,23 @@ async fn a_countrys_own_wording_is_in_the_feeds_language() {
     );
 }
 
-/// A storefront that states a new build has its markets checked again,
-/// once however many nodes hear it, and the members who may answer are
-/// mailed what failed, once. The first build a shop states, a country
-/// never checked, and a check a member asked for, are told to nobody
-/// (#1222).
+/// A storefront that states a new build has its markets checked again once
+/// its deployment had the time to roll: on the new storefront's pages, once
+/// however many nodes hear it, and the members who may answer are mailed
+/// what failed, once. While it rolls nothing is read: the instances it
+/// takes the place of still answer. The first build a shop states, a
+/// country never checked, and a check a member asked for, are told to
+/// nobody (#1222).
 #[tokio::test]
 async fn a_new_storefront_has_its_markets_checked_again_and_a_failure_is_mailed_once() {
+    use timada_launch::{BUILD_ROLL_SECS, BuildHeard};
+
     let turso = evento::Turso::in_memory_concurrent().await.unwrap();
     crate::db::migrate_store_read_models(&turso).await.unwrap();
     let db = Db::from(turso.clone());
     let store = Evento::new(turso.clone());
-    // The storefront as it is deployed: the pages of the second build
-    // answer the German address in French.
+    // The storefront that answers: the pages of the second build answer the
+    // German address in French.
     let page = std::sync::Arc::new(std::sync::Mutex::new("de"));
     let storefront = StandIn::start({
         let page = page.clone();
@@ -903,6 +907,20 @@ async fn a_new_storefront_has_its_markets_checked_again_and_a_failure_is_mailed_
     };
     let launches = timada_launch::Command::new(store.clone(), &tenant.id);
     let germany = async || launches.load_country_launch("DE").await.unwrap().unwrap();
+    // The storefront states `build`, so many seconds after the one that
+    // stands was first stated.
+    let states = async |build: &str, after: u64| {
+        let since = launches
+            .load_storefront()
+            .await
+            .unwrap()
+            .map_or_else(crate::auth::now, |standing| standing.stated_at);
+        launches
+            .state_storefront_build(build, since + after)
+            .await
+            .unwrap()
+            .what
+    };
 
     // A member's check, which fails on the payments the shop does not
     // take: theirs to read, mailed to nobody.
@@ -916,24 +934,37 @@ async fn a_new_storefront_has_its_markets_checked_again_and_a_failure_is_mailed_
 
     // The storefront states its build for the first time: the dashboard
     // learns which one runs, nothing was deployed.
-    crate::storefront_build::heard(&store, &tenant.id, "0.4.0+aaaa").await;
+    assert_eq!(states("0.4.0+aaaa", 0).await, BuildHeard::Kept);
+    assert_eq!(
+        states("0.4.0+aaaa", BUILD_ROLL_SECS).await,
+        BuildHeard::Settled
+    );
     let fetched = storefront.lines().len();
     tokio::join!(run_as("node-0"), run_as("node-1"));
     assert_eq!(storefront.lines().len(), fetched);
     assert_eq!(germany().await.market.unwrap(), first);
 
-    // The same again costs nothing; a new one is a deployment. The pages
-    // it answers are in French.
-    crate::storefront_build::heard(&store, &tenant.id, "0.4.0+aaaa").await;
-    *page.lock().unwrap() = "fr";
-    crate::storefront_build::heard(&store, &tenant.id, "0.4.0+bbbb").await;
-    let stated = launches.load_storefront().await.unwrap().unwrap();
+    // A new one is deployed. Its first instance says so before it answers
+    // anybody: read now, the market would be read on the old pages.
     assert_eq!(
-        (stated.build.as_str(), stated.previous.as_str()),
-        ("0.4.0+bbbb", "0.4.0+aaaa")
+        states("0.4.0+bbbb", BUILD_ROLL_SECS).await,
+        BuildHeard::Kept
     );
-    // A node hears the statement and asks: the one that made the check
-    // before, whose claim still stands. Then every node hears both.
+    run_as("node-0").await;
+    assert_eq!(states("0.4.0+aaaa", 60).await, BuildHeard::Known);
+    run_as("node-0").await;
+    assert_eq!(storefront.lines().len(), fetched);
+    assert_eq!(germany().await.market.unwrap(), first);
+
+    // It took the place of the other, and is still stated: its pages are
+    // the ones read, and they are in French.
+    *page.lock().unwrap() = "fr";
+    assert_eq!(
+        states("0.4.0+bbbb", BUILD_ROLL_SECS).await,
+        BuildHeard::Settled
+    );
+    // A node hears it and asks: the one that made the check before, whose
+    // claim still stands. Then every node hears both.
     run_as("node-0").await;
     tokio::join!(run_as("node-0"), run_as("node-1"), run_as("node-2"));
     // Read once: the two addresses of Germany, nothing of Austria.
@@ -980,15 +1011,13 @@ async fn a_new_storefront_has_its_markets_checked_again_and_a_failure_is_mailed_
         step.detail
     );
 
-    // Heard again from the start, nothing more is read or mailed; and the
-    // old instances still calling while the deployment rolls are no
-    // deployment back.
-    crate::storefront_build::heard(&store, &tenant.id, "0.4.0+aaaa").await;
+    // Heard again from the start, and stated on, nothing more is read or
+    // mailed.
+    assert_eq!(
+        states("0.4.0+bbbb", 2 * BUILD_ROLL_SECS).await,
+        BuildHeard::Known
+    );
     tokio::join!(run_as("node-3"), run_as("node-0"));
     assert_eq!(storefront.lines().len(), fetched + 2);
     assert_eq!(sent.lock().unwrap().len(), 1);
-    assert_eq!(
-        launches.load_storefront().await.unwrap().unwrap().build,
-        "0.4.0+bbbb"
-    );
 }

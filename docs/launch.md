@@ -338,45 +338,58 @@ A shop rebuilt from a later release, or with other pages of its own, may
 answer other addresses, other currencies, other texts. timada does not
 deploy a merchant's storefront and is told nothing when one is, so the
 storefront says which build it is: in a header of every call it makes to
-the dashboard (`x-storefront-build`), and once when it starts
-(`POST /store/build`), for a shop nobody visits yet. The build is the
-library's version and the first bytes of the SHA-256 of the program that
-runs (`0.3.2+3fa9c1d2e07b`), unless the shop names its builds itself
-(`docs/storefront.md`, *Which build a shop runs*).
+the dashboard (`x-storefront-build`), and in a call of its own when it
+starts and every few minutes after (`POST /store/build`), for a shop
+nobody visits. The build is the library's version and the first bytes of
+the SHA-256 of the program that runs (`0.3.2+3fa9c1d2e07b`), unless the
+shop names its builds itself (`docs/storefront.md`, *Which build a shop
+runs*).
 
 The dashboard keeps the build that stands on a stream of the shop's own
-(`timada-launch/Storefront`, event `BuildStated`, with the build it took
-the place of). A node remembers what it heard last from each shop, so a
-call that states the same again reads nothing (`dashboard/src/storefront_build.rs`).
-When the build changes, the saga of the market checks asks for the check
-of each country again, under the name `storefront-release`
-(`request_release_check`), and the country's path says « Checked on …,
-after a new storefront was deployed ».
+(`timada-launch/Storefront`): `BuildStated` when another is stated, with
+the one it takes the place of, then `BuildSettled` when it is still stated
+ten minutes later (`BUILD_ROLL_SECS`). Only then does the saga of the
+market checks ask for the check of each country again, under the name
+`storefront-release` (`request_release_check`), and the country's path
+says « Checked on …, after a new storefront was deployed ».
 
+- **Why ten minutes.** The first instance of a new build says so as it
+  starts, before it answers anybody, while the instances it takes the
+  place of still answer every shopper: read at that moment, the market
+  would be read on the old pages, and the new ones never. With a single
+  instance nobody answers at all for a while. Ten minutes is the time a
+  deployment has to roll; one slower than that may still have a few of its
+  addresses answered by the build before.
 - **Which countries.** The ones whose market was checked at least once.
   A country the path has not brought to its check yet has nothing to
   check again.
 - **The first build a shop states** is no deployment: the dashboard only
   learns which one runs. Nothing is checked.
-- **While a deployment rolls**, the instances of the old build call beside
-  the new ones. The build before the one that stands is not taken as a new
-  one for ten minutes (`BUILD_RETURN_SECS`); past that, it is a deployment
-  back, and checked. The check itself is asked for as soon as the first
-  instance of the new build calls: on a slow roll, some of its addresses
-  are still answered by the old one.
+- **While a deployment rolls**, the instances of the builds it takes the
+  place of call beside the new ones, and are not taken for a deployment
+  back: the build before, and the ones before that when a fix followed
+  within the ten minutes. Past that, a build gone back to is a deployment
+  of its own, which settles ten minutes later and is checked.
 - **Twelve builds a day at most** are kept (`MAX_BUILDS_A_DAY`), each
   with its checks and its mails; one more waits for the day to pass, and
   the node that heard it logs a warning. Two replicas that each state a
   build of their own, for good, are a mistake in the shop's setting: the
   bound keeps it from filling the shop's streams and its members'
   mailboxes.
-- **Once a node, once a deployment.** Every node hears the statement; a
-  check asked for since it was made (by another node, or by a member) is
-  not asked for again. A check being made when the statement comes is left
-  to finish, and none is added.
-- **A storefront that states no build** (built on a library up to v0.3.2,
-  or a shop of one's own that calls with another client) is left as it
-  was: nothing is run, nothing fails. Its check is a member's click.
+- **Once a deployment.** Every node hears the build settle; a check asked
+  for since (by another node, or by a member) is not asked for again. A
+  check being made at that moment is left to finish, and none is added: it
+  reads the new storefront already.
+- **No shopper waits on it.** A node remembers what the shop's stream
+  answered about a build and until when that holds, ten minutes at most,
+  so a call that states the same again costs a look in memory. Past that
+  the node asks again, off the call, in its own copy first
+  (`dashboard/src/storefront_build.rs`).
+- **A storefront that states no build** is left as it was: one built on a
+  library up to v0.3.2, a shop of one's own that calls with another
+  client, or one run from a debug build, which is a developer's machine
+  whatever key it holds. Nothing is run, nothing fails. Its check is a
+  member's click.
 
 A check made this way is read by nobody, so when it fails the members who
 may answer it are mailed (`tenant:manage`, the ones who can pass over a
