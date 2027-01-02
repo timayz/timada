@@ -1399,6 +1399,11 @@ a shop run on somebody's machine, often with the key of the live shop, and would
 a deployment of it. Nor is its program read, which takes half a minute for a gigabyte of
 debug build.
 
+**A shop run elsewhere is not heard**: beside the build goes the address the shop is run
+at (`x-storefront-address`, `StoreConfig::public_url`, when it is set). Another host than
+the one the shop gives its shoppers, `www.` aside, is an image being tried, and no
+deployment.
+
 A host that names its builds itself says so:
 
 ```rust

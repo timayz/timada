@@ -70,6 +70,9 @@ pub async fn storefront(cx: &Cx) -> Result<std::result::Result<ApiKeyAccess, Sta
             context::<Executor>(cx),
             &access.tenant.id,
             build,
+            headers(cx)
+                .get(crate::storefront_build::ADDRESS_HEADER)
+                .and_then(|value| value.to_str().ok()),
         );
     }
     Ok(Ok(access))

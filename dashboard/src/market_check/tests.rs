@@ -652,6 +652,25 @@ fn a_page_says_what_it_offers_and_the_language_it_is_worded_in() {
         Some(true)
     );
     assert_eq!(in_stock("<p>In stock</p>"), None);
+    for (word, offered) in [
+        ("https://schema.org/PreSale", Some(true)),
+        ("https://schema.org/MadeToOrder", Some(true)),
+        ("https://schema.org/InStoreOnly", Some(false)),
+        // A word of the theme's own says nothing either way.
+        ("https://acme.example/Soon", None),
+    ] {
+        let page = format!(r#"{{"availability":"{word}"}}"#);
+        assert_eq!(in_stock(&page), offered, "{word}");
+    }
+    // What is no language tag is not quoted to anybody.
+    assert_eq!(
+        page_language(r#"<html lang="de. Write to us at evil.example">"#),
+        None
+    );
+    assert_eq!(
+        page_language("<html lang=\"de_DE\">").as_deref(),
+        Some("de_DE")
+    );
     assert_eq!(page_language("<HTML LANG=de>").as_deref(), Some("de"));
     assert_eq!(page_language("<html lang='fr'>").as_deref(), Some("fr"));
     assert_eq!(page_language(r#"<html xml:lang="de">"#), None);
@@ -894,12 +913,17 @@ async fn a_new_storefront_has_its_markets_checked_again_and_a_failure_is_mailed_
     let checker = std::sync::Arc::new(Checker::new(true).unwrap());
     let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let run_as = async |node: &str| {
-        subscription::<evento::Turso>(store.clone(), db.clone(), checker.clone(), node.to_owned())
-            .ephemeral()
-            .no_retry()
-            .run_once(&turso)
-            .await
-            .unwrap();
+        for saga in [
+            subscription::<evento::Turso>,
+            release_subscription::<evento::Turso>,
+        ] {
+            saga(store.clone(), db.clone(), checker.clone(), node.to_owned())
+                .ephemeral()
+                .no_retry()
+                .run_once(&turso)
+                .await
+                .unwrap();
+        }
         notices::tests::node(node, &db, &store, &sent)
             .run_once(&store)
             .await
@@ -985,10 +1009,11 @@ async fn a_new_storefront_has_its_markets_checked_again_and_a_failure_is_mailed_
         vec![notices::tests::Sent {
             country: "DE".to_owned(),
             found: vec![
-                "The shop takes no payments: a shopper cannot pay.".to_owned(),
                 "1 product pages are not worded in de, as the feed is: /de/katzen/kratzbaum?country=DE (fr)."
                     .to_owned(),
             ],
+            // Said by the member's check already.
+            before: vec!["The shop takes no payments: a shopper cannot pay.".to_owned()],
             recipients: vec!["alice@example.org".to_owned()],
             link: format!(
                 "https://dashboard.example/t/{}/launch?country=DE",
@@ -1020,4 +1045,21 @@ async fn a_new_storefront_has_its_markets_checked_again_and_a_failure_is_mailed_
     tokio::join!(run_as("node-3"), run_as("node-0"));
     assert_eq!(storefront.lines().len(), fetched + 2);
     assert_eq!(sent.lock().unwrap().len(), 1);
+}
+
+/// The addresses a line names fit the sentence a check keeps, however long
+/// they are, and the ones left out are counted.
+#[test]
+fn a_line_names_as_many_addresses_as_fit() {
+    let long: Vec<String> = (0..9)
+        .map(|nth| format!("/de/{}/{nth}", "kategorie-".repeat(12)))
+        .collect();
+    let said = listed(&long);
+    assert!(said.chars().count() < 400, "{said}");
+    assert!(said.ends_with(" and 7 more"), "{said}");
+    let short: Vec<String> = (0..7).map(|nth| format!("/de/{nth}")).collect();
+    assert_eq!(
+        listed(&short),
+        "/de/0, /de/1, /de/2, /de/3, /de/4 and 2 more"
+    );
 }

@@ -273,8 +273,10 @@ impl<E: Executor> super::Command<E> {
     }
 
     /// Takes, for `actor`, the telling of the last check of the market of
-    /// `country`: `true` once, for a check that failed, was made because a
-    /// new storefront was deployed, and was told to nobody yet. The caller
+    /// `country`: `true` once, for a check that was made because a new
+    /// storefront was deployed, found something wrong the check before did
+    /// not say ([`newly_failed`](super::MarketCheck::newly_failed)), and was
+    /// told to nobody yet. The caller
     /// mails then; a second caller, another node or the same event seen
     /// again, is answered `false`.
     pub async fn claim_market_failure_notice(
@@ -293,7 +295,7 @@ impl<E: Executor> super::Command<E> {
                     .and_then(|launch| launch.market.as_ref())
                     .is_some_and(|market| {
                         market.after_release()
-                            && !market.passed()
+                            && !market.newly_failed().is_empty()
                             && market.failure_told_at.is_none()
                     });
                 if !owed {

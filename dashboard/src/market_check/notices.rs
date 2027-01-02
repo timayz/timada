@@ -5,8 +5,10 @@
 //! says what was found in a moment. The one asked for because a storefront
 //! stated a new build (`crate::storefront_build`) is read by nobody, so a
 //! failure of it is mailed: to every member who may pass over a check or
-//! ask for another (`tenant:manage`), with what does not hold and a link
-//! to the country's path. A check that passed is told to nobody.
+//! ask for another (`tenant:manage`) and see the path the link leads to
+//! (`orders:read`), with what does not hold. What the check before the
+//! deployment said already, in the same words, comes after and apart; a
+//! check that found nothing else, or passed, is told to nobody.
 //!
 //! `Launch::MarketChecked` owes the notice; this subscription sees it on
 //! every node of the work group, and the node that records the telling on
@@ -24,7 +26,7 @@ use evento::{
 };
 use timada_identity::users_by_ids;
 use timada_launch::aggregator::MarketChecked;
-use timada_tenancy::{PERMISSION_TENANT_MANAGE, TenantState};
+use timada_tenancy::{PERMISSION_ORDERS_READ, PERMISSION_TENANT_MANAGE, TenantState};
 use topcoat::context::{ContextMap, Cx};
 
 use crate::db::Db;
@@ -43,8 +45,10 @@ pub struct Notice<'a> {
     pub shop: &'a TenantState,
     /// Two letters, upper case.
     pub country: &'a str,
-    /// What does not hold, a sentence a line.
+    /// What does not hold since the deployment, a sentence a line.
     pub found: &'a [String],
+    /// What did not hold before it either.
+    pub before: &'a [String],
     /// The addresses of the members who may answer.
     pub recipients: &'a [String],
     /// The country's path in the dashboard.
@@ -74,7 +78,7 @@ impl Tell for PlatformMail {
                 to,
                 &notice.shop.name,
                 country,
-                notice.found,
+                (notice.found, notice.before),
                 &notice.link,
             )
             .await
@@ -148,7 +152,9 @@ async fn on_market_checked<E: Executor>(
         .filter(|launch| launch.market_asked.is_none())
         .and_then(|launch| launch.market)
         .filter(|market| {
-            market.after_release() && !market.passed() && market.failure_told_at.is_none()
+            market.after_release()
+                && !market.newly_failed().is_empty()
+                && market.failure_told_at.is_none()
         });
     let Some(market) = owed else {
         return Ok(());
@@ -160,13 +166,10 @@ async fn on_market_checked<E: Executor>(
         return Ok(());
     };
     // Nobody to tell: nothing is claimed, and the country's path says it.
-    let recipients = mailboxes(
-        users_by_ids(
-            &failures.db,
-            &members_who_may(&shop, PERMISSION_TENANT_MANAGE),
-        )
-        .await?,
-    );
+    let may_read = members_who_may(&shop, PERMISSION_ORDERS_READ);
+    let mut may_answer = members_who_may(&shop, PERMISSION_TENANT_MANAGE);
+    may_answer.retain(|member| may_read.contains(member));
+    let recipients = mailboxes(users_by_ids(&failures.db, &may_answer).await?);
     if recipients.is_empty() {
         tracing::warn!(tenant = %tenant_id, %country, "no member to tell of a failed market check");
         return Ok(());
@@ -179,12 +182,9 @@ async fn on_market_checked<E: Executor>(
     {
         return Ok(());
     }
-    let found: Vec<String> = market
-        .lines
-        .iter()
-        .filter(|(_, holds, _)| !holds)
-        .map(|(_, _, found)| found.clone())
-        .collect();
+    let owned =
+        |lines: Vec<&str>| -> Vec<String> { lines.into_iter().map(str::to_owned).collect() };
+    let (found, before) = (owned(market.newly_failed()), owned(market.still_failed()));
     let link = format!(
         "{}/t/{}/launch?country={country}",
         failures.base_url.trim_end_matches('/'),
@@ -198,6 +198,7 @@ async fn on_market_checked<E: Executor>(
             shop: &shop,
             country,
             found: &found,
+            before: &before,
             recipients: &recipients,
             link,
         })
@@ -224,6 +225,7 @@ pub(crate) mod tests {
     pub(crate) struct Sent {
         pub country: String,
         pub found: Vec<String>,
+        pub before: Vec<String>,
         pub recipients: Vec<String>,
         pub link: String,
     }
@@ -236,6 +238,7 @@ pub(crate) mod tests {
             self.0.lock().unwrap().push(Sent {
                 country: notice.country.to_owned(),
                 found: notice.found.to_vec(),
+                before: notice.before.to_vec(),
                 recipients: notice.recipients.to_vec(),
                 link: notice.link,
             });

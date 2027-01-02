@@ -145,7 +145,9 @@ impl Store {
                 url,
                 &config.token,
                 config.request_timeout,
-                build.as_deref(),
+                build
+                    .as_deref()
+                    .map(|build| (build, config.public_url.as_deref())),
             )?),
             None => None,
         };

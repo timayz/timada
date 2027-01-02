@@ -440,14 +440,15 @@ pub async fn send_refund_failed_notice(
 
 /// Tells a member of `tenant_name` that the market of `country` (its name)
 /// no longer answers as it should since a new storefront was deployed:
-/// `found` is what the check found wrong, a sentence a line, and `link`
-/// leads to the country's path.
+/// `found` is what the check found wrong, a sentence a line, `before` what
+/// was wrong before that deployment already, and `link` leads to the
+/// country's path.
 pub async fn send_market_check_failed_notice(
     cx: &Cx,
     to: &str,
     tenant_name: &str,
     country: &str,
-    found: &[String],
+    (found, before): (&[String], &[String]),
     link: &str,
 ) -> Result<()> {
     let from = context::<MailSender>(cx).0.clone();
@@ -467,6 +468,14 @@ pub async fn send_market_check_failed_notice(
                         <li>(line)</li>
                     }
                 </ul>
+                if !before.is_empty() {
+                    <p>"This did not hold before it either:"</p>
+                    <ul>
+                        for line in before {
+                            <li>(line)</li>
+                        }
+                    </ul>
+                }
                 <p>"Nothing was paused or switched off. Put it right and check the market again, or say on the country's path that the campaign goes on as it is."</p>
                 <p><a href=(link)>"Open the country's path"</a></p>
                 <p>"Or open this address: " (link)</p>

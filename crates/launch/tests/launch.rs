@@ -803,16 +803,13 @@ async fn a_storefronts_build_is_kept_when_it_changes_and_settles_once_it_rolled(
 async fn a_release_asks_for_a_checked_market_again_and_its_failure_is_told_once() {
     use timada_launch::{MARKET_ADDRESSES, MARKET_FEED, RELEASE_ACTOR};
     let launches = command().await;
-    let lines = |addresses: bool| {
+    let said = |addresses: bool, found: &str| {
         vec![
             (MARKET_FEED.to_owned(), true, "29 products.".to_owned()),
-            (
-                MARKET_ADDRESSES.to_owned(),
-                addresses,
-                "28 of 29 do not answer.".to_owned(),
-            ),
+            (MARKET_ADDRESSES.to_owned(), addresses, found.to_owned()),
         ]
     };
+    let lines = |addresses: bool| said(addresses, "28 of 29 do not answer.");
     // Never checked: its path has not come to it, nothing to check again.
     assert!(
         !launches
@@ -828,7 +825,7 @@ async fn a_release_asks_for_a_checked_market_again_and_its_failure_is_told_once(
         .await
         .unwrap();
     launches
-        .record_market_check("DE", lines(false))
+        .record_market_check("DE", said(false, "1 of 29 does not answer."))
         .await
         .unwrap();
     let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
@@ -893,6 +890,27 @@ async fn a_release_asks_for_a_checked_market_again_and_its_failure_is_told_once(
     let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
     assert!(germany.market.unwrap().failure_told_at.is_some());
 
+    // The next one finds the same, in the same words: known already.
+    let since = germany.market_last_asked_ms.unwrap() + 1;
+    launches
+        .request_release_check("DE", since, since / 1000)
+        .await
+        .unwrap();
+    launches
+        .record_market_check("DE", lines(false))
+        .await
+        .unwrap();
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    let market = germany.market.as_ref().unwrap();
+    assert!(market.newly_failed().is_empty());
+    assert_eq!(market.still_failed(), ["28 of 29 do not answer."]);
+    assert!(
+        !launches
+            .claim_market_failure_notice(LAUNCH_ACTOR, "DE")
+            .await
+            .unwrap()
+    );
+
     // The next storefront's check passes: nothing to tell.
     let since = germany.market_last_asked_ms.unwrap() + 1;
     assert!(
@@ -911,4 +929,24 @@ async fn a_release_asks_for_a_checked_market_again_and_its_failure_is_told_once(
             .await
             .unwrap()
     );
+}
+
+/// A sentence too long to keep ends at a whole word, and says it was cut.
+#[tokio::test]
+async fn a_long_finding_is_cut_between_two_words() {
+    use timada_launch::{MARKET_STOCK, MAX_MARKET_FOUND_LEN};
+    let launches = command().await;
+    launches
+        .request_market_check(ALICE, "DE", NOW)
+        .await
+        .unwrap();
+    let found = "/de/katzen/kratzbaum ".repeat(60);
+    launches
+        .record_market_check("DE", vec![(MARKET_STOCK.to_owned(), false, found)])
+        .await
+        .unwrap();
+    let germany = launches.load_country_launch("DE").await.unwrap().unwrap();
+    let kept = germany.market.unwrap().lines[0].2.clone();
+    assert!(kept.chars().count() <= MAX_MARKET_FOUND_LEN, "{kept}");
+    assert!(kept.ends_with("/de/katzen/kratzbaum …"), "{kept}");
 }

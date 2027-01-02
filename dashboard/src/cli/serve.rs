@@ -1193,10 +1193,19 @@ const SUBSCRIPTIONS: &[(&str, Kind, Make)] = &[
         crate::checkpoints::notices_subscription(d.mailroom.clone())
     }),
     // A country's market is checked as a shopper there finds it, when a
-    // member or an agent asks, and again when the shop's storefront states
-    // a new build.
+    // member or an agent asks.
     ("market checks", Kind::Sharded, |d| {
         crate::market_check::subscription(
+            d.store.clone(),
+            d.db.clone(),
+            d.market_checks.clone(),
+            d.mailroom.node.clone(),
+        )
+    }),
+    // The same checks, asked for and made when a shop's new storefront
+    // settled: nobody waits on them, so they hold up none of the above.
+    ("market release checks", Kind::Sharded, |d| {
+        crate::market_check::release_subscription(
             d.store.clone(),
             d.db.clone(),
             d.market_checks.clone(),
