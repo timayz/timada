@@ -4389,30 +4389,29 @@ struct Unfilled {
     token: String,
 }
 
-/// An order of `quantity` of `product_id` shipped to France, its money
-/// held; `supplier` is who buys its goods for the shop, if anyone.
-async fn placed_order(
-    rig: &Rig,
-    product_id: &str,
-    quantity: u32,
-    supplier: Option<&str>,
-) -> String {
+/// An order of `goods` (a product, how many) shipped to France, its money
+/// held; `supplier` is who buys them for the shop, if anyone.
+async fn placed_order(rig: &Rig, goods: &[(&str, u32)], supplier: Option<&str>) -> String {
     use timada_orders::{
         CartItem, Checkout, OpenedPayment, PROVIDER_STRIPE, Payment, STOREFRONT_ACTOR,
         ShippingAddress,
     };
     let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
+    let mut items = goods.iter().map(|(product_id, quantity)| CartItem {
+        product_id: (*product_id).to_owned(),
+        variant_id: None,
+        quantity: *quantity,
+    });
     let cart_id = orders
-        .start_cart(
-            STOREFRONT_ACTOR,
-            CartItem {
-                product_id: product_id.to_owned(),
-                variant_id: None,
-                quantity,
-            },
-        )
+        .start_cart(STOREFRONT_ACTOR, items.next().unwrap())
         .await
         .unwrap();
+    for item in items {
+        orders
+            .add_to_cart(STOREFRONT_ACTOR, &cart_id, item)
+            .await
+            .unwrap();
+    }
     let request_id = orders
         .request_checkout(
             STOREFRONT_ACTOR,
@@ -4524,7 +4523,7 @@ async fn unfilled_order(rig: &Rig) -> Unfilled {
     );
 
     let orders = timada_orders::Command::new(rig.store.clone(), &rig.shop);
-    let order_id = placed_order(rig, &mug, 2, None).await;
+    let order_id = placed_order(rig, &[(&mug, 2)], None).await;
     orders
         .record_unfilled_line(
             "timada-dashboard",
@@ -6483,9 +6482,10 @@ async fn an_agent_proposes_a_language_and_what_crawlers_are_told() {
     );
 }
 
-/// #1157: a paid order does not wait for ever. The list says the time its
-/// missing goods are refunded on their own, and names the paid orders
+/// #1157: a paid order does not wait for ever. The list says the time each
+/// of its missing goods is refunded on its own, and names the paid orders
 /// nobody placed with their supplier, each with the time it is cancelled.
+/// One whose money all went back is in neither.
 #[tokio::test]
 async fn an_agent_reads_when_a_paid_order_nobody_sends_is_refunded() {
     let rig = Rig::new().await;
@@ -6503,13 +6503,13 @@ async fn an_agent_reads_when_a_paid_order_nobody_sends_is_refunded() {
         assert!(!refused, "{listed}");
         listed
     };
-    // The shop's days, which a shopper has to answer an offer too.
-    let shop = timada_tenancy::Command(rig.store.clone())
-        .load_tenant(&rig.shop)
+    // The shop's days, which a shopper has to answer an offer too: this
+    // shop gives three.
+    let days = 3;
+    timada_tenancy::Command(rig.store.clone())
+        .set_aliexpress_replacement_days(ALICE, &rig.shop, days)
         .await
-        .unwrap()
         .unwrap();
-    let days = shop.replacement_answer_days();
     let wait_secs = u64::from(days) * 86_400;
     let paid = async |order_id: &str| {
         orders
@@ -6532,46 +6532,83 @@ async fn an_agent_reads_when_a_paid_order_nobody_sends_is_refunded() {
     let listed = list().await;
     assert_eq!(listed["days_before_a_refund"], json!(days));
     assert_eq!(listed["orders"][0]["order_id"], json!(unfilled.order_id));
-    assert_eq!(listed["orders"][0]["refund_after"], Value::Null);
-    assert_eq!(listed["not_placed"], json!([]));
-
-    // A paid order AliExpress buys the goods of, which it can no longer
-    // fill: refunded on their own once the shop's days are over.
-    let missing_id = placed_order(&rig, &unfilled.cup, 1, Some("aliexpress")).await;
-    paid(&missing_id).await;
-    orders
-        .record_unfilled_line(
-            "timada-dashboard",
-            &missing_id,
-            &unfilled.cup,
-            None,
-            "aliexpress",
-            "Closed.",
-        )
-        .await
-        .unwrap();
-    let order = orders.load_order(&missing_id).await.unwrap().unwrap();
-    let Some((timada_orders::Unsent::Goods, since)) = order.unsent() else {
-        panic!("{:?}", order.unsent());
-    };
-    let listed = list().await;
-    let row = listed["orders"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["order_id"] == json!(missing_id))
-        .unwrap_or_else(|| panic!("{listed}"));
-    assert_eq!(row["paid"], true);
-    assert_eq!(row["offer_before"], Value::Null);
     assert_eq!(
-        row["refund_after"],
-        json!(timada_core::civil::format_time(since + wait_secs))
+        listed["orders"][0]["missing"][0]["refund_after"],
+        Value::Null
     );
     assert_eq!(listed["not_placed"], json!([]));
 
+    // A paid order AliExpress buys the goods of, which it can no longer
+    // fill, found one after the other: each is refunded on its own once
+    // the shop's days are over for it.
+    let goods = [&unfilled.cup, &unfilled.mug];
+    let missing_id =
+        placed_order(&rig, &goods.map(|id| (id.as_str(), 1)), Some("aliexpress")).await;
+    paid(&missing_id).await;
+    for product_id in goods {
+        orders
+            .record_unfilled_line(
+                "timada-dashboard",
+                &missing_id,
+                product_id,
+                None,
+                "aliexpress",
+                "Closed.",
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    }
+    let order = orders.load_order(&missing_id).await.unwrap().unwrap();
+    let refunds: Vec<Value> = order
+        .unfilled
+        .iter()
+        .map(|line| {
+            json!(timada_core::civil::format_time(
+                line.waiting_since + wait_secs
+            ))
+        })
+        .collect();
+    assert_ne!(refunds[0], refunds[1]);
+    let listed = list().await;
+    let row = |listed: &Value| {
+        listed["orders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["order_id"] == json!(missing_id))
+            .cloned()
+    };
+    let missing = row(&listed).unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(missing["paid"], true);
+    assert_eq!(missing["offer_before"], Value::Null);
+    for (goods, refunded) in order.unfilled.iter().zip(&refunds) {
+        let said = missing["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|said| said["product_id"] == json!(goods.product_id))
+            .unwrap_or_else(|| panic!("{missing}"));
+        assert_eq!(&said["refund_after"], refunded, "{missing}");
+    }
+    assert_eq!(listed["not_placed"], json!([]));
+    // Its money all given back by hand, in Stripe's own dashboard: goods
+    // sent in place of the ones missing would be given away.
+    orders
+        .record_refund(
+            "timada-dashboard",
+            &missing_id,
+            "re_whole",
+            order.paid_cents,
+        )
+        .await
+        .unwrap();
+    let listed = list().await;
+    assert!(row(&listed).is_none(), "{listed}");
+
     // A paid order nobody placed: no supplier buys anything of it while
     // its product is not linked to one, so nothing ends it.
-    let waiting_id = placed_order(&rig, &unfilled.bowl, 1, Some("aliexpress")).await;
+    let waiting_id = placed_order(&rig, &[(&unfilled.bowl, 1)], Some("aliexpress")).await;
     paid(&waiting_id).await;
     let order = orders.load_order(&waiting_id).await.unwrap().unwrap();
     let Some((timada_orders::Unsent::Order, since)) = order.unsent() else {
@@ -6584,6 +6621,7 @@ async fn an_agent_reads_when_a_paid_order_nobody_sends_is_refunded() {
     assert_eq!(row["order_id"], json!(waiting_id));
     assert_eq!(row["ships_to"], "FR");
     assert_eq!(row["total"], "14.00");
+    assert_eq!(row["refunded"], "0.00");
     assert_eq!(row["supplier"], "not asked");
     assert_eq!(
         row["waiting_since"],
@@ -6640,4 +6678,20 @@ async fn an_agent_reads_when_a_paid_order_nobody_sends_is_refunded() {
         listed["not_placed"][0]["cancelled_after"],
         json!(timada_core::civil::format_time(refused_at + wait_secs))
     );
+
+    // Given back in part by hand, the row says what is left; given back
+    // whole, nobody is told to place it again.
+    orders
+        .record_refund("timada-dashboard", &waiting_id, "re_part", 400)
+        .await
+        .unwrap();
+    let listed = list().await;
+    assert_eq!(listed["not_placed"][0]["total"], "14.00");
+    assert_eq!(listed["not_placed"][0]["refunded"], "4.00");
+    orders
+        .record_refund("timada-dashboard", &waiting_id, "re_rest", 1000)
+        .await
+        .unwrap();
+    let listed = list().await;
+    assert_eq!(listed["not_placed"], json!([]));
 }

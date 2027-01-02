@@ -8,7 +8,8 @@
 //! nothing offered for them are refunded on their own once the shop's days
 //! are over, and a paid order its supplier holds no order for is cancelled
 //! and refunded. The list says each of those days, and names the paid
-//! orders nobody placed, which no offer is made for.
+//! orders nobody placed, which no offer is made for. An order whose money
+//! all went back already wants neither: nothing is to be sent for it.
 
 use serde_json::{Value, json};
 use timada_core::civil::format_time;
@@ -41,12 +42,21 @@ fn wanting(order: &OrderState) -> Vec<Missing> {
         .collect()
 }
 
+/// Whether the money of `order` was taken and has all gone back, by hand in
+/// the provider's own dashboard say: sending goods for it, in place of
+/// others or not, would give them away.
+fn given_back(order: &OrderState) -> bool {
+    order.is_paid() && order.outstanding_cents() == 0
+}
+
 /// The shop's orders that hold goods their supplier cannot fill, nothing
 /// offered for them yet, while goods may still be replaced: each with the
 /// goods missing, what the shop could send in their place, and for a paid
-/// one the time its goods are refunded on their own if nothing is offered.
-/// Beside them, the paid orders nobody placed with their supplier, or that
-/// it refused, each with the time it is cancelled and refunded on its own.
+/// one the time each of the goods is refunded on its own if nothing is
+/// offered for it. Beside them, the paid orders nobody placed with their
+/// supplier, or that it refused, each with the time it is cancelled and
+/// refunded on its own. An order whose money all went back is in neither
+/// ([`given_back`]).
 pub async fn unfilled(
     caller: &Caller<'_>,
     shop: &timada_tenancy::TenantState,
@@ -67,7 +77,7 @@ pub async fn unfilled(
         let Some(order) = orders.load_order(id).await? else {
             continue;
         };
-        if !order.may_replace() {
+        if !order.may_replace() || given_back(&order) {
             continue;
         }
         let mut goods = Vec::new();
@@ -95,6 +105,18 @@ pub async fn unfilled(
                 "quantity": missing.quantity,
                 "unit_price": format_amount(missing.unit_cents),
                 "reason": missing.reason,
+                // A paid order's goods nobody offers anything for are
+                // refunded on their own, the shop's days over: each counted
+                // from when it was found missing, or its offer taken back.
+                "refund_after": order
+                    .unfilled
+                    .iter()
+                    .find(|line| {
+                        line.product_id == missing.product_id
+                            && line.variant_id == missing.variant_id
+                    })
+                    .filter(|_| order.replaces_paid())
+                    .map(|line| format_time(line.waiting_since.saturating_add(wait_secs))),
                 "candidates": found,
             }));
         }
@@ -114,14 +136,6 @@ pub async fn unfilled(
                 json!(format_time(order.replacement_answer_before(0, 0)))
             },
             "paid": order.is_paid(),
-            // A paid order's goods nobody offers anything for are
-            // refunded on their own, the shop's days over.
-            "refund_after": match order.unsent() {
-                Some((Unsent::Goods, since)) => {
-                    json!(format_time(since.saturating_add(wait_secs)))
-                }
-                _ => serde_json::Value::Null,
-            },
             "missing": goods,
         }));
     }
@@ -130,7 +144,7 @@ pub async fn unfilled(
         let Some(order) = orders.load_order(id).await? else {
             continue;
         };
-        let Some((Unsent::Order, since)) = order.unsent() else {
+        let Some((Unsent::Order, since)) = order.unsent().filter(|_| !given_back(&order)) else {
             continue;
         };
         // An order no supplier buys anything of is the shop's own to send:
@@ -145,6 +159,8 @@ pub async fn unfilled(
             "ships_to": order.shipping.country,
             "currency": order.currency,
             "total": format_amount(order.total_cents),
+            // Given back already, by hand or for goods that left it.
+            "refunded": format_amount(order.refunded_cents),
             "supplier": if order.supplier_order == SupplierOrder::Refused {
                 "refused"
             } else {
@@ -162,7 +178,7 @@ pub async fn unfilled(
         "orders": listed,
         "not_placed": not_placed,
         "days_before_a_refund": days,
-        "note": "The oldest placed first, 25 at most in each list. « candidates » are the shop's products nearest in price that could go in place of the goods, as last counted, at what the order's country pays for them: propose_order_replacement takes one to three of them. An offer is made and the shopper told only once a person approved, and no later than « offer_before »: past it the hold on the shopper's payment ends too soon. A « paid » order has no hold to outlast (its money is taken), but it does not wait for ever: past « refund_after », goods nothing was offered for are refunded on their own, and the shopper told; an offer a person approved in time gives the shopper the shop's days to answer instead. « not_placed » are the paid orders their supplier holds no order for, never asked or « refused »: no offer is made for them, a member places them again on the order's page; past « cancelled_after » each is cancelled and refunded whole on its own (null for an order no supplier buys anything of: the shop sends it itself).",
+        "note": "The oldest placed first, 25 at most in each list. « candidates » are the shop's products nearest in price that could go in place of the goods, as last counted, at what the order's country pays for them: propose_order_replacement takes one to three of them. An offer is made and the shopper told only once a person approved, and no later than « offer_before »: past it the hold on the shopper's payment ends too soon. A « paid » order has no hold to outlast (its money is taken), but it does not wait for ever: past the « refund_after » of each of the goods missing, those are refunded on their own if nothing was offered for them, and the shopper told (the order is cancelled when they are all it holds); an offer a person approved in time gives the shopper the shop's days to answer instead. « not_placed » are the paid orders their supplier holds no order for, never asked or « refused »: no offer is made for them, a member places them again on the order's page; past « cancelled_after » each is cancelled on its own and what was not given back yet (« total » less « refunded ») is refunded (null for an order no supplier buys anything of: the shop sends it itself). An order whose money all went back already is in neither list. « days_before_a_refund » is how long the shop gives, not how long is left.",
     }))
 }
 

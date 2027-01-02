@@ -683,7 +683,7 @@ the same candidates the card proposes, and `propose_order_replacement` prepares 
 three of them as a [proposal](proposals.md#replacements-for-an-orders-goods). A member
 who holds `orders:manage` approves it; the offer is then checked and made as the card
 makes it, under that member's name. Nothing is sent to the shopper before the
-approval. The tool says the day a paid order's goods are refunded on their own when
+approval. The tool says the day each of a paid order's goods is refunded on its own when
 nothing is offered (`refund_after`), and names the paid orders nobody placed or that
 AliExpress refused (`not_placed`), each with the day it is cancelled and refunded
 (#1157): the deadlines of *An order AliExpress closes after taking it* below, which an agent would otherwise
