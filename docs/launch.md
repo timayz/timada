@@ -391,7 +391,9 @@ says « Checked on …, after a new storefront was deployed ».
   whatever key it holds. One that says it is run at another address than
   the shop's own (`x-storefront-address`, the library's `public_url`) is
   left out too: an image tried on a staging host with the live shop's key
-  is no deployment of it. Nothing is run, nothing fails. Its check is a
+  is no deployment of it. The dashboard logs a warning when it leaves one
+  out: a live shop whose `public_url` is not the address the shop gives its
+  shoppers would otherwise have its deployments go unheard. Nothing is run, nothing fails. Its check is a
   member's click.
 
 Only the countries a shipping method names are checked again: one the shop

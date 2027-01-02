@@ -185,8 +185,12 @@ async fn asked(
                 let shop = timada_orders::Command::new(store.clone(), tenant_id)
                     .storefront_address()
                     .await?;
-                if shop.is_some_and(|shop| is_elsewhere(address, &shop)) {
-                    tracing::debug!(tenant = %tenant_id, %build, %address, "a storefront run elsewhere than the shop's address states a build: no deployment of it");
+                if let Some(shop) = shop.filter(|shop| is_elsewhere(address, shop)) {
+                    // Said aloud, every ten minutes at most: were it the
+                    // live shop with another `public_url` than the address
+                    // the shop gives, its deployments would go unheard and
+                    // its markets unchecked, with nothing to show for it.
+                    tracing::warn!(tenant = %tenant_id, %build, stated = %address, shop = %shop, "a storefront run at another address than the shop's states a build: not taken as a deployment. If it is the live shop, its public_url and the shop's storefront address disagree");
                     return Ok(Heard {
                         what: BuildHeard::Known,
                         again_at: now + BUILD_ROLL_SECS,
