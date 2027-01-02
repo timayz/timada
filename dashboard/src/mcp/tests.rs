@@ -6061,6 +6061,142 @@ async fn a_reduction_in_a_country_is_proposed_after_its_price_was_lowered() {
     assert!(!refused, "{prepared}");
 }
 
+/// What a country's wording leaves out is its language's: a name is not
+/// asked for. It has no address of its own, and one given is refused
+/// rather than left out without a word.
+#[tokio::test]
+async fn a_countrys_wording_is_proposed_without_a_name_and_with_no_address() {
+    use timada_tenancy::{PERMISSION_PAGES_MANAGE, PERMISSION_PAGES_READ};
+
+    let rig = Rig::new().await;
+    let tenancy = timada_tenancy::Command(rig.store.clone());
+    let held = [
+        PERMISSION_PROPOSALS_PREPARE,
+        PERMISSION_PRODUCTS_READ,
+        PERMISSION_PAGES_READ,
+    ];
+    tenancy
+        .define_role(
+            ALICE,
+            &rig.shop,
+            DefineRole {
+                role: "storefront".to_owned(),
+                label: "Storefront".to_owned(),
+                permissions: held
+                    .into_iter()
+                    .chain([PERMISSION_PAGES_MANAGE])
+                    .map(str::to_owned)
+                    .collect(),
+            },
+        )
+        .await
+        .unwrap();
+    tenancy
+        .change_member_role(ALICE, &rig.shop, BOB, "storefront")
+        .await
+        .unwrap();
+    let token = rig.key(&held).await;
+    let pages = timada_pages::Command::new(rig.store.clone(), &rig.shop);
+    pages
+        .set_languages(ALICE, "fr", &["en".to_owned(), "en-gb".to_owned()])
+        .await
+        .unwrap();
+    let page = pages
+        .create_page(
+            ALICE,
+            timada_pages::CreatePage {
+                slug: "livraison".to_owned(),
+                title: "Livraison".to_owned(),
+                body: "Sous deux jours.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let propose = async |language: &str, translation: Value| {
+        Box::pin(rig.call_with(
+            &token,
+            "propose_translations",
+            json!({
+                "shop": "acme-moto", "language": language, "reason": "x",
+                "translations": [translation],
+            }),
+        ))
+        .await
+        .1
+    };
+
+    // A language needs the name; its wording for one country does not, and
+    // a page's title is the same.
+    let gloves = json!({ "product_id": rig.product, "description": "Gloves the colour of rain." });
+    let unnamed = propose("en", gloves.clone()).await;
+    assert!(
+        unnamed["left_out"][0]["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("has a name")),
+        "{unnamed}"
+    );
+    let worded = propose("en-gb", gloves).await;
+    assert_eq!(worded["left_out"], json!([]), "{worded}");
+    let titled = propose(
+        "en-gb",
+        json!({ "page_id": page, "text": "Two days, rain or shine." }),
+    )
+    .await;
+    assert_eq!(titled["left_out"], json!([]), "{titled}");
+
+    // Approved, it is written, and its name is left to the language.
+    let proposals = timada_proposals::Command::new(rig.store.clone(), &rig.shop);
+    let google = crate::google::Google::new(None, &Default::default());
+    for prepared in [&worded, &titled] {
+        let id = prepared["prepared"][0]["proposal_id"].as_str().unwrap();
+        let waiting = proposals.load_proposal(id).await.unwrap().unwrap();
+        Box::pin(crate::proposals::approve(
+            &rig.store,
+            &rig.shop,
+            ALICE,
+            &waiting,
+            Vec::new(),
+            rig.now,
+        ))
+        .await
+        .unwrap();
+        Box::pin(crate::proposals::apply::settle(
+            &rig.store, &google, &rig.shop, id,
+        ))
+        .await
+        .unwrap();
+        let settled = proposals.load_proposal(id).await.unwrap().unwrap();
+        assert_eq!(settled.status, ProposalStatus::Applied, "{}", settled.note);
+    }
+    let held = timada_catalog::Command::new(rig.store.clone(), &rig.shop)
+        .load_translation(
+            timada_catalog::TranslationKind::Product,
+            &rig.product,
+            "en-gb",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (held.name.as_str(), held.description.as_str()),
+        ("", "Gloves the colour of rain.")
+    );
+
+    // An address would be dropped by the shop: said before, in place of a
+    // proposal that reads as applied.
+    let addressed = propose(
+        "en-gb",
+        json!({ "product_id": rig.product, "name": "Motorcycle gloves", "slug": "motorcycle-gloves" }),
+    )
+    .await;
+    assert!(
+        addressed["left_out"][0]["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("goes by its language's address")),
+        "{addressed}"
+    );
+}
+
 /// A country that says one part of its border says the whole of it: the
 /// person who answers is told what no longer counts. Its two letters are a
 /// country's, and every cost of a sale is read before one is proposed.

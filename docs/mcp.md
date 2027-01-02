@@ -298,7 +298,9 @@ is: a person who holds the page's own permission approves (#1207).
   which take a country's wording as their `language`: it says only what
   the country says differently, so `list_untranslated` and
   `draft_translation` refuse it and say which language it reads for the
-  rest. Taking a language off stays a person's.
+  rest. A text worded for a country needs no name or title, and takes no
+  `slug`: its address is its language's. Taking a language off stays a
+  person's.
 
 ### Facts and pictures
 

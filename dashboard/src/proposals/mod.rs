@@ -278,7 +278,7 @@ pub fn normalized(
             .map_err(|why| Refusal::Setup(why.0));
     }
     if crate::translating::is_kind(kind) {
-        return crate::translating::normalized(kind, field, value)
+        return crate::translating::normalized(kind, subject_id, field, value)
             .map_err(|why| Refusal::Setup(why.0));
     }
     if crate::wording::is_kind(kind) {
@@ -1187,7 +1187,7 @@ pub async fn prepare_marked(
         .map_err(|why| Refusal::Setup(why.0))?;
     }
     if crate::translating::is_kind(&draft.kind) {
-        crate::translating::whole(&draft.kind, &held, &changes)
+        crate::translating::whole(&draft.kind, &draft.subject_id, &held, &changes)
             .map_err(|why| Refusal::Setup(why.0))?;
     }
     placed(store, tenant_id, &draft.kind, &draft.subject_id, &changes).await?;
@@ -1357,7 +1357,7 @@ pub async fn approve(
         .as_ref()
         .filter(|_| crate::translating::is_kind(&proposal.kind))
     {
-        crate::translating::whole(&proposal.kind, held, &changes)
+        crate::translating::whole(&proposal.kind, &proposal.subject_id, held, &changes)
             .map_err(|why| Refusal::Setup(why.0))?;
     }
     if crate::aliexpress::proposed::is_kind(&proposal.kind) {

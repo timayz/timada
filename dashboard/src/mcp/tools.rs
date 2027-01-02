@@ -189,19 +189,19 @@ impl Tool {
                         "name",
                         "string",
                         false,
-                        "A product's or a category's name in the language. Needed the first time a thing is worded there.",
+                        "A product's or a category's name in the language. Needed the first time a thing is worded there, but for a country's wording (en-gb), which reads its language's where it says none.",
                     ),
                     (
                         "title",
                         "string",
                         false,
-                        "A page's or an article's title in the language. Needed the first time it is worded there.",
+                        "A page's or an article's title in the language. Needed the first time it is worded there, but for a country's wording (en-gb), which reads its language's where it says none.",
                     ),
                     (
                         "slug",
                         "string",
                         false,
-                        "What its address goes by in the language, as people there search it: lowercase words joined by hyphens. Left out, the name gives it. A page has none.",
+                        "What its address goes by in the language, as people there search it: lowercase words joined by hyphens. Left out, the name gives it. A page has none, nor has a country's wording (en-gb), which goes by its language's.",
                     ),
                     (
                         "description",

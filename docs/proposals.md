@@ -226,7 +226,9 @@ field, so the first proposal for it has to give its `name` (`title`). A
 refused when the proposal is applied. Only the fields a proposal changes
 are compared with what the translation holds when it is approved, so two
 proposals about different fields of one translation do not put each other
-out of date.
+out of date. A country's wording (`en-gb`) is asked for neither: it may
+leave its name to its language's, and a `slug` given for it is refused, as
+it goes by its language's address.
 
 Applied, the translation is written whole through the command the
 translations pages use: what the proposal changes, over what the
