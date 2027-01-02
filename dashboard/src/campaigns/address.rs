@@ -176,6 +176,15 @@ pub async fn draft(
     }))
 }
 
+/// Whether `address` is one of the shop at `shop`: its own address, or a
+/// path, a query or a fragment of it. `https://acme.example.org` begins as
+/// `https://acme.example` does, and is somebody else's.
+fn is_the_shops(address: &str, shop: &str) -> bool {
+    address
+        .strip_prefix(shop.trim_end_matches('/'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+}
+
 /// Leads the ad of the campaign the approved `proposal` names to the
 /// address it says, at Google Ads, and records it, as the member who
 /// approved. An ad that leads neither there nor where the campaign says it
@@ -203,7 +212,7 @@ pub async fn apply(
     let address = timada_orders::Command::new(store.clone(), tenant_id)
         .storefront_address()
         .await?;
-    if !address.is_some_and(|address| after.starts_with(address.trim_end_matches('/'))) {
+    if !address.is_some_and(|address| is_the_shops(after, &address)) {
         return refused("An ad of the shop's leads to the shop's own address.");
     }
     let Some(campaign) = held(store, tenant_id, kind, country).await? else {

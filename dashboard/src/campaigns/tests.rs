@@ -2073,3 +2073,58 @@ async fn an_ad_led_elsewhere_by_hand_is_left_alone() {
     assert_eq!(campaign.ad_address, own);
 }
 
+/// An ad of the shop's leads to the shop: an address that only begins as
+/// the shop's does is somebody else's.
+#[tokio::test]
+async fn an_ad_is_led_to_no_address_that_only_begins_as_the_shops() {
+    use super::address::FINAL_URL;
+    let rig = Rig::new().await;
+    let draft = an_ad_to_lead(&rig).await;
+    for elsewhere in [
+        "https://acme.example.other.test/en-gb",
+        "https://acme.examples/en-gb",
+        "https://acme.example@other.test/en-gb",
+        "https://acme.example:8443/en-gb",
+        "http://acme.example/en-gb",
+    ] {
+        let id = rig.approved(draft.clone(), &[(FINAL_URL, elsewhere)]).await;
+        rig.settle(&id).await;
+        let failed = rig.proposal(&id).await;
+        assert_eq!(failed.status, ProposalStatus::Failed, "{elsewhere}");
+        assert!(
+            failed.note.contains("the shop's own address"),
+            "{elsewhere}: {}",
+            failed.note
+        );
+    }
+    assert_eq!(leads(&rig), ["https://acme.example/en?country=GB"]);
+    // A page of the shop a member chose is the shop's.
+    for page in [
+        "https://acme.example/en-gb?utm_source=google",
+        "https://acme.example",
+    ] {
+        let id = rig.approved(draft.clone(), &[(FINAL_URL, page)]).await;
+        rig.settle(&id).await;
+        let applied = rig.proposal(&id).await;
+        assert_eq!(
+            applied.status,
+            ProposalStatus::Applied,
+            "{page}: {}",
+            applied.note
+        );
+        assert_eq!(leads(&rig), [page]);
+        // Back where it was, for the next.
+        let campaign = rig.campaign_in(CAMPAIGN_BRAND, "GB").await.unwrap();
+        connections(rig.store.clone())
+            .record_ad_address(
+                ALICE,
+                &campaign.id,
+                "https://acme.example/en?country=GB",
+                "by-hand",
+            )
+            .await
+            .unwrap();
+        rig.held.lock().unwrap().ads[0].2 = "https://acme.example/en?country=GB".to_owned();
+    }
+}
+
