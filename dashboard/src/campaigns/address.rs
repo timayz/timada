@@ -12,8 +12,10 @@
 //! the ad's final URL is changed at Google Ads ([`apply`]), and recorded.
 //!
 //! Google looks at an ad again once where it leads changed: the proposal
-//! says so. A campaign made before its address was kept holds none: the
-//! page offers the same proposal, which reads the ad at Google Ads and
+//! says so. Only the ads that lead where the campaign says they do are
+//! changed: one a member led elsewhere at Google Ads, to a page of a sale
+//! say, is theirs. A campaign made before its address was kept holds none:
+//! the page offers the same proposal, which reads the ad at Google Ads and
 //! changes it only where it leads elsewhere.
 
 use std::collections::BTreeMap;
@@ -143,7 +145,15 @@ pub async fn draft(
         }));
     };
     let mut facts = vec![("Campaign".to_owned(), campaign.name.clone())];
-    if drift.held.is_empty() {
+    if !drift.held.is_empty() {
+        facts.push((
+            "Ads changed".to_owned(),
+            format!(
+                "the ones that lead to {}: one led elsewhere at Google Ads by hand is left as it is",
+                drift.held
+            ),
+        ));
+    } else {
         facts.push((
             "Leads today to".to_owned(),
             "not kept: the campaign was made before timada kept it. The ad is read at Google Ads once approved, and changed only if it leads elsewhere."
@@ -168,7 +178,9 @@ pub async fn draft(
 
 /// Leads the ad of the campaign the approved `proposal` names to the
 /// address it says, at Google Ads, and records it, as the member who
-/// approved. `Err` only when the store failed.
+/// approved. An ad that leads neither there nor where the campaign says it
+/// does was led by hand at Google Ads: it is left as it is, and the change
+/// refused when there is no other. `Err` only when the store failed.
 pub async fn apply(
     store: &Executor,
     google: &Google,
@@ -180,9 +192,9 @@ pub async fn apply(
     else {
         return refused("It names no campaign with an ad of its own.");
     };
-    let Some(after) = proposal
+    let Some((before, after)) = proposal
         .change(FINAL_URL)
-        .map(|change| change.after.as_str())
+        .map(|change| (change.before.as_str(), change.after.as_str()))
     else {
         return refused("It says no address.");
     };
@@ -222,21 +234,26 @@ pub async fn apply(
     if ads.is_empty() {
         return refused("The campaign has no ad at Google Ads any more. Nothing was changed.");
     }
-    // The ones that lead elsewhere: an approval seen twice changes nothing
-    // the second time.
-    let elsewhere: Vec<String> = ads
+    // The ones that lead where the campaign says they do: an approval seen
+    // twice changes nothing the second time. Nobody knows where the ads of a
+    // campaign that kept no address led: each that leads elsewhere is.
+    let (there, others): (Vec<_>, Vec<_>) = ads.into_iter().partition(|(_, leads)| leads == after);
+    let (led, by_hand): (Vec<_>, Vec<_>) = others
         .into_iter()
-        .filter(|(_, leads)| leads != after)
-        .map(|(ad, _)| ad)
-        .collect();
-    if !elsewhere.is_empty() {
+        .partition(|(_, leads)| before.is_empty() || leads == before);
+    if let Some((_, leads)) = by_hand.first()
+        && led.is_empty()
+        && there.is_empty()
+    {
+        return refused(format!(
+            "At Google Ads its ad leads to {leads}, where it was led by hand. Nothing was changed."
+        ));
+    }
+    let led: Vec<String> = led.into_iter().map(|(ad, _)| ad).collect();
+    if !led.is_empty() {
         let set = asked(google, store, &connection, |access| {
-            let (account, elsewhere) = (&account, &elsewhere);
-            async move {
-                google
-                    .ads_set_final_url(&access, account, elsewhere, after)
-                    .await
-            }
+            let (account, led) = (&account, &led);
+            async move { google.ads_set_final_url(&access, account, led, after).await }
         })
         .await;
         if let Err(fault) = set {
@@ -248,7 +265,7 @@ pub async fn apply(
         .await
     {
         Ok(_) => {
-            tracing::info!(tenant = %tenant_id, %kind, %country, campaign = %campaign_id, changed = elsewhere.len(), "a campaign's ad leads to another address");
+            tracing::info!(tenant = %tenant_id, %kind, %country, campaign = %campaign_id, changed = led.len(), by_hand = by_hand.len(), "a campaign's ad leads to another address");
             Ok(Made::Done)
         }
         Err(err) if err.is_store_fault() => Err(err.into()),

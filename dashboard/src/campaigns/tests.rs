@@ -1809,6 +1809,14 @@ async fn an_ad_is_led_to_the_countrys_own_address_once_a_member_approves() {
     draft.source = timada_proposals::SOURCE_PERSON.to_owned();
     assert_eq!(draft.kind, KIND_ADS_ADDRESS);
     assert_eq!(draft.warnings, vec![REVIEW_WARNING.to_owned()]);
+    assert!(
+        draft
+            .facts
+            .iter()
+            .any(|(label, value)| label == "Ads changed" && value.contains(first)),
+        "{:?}",
+        draft.facts
+    );
 
     // Google Ads refuses: the proposal says so, nothing is recorded.
     rig.held.lock().unwrap().refusals.push((
@@ -1975,3 +1983,93 @@ async fn an_ad_whose_address_was_never_kept_is_read_and_recorded() {
         None
     );
 }
+
+/// The brand campaign of the United Kingdom, its ad led to
+/// `/en?country=GB`, and the country given an address of its own since
+/// (`/en-gb`): the proposal that leads it there, not prepared yet.
+async fn an_ad_to_lead(rig: &Rig) -> Draft {
+    let pages = timada_pages::Command::new(rig.store.clone(), &rig.shop);
+    timada_orders::Command::new(rig.store.clone(), &rig.shop)
+        .set_storefront_address(ALICE, Some("https://acme.example"))
+        .await
+        .unwrap();
+    pages
+        .set_languages(ALICE, "fr", &["en".to_owned()])
+        .await
+        .unwrap();
+    let id = rig
+        .approved(
+            Draft {
+                kind: KIND_ADS_CAMPAIGN.to_owned(),
+                subject_id: campaign_subject(CAMPAIGN_BRAND, "GB"),
+                values: brand_settings("GB", "en"),
+                reason: "A Search campaign on the shop's own name.".to_owned(),
+                source: SOURCE.to_owned(),
+                ..Draft::default()
+            },
+            &[],
+        )
+        .await;
+    rig.settle(&id).await;
+    assert_eq!(rig.proposal(&id).await.status, ProposalStatus::Applied);
+    pages
+        .set_languages(ALICE, "fr", &["en".to_owned(), "en-gb".to_owned()])
+        .await
+        .unwrap();
+    let mut draft = super::address::draft(&rig.store, &rig.shop, (CAMPAIGN_BRAND, "GB"), None)
+        .await
+        .unwrap()
+        .unwrap();
+    draft.source = timada_proposals::SOURCE_PERSON.to_owned();
+    draft
+}
+
+/// Where the ads the stand-in holds lead, in their order.
+fn leads(rig: &Rig) -> Vec<String> {
+    let held = rig.held.lock().unwrap();
+    held.ads.iter().map(|(_, _, leads)| leads.clone()).collect()
+}
+
+/// A member led an ad of the campaign to a page of a sale at Google Ads:
+/// it is theirs. The ones that lead where the campaign says they do are
+/// changed, and a campaign with no other fails the change, which says where
+/// its ad leads.
+#[tokio::test]
+async fn an_ad_led_elsewhere_by_hand_is_left_alone() {
+    let rig = Rig::new().await;
+    let draft = an_ad_to_lead(&rig).await;
+    let (first, own) = (
+        "https://acme.example/en?country=GB",
+        "https://acme.example/en-gb",
+    );
+    let sale = "https://acme.example/en/black-friday";
+    let campaign = rig.campaign_in(CAMPAIGN_BRAND, "GB").await.unwrap();
+    // The only ad was led there.
+    rig.held.lock().unwrap().ads[0].2 = sale.to_owned();
+    let before = rig.mutations().len();
+    let id = rig.approved(draft.clone(), &[]).await;
+    rig.settle(&id).await;
+    let failed = rig.proposal(&id).await;
+    assert_eq!(failed.status, ProposalStatus::Failed, "{}", failed.note);
+    assert!(failed.note.contains(sale), "{}", failed.note);
+    assert_eq!(rig.mutations().len(), before);
+    assert_eq!(leads(&rig), [sale]);
+
+    // Beside one that leads where the campaign says: that one is changed.
+    rig.held.lock().unwrap().ads.push((
+        campaign.campaign_id,
+        format!("customers/{ACCOUNT}/ads/9100"),
+        first.to_owned(),
+    ));
+    let id = rig.approved(draft, &[]).await;
+    rig.settle(&id).await;
+    let applied = rig.proposal(&id).await;
+    assert_eq!(applied.status, ProposalStatus::Applied, "{}", applied.note);
+    assert_eq!(leads(&rig), [sale, own]);
+    let sent = rig.mutations();
+    assert_eq!(sent.len(), before + 1);
+    assert_eq!(sent[before].len(), 1);
+    let campaign = rig.campaign_in(CAMPAIGN_BRAND, "GB").await.unwrap();
+    assert_eq!(campaign.ad_address, own);
+}
+
