@@ -96,8 +96,12 @@ pub fn field_label(field: &str) -> Option<&'static str> {
             "Imported products start from (price: the shop's price; cost: what the supplier asks delivered there)"
         }
         COST_SHIPPING => "Sending a parcel there (empty: the shop's usual)",
-        COST_IMPORT => "Its border, for one kind of item in a parcel (empty: the shop's usual)",
-        COST_IMPORT_SHARE => "Its border, as a % of the goods' worth (empty: the shop's usual)",
+        COST_IMPORT => {
+            "Its border, for one kind of item in a parcel (empty: nothing beside a %, the shop's usual when both are empty)"
+        }
+        COST_IMPORT_SHARE => {
+            "Its border, as a % of the goods' worth (empty: nothing beside an amount, the shop's usual when both are empty)"
+        }
         COST_FEE_PERCENT => "Payment fee there, % (empty: the shop's usual)",
         COST_FEE_FIXED => "Payment fee there, for each payment (empty: the shop's usual)",
         COST_CONVERSION => "Turning the amount into the shop's currency, % (empty: nothing)",
@@ -542,6 +546,55 @@ pub async fn check(
         }
     }
     Ok(Ok(()))
+}
+
+/// What a person should see before approving `changes`, a sentence each: a
+/// country that says one part of its border, an amount for each kind of
+/// item or a share of the goods' worth, says the whole of it
+/// ([`CountryCosts::import_cents`]), so the shop's usual for the other part
+/// no longer counts there.
+pub async fn marks(
+    store: &Executor,
+    tenant_id: &str,
+    kind: &str,
+    held: &Subject,
+    changes: &[Change],
+) -> anyhow::Result<Vec<String>> {
+    let border = [COST_IMPORT, COST_IMPORT_SHARE];
+    if kind != KIND_COUNTRY_COSTS
+        || !changes
+            .iter()
+            .any(|change| border.contains(&change.field.as_str()) && change.before != change.after)
+    {
+        return Ok(Vec::new());
+    }
+    let [amount, share] = border.map(|field| ends_at(held, changes, field));
+    let Some(usual) = timada_catalog::Command::new(store.clone(), tenant_id)
+        .load_sale_costs()
+        .await?
+        .costs
+    else {
+        return Ok(Vec::new());
+    };
+    let share_of = |share: &str| format!("{share} % of what the goods are worth");
+    let (says, left) = match (amount.is_empty(), share.is_empty()) {
+        (true, false) if usual.import_cents > 0 => (
+            share_of(share),
+            format!(
+                "{} {} for each kind of item",
+                format_amount(usual.import_cents),
+                usual.currency
+            ),
+        ),
+        (false, true) if usual.import_bps > 0 => (
+            format!("{amount} {} for each kind of item", usual.currency),
+            share_of(&format_amount(u64::from(usual.import_bps))),
+        ),
+        _ => return Ok(Vec::new()),
+    };
+    Ok(vec![format!(
+        "Its border comes to {says}, and nothing else: the shop's usual {left} no longer counts there. A country that says one of the two says the whole of its border."
+    )])
 }
 
 /// The market a proposal's values end at, for the country `country`.

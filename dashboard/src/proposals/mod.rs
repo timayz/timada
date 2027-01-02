@@ -1229,6 +1229,18 @@ pub async fn prepare_marked(
         warnings.extend(says.warnings);
         facts.extend(says.facts);
     }
+    if crate::market_proposals::is_kind(&draft.kind) {
+        warnings.extend(
+            Box::pin(crate::market_proposals::marks(
+                store,
+                tenant_id,
+                &draft.kind,
+                &held,
+                &changes,
+            ))
+            .await?,
+        );
+    }
     let id = Proposals::new(store.clone(), tenant_id)
         .prepare(
             actor,

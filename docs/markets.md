@@ -418,7 +418,10 @@ country's shoppers had.
 `propose_country_costs` prepares a country's costs (the Costs page's
 second card, [what a sale costs in a
 country](#what-a-sale-costs-and-leaves-in-a-country-970)); the shop's
-usual costs come first and stay a person's to say.
+usual costs come first and stay a person's to say. A country that says one
+part of its border, an amount or a share, says the whole of it: a proposal
+that leaves the other part empty is marked when the shop's usual has one,
+which no longer counts there.
 
 ## A country's feed
 

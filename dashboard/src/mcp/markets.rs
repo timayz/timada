@@ -33,11 +33,19 @@ fn typed(value: &Value) -> Option<String> {
     }
 }
 
-/// The country the arguments name, as its two letters.
+/// The country the arguments name, as its two letters: one of the
+/// standard's, or what is recorded under it would count for no sale.
 fn country_of(arguments: &Value) -> Result<String, Refused> {
-    normalize_country(needed(arguments, "country")?).map_err(|_| {
-        Refused::Arguments("« country » is a country's two letters, as GB.".to_owned())
-    })
+    let given = normalize_country(needed(arguments, "country")?);
+    match given {
+        Ok(country) if rust_iso3166::from_alpha2(&country).is_some() => Ok(country),
+        Ok(country) if country == "UK" => Err(Refused::Arguments(
+            "« UK » is no country's two letters: the United Kingdom is GB.".to_owned(),
+        )),
+        _ => Err(Refused::Arguments(
+            "« country » is a country's two letters, as GB.".to_owned(),
+        )),
+    }
 }
 
 /// Refuses the arguments that say something else than what a country is
@@ -197,12 +205,14 @@ pub async fn settings(caller: &Caller<'_>, tenant_id: &str) -> Result<Value, Ref
             "import_share": format_amount(u64::from(costs.import_bps)),
             "fee_percent": format_amount(u64::from(costs.payment_fee_bps)),
             "fee_fixed": format_amount(costs.payment_fee_cents),
+            "supplier_tax": format_amount(u64::from(costs.supplier_tax_bps)),
+            "fixed": format_amount(costs.fixed_cents),
         })
     });
     Ok(json!({
         "markets": markets,
         "costs": { "usual": usual, "countries": countries },
-        "note": "« markets » are the countries the shop prices apart: a price nobody typed there is the shop's price in « currency » × « multiplier », moved up to « ending »; « basis » is what the products linked to a supplier's item start from there, the shop's price or what the supplier asks delivered there (cost). Every other country pays the shop's own price. « costs » are what a sale costs the shop beyond the goods, in the currency of « usual »: a country says only what differs, null being the shop's usual; shares are percentages. propose_pricing_rule with « country » changes a market or closes it, propose_country_costs a country's costs.",
+        "note": "« markets » are the countries the shop prices apart: a price nobody typed there is the shop's price in « currency » × « multiplier », moved up to « ending »; « basis » is what the products linked to a supplier's item start from there, the shop's price or what the supplier asks delivered there (cost). Every other country pays the shop's own price. « costs » are what a sale costs the shop beyond the goods, in the currency of « usual »: a country says only what differs, null being the shop's usual; shares are percentages. But its border is one thing: a country with one of « import » and « import_share » has nothing of the other, and the shop's usual counts only where both are null. « supplier_tax » (what the supplier adds as tax on goods it ships from inside the country they go to, in place of the border) and « fixed » (the share of the shop's fixed costs a sale carries) are the same in every country. propose_pricing_rule with « country » changes a market or closes it, propose_country_costs a country's costs.",
     }))
 }
 

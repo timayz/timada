@@ -285,8 +285,10 @@ is: a person who holds the page's own permission approves (#1207).
   merchant's to know: the proposal is theirs to approve.
 - **A country's costs.** `propose_country_costs` says what differs from
   the shop's usual for one country; what it leaves out stays, and an
-  empty value is the shop's usual again. The shop's usual costs come
-  first, on the Costs page.
+  empty value is the shop's usual again. Its border is one thing: with an
+  amount and no share, or a share and no amount, the other is nothing
+  there, and the proposal is marked when the shop's usual has one. The
+  shop's usual costs come first, on the Costs page.
 - **AI crawlers.** `propose_crawlers` takes `training`: `welcome` or
   `kept out`. Search engines and the crawlers an assistant sends to
   answer its user are not a choice: they are what brings visitors.

@@ -1434,7 +1434,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose_country_costs",
-        description: "Prepares what a sale to one country costs the shop where that is not its usual, for a person who may manage products to approve: sending a parcel there, its border (an amount for one kind of item in a parcel, a share of the goods' worth, or both), the payment fee there, and what turning the amount into the shop's currency costs. Amounts are in the currency of the shop's usual costs, which country_settings gives with what each country says already. Give only what changes: what is left out stays, and an empty value is the shop's usual again. Once approved, margins, break-evens and what the ads of that country are judged on count it.",
+        description: "Prepares what a sale to one country costs the shop where that is not its usual, for a person who may manage products to approve: sending a parcel there, its border (an amount for one kind of item in a parcel, a share of the goods' worth, or both: a country that says one of the two says the whole of its border, and the shop's usual for the other no longer counts there), the payment fee there, and what turning the amount into the shop's currency costs. Amounts are in the currency of the shop's usual costs, which country_settings gives with what each country says already. Give only what changes: what is left out stays, and an empty value is the shop's usual again. Once approved, margins, break-evens and what the ads of that country are judged on count it.",
         permissions: &[PERMISSION_PROPOSALS_PREPARE, PERMISSION_PRODUCTS_READ],
         writes: true,
         arguments: &[
@@ -1455,13 +1455,13 @@ pub const TOOLS: &[Tool] = &[
                 "import",
                 "string",
                 false,
-                "What its border charges for one kind of item in a parcel, whatever it is worth, as 2.00.",
+                "What its border charges for one kind of item in a parcel, whatever it is worth, as 2.00. Given without « import_share », where the country has none either, its border takes no share.",
             ),
             (
                 "import_share",
                 "string",
                 false,
-                "What its border charges as a percentage of what the goods are worth, as 12.",
+                "What its border charges as a percentage of what the goods are worth, as 12. Given without « import », where the country has none either, its border takes no amount beside it.",
             ),
             (
                 "fee_percent",

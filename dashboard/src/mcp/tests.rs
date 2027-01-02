@@ -6061,6 +6061,99 @@ async fn a_reduction_in_a_country_is_proposed_after_its_price_was_lowered() {
     assert!(!refused, "{prepared}");
 }
 
+/// A country that says one part of its border says the whole of it: the
+/// person who answers is told what no longer counts. Its two letters are a
+/// country's, and every cost of a sale is read before one is proposed.
+#[tokio::test]
+async fn a_countrys_costs_say_what_its_border_comes_to() {
+    let rig = Rig::new().await;
+    let catalog = timada_catalog::Command::new(rig.store.clone(), &rig.shop);
+    catalog
+        .set_sale_costs(
+            ALICE,
+            timada_catalog::ShopCosts {
+                currency: "EUR".to_owned(),
+                shipping_cents: 450,
+                import_cents: 500,
+                supplier_tax_bps: 800,
+                fixed_cents: 150,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (_, settings) =
+        Box::pin(rig.call("country_settings", json!({ "shop": "acme-moto" }))).await;
+    let usual = &settings["costs"]["usual"];
+    assert_eq!(usual["import"], "5.00");
+    assert_eq!(usual["supplier_tax"], "8.00");
+    assert_eq!(usual["fixed"], "1.50");
+
+    let costs = async |mut arguments: Value| {
+        arguments["shop"] = json!("acme-moto");
+        arguments["reason"] = json!("x");
+        Box::pin(rig.call("propose_country_costs", arguments))
+            .await
+            .1
+    };
+    // The share alone: the 5.00 of the shop's usual is gone.
+    let share = costs(json!({ "country": "US", "import_share": "12" })).await;
+    let mark = share["marked"][0]
+        .as_str()
+        .unwrap_or_else(|| panic!("{share}"));
+    assert!(
+        mark.contains("12.00 % of what the goods are worth")
+            && mark.contains("usual 5.00 EUR for each kind of item no longer counts"),
+        "{mark}"
+    );
+    // Both, neither, or the one the shop's usual has nothing beside: there
+    // is nothing to warn of.
+    for plain in [
+        json!({ "country": "US", "import_share": "12", "import": "5.00" }),
+        json!({ "country": "GB", "import": "2.00" }),
+        json!({ "country": "GB", "shipping": "6.50" }),
+    ] {
+        let prepared = costs(plain.clone()).await;
+        assert!(prepared["proposal_id"].is_string(), "{plain}: {prepared}");
+        assert_eq!(prepared["marked"], Value::Null, "{plain}: {prepared}");
+    }
+
+    // « UK » is two letters and no country: a cost saved under it would
+    // count for no sale.
+    for (name, arguments) in [
+        (
+            "propose_country_costs",
+            json!({ "country": "UK", "shipping": "6.50" }),
+        ),
+        (
+            "propose_pricing_rule",
+            json!({ "country": "uk", "currency": "GBP" }),
+        ),
+        (
+            "propose_country_costs",
+            json!({ "country": "ZZ", "shipping": "6.50" }),
+        ),
+    ] {
+        let mut arguments = arguments;
+        arguments["shop"] = json!("acme-moto");
+        arguments["reason"] = json!("x");
+        let answer = Box::pin(rig.ask(
+            Some(&rig.token),
+            json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": { "name": name, "arguments": arguments },
+            }),
+        ))
+        .await
+        .body
+        .unwrap();
+        assert_eq!(answer["error"]["code"], -32602, "{answer}");
+        if arguments["country"] != "ZZ" {
+            assert!(answer.to_string().contains("is GB"), "{answer}");
+        }
+    }
+}
+
 /// #1207: the choice about AI crawlers and one more language are proposed,
 /// and a country's wording takes its texts as a language does.
 #[tokio::test]
