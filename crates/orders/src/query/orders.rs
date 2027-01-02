@@ -580,8 +580,8 @@ pub const UNSENT_COUNT: &str = "SELECT count(*)
      WHERE tenant_id = ?1 AND unsent_since IS NOT NULL";
 
 /// The paid orders of a tenant nobody gave their supplier, or that it
-/// refused ([`Unsent::Order`]): their ids, the oldest placed first, `limit`
-/// at most. The write model decides.
+/// refused ([`Unsent::Order`]): their ids, the longest waiting first, which
+/// is the one cancelled soonest, `limit` at most. The write model decides.
 pub async fn orders_not_placed(
     db: &Db,
     tenant_id: &str,
@@ -596,7 +596,7 @@ pub async fn orders_not_placed(
 pub const ORDERS_NOT_PLACED: &str = "SELECT id
      FROM orders_orders INDEXED BY orders_orders_unsent
      WHERE tenant_id = ?1 AND unsent_since IS NOT NULL AND unsent = 'order'
-     ORDER BY placed_at, id LIMIT ?2";
+     ORDER BY unsent_since, id LIMIT ?2";
 
 /// An order whose shopper's answer to an offer of replacements is overdue.
 #[derive(Debug, Clone, FromRow, PartialEq, Eq)]
@@ -626,15 +626,17 @@ pub async fn replacements_due(
 /// The orders of a tenant that hold goods their supplier cannot fill with
 /// nothing offered for them, while goods may still be replaced
 /// ([`replacements_wanted`](crate::OrderState::replacements_wanted)): their
-/// ids, the oldest placed first, whose hold lapses first, `limit` at most.
-/// The write model decides.
+/// ids, the one with the least time left first, `limit` at most: a paid order
+/// has `wait_secs` (the days the shop gives) from when its goods were found
+/// missing, another until its hold lapses. The write model decides.
 pub async fn orders_wanting_replacements(
     db: &Db,
     tenant_id: &str,
+    wait_secs: i64,
     limit: i64,
 ) -> anyhow::Result<Vec<String>> {
     let rows: Vec<(String,)> = db
-        .fetch_all(ORDERS_WANTING_REPLACEMENTS, (tenant_id, limit))
+        .fetch_all(ORDERS_WANTING_REPLACEMENTS, (tenant_id, limit, wait_secs))
         .await?;
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
@@ -644,7 +646,7 @@ pub async fn orders_wanting_replacements(
 pub const ORDERS_WANTING_REPLACEMENTS: &str = "SELECT id
      FROM orders_orders INDEXED BY orders_orders_replacements_wanted
      WHERE tenant_id = ?1 AND replacements_wanted > 0
-     ORDER BY placed_at, id LIMIT ?2";
+     ORDER BY COALESCE(unsent_since + ?3, capture_before, placed_at), id LIMIT ?2";
 
 /// How many payments the tenant still holds or owes, each needing its
 /// provider account to settle:

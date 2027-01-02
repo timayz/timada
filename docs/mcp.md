@@ -571,10 +571,13 @@ told.
 
 - `list_unfilled_orders` names the orders that wait: those with goods
   missing, nothing offered for them yet, while goods may still be
-  replaced. The oldest placed come first, 25 at most. Each says its id,
+  replaced. The one that ends soonest comes first, 25 at most, and
+  `more_orders` says whether others wait. Each says its id,
   its reference, the country it ships to, its currency and the time an
   offer must be made before (`offer_before`; none for a `paid` order,
-  whose shopper is refunded what a replacement leaves them owed). Each of
+  whose shopper is refunded what a replacement leaves them owed), and
+  whether what AliExpress sells of its other goods was bought
+  (`rest_of_the_order`). Each of
   the goods missing says what it is, how many, what one was sold for, why
   the supplier cannot fill it, and its `candidates`: the shop's products
   nearest in price that could go in its place, with what is on hand
@@ -591,12 +594,20 @@ told.
   [AliExpress](aliexpress.md)). Goods that are all the order holds have it
   cancelled then;
 - the same answer names, under `not_placed`, the paid orders their
-  supplier holds no order for: never asked (`not asked`) or `refused`.
-  No offer is made for those: a member places them again on the order's
-  page. Each says what was charged and what went back already (`total`,
+  supplier holds no order for. `supplier` says where that stands: `not
+  asked`, `being placed` (on its way, or waiting its turn), `not placed
+  yet` (an attempt failed and the next is made at `placed_again_at`),
+  `refused` (by AliExpress or before it was asked, `supplier_said` says
+  why) or `not there` (a member looked on AliExpress). No offer is made
+  for those: `to_do` says what each waits for, a member placing it,
+  AliExpress to be connected again, the shop to send it, or nothing when
+  it is placed on its own. Goods a member bought on AliExpress by hand are
+  known to nothing here: such an order is marked as sent, not placed.
+  Each says what was charged and what went back already (`total`,
   `refunded`), since when it waits and the time it is cancelled on its own
   and the rest refunded (`cancelled_after`; none for an order no supplier
-  buys anything of, which the shop sends itself);
+  buys anything of: the shop's own goods, or products unlinked from
+  AliExpress since, which `to_do` tells apart);
 - an order whose money all went back, refunded by hand in Stripe say, is
   in neither list: goods sent for it would be given away;
 - `propose_order_replacement` takes the order, the goods (`product_id`,
@@ -610,8 +621,9 @@ told.
 - the proposal names every place of the offer, so a second call about the
   same goods stands in place of the first, which is withdrawn;
 - for a paid order the offer has a deadline: a proposal nobody approved
-  by `refund_after` ends in the goods being refunded, and the proposal
-  then fails as one that can no longer be made;
+  by `refund_after` ends in the goods being refunded. Nothing ends the
+  proposal then: it waits on, and is found out of date when a person
+  answers it;
 - approving asks `orders:manage` of a person. Once approved, each choice
   is checked where it is sold and where it is bought, the offer is made
   and the shopper is mailed it. Nothing is sent to the shopper before;

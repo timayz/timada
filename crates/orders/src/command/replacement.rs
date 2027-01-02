@@ -574,7 +574,7 @@ impl<E: Executor> super::Command<E> {
                 && order.unfilled.iter().any(|line| {
                     line.product_id == product_id
                         && line.variant_id.as_deref() == variant_id
-                        && line.waiting_since.saturating_add(wait_secs) <= now
+                        && order.missing_since(line).saturating_add(wait_secs) <= now
                 });
             if !overdue || !order.replaces_paid() || !order.may_replace() {
                 return Ok(None);

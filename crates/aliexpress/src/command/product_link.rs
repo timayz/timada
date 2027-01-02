@@ -116,4 +116,16 @@ impl<E: Executor> super::Command<E> {
             .await?
             .filter(|link| link.is_linked() && link.product_id.as_deref() == Some(product_id)))
     }
+
+    /// Whether an import ever filled the catalog product `product_id`, its
+    /// item unlinked since or not: one the shop bought from the supplier,
+    /// and may not have at hand.
+    pub async fn was_imported(&self, product_id: &str) -> anyhow::Result<bool> {
+        Ok(product_link_projection()
+            .load(product_link_id(product_id))
+            .tenant(&self.tenant)
+            .execute(&self.executor)
+            .await?
+            .is_some())
+    }
 }

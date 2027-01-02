@@ -742,7 +742,7 @@ async fn an_order_wants_replacements_until_they_are_offered() {
             .run_once(&executor)
             .await
             .unwrap();
-        orders_wanting_replacements(&pool, TENANT, 10)
+        orders_wanting_replacements(&pool, TENANT, 7 * 86_400, 10)
             .await
             .unwrap()
     };
@@ -758,7 +758,7 @@ async fn an_order_wants_replacements_until_they_are_offered() {
     assert_eq!(wanted().await, 2);
     assert_eq!(listed().await, vec![order_id.clone()]);
     assert!(
-        orders_wanting_replacements(&pool, "another", 10)
+        orders_wanting_replacements(&pool, "another", 7 * 86_400, 10)
             .await
             .unwrap()
             .is_empty()
@@ -812,7 +812,7 @@ async fn an_order_wants_replacements_until_they_are_offered() {
     let plan: Vec<(i64, i64, i64, String)> = pool
         .fetch_all(
             &format!("EXPLAIN QUERY PLAN {ORDERS_WANTING_REPLACEMENTS}"),
-            (TENANT, 10i64),
+            (TENANT, 10i64, 7 * 86_400i64),
         )
         .await
         .unwrap();
@@ -824,6 +824,54 @@ async fn an_order_wants_replacements_until_they_are_offered() {
         "{plan:?}"
     );
     assert!(!plan.iter().any(|line| line.contains("SCAN")), "{plan:?}");
+}
+
+/// Places the order of the cart `cart_id`, whose goods AliExpress buys, its
+/// money held.
+async fn place_for_supplier(orders: &Orders, cart_id: &str, total: Option<u64>) -> String {
+    let request_id = orders
+        .request_checkout(
+            SHOPPER,
+            cart_id,
+            Checkout {
+                expected_total_cents: total,
+                ..checkout()
+            },
+        )
+        .await
+        .unwrap();
+    let mut pending = orders
+        .pending_payment(cart_id, &request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    pending.supplier = Some("aliexpress".into());
+    let payment = timada_orders::Payment {
+        provider: timada_orders::PROVIDER_STRIPE.into(),
+        payment_id: format!("pi_{request_id}"),
+        amount_cents: pending.total_cents,
+        currency: pending.currency.clone(),
+        capture_before: None,
+    };
+    orders
+        .record_payment_request(
+            DASHBOARD,
+            cart_id,
+            pending,
+            timada_orders::OpenedPayment {
+                provider: timada_orders::PROVIDER_STRIPE.into(),
+                payment_id: payment.payment_id.clone(),
+                client_secret: "secret".into(),
+                publishable_key: "pk_test".into(),
+            },
+        )
+        .await
+        .unwrap();
+    orders
+        .place_order(DASHBOARD, cart_id, payment, None)
+        .await
+        .unwrap()
+        .order_id
 }
 
 /// An order of two mugs and a plate, paid with the code TEN (10 % off:
@@ -856,49 +904,7 @@ async fn paid(
         .apply_discount(SHOPPER, &cart_id, "TEN")
         .await
         .unwrap();
-    let request_id = orders
-        .request_checkout(
-            SHOPPER,
-            &cart_id,
-            Checkout {
-                expected_total_cents: Some(3060),
-                ..checkout()
-            },
-        )
-        .await
-        .unwrap();
-    let mut pending = orders
-        .pending_payment(&cart_id, &request_id)
-        .await
-        .unwrap()
-        .unwrap();
-    pending.supplier = Some("aliexpress".into());
-    let payment = timada_orders::Payment {
-        provider: timada_orders::PROVIDER_STRIPE.into(),
-        payment_id: format!("pi_{request_id}"),
-        amount_cents: pending.total_cents,
-        currency: pending.currency.clone(),
-        capture_before: None,
-    };
-    orders
-        .record_payment_request(
-            DASHBOARD,
-            &cart_id,
-            pending,
-            timada_orders::OpenedPayment {
-                provider: timada_orders::PROVIDER_STRIPE.into(),
-                payment_id: payment.payment_id.clone(),
-                client_secret: "secret".into(),
-                publishable_key: "pk_test".into(),
-            },
-        )
-        .await
-        .unwrap();
-    let order_id = orders
-        .place_order(DASHBOARD, &cart_id, payment, None)
-        .await
-        .unwrap()
-        .order_id;
+    let order_id = place_for_supplier(orders, &cart_id, Some(3060)).await;
     orders
         .begin_supplier_order(DASHBOARD, &order_id, "aliexpress", 0)
         .await
@@ -2330,4 +2336,54 @@ async fn goods_that_left_a_discounted_order_take_what_they_were_charged() {
     assert_eq!(order.total_cents, 3060);
     // 25.00 of mugs, 22.50 charged with the code: 8.10 is the plate's.
     assert_eq!(order.charged_for_goods_gone(), 2250);
+}
+
+/// Goods of a held order found missing, and its money taken by hand days
+/// later: the shop has its days from the payment, not from when the goods
+/// were found.
+#[tokio::test]
+async fn goods_missing_before_the_money_was_taken_wait_from_the_payment() {
+    let (executor, _) = executor_with_pool().await;
+    let orders = timada_orders::Command::new(executor.clone(), TENANT);
+    let catalog = timada_catalog::Command::new(executor.clone(), TENANT);
+    let mug = product(&catalog, "Mug", 1250, "EUR").await;
+    let cart_id = cart_with(&orders, &mug, 2).await;
+    let order_id = place_for_supplier(&orders, &cart_id, None).await;
+    orders
+        .record_unfilled_line(DASHBOARD, &order_id, &mug, None, "aliexpress", "Gone.")
+        .await
+        .unwrap();
+    let found_at = orders
+        .load_order(&order_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .unfilled[0]
+        .found_at;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    capture(&orders, &order_id).await;
+    let order = orders.load_order(&order_id).await.unwrap().unwrap();
+    let paid_at = order.paid_at.unwrap();
+    assert!(paid_at > found_at);
+    assert_eq!(order.missing_since(&order.unfilled[0]), paid_at);
+    assert_eq!(order.unsent(), Some((Unsent::Goods, paid_at)));
+    // Counted from when they were found, it would be over by now.
+    let over = found_at + ANSWER_SECS;
+    let expired = orders
+        .expire_missing(DASHBOARD, &order_id, &mug, None, over, ANSWER_SECS)
+        .await
+        .unwrap();
+    assert_eq!(expired, None);
+    let expired = orders
+        .expire_missing(
+            DASHBOARD,
+            &order_id,
+            &mug,
+            None,
+            paid_at + ANSWER_SECS,
+            ANSWER_SECS,
+        )
+        .await
+        .unwrap();
+    assert!(expired.is_some());
 }
