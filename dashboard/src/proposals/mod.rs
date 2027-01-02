@@ -879,9 +879,6 @@ async fn placed(
             return Err(CatalogError::TooManyAttributes.into());
         }
     }
-    if kind == KIND_PRODUCT {
-        Box::pin(compared(&catalog, subject_id, changes)).await?;
-    }
     for change in changes {
         match change.field.as_str() {
             FIELD_REMOVED if change.after != YES => {
@@ -919,20 +916,28 @@ async fn placed(
 /// Whether the shop would take the prices `changes` show a reduction of
 /// the product `product_id` against, as the command that writes one would
 /// (`set_compare_at`): above the price, and at most the lowest the thing
-/// was on sale at in the thirty days before its current price. A thing
-/// whose price the same proposal changes is only asked to end above that
-/// price: what it was on sale at before is known once the price is
-/// written, and the command says then.
-async fn compared(catalog: &Catalog, product_id: &str, changes: &[Change]) -> Result<(), Refusal> {
+/// was on sale at in the thirty days before its current price. Where the
+/// same proposal changes that price too, both are read as they will stand
+/// once it is written: a reduction the shop refuses is found before
+/// anything is, and the new price never goes on sale without it. Asked
+/// when a proposal is prepared, when it is approved with what the member
+/// typed, and once more before it is applied.
+async fn compared(
+    catalog: &Catalog,
+    product_id: &str,
+    changes: &[Change],
+) -> Result<(), CatalogError> {
+    // The one shown already stays, as the command that writes it says.
     let asked: Vec<&Change> = changes
         .iter()
         .filter(|change| timada_proposals::is_compare_at(&change.field) && !change.after.is_empty())
+        .filter(|change| change.after != change.before)
         .collect();
     if asked.is_empty() {
         return Ok(());
     }
     let Some(product) = catalog.load_product(product_id).await? else {
-        return Err(Refusal::SubjectMissing);
+        return Err(CatalogError::NotFound);
     };
     for change in asked {
         let variant_id = timada_proposals::compared_variant(&change.field);
@@ -953,15 +958,15 @@ async fn compared(catalog: &Catalog, product_id: &str, changes: &[Change]) -> Re
                 .ok_or(CatalogError::NotPriced)?,
         };
         if compare_at <= price {
-            return Err(CatalogError::CompareAtNotAbove.into());
+            return Err(CatalogError::CompareAtNotAbove);
         }
-        if repriced.is_none() {
-            let ceiling = product
-                .compare_at_ceiling(variant_id)
-                .ok_or(CatalogError::NoEarlierPrice)?;
-            if compare_at > ceiling {
-                return Err(CatalogError::CompareAtAboveEarlier.into());
-            }
+        // The price it has already is no new one: restating it changes
+        // nothing of what a reduction is measured from.
+        let ceiling = product
+            .compare_at_ceiling_once(variant_id, price, crate::auth::now())
+            .ok_or(CatalogError::NoEarlierPrice)?;
+        if compare_at > ceiling {
+            return Err(CatalogError::CompareAtAboveEarlier);
         }
     }
     Ok(())
@@ -1186,6 +1191,10 @@ pub async fn prepare_marked(
             .map_err(|why| Refusal::Setup(why.0))?;
     }
     placed(store, tenant_id, &draft.kind, &draft.subject_id, &changes).await?;
+    if draft.kind == KIND_PRODUCT {
+        let catalog = Catalog::new(store.clone(), tenant_id);
+        Box::pin(compared(&catalog, &draft.subject_id, &changes)).await?;
+    }
     if crate::promotions::is_kind(&draft.kind) {
         crate::promotions::check(
             store,
@@ -1303,6 +1312,10 @@ pub async fn approve(
             .record_out_of_date(actor, &proposal.id, &field, &found)
             .await?;
         return Err(Refusal::OutOfDate);
+    }
+    if proposal.kind == KIND_PRODUCT {
+        let catalog = Catalog::new(store.clone(), tenant_id);
+        Box::pin(compared(&catalog, &proposal.subject_id, &changes)).await?;
     }
     if let Some(held) = held
         .as_ref()

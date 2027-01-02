@@ -168,6 +168,11 @@ pub async fn apply(
         return Ok(());
     }
     let product = proposal.kind == KIND_PRODUCT;
+    // A reduction the shop would refuse refuses the whole: the price that
+    // comes with it is not put on sale without it.
+    if product {
+        Box::pin(super::compared(catalog, id, changes)).await?;
+    }
     for change in &left {
         let after = change.after.as_str();
         match (change.field.as_str(), product) {
@@ -1254,10 +1259,20 @@ mod tests {
             refused(&[(compare_at, "dear")]).await,
             Some("invalid_amount")
         );
-        // With a new price, it only has to end above it when prepared.
+        // With a new price, both are read as they will stand.
         assert_eq!(
             refused(&[(FIELD_PRICE, "12.90"), (compare_at, "12.00")]).await,
             Some("compare_at_not_above")
+        );
+        assert_eq!(
+            refused(&[(FIELD_PRICE, "12.90"), (compare_at, "19.90")]).await,
+            Some("compare_at_above_earlier"),
+            "14.90 is the lowest of the days before it"
+        );
+        // Restating the price it has hides nothing of the limit.
+        assert_eq!(
+            refused(&[(FIELD_PRICE, "14.90"), (compare_at, "24.90")]).await,
+            Some("compare_at_above_earlier")
         );
 
         let id = approved(
@@ -1317,6 +1332,91 @@ mod tests {
         );
         let plain = catalog.load_product(&product_id).await.unwrap().unwrap();
         assert_eq!(plain.compare_at(None), None);
+    }
+
+    /// A new price and a reduction the shop refuses: refused when it is
+    /// prepared and when it is approved, and nothing of it is written were
+    /// it found at the last moment only.
+    #[tokio::test]
+    async fn a_reduction_the_shop_refuses_leaves_the_price_as_it_was() {
+        let store = store().await;
+        let shop = shop(&store).await;
+        let product_id = product(&store, &shop).await;
+        let catalog = Catalog::new(store.clone(), &shop);
+        let compare_at = timada_proposals::FIELD_COMPARE_AT;
+        catalog.publish_product(ALICE, &product_id).await.unwrap();
+        // Always on sale at 19.90.
+        let asked = |price: &str, from: &str| {
+            draft(
+                KIND_PRODUCT,
+                &product_id,
+                &[
+                    (FIELD_PRICE, price),
+                    (compare_at, from),
+                    (FIELD_META_TITLE, "Gants moto cuir"),
+                ],
+            )
+        };
+        // A price raised has no reduction to show either.
+        for (price, from) in [("14.90", "24.90"), ("24.90", "29.90")] {
+            let refused = prepare(&store, &shop, BOB, asked(price, from), now())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refused.code(),
+                Some("compare_at_above_earlier"),
+                "{price} {from}"
+            );
+        }
+
+        // What the member types is held to the same.
+        let id = prepare(&store, &shop, BOB, asked("14.90", "19.90"), now())
+            .await
+            .unwrap();
+        let waiting = proposal(&store, &shop, &id).await;
+        let edits = vec![(compare_at.to_owned(), "24.90".to_owned())];
+        let refused = approve(&store, &shop, ALICE, &waiting, edits, now())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), Some("compare_at_above_earlier"));
+        assert_eq!(
+            proposal(&store, &shop, &id).await.status,
+            ProposalStatus::Waiting
+        );
+
+        // Found at the last moment only: a proposal as one recorded before
+        // the limit was read with the new price.
+        let held = crate::proposals::subject(&store, &shop, KIND_PRODUCT, &product_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut late = waiting.clone();
+        for change in &mut late.changes {
+            if change.field == compare_at {
+                change.after = "24.90".to_owned();
+            }
+        }
+        let refused = apply(&catalog, ALICE, &late, &held).await.unwrap_err();
+        assert!(
+            matches!(refused, CatalogError::CompareAtAboveEarlier),
+            "{refused:?}"
+        );
+        let kept = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert_eq!(kept.price.as_ref().unwrap().amount_cents, 1990);
+        assert_eq!(kept.compare_at(None), None);
+        assert_eq!(kept.meta_title, "");
+
+        // As it was prepared, it goes through whole.
+        approve(&store, &shop, ALICE, &waiting, Vec::new(), now())
+            .await
+            .unwrap();
+        pass(&store).await;
+        let settled = proposal(&store, &shop, &id).await;
+        assert_eq!(settled.status, ProposalStatus::Applied, "{}", settled.note);
+        let reduced = catalog.load_product(&product_id).await.unwrap().unwrap();
+        assert_eq!(reduced.price.as_ref().unwrap().amount_cents, 1490);
+        assert_eq!(reduced.compare_at(None), Some(1990));
+        assert_eq!(reduced.meta_title, "Gants moto cuir");
     }
 
     #[tokio::test]
