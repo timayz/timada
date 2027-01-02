@@ -183,6 +183,30 @@ A translated name or description the writer drafted is declared as written
 by a machine in that language's feed once its proposal is applied (see
 [Declared as written by a machine](#declared-as-written-by-a-machine)).
 
+## The seeds of a study, for another country (#1208)
+
+A niche study made again for another country asks its owner what that country
+searches, seed by seed: a word-for-word rendering is not what a country types, so
+nothing is translated. With twenty seeds in a language the owner does not read, the
+form stayed empty. Where the language differs and the platform has a writer, the form
+offers *Draft the seeds in …* (`POST /research/{study}/seed_drafts`): one call for the
+whole list (`TextWriter::seeds`), asked for what a shopper there would type for each
+thing, as people type it, and not the dictionary's word. The sentence beside the button
+says the most the call may cost before it is made. The answer fills the inputs in place
+of what they held, and the page says they are a machine's drafts, how many of the seeds
+were drafted and what the call cost; a seed the writer found nothing for stays empty.
+
+Nothing is fetched from the keyword source on a draft, and no study is started: the
+owner checks each seed, corrects it or empties it, and starts the study as before. An
+agent gets the same draft from `fetch_keywords` with `country_of`, a country and a
+language, and no `seeds`: it answers each seed drafted with the one it stands for,
+fetches nothing, and is called again with the seeds once checked.
+
+The call counts in the day's spending as the other drafts do: to the shop the study is
+linked to, and to its owner when it is linked to none (a study belongs to its user),
+each within `writer.daily_usd_per_shop`, and within the platform's cap. No draft is
+kept: asked again, it is paid again.
+
 ## What it costs
 
 Every call is paid by the platform's account. A day (UTC) has two caps:

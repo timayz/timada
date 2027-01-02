@@ -20,7 +20,10 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Answer, Ask, Failed, TextWriter, Texts, Translate, Translated, WriterFault};
+use super::{
+    Answer, Ask, Failed, SeedsAsk, SeedsDrafted, TextWriter, Texts, Translate, Translated,
+    WriterFault,
+};
 
 /// Anthropic's API.
 pub const API_URL: &str = "https://api.anthropic.com";
@@ -106,6 +109,24 @@ of characters the request gives for it.
 
 Write as the shop asks when it gives a tone, and never write what it says never to claim. Plain \
 text where the original is plain: no Markdown, no HTML, no emoji added.";
+
+const SEEDS_INSTRUCTIONS: &str = "\
+You help the owner of an online shop study the same market in another country. The request lists \
+what shoppers of one country type into a search engine to find the things the shop sells (its \
+seed keywords), and names another country and its language.
+
+For each seed, give what a shopper of that other country would type to find the same thing: the \
+everyday words people search there, which are often not the word a dictionary gives for it, and \
+not a word-for-word rendering. Where the country has a usual name for the thing, a shorter one, \
+or one borrowed from another language, that is the one. One search for each seed, the most \
+common.
+
+As people type it: lowercase, no punctuation, a few words at most, in the language the request \
+names, with the spelling that country uses. Keep a brand or a model name as it is. Add no word \
+the seed does not mean: no « buy », no « cheap », no place name.
+
+Return each under the seed it stands for, written exactly as the request writes it. When the \
+thing is not sold or not searched under any name there, return an empty search for that seed.";
 
 /// What a million tokens cost, in US dollars.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -219,6 +240,33 @@ impl Claude {
         )
     }
 
+    /// The body of the request for the seeds of another country `ask`.
+    fn seeds_request(&self, ask: &SeedsAsk) -> Value {
+        self.body(
+            SEEDS_INSTRUCTIONS,
+            seeds_brief(ask),
+            json!({
+                "type": "object",
+                "properties": {
+                    "seeds": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "seed": { "type": "string" },
+                                "search": { "type": "string" },
+                            },
+                            "required": ["seed", "search"],
+                            "additionalProperties": false,
+                        },
+                    },
+                },
+                "required": ["seeds"],
+                "additionalProperties": false,
+            }),
+        )
+    }
+
     /// One paid call: the text the model answered with, and what the call
     /// cost. A failure carries what it cost all the same.
     async fn ask(&self, body: &Value) -> Result<(String, u64), Failed> {
@@ -280,6 +328,22 @@ impl Claude {
             None => Err(paid(WriterFault::Unavailable, "an answer without text")),
         }
     }
+}
+
+/// The seeds of another country as the model reads its request: where
+/// they are searched now, where they are to be, and the seeds, one a line.
+fn seeds_brief(ask: &SeedsAsk) -> String {
+    let mut lines = vec![
+        format!("Searched now in: {} (language: {})", ask.from.0, ask.from.1),
+        format!(
+            "To be searched in: {} (language: {})",
+            ask.into.0, ask.into.1
+        ),
+        String::new(),
+        "The seeds:".to_owned(),
+    ];
+    lines.extend(ask.seeds.iter().map(|seed| format!("- {seed}")));
+    lines.join("\n")
 }
 
 /// A translation as the model reads its request: what to word, from which
@@ -442,6 +506,18 @@ struct WordedText {
 }
 
 #[derive(Deserialize)]
+struct SeedsSaid {
+    #[serde(default)]
+    seeds: Vec<SeedSaid>,
+}
+
+#[derive(Deserialize)]
+struct SeedSaid {
+    seed: String,
+    search: String,
+}
+
+#[derive(Deserialize)]
 struct Failure {
     error: FailureDetail,
 }
@@ -504,6 +580,29 @@ impl TextWriter for Claude {
         Ok(Translated {
             texts,
             keyword: worded.search.trim().to_owned(),
+            cost_usd_micros,
+        })
+    }
+
+    async fn seeds(&self, ask: &SeedsAsk) -> Result<SeedsDrafted, Failed> {
+        let (text, cost_usd_micros) = self.ask(&self.seeds_request(ask)).await?;
+        let said: SeedsSaid = serde_json::from_str(&text).map_err(|_| Failed {
+            fault: WriterFault::Unavailable("an answer that is not the seeds asked for".to_owned()),
+            cost_usd_micros,
+        })?;
+        // Only the seeds asked about, each once, in the order asked; one
+        // the model found nothing for is left out.
+        let seeds = ask
+            .seeds
+            .iter()
+            .filter_map(|seed| {
+                let there = said.seeds.iter().find(|said| said.seed.trim() == seed)?;
+                let search = there.search.trim();
+                (!search.is_empty()).then(|| (seed.clone(), search.to_owned()))
+            })
+            .collect();
+        Ok(SeedsDrafted {
+            seeds,
             cost_usd_micros,
         })
     }
@@ -638,6 +737,32 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("What people there search"), "{said}");
+    }
+
+    #[test]
+    fn the_seeds_of_another_country_are_asked_as_its_shoppers_type_them() {
+        let claude = Claude::new("sk-test", None, "claude-opus-5-5", PRICES);
+        let ask = SeedsAsk {
+            from: ("FR".to_owned(), "fr".to_owned()),
+            into: ("DE".to_owned(), "de".to_owned()),
+            seeds: vec!["gants moto".to_owned(), "casque moto".to_owned()],
+        };
+        let body = claude.seeds_request(&ask);
+        assert_eq!(body["system"], SEEDS_INSTRUCTIONS);
+        assert_eq!(
+            body["output_config"]["format"]["schema"]["properties"]["seeds"]["items"]["required"],
+            json!(["seed", "search"])
+        );
+        let said = body["messages"][0]["content"].as_str().unwrap();
+        for part in [
+            "Searched now in: FR (language: fr)",
+            "To be searched in: DE (language: de)",
+            "- gants moto\n- casque moto",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        // The prompt asks for what is typed there, not for a dictionary.
+        assert!(SEEDS_INSTRUCTIONS.contains("not the word a dictionary gives"));
     }
 
     #[test]

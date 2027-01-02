@@ -30,6 +30,7 @@ pub mod narrow;
 pub mod rename;
 pub mod restore;
 pub mod sale;
+pub mod seed_drafts;
 pub mod seeds;
 pub mod shop;
 pub mod tree;

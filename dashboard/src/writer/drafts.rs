@@ -419,7 +419,7 @@ pub async fn gather_translation(
 
 /// What one paid call gave, once the day's spending counts it: `Err`
 /// with what the member reads when the call was not made or gave nothing.
-enum Paid<T> {
+pub(super) enum Paid<T> {
     Answered(T),
     /// Why not, and what the call cost all the same.
     Not(String, u64),
@@ -428,7 +428,7 @@ enum Paid<T> {
 /// Makes one paid call for the draft `draft_id` within the day's caps:
 /// room is held first, then charged with what the call cost, or given
 /// back when it cost nothing.
-async fn paid<T>(
+pub(super) async fn paid<T>(
     store: &Executor,
     writer: &dyn TextWriter,
     spending: Spending,

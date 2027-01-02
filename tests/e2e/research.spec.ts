@@ -3,6 +3,7 @@ import { FakeDataforseo, MARTINIQUE_CODE, keywordsFor, sitesFor, smallMarketKeyw
 import { registerWithEmail, uniqueEmail } from "./email";
 import { ADMIN_STATE } from "./fixtures";
 import { createTenant, uniqueTenant } from "./tenants";
+import { FakeWriter, seedThere } from "./writer";
 
 // A niche study, end to end against a stand-in for the keyword source
 // (dataforseo.ts): a user starts one from a few seed keywords, asks for the
@@ -898,6 +899,8 @@ test("a keyword no specialist holds starts a narrower study", async ({ page }) =
 test("a study is made again for another country", async ({ page }) => {
   const source = new FakeDataforseo();
   await source.start();
+  const writer = new FakeWriter();
+  await writer.start();
   const tag = Date.now().toString(36);
   const seed = `fontaine a chat ${tag}`;
   const there = `cat fountain ${tag}`;
@@ -933,6 +936,29 @@ test("a study is made again for another country", async ({ page }) => {
     await expect(form.locator("[data-country-cost]")).toContainText("Nothing is paid until you start the study.");
     await expect(form.locator("[data-country-taken-over]")).toContainText("starts from what you said of this one");
     expect(source.calls).toHaveLength(1);
+
+    // The writer drafts them when asked (#1208): one paid call for the
+    // whole list, said before it is made, whose answer fills the inputs
+    // as a machine's draft. Nothing is fetched on it, and no study starts.
+    const draft = page.locator("[data-country-draft]");
+    await expect(draft).toContainText("One paid call to the writer for the whole list");
+    await expect(draft).toContainText("Nothing is fetched from the keyword source here.");
+    expect(writer.calls).toHaveLength(0);
+    await draft.getByRole("button", { name: "Draft the seeds in English" }).click();
+    const drafted = page.locator("[data-country-drafted]");
+    await expect(drafted).toHaveAttribute("data-country-drafted", "yes");
+    await expect(drafted).toContainText("The writer drafted 1 of 1 seeds for English (0.02 USD).");
+    await expect(drafted).toContainText("These are a machine's drafts: check each");
+    await expect(form).toHaveAttribute("data-country-seeds", "US · en");
+    await expect(form.getByLabel(seed, { exact: true })).toHaveValue(seedThere(seed, "en"));
+    await expect(form.getByLabel("Name of the new study")).toHaveValue(`${french} · US`);
+    expect(writer.calls).toHaveLength(1);
+    expect(writer.calls[0].said).toContain(`Searched now in: FR (language: fr)\nTo be searched in: US (language: en)`);
+    expect(writer.calls[0].said).toContain(`- ${seed}`);
+    expect(source.calls).toHaveLength(1);
+    await expect(page.locator("[data-study-countries]")).toHaveCount(0);
+    // The owner would not search it: emptied, it is passed over.
+    await form.getByLabel(seed, { exact: true }).fill("");
 
     // A study starts from one seed at least.
     await form.getByRole("button", { name: "Start the study and fetch its keywords" }).click();
@@ -1009,6 +1035,7 @@ test("a study is made again for another country", async ({ page }) => {
     await expect(page.locator(`[data-study="${french} · US"] [data-study-country-of]`)).toHaveText(`the same niche as ${french}`);
     await expect(page.locator(`[data-study="${french}"] [data-study-country-of]`)).toHaveCount(0);
   } finally {
+    await writer.stop();
     await source.stop();
   }
 });

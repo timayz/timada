@@ -4,7 +4,8 @@ import { standInPort } from "./shard";
 // A stand-in for the model that drafts texts (Anthropic's Messages API), for
 // the browser suite: it writes four texts from the search it is asked to
 // write for, and words a translation by marking each text it is given with
-// the language asked. A search that says "refused" is declined the way the model's
+// the language asked, and drafts the seeds of a study for another country by
+// putting that country's language after each. A search that says "refused" is declined the way the model's
 // safeguards decline, one that says "unavailable" fails the way an
 // overloaded API does, and one that says "invente" gets a draft stating a
 // length and a material nothing gave it.
@@ -42,6 +43,22 @@ export function translationFor(said: string) {
       return { field, text: `${text} [${into}]` };
     });
   return { search, texts };
+}
+
+/// What the stand-in says a country of `language` types for `seed`.
+export function seedThere(seed: string, language: string) {
+  return `${seed} ${language}`;
+}
+
+/// What the stand-in answers a request for the seeds of another country
+/// with: each seed listed, under itself, with that country's language after.
+export function seedsFor(said: string) {
+  const into = said.match(/^To be searched in: .* \(language: (.*)\)$/m)?.[1] ?? "";
+  const seeds = [...said.matchAll(/^- (.*)$/gm)].map((line) => ({
+    seed: line[1],
+    search: seedThere(line[1], into),
+  }));
+  return { seeds };
 }
 
 /// One call as the dashboard sent it.
@@ -109,6 +126,7 @@ export class FakeWriter {
         const keyword = said.match(/^Search to write for: (.*)$/m)?.[1] ?? "";
         const product = said.startsWith("Write the texts of this product.");
         const translation = said.startsWith("Word this ");
+        const seeds = said.startsWith("Searched now in: ");
         this.calls.push({ keyword, product, said, model: request.model ?? "" });
         if (keyword.includes("unavailable")) {
           failure(529, "overloaded_error", "Overloaded");
@@ -132,7 +150,9 @@ export class FakeWriter {
             { type: "thinking", thinking: "", signature: "sig" },
             {
               type: "text",
-              text: JSON.stringify(translation ? translationFor(said) : textsFor(keyword, product)),
+              text: JSON.stringify(
+                seeds ? seedsFor(said) : translation ? translationFor(said) : textsFor(keyword, product),
+              ),
             },
           ],
           stop_reason: "end_turn",

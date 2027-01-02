@@ -1150,7 +1150,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "fetch_keywords",
-        description: "Fetches the keywords of seeds for a niche study of the key's user: one that exists (study_id), or one started here (name, country, language), or one started here from main keywords of another no specialist holds (name, narrowed_from: that study's country and language, its sale to start from, and a link back to it), or another of theirs made again for another country (name, country, language, country_of: the same niche searched elsewhere, with that study's sale, brands and count of products to start from; seeds are what that country searches, up to twenty, of which the first five are fetched now). The country is one list_keyword_places names, or any other by its two letters where the source has search volumes alone; a study is not started where it has nothing, nor left behind when not one seed could be fetched. Costs money: each seed is a paid call to the keyword source, made now, unless a fetch of the same seed, country and language made not long ago answers it for free. Only for a key its user let spend; counted against that user's cap of the day and the platform's, and refused with the cap named when there is no room.",
+        description: "Fetches the keywords of seeds for a niche study of the key's user: one that exists (study_id), or one started here (name, country, language), or one started here from main keywords of another no specialist holds (name, narrowed_from: that study's country and language, its sale to start from, and a link back to it), or another of theirs made again for another country (name, country, language, country_of: the same niche searched elsewhere, with that study's sale, brands and count of products to start from; seeds are what that country searches, up to twenty, of which the first five are fetched now; with country_of, country and language and no seeds, nothing is fetched and no study started: the writer drafts what that country would search for each seed of that study, one paid call for the whole list counted in the day's budget for text drafts, for you to check and give back as seeds). The country is one list_keyword_places names, or any other by its two letters where the source has search volumes alone; a study is not started where it has nothing, nor left behind when not one seed could be fetched. Costs money: each seed is a paid call to the keyword source, made now, unless a fetch of the same seed, country and language made not long ago answers it for free. Only for a key its user let spend; counted against that user's cap of the day and the platform's, and refused with the cap named when there is no room.",
         permissions: &[],
         writes: true,
         arguments: &[
@@ -1195,8 +1195,8 @@ pub const TOOLS: &[Tool] = &[
             (
                 "seeds",
                 "array",
-                true,
-                "One to five seed keywords; with country_of, up to twenty.",
+                false,
+                "One to five seed keywords; with country_of, up to twenty. Left out with country_of, the writer drafts them and nothing is fetched; needed in every other case.",
             ),
         ],
     },

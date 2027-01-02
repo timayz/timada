@@ -322,7 +322,7 @@ pub async fn get(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refuse
         "to_link_a_shop": "propose_study_link prepares linking this study to a shop: once a member approves it, the shop goes by it for this study's country and language, beside the studies it has for other countries.",
         "country_of": country_of,
         "countries": countries,
-        "to_other_country": "fetch_keywords with « country_of » set to this study's id, a name, a country and a language starts the same study there: give as « seeds » what that country searches for each seed of this one (the word shoppers type there, which is not always the dictionary's), and as « stand_for » the seed of this study each stands for. It takes this study's sale, brands and count of products at the supplier to start from; first results are searched again there.",
+        "to_other_country": "fetch_keywords with « country_of » set to this study's id, a name, a country and a language starts the same study there: give as « seeds » what that country searches for each seed of this one (the word shoppers type there, which is not always the dictionary's), and as « stand_for » the seed of this study each stands for. It takes this study's sale, brands and count of products at the supplier to start from; first results are searched again there. The same call without « seeds » (and without a name) fetches nothing and starts nothing: the writer drafts what that country would search for each seed, for you to check first.",
         "seeds": study.seeds.iter().map(|seed| json!({
             "seed": seed.seed,
             "stands_for": study.country_of.as_ref().and_then(|made| made.stands_for(&seed.seed)),
@@ -461,6 +461,77 @@ async fn covered(
     }
 }
 
+/// What another country would search for the seeds of the study `source`
+/// of the key's user, drafted by the writer (#1208): `fetch_keywords`
+/// with `country_of`, a country and a language, and no seed. One paid
+/// call to the writer for the whole list, counted in the day's spending
+/// on text drafts. Nothing is fetched from the keyword source and no
+/// study is started: the agent checks the draft and calls again with the
+/// seeds.
+async fn country_seeds(
+    caller: &Caller<'_>,
+    keywords: &crate::keywords::Keywords,
+    source: &str,
+    arguments: &Value,
+) -> Result<Value, Refused> {
+    let (Some(writer), Some(spending)) = (
+        caller.deps.writers.and_then(|writers| writers.0.as_ref()),
+        caller.deps.writing,
+    ) else {
+        return Err(Refused::Tool(format!(
+            "{} Give « seeds »: what that country searches for each seed of the study, in your own words.",
+            crate::writer::drafts::NO_WRITER
+        )));
+    };
+    let source = owned(caller, source).await?;
+    let country =
+        timada_research::normalize_country(needed(arguments, "country")?).map_err(refused)?;
+    let language =
+        timada_research::normalize_language(needed(arguments, "language")?).map_err(refused)?;
+    covered(keywords, &country, &language).await?;
+    if language == source.language {
+        return Err(Refused::Tool(format!(
+            "Nothing to draft: {country} is searched in {language}, the language of this study. Give its own seeds as « seeds », changed where that country says otherwise."
+        )));
+    }
+    let drafted = crate::writer::seeds::draft(
+        writer.as_ref(),
+        caller.store,
+        spending,
+        &source,
+        (&country, &language),
+        caller.now,
+    )
+    .await?;
+    let drafted = match drafted {
+        Ok(drafted) => drafted,
+        Err((reason, cost)) => {
+            caller.spend(cost);
+            return Err(Refused::Tool(format!("No seed drafted: {reason}")));
+        }
+    };
+    caller.spend(drafted.cost_usd_micros);
+    let not_drafted: Vec<&str> = source
+        .seeds
+        .iter()
+        .map(|seed| seed.seed.as_str())
+        .filter(|seed| !drafted.seeds.iter().any(|(from, _)| from == seed))
+        .collect();
+    Ok(json!({
+        "country_of": source.id,
+        "country": country,
+        "language": language,
+        "drafted": drafted
+            .seeds
+            .iter()
+            .map(|(from, there)| json!({ "seed": there, "stands_for": from }))
+            .collect::<Vec<_>>(),
+        "not_drafted": not_drafted,
+        "cost_usd": drafted.cost_usd_micros as f64 / 1_000_000.0,
+        "note": "A machine's draft of what a shopper there would type for each seed, which is not always the dictionary's word: check each. Nothing was fetched from the keyword source and no study was started. To start it, call fetch_keywords again with country_of, name, country, language, « seeds » (these, corrected) and « stand_for » (the « stands_for » of each, in the same order).",
+    }))
+}
+
 /// Fetches the keywords of seeds for a study of the key's user: an
 /// existing one (`study_id`), or one started here, on its own, narrowed
 /// from another of theirs (`narrowed_from`) or made from another of theirs
@@ -480,6 +551,11 @@ pub async fn fetch(caller: &Caller<'_>, arguments: &Value) -> Result<Value, Refu
     };
     let seeds = texts(arguments, "seeds")?;
     let source = text(arguments, "country_of");
+    // Made for another country with no seed given: the writer drafts what
+    // that country searches, and nothing is fetched (#1208).
+    if let (Some(source), true) = (source, seeds.is_empty()) {
+        return Box::pin(country_seeds(caller, keywords, source, arguments)).await;
+    }
     // A study made for another country takes every seed at once, so each
     // keeps the seed it stands for; the first ones are fetched now.
     let most = if source.is_some() {
